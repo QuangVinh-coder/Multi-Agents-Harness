@@ -1,0 +1,352 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { fenceOrchestrator, withImmediateTransaction } from '../db/harness_db.mjs';
+import { fsError, isPathWithin, isSafeId, pathKey, sha256 } from './fs_safe.mjs';
+import { isModelId, nativeExecutable, resolveDispatchFastMode, validateSlotWithPolicy } from './model_policy.mjs';
+import { latestPhysicalUsage } from './usage_probes.mjs';
+import { hashProjectRoot } from './workspace_isolation_a31.mjs';
+
+const routingMode = 'live_usage_dynamic';
+const live = ['RESERVED', 'RUNNING', 'START_UNKNOWN'];
+const routeKeys = ['sessionId', 'orchestratorGeneration', 'requestId', 'taskId', 'laneId', 'grantId', 'role', 'model', 'effort', 'profileId'];
+const view = (row) => ({
+  runId: row.run_id, projectId: row.project_id, taskId: row.task_id, laneId: row.lane_id, grantId: row.grant_id,
+  profileId: row.profile_id, launchGeneration: row.launch_generation, requestId: row.request_id, state: row.state,
+  pid: row.pid, processStartMs: row.process_start_ms, exitCode: row.exit_code, exitSignal: row.exit_signal,
+  effectiveFastMode: Boolean(row.effective_fast_mode), evaluatedAtUtc: row.evaluated_at_utc, updatedAtUtc: row.updated_at_utc,
+});
+
+export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, now = Date.now, ownerIdentity, publish = () => {} }) {
+  let closing = false;
+  const children = new Map();
+  const pending = new Set();
+  const read = db.prepare('SELECT * FROM worker_runs WHERE run_id = ?');
+  const getLane = db.prepare('SELECT * FROM lanes WHERE lane_id = ?');
+  const getProfile = db.prepare('SELECT * FROM account_profiles WHERE profile_id = ?');
+  const getTask = db.prepare('SELECT * FROM tasks WHERE task_id = ?');
+  const iso = () => new Date(now()).toISOString();
+
+  function identity() {
+    const inspected = ownerIdentity?.() ?? broker.inspectProcess(process.pid);
+    if (inspected?.status !== 'ALIVE') throw fsError('ERR_PROCESS_IDENTITY_UNKNOWN');
+    return { ownerPid: process.pid, ownerProcessStartMs: inspected.startTimeMs };
+  }
+
+  function release(claim) {
+    try { broker.releaseLease(claim); } catch {}
+  }
+
+  function notify(runId, type) {
+    const row = read.get(runId);
+    if (row) publish({ projectId: row.project_id, type, data: view(row) });
+  }
+
+  function assertProfileRouting(session, profile) {
+    const active = session.active_profile_id && getProfile.get(session.active_profile_id);
+    if (session.subagent_spawn_locked && active?.physical_dir_key === profile.physical_dir_key &&
+      active.provider === profile.provider) throw fsError('ERR_SUBAGENT_SPAWN_LOCKED');
+    const snapshot = latestPhysicalUsage(db, profile);
+    if (snapshot?.reason === 'WORKSPACE_MISMATCH' ||
+      snapshot?.probeStatus === 'LIVE' && snapshot.workspaceType !== profile.workspace_type) {
+      throw fsError('ERR_PROFILE_WORKSPACE_MISMATCH');
+    }
+  }
+
+  function executableFor(adapter, requested) {
+    const resolved = nativeExecutable(requested);
+    if (!adapter.custom) return resolved;
+    if (resolved !== adapter.approvedRealExecutable ||
+      nativeExecutable(adapter.launchExecutable) !== adapter.approvedRealExecutable) {
+      throw fsError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED');
+    }
+    let stat;
+    try { stat = fs.lstatSync(resolved, { bigint: true }); }
+    catch { throw fsError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED'); }
+    const identity = adapter.approvedExecutableIdentity;
+    if (stat.dev !== identity.dev || stat.ino !== identity.ino || !stat.isFile() || stat.isSymbolicLink()) {
+      throw fsError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED');
+    }
+    return resolved;
+  }
+
+  function reserve(args, requestHash, current, runId, fast, profile, slot) {
+    const { sessionId, orchestratorGeneration, requestId, taskId, laneId, grantId } = args;
+    return withImmediateTransaction(db, () => {
+      const session = fenceOrchestrator(db, sessionId, orchestratorGeneration);
+      const projectId = session.orchestrator_project_id;
+      if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw fsError('ERR_ORCHESTRATOR_HIBERNATED');
+      assertProfileRouting(session, profile);
+      if (!projectId || current.projectId !== projectId || profile.project_id !== projectId) {
+        throw fsError('ERR_PROJECT_MISMATCH');
+      }
+      const lane = getLane.get(laneId);
+      if (lane && (lane.task_id !== taskId || lane.dispatched_generation === null || lane.status === 'INTEGRATED' ||
+        lane.role !== slot.role || lane.model !== slot.model || lane.effort !== slot.effort)) {
+        throw fsError('ERR_GRANT_SLOT_MISMATCH');
+      }
+      if (db.prepare("SELECT 1 FROM worker_runs WHERE lane_id = ? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')").get(laneId)) {
+        throw fsError('ERR_LANE_ALREADY_RUNNING');
+      }
+      if (db.prepare("SELECT lane_ids_json FROM steering_events WHERE task_id = ? AND kind = 'SCOPE_CONFLICT' AND state <> 'CONSUMED'")
+        .all(taskId).some((event) => JSON.parse(event.lane_ids_json).includes(laneId))) {
+        throw fsError('ERR_SCOPE_CONFLICT_PENDING');
+      }
+      const otherLanes = db.prepare(`
+        SELECT COUNT(DISTINCT w.lane_id) AS count FROM worker_runs w JOIN lanes l ON l.lane_id = w.lane_id
+        JOIN account_profiles p ON p.profile_id = w.profile_id
+        WHERE w.grant_id = ? AND w.lane_id <> ? AND w.state <> 'FAILED_TO_START'
+          AND l.role = ? AND l.model = ? AND l.effort = ? AND p.provider = ?
+      `).get(grantId, laneId, slot.role, slot.model, slot.effort, profile.provider).count;
+      if (otherLanes >= slot.workerCount) throw fsError('ERR_GRANT_SLOT_MISMATCH');
+      if (!lane) {
+        db.prepare(`
+          INSERT INTO lanes (lane_id, task_id, role, model, effort, worker_count, author_lineage_json, candidate_revision,
+            diff_summary, status, updated_at, dispatched_generation, project_context_json)
+          VALUES (?, ?, ?, ?, ?, 1, ?, '', '', 'OPEN', ?, ?, ?)
+        `).run(laneId, taskId, slot.role, slot.model, slot.effort, JSON.stringify([profile.profile_id]),
+          iso(), orchestratorGeneration, current.task.project_context_json);
+      } else {
+        const lineage = [...new Set([...JSON.parse(lane.author_lineage_json), profile.profile_id])];
+        db.prepare('UPDATE lanes SET dispatched_generation = ?, author_lineage_json = ?, updated_at = ? WHERE lane_id = ?')
+          .run(orchestratorGeneration, JSON.stringify(lineage), iso(), laneId);
+      }
+      db.prepare(`
+        INSERT INTO worker_runs (run_id,session_id,project_id,task_id,lane_id,grant_id,profile_id,launch_generation,request_id,
+          request_sha256,state,effective_fast_mode,evaluated_at_utc,updated_at_utc)
+        VALUES (?,?,?,?,?,?,?,?,?,?,'RESERVED',?,?,?)
+      `).run(runId, sessionId, projectId, taskId, laneId, grantId, profile.profile_id, orchestratorGeneration,
+        requestId, requestHash, Number(fast.enabled), fast.evaluatedAtUtc, iso());
+      db.prepare('INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+        randomUUID(), 'WORKER_RESERVED', session.username, runId, 'OK', JSON.stringify({ taskId, laneId,
+          profileId: profile.profile_id, effectiveFastMode: fast.enabled, evaluatedAtUtc: fast.evaluatedAtUtc }), iso());
+    });
+  }
+
+  function lookup(args) {
+    const { sessionId, orchestratorGeneration, taskId, profileId, grantId, laneId, role, model, effort } = args;
+    const session = db.prepare('SELECT * FROM sessions WHERE session_id = ? AND role = ?').get(sessionId, 'OWNER');
+    if (session?.orchestrator_generation !== orchestratorGeneration) throw fsError('ERR_STALE_ORCHESTRATOR_GENERATION');
+    const existing = db.prepare('SELECT * FROM worker_runs WHERE session_id = ? AND request_id = ?').get(sessionId, args.requestId);
+    const requestHash = sha256(JSON.stringify(routeKeys.map((key) => args[key])));
+    if (existing) {
+      if (existing.request_sha256 !== requestHash) throw fsError('ERR_IDEMPOTENCY_PAYLOAD_MISMATCH');
+      return { existing };
+    }
+    const task = getTask.get(taskId);
+    if (!task) throw fsError('ERR_TASK_NOT_FOUND');
+    if (['DRAFT', 'DISCARDED', 'INTEGRATED'].includes(task.status)) throw fsError('ERR_GRANT_NOT_APPROVED');
+    const grant = db.prepare('SELECT * FROM assignment_grants WHERE grant_id = ? AND task_id = ?').get(grantId, taskId);
+    const slots = grant && JSON.parse(grant.slots_json);
+    if (!slots?.length || slots.some((item) => item.routingMode !== routingMode)) throw fsError('ERR_GRANT_NOT_APPROVED');
+    const profile = getProfile.get(profileId);
+    if (!profile) throw fsError('ERR_PROFILE_NOT_FOUND');
+    const slot = slots.find((item) => item.role === role && item.model === model && item.effort === effort && item.provider === profile.provider);
+    if (!slot || profile.status !== 'ACTIVE') throw fsError('ERR_GRANT_SLOT_MISMATCH');
+    let projectRoot;
+    try { projectRoot = fs.realpathSync.native(JSON.parse(task.project_context_json).projectPath); }
+    catch { throw fsError('ERR_PROJECT_MISMATCH'); }
+    const projectId = hashProjectRoot(projectRoot);
+    if (session.orchestrator_project_id !== projectId || profile.project_id !== projectId) throw fsError('ERR_PROJECT_MISMATCH');
+    return { session, task, profile, slot, projectId, projectRoot, requestHash, lane: getLane.get(laneId) };
+  }
+
+  function awaitLaunch(child, runId, claim, spec) {
+    return new Promise((resolve) => {
+      const item = { child, spec, onSpawn, onError, onExit, onInputError };
+      children.set(runId, item);
+      function onInputError() {}
+      function onSpawn() {
+        const processIdentity = broker.inspectProcess(child.pid);
+        const start = processIdentity?.status === 'ALIVE' ? processIdentity.startTimeMs : null;
+        try {
+          if (start === null) throw fsError('ERR_PROCESS_IDENTITY_UNKNOWN');
+          broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'RUNNING', pid: child.pid, startTimeMs: start } });
+          db.prepare("UPDATE worker_runs SET state='RUNNING',pid=?,process_start_ms=?,updated_at_utc=? WHERE run_id=? AND state='RESERVED'")
+            .run(child.pid, start, iso(), runId);
+        } catch {
+          db.prepare("UPDATE worker_runs SET state='START_UNKNOWN',pid=?,process_start_ms=?,updated_at_utc=? WHERE run_id=? AND state='RESERVED'")
+            .run(child.pid, start, iso(), runId);
+        }
+        child.stdin.end(spec.stdin);
+        notify(runId, 'worker-started');
+        resolve();
+      }
+      function onError() {
+        if (!child.pid) {
+          db.prepare("UPDATE worker_runs SET state='FAILED_TO_START',updated_at_utc=? WHERE run_id=? AND state='RESERVED'").run(iso(), runId);
+          release(claim);
+          children.delete(runId);
+          notify(runId, 'worker-failed-to-start');
+        }
+        resolve();
+      }
+      function onExit(code, signal) {
+        db.prepare("UPDATE worker_runs SET state='EXITED',exit_code=?,exit_signal=?,updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')")
+          .run(code, signal, iso(), runId);
+        release(claim);
+        children.delete(runId);
+        notify(runId, 'worker-exited');
+      }
+      child.stdin.on('error', onInputError);
+      child.once('spawn', onSpawn);
+      child.on('error', onError);
+      child.once('exit', onExit);
+    });
+  }
+
+  async function launch(args) {
+    if (closing) throw fsError('ERR_WORKERS_CLOSING');
+    if (!isModelId(args.model) || routeKeys.filter((key) => key !== 'orchestratorGeneration' && key !== 'model')
+      .some((key) => !isSafeId(args[key]))) {
+      throw fsError('ERR_INVALID_WORKER_REQUEST');
+    }
+    if (!Number.isSafeInteger(args.orchestratorGeneration) || args.orchestratorGeneration < 0) {
+      throw fsError('ERR_INVALID_ORCHESTRATOR_GENERATION');
+    }
+    const current = lookup(args);
+    if (current.existing) return { run: view(current.existing), deduplicated: true };
+    const { profile, slot, projectId } = current;
+    const adapter = policy.providers[profile.provider];
+    const scope = slot.scope;
+    validateSlotWithPolicy({ policy, presetId: slot.presetId, slot, nowUtcMs: now(), scope });
+    const fast = resolveDispatchFastMode({ provider: profile.provider, workspaceType: profile.workspace_type,
+      profileFastMode: profile.fast_mode, policy, nowUtcMs: now() });
+    const runId = randomUUID();
+    const owner = { ...identity(), projectId, claimId: runId };
+    const lease = broker.acquireLease({ ...owner, authDir: profile.auth_dir });
+    const claim = { ...owner, physicalDirKey: lease.physicalDirKey, leaseVersion: lease.leaseVersion };
+    let child;
+    let reserved = false;
+    try {
+      if (lease.physicalDirKey !== profile.physical_dir_key) throw fsError('ERR_AUTH_DIR_NOT_ALLOWED');
+      reserve(args, current.requestHash, current, runId, fast, profile, slot);
+      reserved = true;
+      const spec = await resolveLaunchSpec({ ...args, projectId, projectRoot: current.projectRoot,
+        task: current.task, profile, slot, fastMode: fast, runId });
+      if (!spec || !Array.isArray(spec.args) || !spec.args.every((arg) => typeof arg === 'string' && !arg.includes('\0')) ||
+        typeof spec.stdin !== 'string' || !path.isAbsolute(spec.cwd ?? '') || !spec.env) {
+        throw fsError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
+      }
+      const cwd = fs.realpathSync.native(spec.cwd);
+      if (isPathWithin(pathKey(current.projectRoot), pathKey(cwd)) || pathKey(cwd) !== pathKey(spec.cwd)) {
+        throw fsError('ERR_WORKSPACE_INSIDE_PROJECT');
+      }
+      broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'STARTING' } });
+      withImmediateTransaction(db, () => {
+        const session = fenceOrchestrator(db, args.sessionId, args.orchestratorGeneration);
+        const row = read.get(runId);
+        const lane = getLane.get(args.laneId);
+        if (closing || row?.state !== 'RESERVED' || lane?.status !== 'OPEN' ||
+          lane.dispatched_generation !== args.orchestratorGeneration || session.orchestrator_project_id !== projectId) {
+          throw fsError('ERR_LANE_ALREADY_RUNNING');
+        }
+        if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw fsError('ERR_ORCHESTRATOR_HIBERNATED');
+        assertProfileRouting(session, profile);
+        if (db.prepare("SELECT lane_ids_json FROM steering_events WHERE task_id=? AND kind='SCOPE_CONFLICT' AND state<>'CONSUMED'")
+          .all(args.taskId).some((event) => JSON.parse(event.lane_ids_json).includes(args.laneId))) {
+          throw fsError('ERR_SCOPE_CONFLICT_PENDING');
+        }
+        const auth = broker.describeAuthDir(profile.auth_dir);
+        if (auth.physicalDirKey !== claim.physicalDirKey || pathKey(auth.canonicalDir) !== pathKey(profile.auth_dir)) {
+          throw fsError('ERR_AUTH_DIR_NOT_ALLOWED');
+        }
+        const executable = executableFor(adapter, spec.executable);
+        if (!executable) throw fsError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
+        child = spawn(executable, spec.args, { cwd, env: spec.env, shell: false, windowsHide: true, detached: true,
+          stdio: ['pipe', 'ignore', 'ignore'] });
+      });
+      await awaitLaunch(child, runId, claim, spec);
+      return { run: view(read.get(runId)), deduplicated: false };
+    } catch (error) {
+      if (child) {
+        child.on('error', () => {});
+        child.stdin?.destroy();
+        child.unref();
+      }
+      if (reserved) {
+        db.prepare("UPDATE worker_runs SET state=?,pid=?,updated_at_utc=? WHERE run_id=? AND state='RESERVED'")
+          .run(child ? 'START_UNKNOWN' : 'FAILED_TO_START', child?.pid ?? null, iso(), runId);
+      }
+      if (!child) release(claim);
+      throw error;
+    }
+  }
+
+  function dispatchWorker(args) {
+    const promise = launch(args);
+    pending.add(promise);
+    promise.then(() => pending.delete(promise), () => pending.delete(promise));
+    return promise;
+  }
+
+  function observeRecovered(row) {
+    if (children.has(row.run_id) || !row.pid || !row.process_start_ms) return row;
+    const processIdentity = broker.inspectProcess(row.pid);
+    if (processIdentity?.status === 'DEAD' ||
+      (processIdentity?.status === 'ALIVE' && processIdentity.startTimeMs !== row.process_start_ms)) {
+      db.prepare("UPDATE worker_runs SET state='EXITED',updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')")
+        .run(iso(), row.run_id);
+      const key = getProfile.get(row.profile_id)?.physical_dir_key;
+      const lease = broker.listLeases().find((item) => item.physicalDirKey === key &&
+        item.ownerProjectId === row.project_id && item.claims.some((claim) => claim.claimId === row.run_id));
+      if (lease) release({ physicalDirKey: key, projectId: row.project_id, leaseVersion: lease.leaseVersion,
+        ownerPid: lease.ownerPid, ownerProcessStartMs: lease.ownerProcessStartMs, claimId: row.run_id });
+      return read.get(row.run_id);
+    }
+    return row;
+  }
+
+  function listWorkers({ projectId }) {
+    return db.prepare('SELECT * FROM worker_runs WHERE project_id=? ORDER BY rowid').all(projectId)
+      .map((row) => view(live.includes(row.state) ? observeRecovered(row) : row));
+  }
+
+  function commitWorkerResult({ sessionId, orchestratorGeneration, runId }) {
+    const result = withImmediateTransaction(db, () => {
+      const session = fenceOrchestrator(db, sessionId, orchestratorGeneration);
+      const row = read.get(runId);
+      if (!row) throw fsError('ERR_WORKER_NOT_FOUND');
+      if (row.project_id !== session.orchestrator_project_id) throw fsError('ERR_PROJECT_MISMATCH');
+      if (row.state === 'COMMITTED') return view(row);
+      if (row.state !== 'EXITED') throw fsError('ERR_WORKER_NOT_EXITED');
+      db.prepare("UPDATE worker_runs SET state='COMMITTED',updated_at_utc=? WHERE run_id=? AND state='EXITED'").run(iso(), runId);
+      return view(read.get(runId));
+    });
+    notify(runId, 'worker-committed');
+    return result;
+  }
+
+  function requestSoftStop({ runId }) {
+    const row = read.get(runId);
+    if (!row) throw fsError('ERR_WORKER_NOT_FOUND');
+    if (!live.includes(row.state)) return { state: 'ALREADY_EXITED' };
+    const worker = children.get(runId);
+    if (!worker?.spec.requestSoftStop) return { state: 'DRAIN_AT_EXIT' };
+    try {
+      return { state: worker.spec.requestSoftStop({ pid: row.pid, processStartMs: row.process_start_ms }) === true
+        ? 'STOP_REQUESTED' : 'DRAIN_AT_EXIT' };
+    } catch {
+      return { state: 'DRAIN_AT_EXIT' };
+    }
+  }
+
+  async function close() {
+    closing = true;
+    await Promise.allSettled([...pending]);
+    for (const { child, onSpawn, onError, onExit, onInputError } of children.values()) {
+      child.off('spawn', onSpawn);
+      child.off('error', onError);
+      child.off('exit', onExit);
+      child.stdin.off('error', onInputError);
+      child.on('error', () => {});
+      child.stdin.on('error', () => {});
+      child.stdin.destroy();
+      child.unref();
+    }
+    children.clear();
+  }
+
+  return { dispatchWorker, listWorkers, commitWorkerResult, requestSoftStop, close };
+}

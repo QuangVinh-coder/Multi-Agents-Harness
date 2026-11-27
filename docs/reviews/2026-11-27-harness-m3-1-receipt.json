@@ -1,0 +1,76 @@
+{
+  "ticket": "TASK-2026-1127-HARNESS-M3-1",
+  "slice": "M3.1",
+  "integrationMode": "OWNER_DIRECT_OVERRIDE",
+  "ownerDecisionOlId": "OL-2026-11-27-A09",
+  "ownerDirective": "Dừng vòng lặp sửa F-05/writeTempPath. Với thẩm quyền Owner, tôi chấp nhận rủi ro lý thuyết của writeTempPath (trùng tên .ah_tmp__UUID + trùng prefix byte) và chuyển sang backlog M3.2. Không gia hạn S3/S4 nữa; hãy cập nhật đủ hồ sơ G1/G8 cho v6, ghi quyết định chấp nhận rủi ro của Owner vào owner-log rồi tích hợp v6 về cây chính.",
+  "branch": "agents/branches/feature/lane1-harness-m3-1/codex-gpt-6.2-sol-high",
+  "revision": "f4a61b2b9848dbdb3d78bcdacaad225a4dc6826c77f381b758397e4026ee33da",
+  "authorLineage": [
+    "codex-sol-exec-m3-1"
+  ],
+  "deferredRiskId": "RK-030",
+  "deferredBacklogTarget": "M3.2",
+  "reviews": {
+    "contract": "docs/reviews/2026-11-27-harness-m3-1-contract.md",
+    "qa": {
+      "report": "docs/reviews/2026-11-27-harness-m3-1-qa.md",
+      "actor": "codex-sol-tester-m3-1",
+      "verdict": "FAIL",
+      "note": "F-01..F-04 CLOSED; Vòng 6 đóng 4/4 ca Vòng 5 nhưng mâu thuẫn Vòng 5 về tiền tố bị cắt cụt (0/13 byte). CTO S5 phân xử giữ hành vi fail-closed của v6."
+    },
+    "cto": {
+      "report": "docs/reviews/2026-11-27-harness-m3-1-cto.md",
+      "actor": "codex-astra-cto-m3-1",
+      "verdict": "REJECT",
+      "note": "Phân xử giữ fail-closed F-05; R-01..R-05, R-07, AC-M3-01, AC-M3-06, G2/G3/G5/G6/G7/G10 PASS/N/A; 1 finding lý thuyết writeTempPath được Owner chấp nhận theo OL-2026-11-27-A09 và chuyển sang RK-030 / backlog M3.2."
+    }
+  },
+  "files": [
+    {
+      "file": "Tools/AgentHarness/scripts/package_windows.mjs",
+      "sha256": "d7fc917912e4fe0436cd7e283a7a736948ae7af99ca73bef68975349aca171fa"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/data_dir_resolver.mjs",
+      "sha256": "5943daef771bc7cbf8c60aba2bd1d11c2ae41bd5f6cf23e362ff03ea8c06791b"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/fs_safe.mjs",
+      "sha256": "676837cd6691084376860ad6b46b53f9a7de1eb5941ffb7fa5314c9e838cbfd3"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/instance_lock.mjs",
+      "sha256": "ee02b4451e2d2ec4195d810cf434daf0b04d965c127538a5c4f33ad16852d802"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/rollback_journal.mjs",
+      "sha256": "9c13ba118a55588793ae69999ebf58749f19c2b546aa8bc160fb6e4024f0fd3d"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/three_way_sync.mjs",
+      "sha256": "5f569800df34e7e6dc0ca4107b32e67cdba793b02b319096b059192047e2dc7c"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/vcs_adapter.mjs",
+      "sha256": "ab651db5de1786c495a76f89acf9d3a0433dff09737670ebbe66a1c512606eca"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/workspace_isolation_a31.mjs",
+      "sha256": "e8aee1e0bb36cb1c29530433dfe0275cf8ba629efec84e9eede24917ddca749d"
+    },
+    {
+      "file": "Tools/AgentHarness/src/server.mjs",
+      "sha256": "b1f6015af8ba271617edb7328f447e9808e45af581d059fa1e5162f92656438a"
+    },
+    {
+      "file": "Tools/AgentHarness/test/test-harness-e2e.mjs",
+      "sha256": "9f5c4359c4979836fa3a042d1e708ba6ef6fc5c4ed288c86eb965e81c137501a"
+    },
+    {
+      "file": "Tools/AgentHarness/test/test-m3-1-foundation.mjs",
+      "sha256": "858ea794fe0f60d6202a324456a0f18e0e5256dd8464986b0a35a1b364bb167e"
+    }
+  ],
+  "integratedAt": "2026-11-26T22:38:58.200Z"
+}

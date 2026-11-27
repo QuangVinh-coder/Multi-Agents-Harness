@@ -1,0 +1,94 @@
+{
+  "ticket": "TASK-2026-1127-HARNESS-M3-2",
+  "branch": "agents/branches/feature/lane1-harness-m3-2/codex-gpt-6.2-sol-high",
+  "revision": "a2a3748bb844973413bb5adf6d8d082a5f54480c3ebebb756f25cda02b6e4de6",
+  "integrationMode": "OWNER_DIRECT_OVERRIDE",
+  "ownerDecisionOlId": "OL-2026-11-27-A19",
+  "closedRiskId": "RK-030",
+  "deferredRiskId": "RK-031",
+  "authorLineage": [
+    "codex-sol-exec-m3-2"
+  ],
+  "reviews": {
+    "s2Contract": "docs/reviews/2026-11-27-harness-m3-2-contract.md",
+    "s4QaR1": "docs/reviews/2026-11-27-harness-m3-2-qa-r1.md",
+    "s4QaR2": "docs/reviews/2026-11-27-harness-m3-2-qa-r2.md",
+    "s4QaR3": "docs/reviews/2026-11-27-harness-m3-2-qa-r3.md",
+    "s5Cto": "docs/reviews/2026-11-27-harness-m3-2-cto.md"
+  },
+  "files": [
+    {
+      "file": "Tools/AgentHarness/src/core/event_stream.mjs",
+      "sha256": "af73c1b5018756edf929a3d87b99e8614527af97c17f8bbf42b84cec6016fccd"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/fs_safe.mjs",
+      "sha256": "19da6d5d46e2d96bf545d8ea7e943296b89c6cc1d6eedc4df9ff25de9bbaa5b6"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/harness_engine.mjs",
+      "sha256": "46253f27c75b223a8a31be0e2302e1dbb8ccd7fc4e1a3569dd74db8ba3f4ac77"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/harness_supervisor.mjs",
+      "sha256": "59eb2cff919ed04bb8f76e8d342bf85045d2d51622388547d52b89e413aa7e4d"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/integration_receipt_bridge.mjs",
+      "sha256": "c6442a591cec7f7ea5291df11863453c0cbfb67fe4fd3016eccc34a8edca6226"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/model_policy.mjs",
+      "sha256": "d9f468a5ed8610910786b2376325714ebc5663652dbe1b75afeb5895b4d30b68"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/profile_broker.mjs",
+      "sha256": "5aa4e5abf9357adfa03a0d6ab34945674c35322581645530a818879125814ddb"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/rollback_journal.mjs",
+      "sha256": "1168c897db03679075544eb4b0d274b549c6bf000b564dac1627c6263f8970a9"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/startup_doctor.mjs",
+      "sha256": "26a7bfb6836945285afcd31f104a27b5df53917816a69a65652b2c597265204b"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/steering_router.mjs",
+      "sha256": "8a850bcff9e1056bf9985efac6843672f0559c10a813b52a90db4ed18d2dc15b"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/storage_janitor.mjs",
+      "sha256": "c4173f1a28e2bf4b2d3fef072c30095f8bbca7a18f9c7d1ecaf2abed31c7f234"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/usage_probes.mjs",
+      "sha256": "ad85e79fa368cd6e4ab30f6dedc257d93db346a17f4ddc7bc3386316a1d0d2a9"
+    },
+    {
+      "file": "Tools/AgentHarness/src/core/worker_supervisor.mjs",
+      "sha256": "fd59115ab820254260c7039e852ba2bfef963960dfcb8b345e275c6f89cadf4c"
+    },
+    {
+      "file": "Tools/AgentHarness/src/db/harness_db.mjs",
+      "sha256": "e5d1c896d9c5f341cf7ac87f3b21bf1d03bb885efa0312974ef660feb714ecbf"
+    },
+    {
+      "file": "Tools/AgentHarness/src/server.mjs",
+      "sha256": "40fe3aedcb876e1435a7eb1d6e0412239ad6a1e39b9241844db4b08363488db6"
+    },
+    {
+      "file": "Tools/AgentHarness/test/test-harness-e2e.mjs",
+      "sha256": "650ecd061a566c5701d8db71b774da88d9829af94a5c47004058dad112db1415"
+    },
+    {
+      "file": "Tools/AgentHarness/test/test-m3-1-foundation.mjs",
+      "sha256": "c044e7256cd76a12b9b781833fc857285103839803aca61fadb7ccf8be7345d5"
+    },
+    {
+      "file": "Tools/AgentHarness/test/test-m3-2-orchestration.mjs",
+      "sha256": "47d1bb1c416154ca9775de6c5e9124c3dfcd1f45f3234b2d52aaf4208496c917"
+    }
+  ],
+  "createdAt": "2026-11-27T07:45:37.319Z"
+}

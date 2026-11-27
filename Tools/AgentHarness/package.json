@@ -1,0 +1,12 @@
+{
+  "name": "agent-harness-windows",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node ./src/server.mjs",
+    "test": "node --test ./test/test-harness-e2e.mjs",
+    "package:win": "node ./scripts/package_windows.mjs",
+    "smoke:clean": "node ./scripts/clean_room_smoke_test.mjs"
+  }
+}

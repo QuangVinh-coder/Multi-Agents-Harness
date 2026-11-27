@@ -1,0 +1,27 @@
+# Runtime & local secrets
+*.key
+*.pem
+*.p12
+*.pfx
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+data/
+
+# Ephemeral virtual branches & agent scratch
+/agents/branches/
+/.antigravitycli/
+/.agents/.skill-lock.json
+/.claude/scheduled_tasks.lock
+
+# OS & editor junk
+node_modules/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+*.tmp
+.vscode/
+.idea/
