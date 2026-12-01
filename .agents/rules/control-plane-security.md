@@ -22,7 +22,7 @@ UNTRUSTED THIRD-PARTY INPUT
 
 Khi acquire một framework/skill bên ngoài:
 
-- Clone vào thư mục TEMP **ngoài** Unity project. Không clone vào trong project.
+- Đặt bản khảo sát vào thư mục tạm nằm ngoài dự án đang làm.
 - Ghi lại: repository, branch, **commit SHA chính xác**, license, ngày audit.
 - **Không** chạy installer, hook, script upstream; không `source` shell script; không import settings; không chạy statusline hay session lifecycle script.
 
@@ -87,7 +87,7 @@ Mọi hook đang bật phải:
 
 Hook trong repo này dùng Node `.mjs` — giữ quy ước đó. Không giữ Bash chỉ vì nguồn upstream dùng Bash; script Bash + `jq` không phải dependency đã được bảo đảm trên máy Windows này.
 
-Hook phụ thuộc Git thường là `REJECT` ở repo này, trừ khi được thiết kế lại cho Plastic **và** thực sự hữu ích.
+Hook gọi VCS phải khai báo loại kho hỗ trợ, đường dẫn thực thi và thao tác được phép. Đối chiếu loại kho hiện tại trước khi bật hook.
 
 ## CS-06 — Luật cho settings
 
@@ -110,6 +110,8 @@ Hook `PreToolUse` và permission rule của Claude **không phải** sandbox c�
 Đây là hàng rào **giảm tai nạn**, không phải biên giới bảo mật. Đừng mô tả nó như enforcement tuyệt đối trong bất kỳ báo cáo nào.
 
 ## CS-07 — Luật cho command-policy của Codex
+
+Khi công việc liên quan tới secret, kiểm ba nơi riêng. Tại máy chạy agent, giới hạn quyền của tài khoản và biến môi trường truyền cho tiến trình con. Tại ứng dụng, thử bằng credential giả để phát hiện giá trị lọt vào log. Trước khi công bố, kiểm danh sách file Git đang theo dõi, phần đã stage và chạy máy quét. Một file có trong .gitignore vẫn có thể đọc được bằng quyền hệ điều hành và vẫn có thể nằm trong lịch sử nếu đã được Git theo dõi. Việc công bố hoặc thu hồi luật/skill nội bộ cần căn cứ phạm vi phát hành mà Owner duyệt.
 
 Nếu Codex hỗ trợ file chính sách thực thi lệnh (ví dụ `.codex/rules/**`), đó là **mối quan tâm tách biệt** với luật dự án dạng Markdown ở `.agents/rules/**`. Không dùng cái này thay cái kia.
 

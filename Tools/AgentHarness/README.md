@@ -4,9 +4,9 @@ Agent Harness quản lý luồng task nội bộ trên Windows, từ tiếp nh�
 
 ## Chạy ứng dụng
 
-Cần Node.js 24 trên `PATH` và trình duyệt hỗ trợ JavaScript modules. Giao diện và backend sử dụng các API có sẵn trong trình duyệt và Node.js. Giao diện tổ chức theo các component kiểu React Native với lớp ánh xạ sang DOM nằm trong `src/public/app.js`.
+Cần Node.js 24 trên `PATH` và trình duyệt hỗ trợ JavaScript modules. Giao diện và backend sử dụng các API có sẵn trong trình duyệt và Node.js. Giao diện tổ chức theo các component kiểu React Native với lớp ánh xạ sang DOM nằm trong `src/views/harness_application.js`.
 
-Từ gốc nhánh, chạy `node Tools/AgentHarness/src/server.mjs`, rồi mở `http://127.0.0.1:4790`. Đăng nhập bằng tài khoản cục bộ `owner` và mật khẩu `doan3-m15`.
+Từ gốc nhánh, chạy `node Tools/AgentHarness/src/server.mjs`, rồi mở URL localhost mà máy chủ in ra. Đăng nhập bằng tài khoản `owner` và khóa trong `owner_local_secret.key` của thư mục dữ liệu, hoặc passcode cục bộ đã cấu hình bằng `HARNESS_OWNER_PASSCODE`.
 
 - `HARNESS_PORT` hoặc `PORT` đặt cổng khi chạy trực tiếp. `HARNESS_PORT` được ưu tiên.
 - `HARNESS_DATA_DIR` đặt thư mục dữ liệu. Mặc định là `AgentHarness_RuntimeData` trong thư mục tạm của hệ điều hành.
@@ -41,7 +41,7 @@ Mở một trong hai launcher bằng Windows Explorer. Launcher dùng Node.js tr
 Chạy hai lệnh từ gốc nhánh:
 
 ```powershell
-node --test Tools/AgentHarness/test/test-harness-e2e.mjs
+node --test Tools/AgentHarness/test/test_harness_end_to_end.mjs
 node Tools/AgentHarness/scripts/clean_room_smoke_test.mjs
 ```
 

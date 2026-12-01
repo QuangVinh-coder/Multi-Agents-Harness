@@ -7,6 +7,8 @@
 
 ## 1. Ranh giới an toàn đã chốt
 
+- **Phân vai.** Theo X51 và X52, Researcher khảo sát và tra cứu GitHub, Internet trước khi Planner lập Plan. Researcher tra cứu lại trên đúng bản Plan ở Gate 7. Cả hai lượt đều báo về Điều phối viên để giao đúng vai xử lý. Mô hình và mức suy luận dùng theo bảng phân công đã duyệt của từng phần. [Luồng phân vai trong Plan](../plans/2026-11-27-plan-harness-m4-wave2-wave3.md#xoay-tài-khoản-và-giao-diện-giai-đoạn-cuối-m41)
+
 - **Tài liệu này chỉ để bạn đọc nhanh.** Kế hoạch kỹ thuật chuẩn nằm tại `docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md`.
 - **Chưa viết dòng code nào của Đợt 2 hay Đợt 3.** Chỉ khi bạn duyệt xong (và Đợt 1 chạy xong), đội agent mới mở khóa làm Đợt 2 trước rồi mới tới Đợt 3.
 - **Không làm lại từ đầu, không phá lõi đang chạy ổn:** Cả Đợt 2 và Đợt 3 đều **bọc trực tiếp các công cụ CLI có sẵn (`agy.exe`, `codex.exe`, `claude.exe`)** ngay trên lõi Harness v3 (giữ nguyên Plastic SCM, Unity `.meta`, bảo vệ xóa nhầm và `0` thư viện nặng bên ngoài).
@@ -55,18 +57,13 @@ Mục tiêu của Đợt 3 là lấp đầy toàn bộ các tiện ích chuyên 
 
 ---
 
-## 3. Việc cần bạn xem và chọn tiếp theo
+## 3. Các quyết định đã chốt
 
-Trong khi đội agent vẫn đang tự động chạy tiếp **Đợt 1 (`TASK-2026-1127-HARNESS-M3-3-UX`)**, bạn chỉ cần đọc qua bản này và chốt giúp 2 ý nhỏ khi tiện (chưa cần vội):
-
-1. **Cách chạy sau khi Đợt 1 xong:**
-   - **Phương án A (Khuyên dùng):** Chạy **Đợt 2 (`M4.1`) trước** → xuất bản Portable cho bạn dùng thử ngay → rồi mới chạy tiếp **Đợt 3 (`M4.2`)**.
-   - **Phương án B:** Chạy liền một mạch cả Đợt 2 + Đợt 3 rồi bàn giao 1 lần.
-2. **Mức hỏi duyệt lệnh ở Đợt 3:**
-   - **Mức Cân bằng (Khuyên dùng):** Tự chạy lệnh chỉ đọc và chạy test; chỉ bật hộp thoại hỏi trước khi xóa, sửa hệ thống hoặc cài gói.
-   - **Mức Chặt tối đa:** Hỏi duyệt mọi lệnh terminal ngoài danh sách cho phép.
+1. Hoàn tất và nghiệm thu M4.1 trước khi bắt đầu M4.2. Owner giao Orchestrator điều phối triển khai và nghiệm thu theo OL-2026-11-28-X23.
+2. M4.2 mặc định chỉ tự chạy lệnh đọc đã cho phép. Lệnh khác hỏi trước. Theo OL-2026-11-29-X15, Owner có thể bật **Full permission** cho phiên. **Full access** là quyền truy cập tệp trong hệ thống theo quyền hiện tại của tài khoản chạy Harness. Phần duyệt lệnh vẫn áp dụng rules dự án. Ví dụ, nếu dự án yêu cầu duyệt trước khi hoàn tác bằng Git, Harness vẫn hiện yêu cầu duyệt.
 
 ---
+
 
 ## 4. An toàn dữ liệu
 

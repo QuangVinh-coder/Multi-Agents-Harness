@@ -4,11 +4,17 @@ Mỗi plan trong thư mục này có banner `TRẠNG THÁI` ở dòng 3. Luôn �
 
 ## DRAFT — chờ owner chọn phương án
 
-- [`2026-11-27-plan-harness-m4-wave2-wave3.md`](2026-11-27-plan-harness-m4-wave2-wave3.md) — **Plan M4 — Đợt 2 (`M4.1`) & Đợt 3 (`M4.2`) (`DRAFT`, chờ Owner duyệt):** Bọc thẳng CLI (`agy`/`codex`/`claude`) trên lõi Harness v3 (`0 node_modules`): **Đợt 2 (`M4.1`, 2 lane)** làm Live Chat Streaming + Markdown/Code/Stop + Lưu SQLite `v25` + `Ctrl+V`/`@file`/`/slash` + Diff Viewer & Rollback 1 chạm; **Đợt 3 (`M4.2`, 2 lane)** làm Live Worker Log Drawer (che secret) + Pending Changes chỉ đọc + Context Meter/Auto-Compact + UI MCP & Custom CLI + Biểu đồ Usage SVG + Command Approval Modal + đóng `RK-032`.
+- [Đồ thị kiến trúc hiện hành](2026-12-01-plan-harness-architecture-graph.md) — Hai đồ thị và một danh mục nguồn, có cách cập nhật theo trạng thái thực tế và kiểm tra bằng chứng. Chưa triển khai.
+- [Kiểm thử lại các chức năng Harness](2026-12-01-plan-harness-acceptance-retest.md) — X24 tách bảng các mốc đã nghiệm thu còn hiệu lực và bảng các Plan có sai sót cần kiểm lại. Thu bằng chứng trên đúng gói và môi trường.
 
 ## ACTIVE — đang thực hiện
 
-*(Chưa có — sẵn sàng kích hoạt Đợt 2 ngay khi Owner duyệt)*
+- [Phân vai và xử lý xung đột](2026-12-01-plan-harness-roles-and-conflicts.md) — X30 duyệt và mở riêng X29-A. Các làn X28 khác đang chuẩn bị.
+- [Plan M4](2026-11-27-plan-harness-m4-wave2-wave3.md) — **M4.1 ACTIVE.** Theo `OL-2026-11-30-X27`, phạm vi hiện tại gồm Codex và Antigravity, quota Free chỉ có cửa sổ tuần và phạm vi giao việc theo từng phần còn lại. Giữ các tiêu chí xoay tài khoản, chuyển hãng hai chiều, phân vai, khung hỏi, bộ chọn mô hình và Rules & Skills. Xem [trạng thái 2A và việc còn lại](../handoff/2026-11-28-codex-readable-harness.md#current-state). Theo quyết định X38, hoàn tất M4.1 rồi tiếp tục M4.2 khi đạt tiêu chí nghiệm thu.
+
+- [Chuẩn hóa cách viết mã toàn Harness](2026-11-28-codex-readable-harness.md) — Sáu nhóm của X20 đã tích hợp và đang chờ Owner xem kết quả. Xem [trạng thái](../STATUS.md#đang-làm).
+
+- [Refactor MVC 3 gốc](2026-11-28-plan-harness-mvc-refactor-r0-r4.md) — `R0–R4` đã tích hợp và chờ Owner nghiệm thu. `R5–R9` và đợt thu hồi đường dẫn cũ nằm sau `M4.1`, chia lane theo chức năng của module. Lệnh kiểm hiện hành nằm trong Plan.
 
 ## COMPLETED — đã nghiệm thu
 

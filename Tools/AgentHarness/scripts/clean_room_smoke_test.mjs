@@ -1,31 +1,44 @@
+/** Kiểm tra bản Portable bằng một thư mục ứng dụng và một thư mục dữ liệu mới trên ổ đĩa. */
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import fileSystem from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
+import filePath from 'node:path';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { packageWindowsPortable } from './package_windows.mjs';
 
+/** Kiểm tra manifest với tệp thật trong gói và xác nhận các tệp khởi chạy cần có.
+ * @param {string} directory Thư mục gói Portable vừa tạo.
+ * @returns {object} Manifest đã xác minh.
+ * @throws Khi manifest, mã băm hoặc danh sách tệp không khớp gói.
+ */
 function verifyManifest(directory) {
-  const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'RELEASE_MANIFEST.json'), 'utf8'));
+  const manifest = JSON.parse(fileSystem.readFileSync(filePath.join(directory, 'RELEASE_MANIFEST.json'), 'utf8'));
   const files = [];
+  /** Gom đường dẫn và mã băm của từng tệp trong gói, bỏ manifest và vùng dữ liệu. */
   function visit(relativeDir) {
-    for (const entry of fs.readdirSync(path.join(directory, relativeDir), { withFileTypes: true })) {
-      const relativePath = path.posix.join(relativeDir, entry.name);
+    for (const entry of fileSystem.readdirSync(filePath.join(directory, relativeDir), { withFileTypes: true })) {
+      const relativePath = filePath.posix.join(relativeDir, entry.name);
       if (relativePath === 'RELEASE_MANIFEST.json' || relativePath === 'data') continue;
       if (entry.isDirectory()) {
         visit(relativePath);
       } else {
         assert.ok(entry.isFile(), `Expected a regular package file at ${relativePath}`);
-        const bytes = fs.readFileSync(path.join(directory, relativePath));
+        const bytes = fileSystem.readFileSync(filePath.join(directory, relativePath));
         files.push({ path: relativePath, sha256: createHash('sha256').update(bytes).digest('hex') });
       }
     }
   }
   visit('');
-  files.sort((a, b) => a.path < b.path ? -1 : Number(a.path > b.path));
-  const records = files.map((file) => file.path + '\n' + file.sha256 + '\n').join('');
+  // Dùng cùng thứ tự ký tự như bộ đóng gói để mã băm khớp trên các máy có ngôn ngữ khác nhau.
+  files.sort((left, right) => {
+    if (left.path < right.path) return -1;
+    if (left.path > right.path) return 1;
+    return 0;
+  });
+  const records = files.map(({ path: filePath, sha256 }) => filePath + '\n' + sha256 + '\n').join('');
   const packageSha256 = createHash('sha256').update(records).digest('hex');
   assert.equal(manifest.appName, 'AgentHarness-Windows-Portable');
   assert.equal(manifest.version, '2.0.0');
@@ -36,18 +49,129 @@ function verifyManifest(directory) {
   assert.equal(manifest.fileCount, files.length);
   assert.deepEqual(manifest.files, files);
   assert.equal(manifest.packageSha256, packageSha256);
-  for (const file of ['Start-AgentHarness.cmd', 'Launch-AgentHarness-GUI.vbs', 'src/server.mjs']) {
+  for (const file of ['Start-AgentHarness.cmd', 'Launch-AgentHarness-GUI.vbs', 'src/server.mjs',
+    'scripts/windows_m4_guard.c', 'scripts/windows_m4_guard.exe']) {
     assert.ok(files.some((entry) => entry.path === file), `Missing ${file}`);
   }
   return manifest;
 }
 
-function removeTempDir(directory) {
-  if (!directory) return;
-  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-  assert.ok(!fs.existsSync(directory), `Temporary directory still exists at ${directory}`);
+/** Kiểm helper trên chương trình Node fixture trong snapshot, không gọi provider hay CLI thật. */
+async function verifyWindowsM4Guard(directory) {
+  const helperPath = filePath.join(directory, 'scripts', 'windows_m4_guard.exe');
+  const fixturePath = filePath.join(directory, 'scripts', 'windows-m4-job-fixture.mjs');
+  const fixtureSource = `
+import fileSystem from 'node:fs';
+import { spawn } from 'node:child_process';
+
+const [role, parentMarkerPath, heartbeatPath] = process.argv.slice(2);
+if (role === 'grandchild') {
+  setInterval(() => fileSystem.appendFileSync(heartbeatPath, '.'), 20);
+  // Cho tiến trình tự thoát nếu fixture gặp lỗi trước khi gửi yêu cầu Hủy.
+  setTimeout(() => process.exit(0), 10_000);
+} else {
+  // Tắt cơ chế Node tự dọn tiến trình con khi tiến trình gốc thoát để kiểm chính Job của Harness.
+  spawn(process.execPath, [process.argv[1], 'grandchild', parentMarkerPath, heartbeatPath], {
+    shell: false, detached: true, windowsHide: true, stdio: 'ignore',
+  });
+  fileSystem.writeFileSync(parentMarkerPath, String(process.pid));
+  process.stdout.write('FIXTURE_READY\\n');
+  setTimeout(() => process.exit(0), 150);
+}
+`;
+  fileSystem.writeFileSync(fixturePath, fixtureSource, 'utf8');
+
+  /** Khởi chạy fixture qua helper với handshake rỗng trong snapshot tạm. */
+  function startFixture(parentMarkerPath, heartbeatPath, shouldStart = true) {
+    const child = spawn(helperPath, ['--m4-run-v1', process.execPath, fixturePath,
+      'parent', parentMarkerPath, heartbeatPath], {
+      cwd: directory, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let standardOutput = '';
+    let standardError = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { standardOutput += chunk; });
+    child.stderr.on('data', (chunk) => { standardError += chunk; });
+    const close = once(child, 'close');
+    const startFrame = Buffer.alloc(5);
+    startFrame[0] = 'S'.charCodeAt(0);
+    startFrame.writeUInt32LE(0, 1);
+    const ready = shouldStart ? new Promise((resolve, reject) => {
+      const poll = () => {
+        if (standardOutput.includes('FIXTURE_READY')) return resolve();
+        if (child.exitCode !== null) return reject(new Error(`Guard fixture exited early: ${standardError}`));
+        setTimeout(poll, 10);
+      };
+      poll();
+    }) : Promise.resolve();
+    if (shouldStart) child.stdin.write(startFrame);
+    return { child, close, ready, getStandardError: () => standardError };
+  }
+
+  /** Xác nhận một tệp fixture xuất hiện sau khi cây tiến trình được khởi chạy. */
+  async function waitForFile(path) {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      if (fileSystem.existsSync(path)) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail(`Guard fixture did not create ${path}`);
+  }
+
+  /** Chờ helper kết thúc với giới hạn để không biến smoke test thành tiến trình treo. */
+  async function waitForClose(fixture) {
+    let timeoutId;
+    const result = await Promise.race([
+      fixture.close.then(([code, signal]) => ({ code, signal })),
+      new Promise((resolve) => { timeoutId = setTimeout(() => resolve(null), 5000); }),
+    ]);
+    clearTimeout(timeoutId);
+    assert.ok(result, `Guard helper did not close: ${fixture.getStandardError()}`);
+    return result;
+  }
+
+  const prelaunchMarker = filePath.join(directory, 'guard-prelaunch.marker');
+  const prelaunchHeartbeat = filePath.join(directory, 'guard-prelaunch.heartbeat');
+  const prelaunch = startFixture(prelaunchMarker, prelaunchHeartbeat, false);
+  prelaunch.child.stdin.write('C');
+  const prelaunchResult = await waitForClose(prelaunch);
+  assert.equal(prelaunchResult.code, 130);
+  assert.equal(fileSystem.existsSync(prelaunchMarker), false);
+
+  for (const controlAction of ['cancel', 'disconnect']) {
+    const parentMarker = filePath.join(directory, `guard-${controlAction}.marker`);
+    const heartbeatPath = filePath.join(directory, `guard-${controlAction}.heartbeat`);
+    const fixture = startFixture(parentMarker, heartbeatPath);
+    await fixture.ready;
+    await waitForFile(parentMarker);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(fixture.child.exitCode, null, 'Helper must stay alive while a Job descendant remains.');
+    assert.ok(fileSystem.statSync(heartbeatPath).size > 0, 'Job descendant must be running before cancellation.');
+
+    if (controlAction === 'cancel') fixture.child.stdin.write('C');
+    else fixture.child.stdin.end();
+    const result = await waitForClose(fixture);
+    assert.equal(result.code, 130);
+    const heartbeatSizeAfterClose = fileSystem.statSync(heartbeatPath).size;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(fileSystem.statSync(heartbeatPath).size, heartbeatSizeAfterClose,
+      'The Job descendant must stop before the helper confirms cancellation.');
+  }
 }
 
+/** Xóa thư mục tạm của bài kiểm thử và xác nhận thư mục đã biến mất. */
+function removeTempDir(directory) {
+  if (!directory) return;
+  fileSystem.rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  assert.ok(!fileSystem.existsSync(directory), `Temporary directory still exists at ${directory}`);
+}
+
+/**
+ * Mở server loopback từ bản Portable vừa tạo, kiểm API và kiểm dữ liệu sau khi mở lại.
+ * @returns Kết quả smoke test cùng mã băm của gói đã kiểm.
+ * @throws Khi manifest, API hoặc việc dọn thư mục tạm không đạt kiểm tra.
+ */
 export async function runCleanRoomSmokeTest() {
   let cleanAppDir;
   let cleanDataDir;
@@ -55,6 +179,7 @@ export async function runCleanRoomSmokeTest() {
   let baseUrl;
   let token;
 
+  /** Khởi động máy chủ từ gói đã chép và lưu URL loopback để gửi yêu cầu thử. */
   async function start(createHarnessServer) {
     app = createHarnessServer({ repoRoot: cleanAppDir, dataDir: cleanDataDir });
     const listening = once(app.server, 'listening');
@@ -63,6 +188,12 @@ export async function runCleanRoomSmokeTest() {
     baseUrl = `http://127.0.0.1:${app.server.address().port}`;
   }
 
+  /** Gửi yêu cầu JSON tới máy chủ thử và kiểm tra mã HTTP cùng cờ ok trong phản hồi.
+   * @param {string} endpoint Đường dẫn API cần gọi.
+   * @param {object} options Nội dung gửi, mã HTTP mong đợi và phương thức.
+   * @returns {object} Dữ liệu JSON đã nhận.
+   * @throws Khi phản hồi sai mã, cờ ok hoặc không đọc được JSON.
+   */
   async function request(endpoint, { body, status = 200, method = body === undefined ? 'GET' : 'POST' } = {}) {
     const headers = { Accept: 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
@@ -78,16 +209,18 @@ export async function runCleanRoomSmokeTest() {
   }
 
   try {
-    cleanAppDir = fs.mkdtempSync(path.join(os.tmpdir(), 'Agent Harness App-'));
-    cleanDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'Agent Harness Data-'));
+    cleanAppDir = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'Agent Harness App-'));
+    cleanDataDir = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'Agent Harness Data-'));
     packageWindowsPortable({ outDir: cleanAppDir });
     const manifest = verifyManifest(cleanAppDir);
-    assert.ok(!fs.existsSync(path.join(cleanAppDir, '.agents')));
-    const serverUrl = pathToFileURL(path.join(cleanAppDir, 'src', 'server.mjs'));
+    assert.ok(!fileSystem.existsSync(filePath.join(cleanAppDir, '.agents')));
+    await verifyWindowsM4Guard(cleanAppDir);
+    // Nạp điểm vào từ bản vừa chép để phát hiện tài nguyên hoặc module thiếu trong gói.
+    const serverUrl = pathToFileURL(filePath.join(cleanAppDir, 'src', 'server.mjs'));
     const { createHarnessServer } = await import(serverUrl.href);
     await start(createHarnessServer);
 
-    const generatedSecret = fs.readFileSync(path.join(cleanDataDir, 'owner_local_secret.key'), 'utf8').trim();
+    const generatedSecret = fileSystem.readFileSync(filePath.join(cleanDataDir, 'owner_local_secret.key'), 'utf8').trim();
     assert.ok(generatedSecret.length >= 16);
     const login = await request('/api/auth/login', { body: { username: 'owner', password: generatedSecret } });
     token = login.token;
@@ -160,7 +293,7 @@ export async function runCleanRoomSmokeTest() {
     await app.close();
     app = null;
     for (const suffix of ['-wal', '-shm']) {
-      assert.ok(!fs.existsSync(path.join(cleanDataDir, 'harness_state.db' + suffix)));
+      assert.ok(!fileSystem.existsSync(filePath.join(cleanDataDir, 'harness_state.db' + suffix)));
     }
     await start(createHarnessServer);
     const restored = await request('/api/state');

@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: "Sổ ghi nguyên văn lời owner (docs/owner-log/): khi nào ghi, ghi gì, mã OL-, đọc bằng grep. Đọc khi owner giao việc, trả lời câu hỏi, sửa, duyệt, hoặc báo kết quả Unity/Play Mode."
+description: "Sổ ghi nguyên văn lời owner (docs/owner-log/): khi nào ghi, ghi gì, mã OL-, đọc bằng grep. Đọc khi owner giao việc, trả lời câu hỏi, sửa, duyệt, hoặc báo kết quả chạy hoặc kiểm thử."
 ---
 # Sổ ghi nguyên văn lời owner
 
@@ -13,7 +13,7 @@ Plan, handoff và history lưu **điều agent hiểu**. Sổ này lưu **đúng
 - `docs/owner-log/YYYY-MM.md`: một file mỗi tháng, **chỉ ghi thêm**. Template và bảng chữ cái agent: `docs/owner-log/README.md`.
 - Mọi agent được ghi thêm vào sổ **bất cứ lúc nào, không cần giữ khóa** trong STATUS (ngoại lệ của `team-workflow.md` TW-02). Ghi sổ không phải là thay đổi code hay thay đổi phạm vi task.
 - Không sửa, không xóa mục cũ. Mục ghi sai → thêm mục mới loại `CORRECTION`, nêu mã mục bị sửa.
-- Ghi vào **cuối** file qua lệnh chuẩn **`node Tools/AIControlPlane/log-owner.mjs`** (khóa nguyên tử `wx`, tự sinh mã `OL-`, tự kiểm enum 5 giá trị của `Loại:` và tự che bí mật — `R-V2-09`, `OL-2026-11-26-A32`). Nếu ghi thủ công khi file vừa bị agent khác ghi thêm, đọc lại rồi ghi thêm; không bao giờ ghi đè cả file từ bản cũ trong bộ nhớ.
+- Ghi vào **cuối** file qua lệnh chuẩn **`node Tools/AIControlPlane/log_owner_dialogue.mjs`** (khóa nguyên tử `wx`, tự sinh mã `OL-`, tự kiểm enum 5 giá trị của `Loại:` và tự che bí mật — `R-V2-09`, `OL-2026-11-26-A32`). Nếu ghi thủ công khi file vừa bị agent khác ghi thêm, đọc lại rồi ghi thêm; không bao giờ ghi đè cả file từ bản cũ trong bộ nhớ.
 
 ## OL-02 — Khi nào ghi (ngay trong lượt đó, trước khi làm tiếp)
 
@@ -23,7 +23,7 @@ Plan, handoff và history lưu **điều agent hiểu**. Sổ này lưu **đúng
 | `QUESTION` | Agent đã hỏi owner (AskUserQuestion hoặc hỏi bằng chữ) và owner đã trả lời |
 | `CORRECTION` | Owner sửa agent, chê kết quả, hoặc bác một đề xuất |
 | `APPROVAL` | Owner duyệt hoặc bác plan, phương án, kết quả review, nghiệm thu bằng lời tường minh. Im lặng, timeout hoặc tin của agent không cấp quyền. Quyết định dựa trên mandate trích đúng mã OL đã có |
-| `RUNTIME_FEEDBACK` | Owner báo kết quả Unity Console, Play Mode, Test Runner, build, hay chơi thử, và kết quả đó làm đổi plan hoặc kết luận |
+| `RUNTIME_FEEDBACK` | Owner báo kết quả kiểm thử, build hoặc chạy ứng dụng, và kết quả đó làm đổi plan hoặc kết luận |
 
 Không ghi: chào hỏi, "ok"/"tiếp tục", nhờ in một lệnh, câu hỏi chỉ cần giải thích mà không có quyết định nào. Phân vân thì ghi.
 
@@ -33,8 +33,8 @@ Không ghi: chào hỏi, "ok"/"tiếp tục", nhờ in một lệnh, câu hỏi 
 - **Câu agent hỏi:** nguyên văn, đủ mọi lựa chọn (nhãn + mô tả), đánh dấu lựa chọn agent khuyên.
 - **Câu owner trả lời:** nguyên văn, kể cả ghi chú tự do hay "Other".
 - **Một dòng "Đã ghi vào":** agent hiểu thế nào, và đã ghi vào đâu (handoff / luật / plan / history).
-- **Không chép secret.** Thay bằng `[REDACTED]`. Riêng dự án này tuyệt đối không chép: connection string MongoDB (ràng buộc cs:301 trong STATUS "Cần owner quyết"), nội dung `config/dev.js`, `config/prod.js`, `config/apikey.js`, `.env`, AppId trong `PhotonAppSettings.asset`, khóa PayOS.
-- **Phần dài thì tóm trong ngoặc vuông:** ảnh, log, đoạn dán dài, ví dụ `[dán 120 dòng Unity Console]`, `[ảnh chụp: Inspector của ShopCatalog]`. Đoạn dán là **báo cáo của agent khác** thì tóm tắt, không chép (báo cáo agent là claim, `evidence-and-claims.md` EV-09). Đoạn dán là **chính ý kiến của owner** (owner soạn sẵn rồi dán) thì chép nguyên văn như lời owner.
+- **Không chép secret.** Thay bằng `[REDACTED]`. Giữ nguyên ranh giới dữ liệu nhạy cảm của dự án đang mở, kể cả chuỗi kết nối, cấu hình xác thực và mã dùng một lần.
+- **Phần dài thì tóm trong ngoặc vuông:** ảnh, log, đoạn dán dài, ví dụ `[dán 120 dòng log chạy]`, `[ảnh chụp màn hình thiết lập]`. Đoạn dán là **báo cáo của agent khác** thì tóm tắt, không chép (báo cáo agent là claim, `evidence-and-claims.md` EV-09). Đoạn dán là **chính ý kiến của owner** (owner soạn sẵn rồi dán) thì chép nguyên văn như lời owner.
 
 ## OL-04 — Mã mục
 
@@ -61,4 +61,4 @@ Khi ghi bù một trao đổi đã qua: vẫn dùng đúng loại ở OL-02, đ�
 
 ## OL-07 — Kiểm tự động
 
-`node Tools/AIControlPlane/validate-control-plane.mjs` kiểm: tên file `YYYY-MM.md`; tiêu đề mục đúng dạng mã; mã không trùng và đúng tháng của file; mỗi mục đủ nhãn bắt buộc (`Lúc`, `Agent / vai`, `Task`, `Loại`, `Lời thoại`, `Đã ghi vào`); loại hợp lệ; không có chuỗi giống connection string MongoDB; và mọi mã `OL-` được trích trong `docs/handoff/`, `docs/DEVELOPMENT_HISTORY.md`, `docs/owner_review/` đều có thật trong sổ.
+Dùng `log_owner_dialogue.mjs` để kiểm khi ghi mục mới. Khi rà hồ sơ, đối chiếu mã duy nhất, ngày/tháng, nhãn bắt buộc, loại mục và liên kết từ handoff, lịch sử và báo cáo. Chạy `scan_secrets.mjs` để kiểm chuỗi nhạy cảm.

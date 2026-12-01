@@ -22,10 +22,10 @@ Khi mô tả một hệ thống là "có", phải nói rõ nó ở mức nào:
 
 | Nhãn | Nghĩa |
 | --- | --- |
-| `IMPLEMENTED_ACTIVE` | Code tồn tại **và** thực sự chạy trong scene/luồng production |
-| `IMPLEMENTED_DORMANT` | Code tồn tại nhưng không được gọi / không wire vào scene đang dùng |
+| `IMPLEMENTED_ACTIVE` | Code tồn tại **và** thực sự chạy trong điểm vào đang dùng |
+| `IMPLEMENTED_DORMANT` | Code tồn tại nhưng không được gọi / không wire vào luồng đang dùng |
 | `DESIGNED_ONLY` | Mới có thiết kế/tài liệu, chưa có code |
-| `NEEDS_RUNTIME_OR_EDITOR_VERIFICATION` | Không thể kết luận nếu không mở Unity Editor hoặc chạy thật |
+| `NEEDS_RUNTIME_OR_EDITOR_VERIFICATION` | Cần kiểm hành vi khi chạy hoặc bằng công cụ chuyên môn của dự án |
 
 ## EV-03 — Phân loại mức bằng chứng của một claim
 
@@ -36,8 +36,8 @@ Khi mô tả một hệ thống là "có", phải nói rõ nó ở mức nào:
 | `STATICALLY_VERIFIED` | Đọc trực tiếp từ source/YAML/config, chưa chạy |
 | `SUPPORTED_BUT_NEEDS_RUNTIME_PROOF` | Tài liệu nói khả thi, nhưng project chưa chứng minh bằng lần chạy thật |
 | `NEEDS_EXTERNAL_VERIFICATION` | Cần bên thứ ba / hạ tầng ngoài để xác nhận |
-| `NEEDS_EDITOR_VERIFICATION` | Cần mở Unity Editor (wiring scene/prefab/`.asset`, binding `m_Script`) |
-| `NEEDS_RUNTIME_VERIFICATION` | Cần chạy thật (Play Mode, server thật, VPS thật) |
+| `NEEDS_EDITOR_VERIFICATION` | Cần công cụ chuyên môn để xác minh cấu hình hoặc tài sản của dự án |
+| `NEEDS_RUNTIME_VERIFICATION` | Cần chạy thật trên môi trường áp dụng |
 | `INFERENCE` | Suy luận, chưa xác minh |
 | `NOT_VERIFIED` | Chưa kiểm tra |
 | `OWNER_DECISION_REQUIRED` | Không phải câu hỏi kỹ thuật; owner phải quyết |
@@ -52,43 +52,21 @@ Khi kết luận rút từ đọc tĩnh (source, scene YAML) mâu thuẫn với 
 
 Đọc tĩnh đủ mạnh để **loại trừ** một giả thuyết (chứng minh điều gì đó không thể xảy ra, ví dụ một hàm không được gọi ở đâu cả). Nó **không** đủ mạnh để **xác nhận** một giả thuyết chống lại bằng chứng runtime trái ngược.
 
-## EV-05 — Wiring Unity không chứng minh được từ source
+## EV-05 — Kết nối runtime cần bằng chứng đúng lớp
 
-Scene / prefab / ScriptableObject wiring không bao giờ chứng minh được chỉ bằng đọc code. Nói thẳng ra điều đó thay vì đoán.
+Vết gọi trong mã, cấu hình và việc gọi qua điểm vào thực tế chứng minh các lớp khác nhau. Ghi rõ đã xác nhận lớp nào, revision nào và đường chạy nào.
 
-Đặc biệt (xem `coding-convention.md` UCC-28): sau khi move/rename/split một file định nghĩa `MonoBehaviour`/`ScriptableObject`, "nó compile được" và "scene YAML vẫn có guid" đều **không** chứng minh binding `m_Script` còn sống. Phải mở đúng asset đích và đọc dòng `m_Script`.
+## EV-06 — Nhãn trong tài liệu kiến trúc
 
-## EV-06 — Nhãn trong `CODEBASE_MAP.md` là hợp đồng, không phải trang trí
+Giữ nguồn, mốc kiểm và mức bằng chứng cho từng kết luận. Khi thay đổi hành vi, cập nhật phần tài liệu liên quan và nguồn dẫn.
 
-`CODEBASE_MAP.md` gắn nhãn độ tin cậy cho từng phát biểu (`Đã xác minh từ code`, `Cần kiểm tra thêm trong Unity Editor`). Agent khác tin các nhãn đó mà không đọc lại.
+## EV-07 — Bằng chứng theo môi trường
 
-- Không bao giờ nâng cấp một nhãn mà chính bạn chưa tự xác minh.
-- Map cũ sai còn tệ hơn không có map. Cập nhật đúng section bị ảnh hưởng trước khi báo done, chỉ sửa section đó, không viết lại cả file.
+Kiểm bằng fixture, bản đóng gói cục bộ và môi trường triển khai cho kết luận khác nhau. Chỉ ghi đã xác minh trên môi trường thực sự chạy, nêu hệ điều hành, cấu hình và dữ liệu kiểm cần thiết.
 
-## EV-07 — Ranh giới G0 (hạ tầng always-online) chưa được chứng minh
+## EV-08 — Báo cáo phạm vi kiểm chứng
 
-Control-plane phải biết: **G0 chưa được coi là hoàn thành.** Không claim `VERIFIED` cho bất kỳ mục nào dưới đây khi chưa có lần chạy thật:
-
-- Build Linux x64 Dedicated Server; build client
-- Chạy thật server/client cục bộ; bằng chứng State Authority; bằng chứng replication
-- Firewall/UDP trên VPS; readiness/heartbeat
-- Mức độ sẵn sàng của `Tools/DedicatedServerOrchestrator/` so với contract cần có (**chưa audit**)
-- Vòng đời tiến trình/PID; dọn dẹp sau crash
-- Hành vi reconnect trên Internet thật (không phải LAN)
-- Benchmark RAM/CPU; số tiến trình chạy song song được; reboot VPS
-- Vòng đời logging production
-
-Sự hiện diện tĩnh của file/script **không** phải bằng chứng runtime.
-
-## EV-08 — Báo cáo phải nêu cả cái không làm
-
-Mọi báo cáo hoàn thành phải nêu rõ: file đã đổi, bước kiểm tra thật sự đã chạy, và **cái gì chưa verify + vì sao**. Trong repo này không có pipeline build/test CLI:
-
-- Compile check = mở Unity Editor 6000.0.74f1 với Console sạch, hoặc build `Assembly-CSharp.csproj` trong Rider/VS (chỉ compile C#, không phải build player).
-- `Assets/Tests/EditMode/EditMode.asmdef` tồn tại nhưng **không có file test nào**; chạy qua `Window > General > Test Runner` nếu có test được thêm.
-- Verification thực tế = bước Play Mode thủ công từ một scene production trực tiếp dưới `Assets/Scenes/`. Mỗi section hệ thống trong `CODEBASE_MAP.md` có phần "Cách test nhanh" — dùng đúng các bước đó.
-
-Khi không có check tự động nào cover được thay đổi, "verification" là **một bước Play Mode thủ công được nêu tên cụ thể**, không phải một pass/fail tự động.
+Nêu revision, lệnh, mã thoát, số ca, bằng chứng và bước chờ Owner. Khi cần kiểm thủ công, ghi điểm vào, thao tác và kết quả mong đợi đủ để thực hiện lại.
 
 ## EV-09 — Không tin báo cáo của agent trước như tin bằng chứng
 

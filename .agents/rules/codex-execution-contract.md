@@ -13,18 +13,16 @@ CE-01..CE-10 áp dụng cho **mọi agent đang giữ vai EXECUTOR** (trên cây
 
 - Company Mode theo `company-workflow.md`: Lead giao ticket theo plan của Planner. Executor sở hữu code và unit test của lane; kết quả QA/CTO độc lập. Direct Mode khi owner giao rõ cho phép executor tự lập plan rồi chạy đủ CE-03.
 - Executor chạy trong IDE agent còn phải theo `executor-ide-safety.md`.
-- **Phân vai Comment (`TW-10`, `R-V2-10`, `OL-2026-11-22-A02`, `A03`, `OL-2026-11-26-A32`):**
-  - Khi **Codex** là `EXECUTOR` cho file **C# sản phẩm trong `Assets/Scripts/**`**: Codex chỉ viết code/test, không viết comment mới; xong chuyển cho `COMMENTER` (`comment-guard.mjs`). Với code **Node/JS/TS/JSON/docs/Harness** ngoài `Assets/Scripts/**`, Codex tự ghi comment tối thiểu tại chỗ cần thiết và miễn bước `COMMENTER`.
-  - Khi **Gemini** hoặc **Claude** là `EXECUTOR`: tự viết comment tiếng Việt chuẩn `VCS-01..10` ngay trong lúc viết code (không sửa `[Tooltip("...")]` trừ khi task yêu cầu).
+- **Chú thích (`TW-10`):** Executor giữ chú thích phù hợp với hành vi thực tế. Áp dụng `JSCC` và `VCS` cho JavaScript Harness. Chỉ tách vai `COMMENTER` khi Plan giao rõ và có cách kiểm phần mã thực thi.
 - Executor không tự review chính diff của mình thay cho reviewer độc lập (`TW-01`).
 
 ## CE-01 — Giao diện nhận task và plan
 
-Task thay đổi code/scene/prefab/config có thể đến với Codex theo các cách hợp lệ: owner giao trực tiếp để Codex tự lập plan, Lead giao ticket theo plan do Planner lập từ `docs/plans/*.md`, hoặc owner relay một plan Claude đã lập. `.claude/handoff/plan-template.md` là artifact tương thích được khuyến nghị khi dùng handoff, nhưng không phải prerequisite và không phải dependency của Codex. Executor phải tự xác thực mọi plan trước khi thực thi.
+Task thay đổi mã, tài sản hoặc cấu hình có thể đến với Codex theo các cách hợp lệ: owner giao trực tiếp để Codex tự lập plan, Lead giao ticket theo plan do Planner lập từ `docs/plans/*.md`, hoặc owner relay một plan Claude đã lập. `.claude/handoff/plan-template.md` là artifact tương thích được khuyến nghị khi dùng handoff, nhưng không phải prerequisite và không phải dependency của Codex. Executor phải tự xác thực mọi plan trước khi thực thi.
 
 Việc read-only hoặc sửa tài liệu thuần trong Direct Mode dùng phạm vi được giao. Ticket Company về control-plane tuân hai pha và thẩm quyền trong `company-workflow.md`.
 
-Đọc `.claude/handoff/README.md` và checklist rủi ro phù hợp (`native-lifetime-checklist.md`, `singleton-ownership-checklist.md`, `input-blocking-checklist.md`, `stat-formula-checklist.md`, `networking-authority-checklist.md`, `security-abuse-checklist.md`, `backend-payment-checklist.md`, `ds-deploy-checklist.md`) khi task chạm vùng rủi ro đó, kể cả khi plan quên đính kèm.
+Đọc hướng dẫn handoff và checklist bảo mật, dữ liệu hoặc tài nguyên của dự án đích nếu task chạm các vùng này.
 
 ## CE-02 — Bug tự phát hiện cũng là một task
 
@@ -53,21 +51,16 @@ Cổng duyệt **theo cỡ task** (owner chốt 2026-11-11, mở rộng Read dep
 | **LỚN** | Kiến trúc, chia lại class/thư mục, nhiều hệ thống; **hoặc** chạm CE-04, networking/authority | **3–4** phương án thật | **Dừng 1 lần** như VỪA (dừng thêm chỉ khi phương án owner chọn làm đổi đáng kể danh sách file) |
 
 - **Phân vân giữa hai cỡ → chọn cỡ lớn hơn.**
-- **Phản biện 5 giai đoạn (bước 5, bắt buộc cho VỪA/LỚN):** Nhìn trước 5 giai đoạn dùng thật trong Unity (mỗi giai đoạn nêu: điều sẽ xảy ra · xung đột với hệ thống hiện có · dấu hiệu cảnh báo sớm · cách giảm):
-  1. **Biên dịch và phụ thuộc:** asmdef, `using`, API của Unity 6000.0.74f1/Fusion đang import.
-  2. **Dữ liệu serialize và wiring:** đổi tên field (`FormerlySerializedAs`), GUID `.meta`, tham chiếu scene/prefab/ScriptableObject.
-  3. **Play Mode:** luồng người chơi thật, trường hợp biên, thứ tự `Awake`/`OnEnable`/`Start`, pause/`timeScale`.
-  4. **Online/authority:** ai sở hữu state, client chỉ gửi intent (`AGENTS.md` §6), Wave-Commit (§7).
-  5. **Bảo trì và mở rộng:** luật UCC, hệ thống thêm sau, phần code cũ refactor.
+- **Phản biện 5 giai đoạn cho task VỪA/LỚN:** Rà phụ thuộc và build, dữ liệu đã lưu và cấu hình, điểm vào và hành vi chạy thật, phân quyền hoặc tích hợp, rồi khả năng kiểm thử và bảo trì. Ở từng giai đoạn nêu xung đột, dấu hiệu nhận biết và phép kiểm.
 - **Owner duyệt trước (`OWNER PRE-APPROVAL`):** Khi prompt giao task có `OWNER PRE-APPROVAL` (hoặc milestone thuộc Plan trong `docs/plans/` đã được owner duyệt kèm Delegation brief), executor không dừng lại ở bước 6 mà làm đủ bước 1–5 và ghi phản biện 5 giai đoạn vào handoff trước khi sửa file đầu tiên. Pre-approval không miễn: ghi ngoài SCOPE, hai luật mâu thuẫn, phá hành vi hiện có, hay mục CE-04 chưa được nêu đích danh.
 
 ## CE-04 — Ngưỡng "cần user duyệt"
 
-Nêu tường minh và dừng chờ duyệt **trước khi merge** khi chạm: vòng đời native collection, thêm singleton mới, đổi logic input-blocking, đổi công thức damage/stat, hoặc kỹ thuật tối ưu **chưa có tiền lệ** trong repo (`coding-convention.md` UCC-18, phải giải trình theo 5 tiêu chí trước khi viết).
+Đưa ra tác động và phương án xử lý trước khi đổi hợp đồng dữ liệu, phân quyền, phạm vi triển khai hoặc thực hiện thao tác khó đảo ngược.
 
 ## CE-05 — Thẩm định plan cho task networking
 
-Với plan chạm Photon/networking: executor phải tự thẩm định các giả định về API/behavior Fusion thực tế của SDK tại `Assets/Photon/Fusion` **trước khi chọn phương án**, và báo cáo giả định nào đúng/sai/chưa chắc (task networking luôn là cỡ LỚN). Không âm thầm tự sửa plan.
+Với task networking, đối chiếu giao thức, thư viện đang cài và đường xử lý thực tế trước khi chốt phương án. Ghi bằng chứng và phần còn cần kiểm runtime.
 
 ## CE-06 — Leo thang khi bế tắc (5 lượt)
 
@@ -76,17 +69,17 @@ Nếu trao đổi với user **quá 5 lượt về cùng một vấn đề chưa
 
 ## CE-07 — Định dạng báo cáo sau mỗi task (12 trường cho Track 2 / 6 trường rút gọn cho Track 1)
 
-- **Track 1 (`Fast/Standard Patch <= 5 file`, không đổi schema/security — `R-V2-13`):** dùng báo cáo rút gọn 6 trường bắt buộc: `(1) Files Changed & Diff Summary`, `(2) Root Cause / Giải thích cho owner`, `(3) Requirements Check`, `(4) Tests / Verification (RED→GREEN + lệnh chạy)`, `(5) Remaining Risks / Sự cố giữa chừng`, `(6) Documentation Updated`.
-- **Track 2 (`Full Company Track` hoặc task `VỪA/LỚN`):** đủ 12 trường bắt buộc:
+- **Track 1 theo [luật Company](company-workflow.md#phạm-vi-áp-dụng--hai-đường-chạy-r-v2-06-ol-2026-11-26-a22-a32):** dùng báo cáo rút gọn 6 trường bắt buộc: `(1) Files Changed & Diff Summary`, `(2) Root Cause / Giải thích cho owner`, `(3) Requirements Check`, `(4) Tests / Verification (RED→GREEN + lệnh chạy)`, `(5) Remaining Risks / Sự cố giữa chừng`, `(6) Documentation Updated`.
+- **Track 2 theo luật Company:** đủ 12 trường bắt buộc:
 
 1. **Skills/Tools Used** — mọi skill đã dùng kèm `SOURCE` và `QUALIFICATION_STATUS` (`SL-10`); nếu chỉ dùng luật nền thì nói rõ.
 2. **Options Considered** — cỡ task (NHỎ/VỪA/LỚN) + lý do; **Rejected options** (tên + 1 câu tóm tắt) và **Chosen option — nội dung đầy đủ + danh sách file/hàm dự kiến chạm lập TRƯỚC khi code** (+ danh sách `Files read in full (C80)`).
 3. **Pre-Implementation Self-Review & Approval** — câu hỏi làm rõ (+ mã `OL-`, hoặc nói rõ vì sao không cần hỏi); kết quả tự review + phản biện 5 giai đoạn; cổng duyệt đã qua.
-4. **Root Cause / Approach Summary** — kèm đoạn **"Giải thích cho owner"** bằng lời dễ hiểu, không thuật ngữ (`UCC-20`).
+4. **Root Cause / Approach Summary** — kèm đoạn **"Giải thích cho owner"** bằng lời dễ hiểu, không thuật ngữ.
 5. **Files Changed** (kèm đường dẫn nhánh ảo `agents/branches/...` nếu làm trên nhánh ảo).
 6. **Changes** — theo từng file: đổi gì, vì sao.
-7. **Requirements Check** — đối chiếu từng dòng bảng tiêu chí (CE-09): giá trị đo, ngưỡng, cách kiểm chứng.
-8. **Tests / Verification** — cặp test RED→GREEN (G4), kết quả máy quét (`scan-csharp-rules.mjs`, `scan-secrets.mjs`, `comment-guard.mjs verify`), bước Play Mode đã chạy và thứ chưa chạy kèm lý do.
+7. **Requirements Check** — đối chiếu từng mã theo CE-09: giá trị đo, ngưỡng, cách kiểm chứng, trạng thái và bằng chứng ở mốc bàn giao.
+8. **Tests / Verification** — cặp test RED→GREEN (G4), kết quả máy quét (`scan_javascript_rules.mjs`, `scan_secrets.mjs` và công cụ theo stack đã chốt), bước kiểm runtime đã chạy và thứ chưa chạy kèm lý do.
 9. **High-Risk Checklist Answers** — trả lời từng câu của checklist rủi ro đính kèm, hoặc "Không áp dụng".
 10. **Remaining Risks** — gồm mọi ngưỡng CE-04 đã chạm và mục **"Sự cố giữa chừng"** (mọi lệnh lỗi, verify lệch, việc ngoài dự kiến; không có thì ghi "không có").
 11. **Documentation Updated** — section nào của `CODEBASE_MAP.md` / `docs/owner_review/`, hoặc "none needed" kèm lý do.
@@ -101,7 +94,10 @@ Khi task làm thay đổi kiến trúc, hành vi hoặc sự thật đã ghi tro
 Mọi plan (`docs/plans/*.md` hoặc Direct Mode) ghi yêu cầu thành bảng:
 `R# (hoặc AC-#) | Hành vi | Đo bằng | Ngưỡng đạt | Cách kiểm | Bằng chứng`
 - **Cấm tiêu chí định tính** ("chạy tốt", "ổn định", "mượt", "code sạch").
-- Tiêu chí không tự động hóa được → một dòng có/không trong checklist `OWNER-ONLY`.
+- Ghi mốc từng tiêu chí phải đạt và đánh dấu tiêu chí bắt buộc. Khi báo cáo, đối chiếu từng mã với trạng thái `PASS`, `FAIL` hoặc `CHƯA KIỂM`. Mục ngoài mốc dùng `N/A` kèm căn cứ phạm vi đã duyệt.
+- **Tiêu chí giao diện (`OL-2026-12-01-X19`).** Kiểm thử toàn hệ thống từ giao diện sản phẩm. Đi qua các bước người dùng phải thực hiện và kiểm kết quả cuối của luồng. Chạy trên đúng ứng viên tại mốc kiểm và trên đúng bản bàn giao khi nghiệm thu gói. Dùng môi trường và phụ thuộc thật ở những bước tiêu chí yêu cầu, ví dụ hộp thoại Windows, đăng nhập hãng hoặc điện thoại qua Remote Access. Ca API và ca giả lập chỉ làm bằng chứng cho phần chúng thực sự kiểm.
+- Ghi người kiểm, revision hoặc mã băm gói, môi trường, bước thực hiện và kết quả quan sát. Với bước cần Owner thao tác, ghi checklist `OWNER-ONLY` có kết quả mong đợi. Giữ `CHƯA KIỂM` đến khi nhận bằng chứng thao tác và kết quả.
+- Chốt đạt tại mốc khi toàn bộ tiêu chí bắt buộc của mốc đó đã `PASS`. Tiêu chí đi qua nhiều làn giữ mốc nghiệm thu đã duyệt. Kết quả từng làn ghi rõ phần đã kiểm trong phạm vi được giao.
 - Task sửa bug/thêm hành vi có ít nhất một tiêu chí là test RED trước khi sửa → GREEN sau khi sửa (`review-scorecard.md` G4).
 
 ## CE-10 — Plan sai: executor dừng (`BLOCKED: plan`), planner viết `Plan fix` sau khi owner duyệt

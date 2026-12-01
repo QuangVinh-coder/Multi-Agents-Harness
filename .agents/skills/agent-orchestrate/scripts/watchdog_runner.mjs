@@ -1,31 +1,27 @@
 #!/usr/bin/env node
-// Bộ giám sát tiến trình chạy nền mỗi 2 phút (120.000 ms) cho Orchestrator & Executor (TW-14, OL-2026-11-22-A28).
-//
-// Giải quyết triệt để 2 kịch bản treo thực tế trên Windows + Unity + Node + Subagent CLI:
-//   1. COMPLETED_HUNG (Tiến trình chính đã xong / log đã ghi dấu hiệu hoàn tất, nhưng tiến trình con như
-//      dotnet.exe VBCSCompiler.dll hoặc http.Server giữ pipe/Job Object làm tiến trình cha không thoát):
-//      -> Tự động kill cây tiến trình con giữ handle, thu thập mã thoát thật từ log và ghi nhận COMPLETED_HUNG_CLEANED.
-//   2. STALLED_MID_TASK (Sau mỗi chu kỳ 2 phút / 120s không có bất kỳ byte log/stdout/stderr mới):
-//      -> Tự động dừng cây tiến trình treo, ghi nhận chẩn đoán từ log cuối, cập nhật checkpoint và tự động khởi động lại
-//         (restart) theo số lần --max-retries để công việc chạy tiếp.
+/**
+ * Theo dõi tiến trình cho Orchestrator và Executor. Khi tiến trình treo, ghi nguyên nhân
+ * và thử dừng cây tiến trình. Cờ `--max-retries` giới hạn số lượt chạy lại khi log ngừng tăng.
+ */
 //
 // Cách gọi:
 //   node .agents/skills/agent-orchestrate/scripts/watchdog_runner.mjs run --label <name> [--interval-ms 120000] [--max-retries 1] [--log-file <path>] [--done-regex <regex>] [--branch <branchPath>] -- <cmd> [args...]
 //   node .agents/skills/agent-orchestrate/scripts/watchdog_runner.mjs scan
 
-import fs from "node:fs";
-import path from "node:path";
+import fileSystem from "node:fs";
+import filePath from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
-const DEFAULT_INTERVAL_MS = 120_000; // 2 phút mặc định cho hồ sơ unity (TW-14)
+const DEFAULT_INTERVAL_MS = 120_000; // Chu kỳ mặc định của hồ sơ build dài (TW-14).
 const WATCHDOG_PROFILES = Object.freeze({
   cli: { profile: "cli", intervalMs: 15_000, maxRetries: 0, autoRestartOnStall: false },
   llm: { profile: "llm", intervalMs: 360_000, maxRetries: 0, autoRestartOnStall: false },
-  unity: { profile: "unity", intervalMs: DEFAULT_INTERVAL_MS, maxRetries: 1, autoRestartOnStall: true },
+  build: { profile: "build", intervalMs: DEFAULT_INTERVAL_MS, maxRetries: 1, autoRestartOnStall: true },
 });
 const DEFAULT_DONE_REGEX =
-  "Exiting batchmode successfully now!|Application will terminate with return code (\\d+)|=== FINAL ===|</test-run>";
+  "Application will terminate with return code (\\d+)|=== FINAL ===|</test-run>";
 
+/** Suy mã thoát từ dấu kết thúc và kết quả ở cuối log. */
 function inferMarkerExitCode(match, tail) {
   if (match[1] !== undefined) return Number(match[1]);
   const matchedText = String(match[0] || "");
@@ -33,65 +29,80 @@ function inferMarkerExitCode(match, tail) {
     const failedMatch = tail.match(/\bfailed\s*=\s*"(\d+)"/i);
     const resultMatch = tail.match(/\bresult\s*=\s*"([^"]+)"/i);
     if (failedMatch) {
-      return Number(failedMatch[1]) === 0 && (!resultMatch || /^passed$/i.test(resultMatch[1])) ? 0 : 1;
+      if (Number(failedMatch[1]) !== 0) return 1;
+      return !resultMatch || /^passed$/i.test(resultMatch[1]) ? 0 : 1;
     }
     if (resultMatch) {
       return /^passed$/i.test(resultMatch[1]) ? 0 : 1;
     }
-    return 1; // Fail-closed: thấy </test-run> nhưng thiếu bằng chứng failed="0"/result="Passed"
+    // Thấy thẻ đóng của báo cáo vẫn cần số ca lỗi hoặc kết quả trước khi ghi nhận thành công.
+    return 1;
   }
   return 0;
 }
 
+/** Yêu cầu dừng cả cây tiến trình rồi thử dừng riêng tiến trình chính. */
 function killProcessTree(pid) {
   if (!pid || pid <= 0) return;
   try {
     if (process.platform === "win32") {
-      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
+      spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { shell: false, stdio: "ignore" });
     } else {
       process.kill(-pid, "SIGKILL");
     }
-  } catch {}
+  } catch {
+    // Vẫn thử dừng tiến trình chính nếu không dừng được cả nhóm.
+  }
   try {
     process.kill(pid, "SIGKILL");
-  } catch {}
+  } catch {
+    // PID có thể đã thoát khi lệnh dừng cả nhóm hoàn tất.
+  }
 }
 
+/** Trả kích thước tệp, hoặc 0 nếu đường dẫn thiếu hay không đọc được. */
 function getFileSizeSafe(filePath) {
-  if (!filePath || !fs.existsSync(filePath)) return 0;
+  if (!filePath || !fileSystem.existsSync(filePath)) return 0;
   try {
-    return fs.statSync(filePath).size;
+    return fileSystem.statSync(filePath).size;
   } catch {
     return 0;
   }
 }
 
+/** Đọc log từ vị trí byte đã cho, giới hạn dữ liệu và trả chuỗi rỗng khi lỗi. */
 function readTailSafe(filePath, startOffset, maxBytes = 8192) {
-  if (!filePath || !fs.existsSync(filePath)) return "";
+  if (!filePath || !fileSystem.existsSync(filePath)) return "";
   try {
-    const stat = fs.statSync(filePath);
+    const stat = fileSystem.statSync(filePath);
     const start = Math.min(stat.size, Math.max(startOffset, stat.size - maxBytes));
-    const fd = fs.openSync(filePath, "r");
+    const fd = fileSystem.openSync(filePath, "r");
     const buf = Buffer.alloc(stat.size - start);
-    fs.readSync(fd, buf, 0, buf.length, start);
-    fs.closeSync(fd);
+    fileSystem.readSync(fd, buf, 0, buf.length, start);
+    fileSystem.closeSync(fd);
     return buf.toString("utf8");
   } catch {
     return "";
   }
 }
 
+/** Ghi các trường watchdog vào manifest branch nếu tệp manifest tồn tại. */
 function updateBranchWatchdogState(branchPath, patch) {
   if (!branchPath) return;
-  const mp = path.join(process.cwd(), branchPath, "BRANCH_MANIFEST.json");
-  if (!fs.existsSync(mp)) return;
+  const mp = filePath.join(process.cwd(), branchPath, "BRANCH_MANIFEST.json");
+  if (!fileSystem.existsSync(mp)) return;
   try {
-    const m = JSON.parse(fs.readFileSync(mp, "utf8"));
+    const m = JSON.parse(fileSystem.readFileSync(mp, "utf8"));
     Object.assign(m, patch, { updatedAt: new Date().toISOString() });
-    fs.writeFileSync(mp, JSON.stringify(m, null, 2), "utf8");
+    fileSystem.writeFileSync(mp, JSON.stringify(m, null, 2), "utf8");
   } catch {}
 }
 
+/** Đọc profile watchdog, cờ giới hạn và lệnh con từ đối số CLI.
+ * @param {string[]} argv Đối số sau tên script.
+ * @returns {object} Cấu hình lần chạy, gồm profile và lệnh con.
+ * @throws Khi tên profile không được hỗ trợ.
+ */
 function parseOptions(argv) {
   const sepIdx = argv.indexOf("--");
   const flagPart = sepIdx >= 0 ? argv.slice(0, sepIdx) : argv;
@@ -99,7 +110,7 @@ function parseOptions(argv) {
 
   const opts = {
     mode: flagPart[0] || "run",
-    profile: "unity",
+    profile: "llm",
     label: "task",
     intervalMs: null,
     wallTimeoutMs: null,
@@ -111,15 +122,20 @@ function parseOptions(argv) {
     cmdArgs: cmdPart.slice(1),
   };
 
+  let legacyBuildProfile = false;
+  // Tách cờ giám sát khỏi argv của tiến trình con trước khi chọn cấu hình theo profile.
   for (let i = 1; i < flagPart.length; i++) {
     const k = flagPart[i];
     const next = flagPart[i + 1];
     if (k === "--profile" && next) {
-      const p = String(flagPart[++i]).toLowerCase();
-      if (!Object.hasOwn(WATCHDOG_PROFILES, p)) {
-        throw new Error(`Hồ sơ watchdog không hợp lệ "${p}" (cho phép: cli, llm, unity).`);
+      const requestedProfile = String(flagPart[++i]).toLowerCase();
+      // Lệnh lưu từ bản trước vẫn vào chế độ build và nhận marker kết thúc cũ.
+      const profileName = requestedProfile === "unity" ? "build" : requestedProfile;
+      if (!Object.hasOwn(WATCHDOG_PROFILES, profileName)) {
+        throw new Error(`Hồ sơ watchdog không hợp lệ "${requestedProfile}" (cho phép: cli, llm, build).`);
       }
-      opts.profile = p;
+      opts.profile = profileName;
+      legacyBuildProfile = requestedProfile === "unity";
     } else if (k === "--label" && next) opts.label = flagPart[++i];
     else if (k === "--interval-ms" && next) opts.intervalMs = Math.max(100, Number(flagPart[++i]) || DEFAULT_INTERVAL_MS);
     else if (k === "--wall-timeout-ms" && next) opts.wallTimeoutMs = Math.max(100, Number(flagPart[++i]) || 0);
@@ -128,6 +144,9 @@ function parseOptions(argv) {
     else if (k === "--done-regex" && next) opts.doneRegex = flagPart[++i];
     else if (k === "--branch" && next) opts.branch = flagPart[++i];
   }
+  if (legacyBuildProfile && opts.doneRegex === DEFAULT_DONE_REGEX) {
+    opts.doneRegex += "|Exiting batchmode successfully now!";
+  }
   const base = WATCHDOG_PROFILES[opts.profile];
   if (opts.intervalMs === null) opts.intervalMs = base.intervalMs;
   if (opts.maxRetries === null) opts.maxRetries = base.maxRetries;
@@ -135,6 +154,11 @@ function parseOptions(argv) {
   return opts;
 }
 
+/** Chạy lệnh một lần và theo dõi log, dấu hoàn tất cùng thời hạn.
+ * @param {object} opts Cấu hình lệnh, log và khoảng kiểm tra.
+ * @param {number} attemptIndex Số thứ tự lần chạy hiện tại.
+ * @returns {Promise<object>} Kết quả thoát, treo, hết giờ hoặc lỗi khởi chạy.
+ */
 async function runSingleAttempt(opts, attemptIndex) {
   return new Promise((resolve) => {
     const doneRe = new RegExp(opts.doneRegex, "i");
@@ -149,10 +173,12 @@ async function runSingleAttempt(opts, attemptIndex) {
 
     const child = spawn(opts.cmd, opts.cmdArgs, {
       cwd: process.cwd(),
+      shell: false,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
 
+    /** Chốt kết quả một lần, dọn bộ hẹn giờ rồi giải quyết Promise của lần chạy. */
     const finish = (outcome) => {
       if (settled) return;
       settled = true;
@@ -297,7 +323,7 @@ if (opts.mode === "scan" || opts.mode === "sweep") {
   const report = {
     scannedAt: new Date().toISOString(),
     watchdogIntervalSeconds: 120,
-    orchestratorStateExists: fs.existsSync(path.join(process.cwd(), "agents/branches/ORCHESTRATOR_STATE.json")),
+    orchestratorStateExists: fileSystem.existsSync(filePath.join(process.cwd(), "agents/branches/ORCHESTRATOR_STATE.json")),
   };
   console.log(JSON.stringify(report, null, 2));
   process.exit(0);

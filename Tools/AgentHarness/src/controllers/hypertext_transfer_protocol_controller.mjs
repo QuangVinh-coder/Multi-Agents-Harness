@@ -1,0 +1,628 @@
+/**
+ * HTTP Controller phía máy chủ của Agent Harness.
+ * Kiểm tra địa chỉ và quyền của yêu cầu trước khi gọi engine hoặc chuyển sự kiện tới trình duyệt qua SSE.
+ */
+import fileSystem from 'node:fs';
+import http from 'node:http';
+import filePath from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { createFileSystemError } from '../core/safe_file_system_operation.mjs';
+import { createHarnessEngine, probeCodexAppServerLive, probeAgyModelsLive } from '../models/harness_engine.mjs';
+import { createRemoteAccessController, isAllowedRemoteHostHeader, isLoopbackHostHeader } from './remote_access.mjs';
+
+const srcDir = fileURLToPath(new URL('../', import.meta.url));
+const STATIC_PICK_FOLDER_PS = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+
+# Hiển thị hộp thoại Explorer có thanh địa chỉ và tìm kiếm, ở chế độ chọn thư mục.
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class HarnessFolderPicker
+{
+    private static readonly Guid FileOpenDialogClass = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
+    private const uint PickFolders = 0x20;
+    private const uint ForceFileSystem = 0x40;
+    private const uint FileSystemPath = 0x80058000;
+    private const int Cancelled = unchecked((int)0x800704C7);
+
+    // Các phương thức COM phải giữ đúng thứ tự IFileDialog, kể cả phần không gọi.
+    [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileDialog
+    {
+        [PreserveSig] int Show(IntPtr owner);
+        void SetFileTypes(uint count, IntPtr specifications);
+        void SetFileTypeIndex(uint index);
+        void GetFileTypeIndex(out uint index);
+        void Advise(IntPtr events, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint options);
+        void GetOptions(out uint options);
+        void SetDefaultFolder(IShellItem folder);
+        void SetFolder(IShellItem folder);
+        void GetFolder(out IShellItem folder);
+        void GetCurrentSelection(out IShellItem item);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+        void GetFileName(out IntPtr name);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+        void GetResult(out IShellItem item);
+    }
+
+    [ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem
+    {
+        void BindToHandler(IntPtr bindingContext, ref Guid handler, ref Guid interfaceId, out IntPtr result);
+        void GetParent(out IShellItem parent);
+        void GetDisplayName(uint format, out IntPtr name);
+    }
+
+    public static string SelectFolder(IntPtr owner, string title)
+    {
+        var dialog = (IFileDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOpenDialogClass, true));
+        try
+        {
+            uint options;
+            dialog.GetOptions(out options);
+            dialog.SetOptions(options | PickFolders | ForceFileSystem);
+            dialog.SetTitle(title);
+            int result = dialog.Show(owner);
+            if (result == Cancelled) return null;
+            Marshal.ThrowExceptionForHR(result);
+
+            IShellItem item;
+            dialog.GetResult(out item);
+            try
+            {
+                IntPtr path;
+                item.GetDisplayName(FileSystemPath, out path);
+                try { return Marshal.PtrToStringUni(path); }
+                finally { Marshal.FreeCoTaskMem(path); }
+            }
+            finally { Marshal.ReleaseComObject(item); }
+        }
+        finally { Marshal.ReleaseComObject(dialog); }
+    }
+}
+"@
+
+# Cửa sổ chủ trong suốt giữ hộp thoại bên trên khi PowerShell chạy nền.
+$dialogOwner = New-Object System.Windows.Forms.Form
+try {
+  $dialogOwner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $dialogOwner.ShowInTaskbar = $false
+  $dialogOwner.Opacity = 0
+  $dialogOwner.TopMost = $true
+  $dialogOwner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+  $dialogOwner.Show()
+  $selectedPath = [HarnessFolderPicker]::SelectFolder($dialogOwner.Handle, 'Chọn thư mục')
+  if ($selectedPath) {
+    [Console]::WriteLine($selectedPath)
+  }
+} finally {
+  $dialogOwner.Dispose()
+}
+`;
+const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_CHAT_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const CHAT_ATTACHMENT_BODY_TIMEOUT_MS = 15_000;
+const PICK_FOLDER_TIMEOUT_MS = 120_000;
+const USAGE_PROBE_TIMEOUT_MS = 8_000;
+
+// URL cũ và URL dưới /views/ cùng trỏ tới tệp hiện hành. Chỉ các đích liệt kê ở đây được gửi cho trình duyệt.
+const staticFiles = new Map([
+  ['/', ['views/index.html', 'text/html; charset=utf-8']],
+  ['/index.html', ['views/index.html', 'text/html; charset=utf-8']],
+  ['/styles.css', ['views/styles.css', 'text/css; charset=utf-8']],
+  ['/app.js', ['views/harness_application.js', 'text/javascript; charset=utf-8']],
+  ['/views/styles.css', ['views/styles.css', 'text/css; charset=utf-8']],
+  ['/views/app.js', ['views/harness_application.js', 'text/javascript; charset=utf-8']],
+  ['/views/workspace_view.js', ['views/workspace_view.js', 'text/javascript; charset=utf-8']],
+  ['/views/panels.js', ['views/panels.js', 'text/javascript; charset=utf-8']],
+  ['/views/format_display.js', ['views/format_display.js', 'text/javascript; charset=utf-8']],
+  ['/controllers/browser/workspace_controller.js', ['controllers/browser/workspace_controller.js', 'text/javascript; charset=utf-8']],
+  ['/controllers/browser/chat_controller.js', ['controllers/browser/chat_controller.js', 'text/javascript; charset=utf-8']],
+]);
+const orchestrationRoutes = new Map([
+  ['GET /api/model-policy', ['modelPolicy', []]],
+  ['GET /api/account-profiles', ['profiles', ['projectId']]],
+  ['POST /api/account-profiles', ['registerProfile', ['projectId', 'profileId', 'provider', 'workspaceType'],
+    ['authDir', 'autoCreateAuthDir', 'bindingId', 'fastMode', 'priority']]],
+  ['GET /api/account-profiles/usage', ['profileUsage', ['projectId', 'profileId']]],
+  ['POST /api/account-profiles/sign-in', ['startAccountLogin', ['projectId', 'provider']]],
+  ['GET /api/account-profiles/sign-in', ['readAccountLogin', ['projectId', 'loginId']]],
+  ['POST /api/account-profiles/sign-in/cancel', ['cancelAccountLogin', ['projectId', 'loginId']]],
+  ['POST /api/orchestration/grants', ['grant', ['taskId', 'ownerApprovalOlId', 'slots'], ['presetId', 'autoFallbackSunset']]],
+  ['GET /api/orchestration/status', ['orchestrationStatus', ['projectId']]],
+  ['POST /api/orchestration/start', ['start', ['projectId', 'profileId', 'orchestratorGeneration']]],
+  ['POST /api/orchestration/resume', ['resume', ['orchestratorGeneration']]],
+  ['POST /api/workers/dispatch', ['dispatch', ['orchestratorGeneration', 'requestId', 'taskId', 'laneId', 'grantId', 'role', 'model', 'effort', 'profileId']]],
+  ['POST /api/workers/commit', ['commit', ['orchestratorGeneration', 'runId']]],
+  ['POST /api/steering', ['steer', ['orchestratorGeneration', 'requestId', 'taskId', 'body'], ['kind', 'laneIds']]],
+  ['POST /api/steering/resolve', ['resolveSteering', ['orchestratorGeneration', 'steeringId', 'decision']]],
+  ['GET /api/events/stream', ['stream', ['projectId']]],
+  ['POST /api/storage/janitor', ['janitor', []]],
+  ['POST /api/integration/candidate', ['candidate', ['laneId', 'orchestratorGeneration']]],
+  ['POST /api/integration/receipt', ['receipt', ['laneId', 'orchestratorGeneration', 'expectedRevision']]],
+  ['GET /api/startup/doctor', ['doctor', []]],
+]);
+
+// Ánh xạ mã lỗi nội bộ (ERR_...) sang HTTP status phù hợp để trình duyệt và CLI xử lý thống nhất.
+function errorResponse(error) {
+  const code = error?.code ?? '';
+  /** Tạo phản hồi lỗi theo mã HTTP và mã lỗi nội bộ đã chọn.
+   * @param {number} status Mã HTTP gửi cho caller.
+   * @param {string} name Mã lỗi trả về, mặc định lấy từ lỗi gốc.
+   * @returns {{ok: boolean, status: number, error: string}} Nội dung lỗi chuẩn hóa.
+   */
+  const fail = (status, name = code) => ({ ok: false, status, error: name });
+  if (error?.errcode === 5 || error?.errcode === 6 || code === 'ERR_HARNESS_DB_BUSY') return fail(503, 'ERR_HARNESS_DB_BUSY');
+  if (['ERR_M32_NOT_CONFIGURED', 'ERR_BROKER_BUSY', 'ERR_WORKERS_CLOSING', 'ERR_ORCHESTRATOR_CLOSING',
+    'ERR_JANITOR_CLOSING', 'ERR_PROVIDER_ADAPTER_UNAVAILABLE', 'ERR_PROCESS_IDENTITY_UNKNOWN',
+    'ERR_DOCTOR_PROJECT_UNAVAILABLE'].includes(code)) return fail(503);
+  if (code === 'ERR_SUBAGENT_SPAWN_LOCKED') return fail(429);
+  if (['ERR_PROFILE_WORKSPACE_MISMATCH', 'ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED'].includes(code)) return fail(409);
+  if (['ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED', 'ERR_ANTIGRAVITY_BINDING_REQUIRED'].includes(code)) return fail(403);
+  if (/^ERR_(?:POLICY_|FANOUT_|PROJECT_MISMATCH$|AUTH_DIR_NOT_ALLOWED$|OWNER_REQUIRED$|GRANT_NOT_APPROVED$|GRANT_SLOT_MISMATCH$|PROVIDER_MODEL_MISMATCH$|CUSTOM_PROVIDER_NOT_ALLOWED$)/.test(code)) return fail(403);
+  if (/^ERR_[A-Z_]+_NOT_FOUND$/.test(code)) return fail(404);
+  if (/^ERR_INVALID_/.test(code) || code === 'ERR_MERKLE_MANIFEST_INVALID') return fail(400);
+  if (/^ERR_(?:ROLLBACK_|GUARDED_ROLLBACK_|COMPANY_WRITER_LOCK_)/.test(code)) return fail(409);
+  if (/^ERR_(?:STALE_|IDEMPOTENCY_|PROFILE_LEASE_|PROFILE_ALREADY_|LANE_|ORCHESTRATOR_|SCOPE_CONFLICT_|STEERING_ALREADY_|COMPANY_RECEIPT_|PHYSICAL_RECEIPT_|REVISION_|VOICE_TICKET_|ARCHIVE_VERIFY_|WORKER_NOT_EXITED$|WORKSPACE_)/.test(code)) return fail(409);
+  return fail(500, 'INTERNAL_SERVER_ERROR');
+}
+
+/** Kết thúc phản hồi bằng JSON; `status` dạng object được đổi thành HTTP 200 hoặc 503.
+ * @param {import('node:http').ServerResponse} response Phản hồi cần gửi.
+ * @param {object} result Nội dung JSON và mã HTTP nếu có.
+ */
+function sendJson(response, result) {
+  let status = result.status ?? 200;
+  if (status && typeof status === 'object') {
+    // Một số phản hồi dùng trường status cho dữ liệu nghiệp vụ thay vì mã HTTP.
+    status = result.ok ? 200 : 503;
+  }
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  response.end(JSON.stringify(result));
+}
+
+// Vẫn đọc hết yêu cầu để trả lỗi 413, nhưng dừng giữ các phần dữ liệu sau ngưỡng 1 MiB.
+async function readBody(request) {
+  const chunks = [];
+  let receivedBytes = 0;
+  // Cộng số byte của từng khối và chỉ giữ nội dung khi tổng không quá 1 MiB; vẫn đọc hết để trả lỗi 413 nếu vượt ngưỡng.
+  for await (const chunk of request) {
+    receivedBytes += chunk.length;
+    if (receivedBytes <= MAX_BODY_BYTES) chunks.push(chunk);
+  }
+  if (receivedBytes > MAX_BODY_BYTES) return { error: 'PAYLOAD_TOO_LARGE', status: 413 };
+  if (receivedBytes === 0) return { body: {} };
+  const invalidBody = { error: 'INVALID_JSON_BODY', status: 400 };
+  try {
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return body && typeof body === 'object' && !Array.isArray(body) ? { body } : invalidBody;
+  } catch {
+    return invalidBody;
+  }
+}
+
+/** Đọc body ảnh theo giới hạn byte thực nhận và hạn chót cố định 15 giây. */
+function readRawChatAttachmentBody(request) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let receivedBytes = 0;
+    let finished = false;
+    const finish = (result) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      request.off('data', onData);
+      request.off('end', onEnd);
+      request.off('error', onError);
+      if (result.error) request.resume();
+      resolve(result);
+    };
+    const onData = (chunk) => {
+      if (finished) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_CHAT_ATTACHMENT_BYTES) {
+        finish({ error: 'PAYLOAD_TOO_LARGE', status: 413 });
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => finish({ body: Buffer.concat(chunks, receivedBytes) });
+    const onError = () => finish({ error: 'ERR_INVALID_CHAT_ATTACHMENT_BODY', status: 400 });
+    const timeout = setTimeout(() => finish({ error: 'ERR_CHAT_ATTACHMENT_TIMEOUT', status: 408 }),
+      CHAT_ATTACHMENT_BODY_TIMEOUT_MS);
+    request.on('data', onData);
+    request.once('end', onEnd);
+    request.once('error', onError);
+  });
+}
+
+/** Đọc Bearer token trong `Authorization`, trả `null` nếu header sai định dạng. */
+function getBearerToken(request) {
+  return /^Bearer +([^\s,]+)$/i.exec(request.headers.authorization ?? '')?.[1] ?? null;
+}
+
+/** Bọc engine trong listener HTTP để bootstrap CLI hoặc caller kiểm thử tự chọn cổng. */
+export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...engineOptions }, health) {
+  const { m32 } = engineOptions;
+  const engine = createHarnessEngine({ ...engineOptions, repoRoot, dataDir });
+  const server = http.createServer((request, response) => serve(request, response, false));
+  const remoteAccess = createRemoteAccessController({ server, engine, serveRequest: serve, system });
+
+  /** Xác thực Owner rồi mở hộp thoại chọn thư mục trên máy chủ.
+   * Dùng picker của hệ thống nếu có, nếu không chỉ chạy PowerShell trên Windows.
+   * @param {string} token Token đăng nhập cần xác thực.
+   * @param {object} options Tùy chọn của hộp thoại.
+   * @param {string|undefined} options.title Tiêu đề chuyển cho bộ chọn thư mục được cấu hình riêng. Hộp thoại Windows mặc định dùng tiêu đề cố định.
+   * @returns {Promise<object>} Đường dẫn được chọn, trạng thái hủy hoặc mã lỗi.
+   * @throws {Error} Khi bộ chọn thư mục được cung cấp bởi hệ thống phát sinh lỗi.
+   */
+  async function pickFolder(token, { title }) {
+    const auth = engine.requireOwner(token);
+    if (!auth.ok) return auth;
+    if (title !== undefined && typeof title !== 'string') {
+      return { ok: false, status: 400, error: 'ERR_INVALID_PICK_FOLDER_TITLE' };
+    }
+    let selected;
+    if (system?.pickFolder) {
+      const picked = await system.pickFolder({ title });
+      selected = typeof picked === 'string' ? picked : picked?.path;
+    } else {
+      if (process.platform !== 'win32') return { ok: false, status: 501, error: 'ERR_PICK_FOLDER_WINDOWS_REQUIRED' };
+      const result = await new Promise((resolve) => {
+        // Lệnh mở hộp thoại là script cố định. Tiêu đề từ request chỉ được truyền cho system.pickFolder.
+        const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', STATIC_PICK_FOLDER_PS], {
+          shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (chunk) => { stdout += chunk; });
+        child.stderr.resume();
+        const timer = setTimeout(() => {
+          resolve({ status: 504 });
+          try { child.kill(); } catch {
+            // Tiến trình có thể đã thoát khi hết hạn. Kết quả timeout đã được trả về.
+          }
+        }, PICK_FOLDER_TIMEOUT_MS);
+        child.once('error', () => {
+          clearTimeout(timer);
+          resolve({ status: 503 });
+        });
+        child.once('close', (code) => {
+          clearTimeout(timer);
+          resolve(code === 0 ? { status: 200, stdout } : { status: 503 });
+        });
+      });
+      if (result.status !== 200) {
+        return { ok: false, status: result.status, error: 'ERR_PICK_FOLDER_FAILED' };
+      }
+      selected = result.stdout.replace(/[\r\n]+$/, '');
+    }
+    return { ok: true, status: 200, cancelled: !selected, path: selected || null };
+  }
+  const getRoutes = new Map([
+    ['/api/state', (token) => engine.getFullHarnessState(token)],
+    ['/api/usage', async (_token, url) => {
+      const offline = url.searchParams.get('offline');
+      const codexProbe = offline === 'codex' ? null : await probeCodexAppServerLive({ timeoutMs: USAGE_PROBE_TIMEOUT_MS });
+      return {
+        ok: true,
+        status: 200,
+        ...engine.getUsageSnapshot({ simulateOfflinePlatform: offline, codexProbe }),
+      };
+    }],
+    ['/api/audit', (token) => engine.getAuditLog(token)],
+    ['/api/project/rules-and-skills', () => ({ ok: true, status: 200, ...engine.getActiveProjectScan() })],
+    ['/api/timeline', (token, url) => engine.getTaskTimeline(token, { taskId: url.searchParams.get('taskId') })],
+    ['/api/reviews/shadow-diff', (token, url) => engine.getShadowDiffs(token, { taskId: url.searchParams.get('taskId') })],
+    ['/api/remote/status', (token, url) => engine.getRemoteControlStatus(token, { keepAwakePath: url.searchParams.get('keepAwakePath') })],
+    ['/api/remote/pending-approvals', (token) => engine.getPendingRemoteApprovals(token)],
+    ['/api/live/codex', async () => {
+      const live = await probeCodexAppServerLive();
+      return { ok: live.liveVerified, status: live.liveVerified ? 200 : 503, ...live };
+    }],
+    ['/api/live/agy-models', () => {
+      const live = probeAgyModelsLive();
+      return { ok: live.liveVerified, status: live.liveVerified ? 200 : 503, ...live };
+    }],
+  ]);
+  const postRoutes = new Map([
+    ['/api/auth/logout', (token) => engine.logout(token)],
+    ['/api/tasks', engine.createTask],
+    ['/api/tickets/voice-draft', engine.createVoiceTicketDraft],
+    ['/api/tickets/confirm-draft', engine.confirmVoiceTicketDraft],
+    ['/api/tickets/discard-draft', engine.discardVoiceTicketDraft],
+    ['/api/grants/approve', engine.approveGrant],
+    ['/api/usage/circuit-breaker', engine.evaluateCircuitBreaker],
+    ['/api/lanes/dispatch', engine.dispatchLane],
+    ['/api/lanes/mutate-diff', engine.mutateLaneDiff],
+    ['/api/mailbox/send', engine.sendMessage],
+    ['/api/verdicts', engine.recordVerdict],
+    ['/api/lanes/integrate', engine.integrateLane],
+    ['/api/timeline/ingest', engine.ingestTimeline],
+    ['/api/reviews/shadow-diff', engine.createShadowDiff],
+    ['/api/reviews/shadow-diff/adjudicate', engine.adjudicateShadowDiff],
+    ['/api/remote/approve', engine.submitRemoteApproval],
+    ['/api/workspace/switch', (token, body) => engine.switchWorkspace(token, body.targetWorkspace ?? body.workspaceType)],
+    ['/api/workspace/reset-cooldown', engine.resetWorkspaceCooldown],
+    ['/api/agent/simulate-429', engine.simulateQuota429Failover],
+    ['/api/agent/reconcile', engine.runWindowsReconcile],
+    ['/api/agent/test-grant', engine.runWindowsGrantCheck],
+    ['/api/projects/open', (token, body) => engine.openProject(token, body)],
+  ]);
+  const ownerGetRoutes = new Map([
+    ['/api/project/files', (token, url) => engine.listProjectFiles(token, Object.fromEntries(url.searchParams))],
+    ['/api/chat/history', (token, url) => engine.getChatHistory(token, Object.fromEntries(url.searchParams))],
+    ['/api/chat/events', (token, url, response, request) => engine.streamChatEvents(token,
+      { ...Object.fromEntries(url.searchParams), lastEventId: request.headers['last-event-id'] }, response)],
+    ['/api/accounts/discovered', (token, url) => engine.discoverLocalCliAccounts(token, { forceRefresh: url.searchParams.get('refresh') === '1' })],
+    ['/api/project/rules-and-skills/merged', (token, url) => engine.getMergedRulesAndSkills(token, { projectPath: url.searchParams.get('projectPath') })],
+    ['/api/remote/web-access', remoteAccess.getStatus],
+  ]);
+  const ownerPostRoutes = new Map([
+    ['/api/chat/stream', engine.sendChatMessage],
+    ['/api/chat/resume', engine.resumeChatMessage],
+    ['/api/chat/stop', engine.stopChatRun],
+    ['/api/chat/rewind/preview', engine.previewChatRewind],
+    ['/api/chat/rewind', engine.rewindChatConversation],
+    ['/api/chat/attachments', engine.createChatAttachment],
+    ['/api/system/pick-folder', pickFolder],
+    ['/api/project/rules-and-skills/inheritance', (token, { projectPath, inheritGlobalCore }) => typeof inheritGlobalCore === 'boolean'
+      ? engine.getMergedRulesAndSkills(token, { projectPath, inheritGlobalCore })
+      : { ok: false, status: 400, error: 'ERR_INVALID_PROJECT_INHERITANCE' }],
+    ['/api/remote/control', engine.controlRemoteDaemon],
+    ['/api/remote/keep-awake', engine.controlKeepAwake],
+    ['/api/remote/web-access', remoteAccess.setEnabled],
+    ['/api/tasks/delete', engine.deleteSessionTask],
+  ]);
+
+  /** Xác thực Owner, kiểm tra payload rồi chuyển yêu cầu tới operation orchestration.
+   * @param {import('node:http').IncomingMessage} request Yêu cầu HTTP đã nhận.
+   * @param {import('node:http').ServerResponse} response Phản hồi dùng cho kết quả hoặc SSE.
+   * @param {URL} url URL đã phân tích.
+   * @param {Array} route Cấu hình gồm operation và các trường bắt buộc hoặc tùy chọn.
+   * @param {string|null} token Token Bearer đã đọc từ header.
+   * @param {object} auth Kết quả xác thực quyền Owner.
+   * @returns {Promise<void>} Hoàn tất sau khi gửi phản hồi hoặc giao SSE cho engine.
+   * @throws {Error} Khi query hoặc payload chứa trường không hợp lệ.
+   */
+  async function handleOrchestration(request, response, url, [operation, required, optional = []], token, auth) {
+    if (auth.session.role !== 'OWNER') return sendJson(response, { ok: false, status: 403, error: 'ERR_OWNER_REQUIRED' });
+    if (operation !== 'doctor' && m32 === undefined) {
+      return sendJson(response, { ok: false, status: 503, error: 'ERR_M32_NOT_CONFIGURED' });
+    }
+    let input;
+    if (request.method === 'POST') {
+      const payload = await readBody(request);
+      if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
+      if (url.search) throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
+      input = payload.body;
+    } else {
+      input = Object.fromEntries(url.searchParams);
+      if (url.searchParams.size !== Object.keys(input).length) throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
+    }
+    if (required.some((key) => !Object.hasOwn(input, key)) ||
+      Object.keys(input).some((key) => !required.includes(key) && !optional.includes(key))) {
+      throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
+    }
+    if (operation === 'stream' && request.headers['last-event-id'] !== undefined) input.lastEventId = request.headers['last-event-id'];
+    const result = await engine.orchestrationRequest(operation, token, input, response);
+    if (result !== null) sendJson(response, result);
+  }
+
+  /** Kiểm tra Host và quyền rồi chuyển request tới route phù hợp hoặc tệp trong allowlist.
+   * @param {import('node:http').IncomingMessage} request Yêu cầu cần xử lý.
+   * @param {import('node:http').ServerResponse} response Nơi gửi kết quả.
+   * @param {boolean} companionRequest `true` khi request đến từ listener Remote phụ.
+   * @returns {Promise<*>} Hoàn tất sau khi route đã gửi hoặc chuyển phản hồi.
+   * @throws {Error} Khi đọc body, gọi engine hoặc phục vụ route thất bại.
+   */
+  async function handle(request, response, companionRequest = false) {
+    // Chỉ coi là Local khi cả Host và peer là loopback và request đi qua listener chính.
+    const host = request.headers.host;
+    const peer = request.socket.remoteAddress;
+    const localPeer = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+    const remoteRequest = companionRequest || !isLoopbackHostHeader(host) || !localPeer;
+    if (remoteRequest && (!remoteAccess.isEnabled() || !isAllowedRemoteHostHeader(host, { remoteEnabled: true }))) {
+      return sendJson(response, { ok: false, status: 403, error: 'LOCAL_HOST_REQUIRED' });
+    }
+    let url;
+    try {
+      url = new URL(request.url, 'http://127.0.0.1');
+    } catch {
+      return sendJson(response, { ok: false, status: 400, error: 'INVALID_REQUEST_URL' });
+    }
+    const token = getBearerToken(request);
+    const isStatic = request.method === 'GET' && staticFiles.has(url.pathname);
+    const isLogin = request.method === 'POST' && url.pathname === '/api/auth/login';
+    // Remote chỉ cho phép login và static trước xác thực khi đường dẫn gốc khớp URL đã phân tích.
+    const isPublicRemoteRoute = (isStatic || isLogin) && request.url.split('?', 1)[0] === url.pathname;
+    const remoteAuth = remoteRequest && !isPublicRemoteRoute ? engine.requireOwner(token) : null;
+    if (remoteAuth && !remoteAuth.ok) return sendJson(response, remoteAuth);
+    if (isLogin) {
+      const payload = await readBody(request);
+      if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
+      // Remote có thể đã bị tắt trong lúc chờ client gửi hết body đăng nhập.
+      if (remoteRequest && !remoteAccess.isEnabled()) {
+        return sendJson(response, { ok: false, status: 403, error: 'LOCAL_HOST_REQUIRED' });
+      }
+      return sendJson(response, engine.login(payload.body, { remote: remoteRequest }));
+    }
+    if (health && request.method === 'GET' && url.pathname === '/api/health' &&
+      request.socket.remoteAddress === '127.0.0.1') {
+      return sendJson(response, health);
+    }
+    if (isStatic) {
+      const [file, contentType] = staticFiles.get(url.pathname);
+      // Chỉ đọc đích cố định trong allowlist. URL của request không được dùng làm đường dẫn trên đĩa.
+      const contents = await fileSystem.promises.readFile(filePath.join(srcDir, file));
+      response.writeHead(200, {
+        'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+      });
+      return response.end(contents);
+    }
+    let ownerRoute;
+    let route;
+    const isProjectFileSuggestionRoute = request.method === 'GET' && url.pathname === '/api/project/files';
+    const isChatReadRoute = request.method === 'GET' &&
+      (url.pathname === '/api/chat/history' || url.pathname === '/api/chat/events');
+    // Route diff động dùng cùng chốt Owner và Host như các API đọc chat.
+    const laneDiffMatch = request.method === 'GET'
+      ? /^\/api\/lanes\/([^/]+)\/diff$/.exec(url.pathname)
+      : null;
+    const isLaneDiffRoute = laneDiffMatch !== null;
+    const laneRollbackMatch = request.method === 'POST'
+      ? /^\/api\/lanes\/([^/]+)\/rollback$/.exec(url.pathname)
+      : null;
+    const isLaneRollbackRoute = laneRollbackMatch !== null;
+    const isChatAttachmentUploadRoute = request.method === 'POST' && url.pathname === '/api/chat/attachments';
+    const chatAttachmentReadMatch = request.method === 'GET'
+      ? /^\/api\/chat\/attachments\/([^/]+)$/.exec(url.pathname)
+      : null;
+    const isChatAttachmentReadRoute = chatAttachmentReadMatch !== null;
+    const isChatAttachmentRoute = isChatAttachmentUploadRoute || isChatAttachmentReadRoute;
+    if (request.method === 'GET') {
+      ownerRoute = isChatAttachmentReadRoute ? engine.getChatAttachment
+        : isLaneDiffRoute ? (authToken, queryUrl) => engine.getLaneDiff(authToken,
+          { ...Object.fromEntries(queryUrl.searchParams), laneId: laneDiffMatch[1] })
+          : ownerGetRoutes.get(url.pathname);
+      route = ownerRoute ?? getRoutes.get(url.pathname);
+    } else if (request.method === 'POST') {
+      // Lane nằm trong URL; body chỉ được chọn đúng project, candidateRevision và runId.
+      ownerRoute = isLaneRollbackRoute ? (authToken, body) => {
+        const allowedFields = new Set(['projectId', 'candidateRevision', 'runId']);
+        const fields = Object.keys(body ?? {});
+        if (fields.length !== allowedFields.size || fields.some((field) => !allowedFields.has(field)) ||
+          fields.some((field) => typeof body[field] !== 'string')) {
+          return { ok: false, status: 400, error: 'ERR_INVALID_ROLLBACK_REQUEST' };
+        }
+        return engine.rollbackLane(authToken, { ...body, laneId: laneRollbackMatch[1] });
+      } : ownerPostRoutes.get(url.pathname);
+      route = ownerRoute ?? postRoutes.get(url.pathname);
+    }
+    const orchestrationRoute = orchestrationRoutes.get(request.method + ' ' + url.pathname);
+    if (!route && !orchestrationRoute) return sendJson(response, { ok: false, status: 404, error: 'NOT_FOUND' });
+    if (isProjectFileSuggestionRoute) {
+      const fields = Object.fromEntries(url.searchParams);
+      const allowedFields = new Set(['projectId', 'q', 'limit']);
+      if (url.searchParams.size !== Object.keys(fields).length ||
+        Object.keys(fields).some((field) => !allowedFields.has(field)) ||
+        !Object.hasOwn(fields, 'projectId') || !Object.hasOwn(fields, 'q') ||
+        !/^[0-9a-f]{64}$/i.test(fields.projectId) || typeof fields.q !== 'string' ||
+        fields.q.trim().length === 0 || fields.q.length > 120 || /[\u0000-\u001f\u007f]/.test(fields.q) ||
+        (fields.limit !== undefined && !/^(?:[1-9]|[1-3][0-9]|40)$/.test(fields.limit))) {
+        return sendJson(response, { ok: false, status: 400, error: 'ERR_INVALID_PROJECT_FILE_QUERY' });
+      }
+    }
+    if (isChatReadRoute || isChatAttachmentRoute) {
+      const fields = Object.fromEntries(url.searchParams);
+      const allowedFields = new Set(['projectId', 'taskId']);
+      if (url.searchParams.size !== Object.keys(fields).length ||
+        Object.keys(fields).some((field) => !allowedFields.has(field))) {
+        return sendJson(response, { ok: false, status: 400, error: 'ERR_INVALID_CHAT_QUERY' });
+      }
+    }
+    if (isLaneDiffRoute) {
+      // Query chỉ chọn project, view và cursor; request không thể chỉ định đường dẫn tệp.
+      const fields = Object.fromEntries(url.searchParams);
+      const allowedFields = new Set(['projectId', 'view', 'cursor']);
+      if (url.searchParams.size !== Object.keys(fields).length ||
+        Object.keys(fields).some((field) => !allowedFields.has(field)) ||
+        !Object.hasOwn(fields, 'projectId') || !/^[0-9a-f]{64}$/i.test(fields.projectId) ||
+        (fields.view !== undefined && !['candidate', 'applied'].includes(fields.view)) ||
+        (fields.cursor !== undefined && (!/^[A-Za-z0-9_-]+$/.test(fields.cursor) || fields.cursor.length > 512))) {
+        return sendJson(response, { ok: false, status: 400, error: 'ERR_INVALID_DIFF_QUERY' });
+      }
+    }
+    if (isLaneRollbackRoute && url.search) {
+      return sendJson(response, { ok: false, status: 400, error: 'ERR_INVALID_ROLLBACK_REQUEST' });
+    }
+    // Sau login và static, xác thực Bearer theo quyền của route trước khi chuyển sang orchestration.
+    const auth = remoteAuth ?? (ownerRoute || isChatReadRoute ? engine.requireOwner(token) : engine.requireAuth(token));
+    if (!auth.ok) return sendJson(response, auth);
+    if (isChatAttachmentUploadRoute) {
+      const input = Object.fromEntries(url.searchParams);
+      const ownership = engine.authorizeChatAttachmentUpload(token, input);
+      if (!ownership.ok) return sendJson(response, ownership);
+      const payload = await readRawChatAttachmentBody(request);
+      if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
+      return sendJson(response, await engine.createChatAttachment(token, { ...input, bytes: payload.body }));
+    }
+    if (isChatAttachmentReadRoute) {
+      const input = { ...Object.fromEntries(url.searchParams), attachmentId: chatAttachmentReadMatch[1] };
+      const result = await engine.getChatAttachment(token, input);
+      if (!result.ok) return sendJson(response, result);
+      response.writeHead(result.status, {
+        'Content-Type': result.contentType,
+        'Content-Length': result.contentLength,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      response.end(result.body);
+      return;
+    }
+    if (orchestrationRoute) return handleOrchestration(request, response, url, orchestrationRoute, token, auth);
+    if (request.method === 'GET') {
+      const result = await route(token, url, response, request);
+      if (result !== null) sendJson(response, result);
+      return;
+    }
+    const payload = await readBody(request);
+    if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
+    return sendJson(response, await route(token, payload.body, response));
+  }
+
+  /** Chạy handler HTTP và chuyển lỗi thành JSON, hoặc đóng response nếu header đã gửi.
+   * @param {import('node:http').IncomingMessage} request Yêu cầu cần xử lý.
+   * @param {import('node:http').ServerResponse} response Nơi gửi kết quả hoặc lỗi.
+   * @param {boolean} companionRequest Request có đến từ listener Remote phụ hay không.
+   */
+  function serve(request, response, companionRequest) {
+    handle(request, response, companionRequest).catch((error) => {
+      if (response.destroyed) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      sendJson(response, errorResponse(error));
+    });
+  }
+
+  let closing;
+  /** Đóng engine, listener chính và listener Remote; các lần gọi cùng chờ một thao tác đóng.
+   * @returns {Promise<void>} Hoàn tất sau khi các listener và engine đã dọn xong.
+   * @throws {Error} Khi listener hoặc engine báo lỗi trong lúc đóng.
+   */
+  function close() {
+    closing ??= (async () => {
+      try {
+        // Báo engine dừng nhận việc và ngắt SSE trước khi chờ hai listener đóng song song.
+        engine.beginClose();
+        const closePrimary = server.listening
+          ? new Promise((resolve, reject) => {
+            server.close((error) => error ? reject(error) : resolve());
+            server.closeIdleConnections();
+          }) : Promise.resolve();
+        await Promise.all([closePrimary, remoteAccess.close()]);
+      } finally {
+        // Luôn dọn engine và DB, kể cả khi listener báo lỗi trong quá trình đóng.
+        await engine.close();
+      }
+    })();
+    return closing;
+  }
+
+  return { server, engine, close };
+}

@@ -126,7 +126,7 @@ Harness không gán cứng bất kỳ tài khoản hay email nào. Để thêm t
 
 1. Bấm **`Role Routing Matrix`** ở thanh bên trái.
 2. Chọn nhanh 1 trong các **Preset** nạp từ `.agents/config/model-policy.json` (hoặc bản policy mặc định đi kèm gói Portable):
-   - **`Do an 3 Default (Gemini + Codex)`** — Gemini điều phối/khảo sát/chú thích C#, Codex lập trình & kiểm định.
+   - **`Harness Default (Gemini + Codex)`** — Gemini điều phối và khảo sát. Codex thực thi và kiểm định.
    - **`Claude Code + Codex Hybrid`** — Claude Code điều phối/review, Codex thực thi.
    - **`All-Codex Team`** — toàn bộ dùng gói Codex.
    - **`All-Claude Code Team`** — toàn bộ dùng gói Claude Code.
@@ -136,7 +136,7 @@ Harness không gán cứng bất kỳ tài khoản hay email nào. Để thêm t
 
 ## 8. Mở đa dự án (Unity, Python, Node, Native) & Cô lập Lane an toàn
 
-1. Bấm **`+ Open Project`** trong mục `Workspace / Projects`, nhập đường dẫn thư mục gốc dự án Windows (ví dụ `D:\UnityProject\Do an 3\Do an 3`) và bấm mở.
+1. Bấm **`+ Open Project`** trong mục `Workspace / Projects`, nhập thư mục gốc của dự án, chẳng hạn `D:\Projects\MyProject`, rồi bấm mở.
 2. Harness tự nhận diện **VCS** (`Plastic` / `Git` / `Plain`) và **Stack** (`Unity` > `Node` > `Python` > `Native`):
    - **Dự án Unity:** tự động tạo `Library` vật lý riêng cho từng lane (không symlink/junction), bỏ qua thư mục sinh tự động ở gốc (`Library`, `Temp`, `Logs`, `Obj`, `Build`, `Builds`, `UserSettings`, `.vs`, `*.csproj`, `*.sln`), **bảo toàn 100% file `.meta` và mã GUID**, đồng thời giữ nguyên thư mục nguồn lồng như `Assets/Build/**`. Nếu phát hiện lane làm đổi GUID hoặc xóa mất `.meta` của asset đang sống, Harness chặn tích hợp trước khi ghi 1 byte nào ra cây chính.
    - **Dự án Python:** tự loại trừ `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` và dựng khung `.venv` vật lý cô lập theo lane.
@@ -165,10 +165,10 @@ node Tools/AgentHarness/scripts/package_windows.mjs --out-dir "D:\Apps\AgentHarn
 node Tools/AgentHarness/scripts/clean_room_smoke_test.mjs
 
 # 3. Chạy bộ kiểm thử tự động (chạy tuần tự, không chạy song song)
-node --test Tools/AgentHarness/test/test-m3-3-stacks.mjs
-node --test Tools/AgentHarness/test/test-m3-3-ui-cdp.mjs
-node --test Tools/AgentHarness/test/test-m3-2-orchestration.mjs
-node --test Tools/AgentHarness/test/test-harness-e2e.mjs
+node --test Tools/AgentHarness/test/test_project_stacks.mjs
+node --test Tools/AgentHarness/test/test_browser_interface.mjs
+node --test Tools/AgentHarness/test/test_orchestration.mjs
+node --test Tools/AgentHarness/test/test_harness_end_to_end.mjs
 ```
 
 ---

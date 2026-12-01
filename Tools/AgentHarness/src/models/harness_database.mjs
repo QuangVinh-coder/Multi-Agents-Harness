@@ -1,0 +1,641 @@
+/**
+ * Mở SQLite, nâng cấp bộ bảng và cấp giao dịch ghi đồng bộ cho engine.
+ * Kiểm số thế hệ phiên điều phối trong giao dịch để từ chối lệnh từ phiên cũ.
+ */
+import fileSystem from 'node:fs';
+import filePath from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA_VERSION = 25;
+const LEGACY_SCHEMA_VERSION = 23;
+const PRE_CHAT_SCHEMA_VERSION = 24;
+const SQLITE_BUSY_TIMEOUT_MS = 5000;
+
+const CHAT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS chat_runs (
+    run_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    body_digest TEXT NOT NULL,
+    status TEXT NOT NULL,
+    profile_reference TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    UNIQUE (project_id, request_id)
+  ) STRICT;
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_runs_one_active_per_session
+    ON chat_runs (project_id, task_id, session_id)
+    WHERE status IN ('PENDING', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED');
+
+  CREATE TABLE IF NOT EXISTS chat_messages (
+    message_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    run_id TEXT REFERENCES chat_runs (run_id) ON DELETE SET NULL,
+    sequence_number INTEGER NOT NULL CHECK (sequence_number >= 0),
+    role TEXT NOT NULL,
+    body_text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (project_id, task_id, session_id, sequence_number),
+    UNIQUE (message_id, project_id, task_id)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_attachments (
+    attachment_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    message_id TEXT,
+    storage_filename TEXT NOT NULL UNIQUE,
+    content_type TEXT NOT NULL,
+    content_length INTEGER NOT NULL CHECK (content_length >= 0),
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (message_id, project_id, task_id)
+      REFERENCES chat_messages (message_id, project_id, task_id)
+      ON DELETE CASCADE
+  ) STRICT;
+`;
+
+const CHAT_REWIND_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS chat_conversations (
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES tasks(task_id) ON DELETE CASCADE,
+    session_id TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, task_id, session_id)
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_message_retirements (
+    message_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    retired_at TEXT NOT NULL,
+    FOREIGN KEY (project_id, task_id, session_id)
+      REFERENCES chat_conversations(project_id, task_id, session_id) ON DELETE CASCADE
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_rewind_previews (
+    preview_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    target_message_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK (revision >= 0),
+    message_ids_json TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id, task_id, session_id)
+      REFERENCES chat_conversations(project_id, task_id, session_id) ON DELETE CASCADE
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_rewind_commits (
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    payload_digest TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, task_id, session_id, request_id),
+    FOREIGN KEY (project_id, task_id, session_id)
+      REFERENCES chat_conversations(project_id, task_id, session_id) ON DELETE CASCADE
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_file_history (
+    run_id TEXT PRIMARY KEY REFERENCES chat_runs(run_id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    lane_id TEXT NOT NULL,
+    workspace_device TEXT NOT NULL,
+    workspace_file TEXT NOT NULL,
+    prepared_sha256 TEXT NOT NULL CHECK (length(prepared_sha256) = 64),
+    completed_sha256 TEXT CHECK (completed_sha256 IS NULL OR length(completed_sha256) = 64),
+    status TEXT NOT NULL CHECK (status IN ('PREPARED', 'READY')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_rewind_file_previews (
+    preview_id TEXT PRIMARY KEY REFERENCES chat_rewind_previews(preview_id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    run_id TEXT NOT NULL REFERENCES chat_file_history(run_id) ON DELETE CASCADE,
+    manifest_sha256 TEXT NOT NULL CHECK (length(manifest_sha256) = 64),
+    changes_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (project_id, task_id, session_id)
+      REFERENCES chat_conversations(project_id, task_id, session_id) ON DELETE CASCADE
+  ) STRICT;
+
+  CREATE TABLE IF NOT EXISTS chat_rewind_file_intents (
+    intent_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    preview_id TEXT NOT NULL REFERENCES chat_rewind_file_previews(preview_id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL REFERENCES chat_file_history(run_id) ON DELETE CASCADE,
+    manifest_sha256 TEXT NOT NULL CHECK (length(manifest_sha256) = 64),
+    payload_digest TEXT NOT NULL CHECK (length(payload_digest) = 64),
+    status TEXT NOT NULL CHECK (status IN ('APPLYING', 'UNCERTAIN', 'COMPLETED')),
+    progress_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, task_id, session_id, request_id),
+    FOREIGN KEY (project_id, task_id, session_id)
+      REFERENCES chat_conversations(project_id, task_id, session_id) ON DELETE CASCADE
+  ) STRICT;
+
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_rewind_file_intents_one_active
+    ON chat_rewind_file_intents (project_id, task_id, session_id)
+    WHERE status IN ('APPLYING', 'UNCERTAIN');
+`;
+
+const CHAT_USAGE_WAIT_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS chat_usage_waits (
+    run_id TEXT PRIMARY KEY REFERENCES chat_runs(run_id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    request_digest TEXT NOT NULL CHECK (length(request_digest) = 64),
+    requested_profile_id TEXT NOT NULL,
+    profile_candidates_json TEXT NOT NULL,
+    chat_input_json TEXT NOT NULL,
+    user_message_id TEXT NOT NULL,
+    assistant_message_id TEXT NOT NULL,
+    assistant_sequence_number INTEGER NOT NULL CHECK (assistant_sequence_number >= 0),
+    next_check_at_utc TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('WAITING', 'DISPATCHED', 'STARTED', 'COMPLETED',
+      'MID_RUN_PAUSED', 'CANCELLED', 'UNRESOLVED')),
+    selected_profile_id TEXT,
+    claim_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, task_id, session_id, request_id)
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS idx_chat_usage_wait_due
+    ON chat_usage_waits (state, next_check_at_utc);
+`;
+
+/** Chuẩn hóa tên trạng thái v25 cũ rồi bảo đảm index khóa đủ vòng đời chạy chat. */
+function ensureChatRunActiveIndex(db) {
+  db.prepare("UPDATE chat_runs SET status = 'STOP_UNVERIFIED' WHERE status = 'UNVERIFIED'").run();
+  const indexSql = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+    .get('idx_chat_runs_one_active_per_session')?.sql?.toUpperCase() ?? '';
+  const activeRunStatuses = ['PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED'];
+  const indexHasAllActiveStatuses = activeRunStatuses.every((status) => indexSql.includes(`'${status}'`));
+  if (indexHasAllActiveStatuses) return;
+  db.exec(`
+    DROP INDEX IF EXISTS idx_chat_runs_one_active_per_session;
+    CREATE UNIQUE INDEX idx_chat_runs_one_active_per_session
+      ON chat_runs (project_id, task_id, session_id)
+      WHERE status IN ('PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED');
+  `);
+}
+
+export const DEFAULT_ACCOUNT_SLOTS = Object.freeze([
+  Object.freeze({
+    slotId: 'acc1-business',
+    provider: 'codex',
+    workspaceType: 'BUSINESS',
+    label: 'Business Workspace (CODEX_HOME=acc1-business)',
+    modelsDesc: 'gpt-6.2-sol (high / xhigh) & gpt-6.2-astra (medium) — 70% Codex Allocation',
+    usedPct: 45,
+    status: 'ACTIVE',
+    resetAt: '2026-11-26T11:00:00+07:00',
+  }),
+  Object.freeze({
+    slotId: 'acc1-personal',
+    provider: 'codex',
+    workspaceType: 'PERSONAL',
+    label: 'Personal Workspace (CODEX_HOME=acc1-personal)',
+    modelsDesc: 'gpt-6.2-sol (high) — Coding & Multi-Agent Fan-out (70% Codex Allocation)',
+    usedPct: 18,
+    status: 'STANDBY',
+    resetAt: '2026-11-26T12:30:00+07:00',
+  }),
+]);
+
+const SCHEMA = `
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    role TEXT NOT NULL,
+    active_workspace TEXT NOT NULL,
+    active_slot_id TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS projects (
+    project_path TEXT PRIMARY KEY,
+    project_name TEXT NOT NULL,
+    has_agents_md INTEGER NOT NULL,
+    has_claude_md INTEGER NOT NULL,
+    rules_json TEXT NOT NULL,
+    skills_json TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    auto_loaded_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS tasks (
+    task_id TEXT PRIMARY KEY,
+    client_request_id TEXT UNIQUE NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    recommended_slots_json TEXT NOT NULL,
+    required_cto_domains_json TEXT NOT NULL,
+    project_context_json TEXT,
+    draft_metadata_json TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS assignment_grants (
+    grant_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    owner_approval_ol_id TEXT NOT NULL,
+    slots_json TEXT NOT NULL,
+    approved_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS lanes (
+    lane_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    worker_count INTEGER NOT NULL,
+    active_slot_id TEXT,
+    author_lineage_json TEXT NOT NULL,
+    candidate_revision TEXT NOT NULL,
+    diff_summary TEXT NOT NULL,
+    status TEXT NOT NULL,
+    continuation_bundle_json TEXT,
+    integrated_receipt_json TEXT,
+    project_context_json TEXT,
+    circuit_breaker_json TEXT,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS messages (
+    msg_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    lane_id TEXT,
+    reply_to TEXT,
+    msg_type TEXT NOT NULL,
+    from_actor TEXT NOT NULL,
+    to_actor TEXT NOT NULL,
+    candidate_revision TEXT,
+    body TEXT NOT NULL,
+    data_payload_json TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS verdicts (
+    verdict_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    lane_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    candidate_revision TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS account_pool (
+    slot_id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    workspace_type TEXT NOT NULL,
+    label TEXT NOT NULL,
+    models_desc TEXT NOT NULL,
+    used_pct INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    reset_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS audit_events (
+    event_id TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    actor_id TEXT,
+    target_id TEXT,
+    outcome TEXT NOT NULL,
+    details_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS timeline_events (
+    step_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    lane_id TEXT,
+    step_index INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    effort TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    tokens_used INTEGER,
+    tools_called_json TEXT NOT NULL,
+    event_marker TEXT NOT NULL,
+    candidate_revision TEXT NOT NULL,
+    source_ref TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(task_id, candidate_revision, step_index)
+  );
+  CREATE TABLE IF NOT EXISTS shadow_diffs (
+    shadow_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    lane_id TEXT,
+    candidate_revision TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    gemini_actor_id TEXT NOT NULL,
+    codex_actor_id TEXT NOT NULL,
+    consensus_items_json TEXT NOT NULL,
+    conflict_items_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    owner_adjudication_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS remote_approvals (
+    approval_id TEXT PRIMARY KEY,
+    idempotency_key TEXT UNIQUE NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    owner_approval_ol_id TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    source_device TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS grants_by_task ON assignment_grants(task_id);
+  CREATE INDEX IF NOT EXISTS lanes_by_task ON lanes(task_id);
+  CREATE INDEX IF NOT EXISTS lanes_by_slot ON lanes(active_slot_id, status);
+  CREATE INDEX IF NOT EXISTS verdicts_by_lane_revision
+    ON verdicts(lane_id, candidate_revision, status);
+  CREATE INDEX IF NOT EXISTS timeline_by_task ON timeline_events(task_id, candidate_revision, step_index);
+  CREATE INDEX IF NOT EXISTS shadow_by_task ON shadow_diffs(task_id, candidate_revision);
+`;
+
+const MIGRATION_COLUMNS = Object.freeze([
+  ['tasks', 'project_context_json', 'TEXT'],
+  ['tasks', 'draft_metadata_json', 'TEXT'],
+  ['lanes', 'project_context_json', 'TEXT'],
+  ['lanes', 'circuit_breaker_json', 'TEXT'],
+  ['shadow_diffs', 'lane_id', 'TEXT'],
+]);
+
+const M32_COLUMNS = [
+  ['sessions', 'session_id', 'TEXT DEFAULT NULL'],
+  ['sessions', 'orchestrator_generation', 'INTEGER NOT NULL DEFAULT 0'],
+  ['sessions', 'supervisor_state', "TEXT NOT NULL DEFAULT 'IDLE' CHECK(supervisor_state IN ('IDLE','ACTIVE','HIBERNATED_WAITING_RESET'))"],
+  ['sessions', 'active_profile_id', 'TEXT DEFAULT NULL'],
+  ['sessions', 'hibernate_until_utc', 'TEXT DEFAULT NULL'],
+  ['sessions', 'subagent_spawn_locked', 'INTEGER NOT NULL DEFAULT 0 CHECK(subagent_spawn_locked IN (0,1))'],
+  ['sessions', 'orchestrator_project_id', 'TEXT DEFAULT NULL'],
+  ['lanes', 'dispatched_generation', 'INTEGER DEFAULT NULL'],
+  ['lanes', 'merkle_revision', 'TEXT DEFAULT NULL'],
+  ['lanes', 'physical_receipt_path', 'TEXT DEFAULT NULL'],
+  ['lanes', 'physical_receipt_sha256', 'TEXT DEFAULT NULL'],
+];
+
+const M32_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS account_profiles (
+    profile_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, provider TEXT NOT NULL,
+    auth_dir TEXT NOT NULL, physical_dir_key TEXT NOT NULL,
+    workspace_type TEXT NOT NULL CHECK(workspace_type IN ('BUSINESS','PERSONAL','UNKNOWN')),
+    fast_mode TEXT NOT NULL DEFAULT 'auto_promo' CHECK(fast_mode IN ('auto_promo','always_on','off')),
+    status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE','DISABLED')),
+    priority INTEGER NOT NULL DEFAULT 0, cooldown_until_utc TEXT, created_at_utc TEXT NOT NULL,
+    UNIQUE(project_id, physical_dir_key, workspace_type)
+  );
+  CREATE TABLE IF NOT EXISTS usage_probe_snapshots (
+    snapshot_id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL REFERENCES account_profiles(profile_id),
+    probe_status TEXT NOT NULL CHECK(probe_status IN ('LIVE','UNKNOWN')),
+    observed_at_utc TEXT NOT NULL, valid_until_utc TEXT, payload_json TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS orchestrator_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL,
+    orchestrator_generation INTEGER NOT NULL, reason TEXT NOT NULL,
+    from_profile_id TEXT, to_profile_id TEXT, wake_at_utc TEXT,
+    payload_json TEXT NOT NULL, created_at_utc TEXT NOT NULL,
+    UNIQUE(session_id, orchestrator_generation)
+  );
+  CREATE TABLE IF NOT EXISTS worker_runs (
+    run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL REFERENCES tasks(task_id), lane_id TEXT NOT NULL REFERENCES lanes(lane_id),
+    grant_id TEXT NOT NULL REFERENCES assignment_grants(grant_id),
+    profile_id TEXT NOT NULL REFERENCES account_profiles(profile_id),
+    launch_generation INTEGER NOT NULL, request_id TEXT NOT NULL, request_sha256 TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('RESERVED','RUNNING','EXITED','FAILED_TO_START','START_UNKNOWN','COMMITTED')),
+    pid INTEGER, process_start_ms INTEGER, exit_code INTEGER, exit_signal TEXT,
+    effective_fast_mode INTEGER NOT NULL CHECK(effective_fast_mode IN (0,1)),
+    evaluated_at_utc TEXT NOT NULL, result_json TEXT, updated_at_utc TEXT NOT NULL,
+    UNIQUE(session_id, request_id)
+  );
+  CREATE TABLE IF NOT EXISTS steering_events (
+    steering_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(task_id),
+    request_id TEXT NOT NULL, request_sha256 TEXT NOT NULL, generation INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('NEXT_STEP','SCOPE_CONFLICT')),
+    state TEXT NOT NULL CHECK(state IN ('PENDING','AWAITING_OWNER','WAITING_WORKERS','READY','CONSUMED')),
+    lane_ids_json TEXT NOT NULL, worker_ids_json TEXT NOT NULL, body TEXT NOT NULL,
+    decision TEXT CHECK(decision IN ('STOP_AND_APPLY','FINISH_THEN_PATCH')),
+    created_at_utc TEXT NOT NULL, updated_at_utc TEXT NOT NULL,
+    UNIQUE(session_id, request_id)
+  );
+  CREATE TABLE IF NOT EXISTS janitor_archives (
+    archive_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id),
+    archive_path TEXT NOT NULL UNIQUE, archive_sha256 TEXT NOT NULL,
+    row_count INTEGER NOT NULL CHECK(row_count BETWEEN 1 AND 500),
+    byte_length INTEGER NOT NULL, state TEXT NOT NULL CHECK(state IN ('READY','PRUNED')),
+    created_at_utc TEXT NOT NULL, pruned_at_utc TEXT
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS m32_session_id ON sessions(session_id);
+  CREATE INDEX IF NOT EXISTS m32_usage_profile ON usage_probe_snapshots(profile_id, snapshot_id DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS m32_worker_live_lane ON worker_runs(lane_id)
+    WHERE state IN ('RESERVED','RUNNING','START_UNKNOWN');
+  CREATE INDEX IF NOT EXISTS m32_workers_project ON worker_runs(project_id, state);
+  CREATE INDEX IF NOT EXISTS m32_steering_task ON steering_events(task_id, state, created_at_utc);
+  CREATE INDEX IF NOT EXISTS m32_archives_task ON janitor_archives(task_id, state);
+`;
+
+/**
+ * Thêm vào bảng từng cột migration mà schema hiện tại chưa có.
+ * @param db Kết nối SQLite đang mở.
+ * @param definitions Các bộ tên bảng, tên cột và kiểu SQLite.
+ */
+function addColumns(db, definitions) {
+  // Kiểm tra từng cột của migration và chỉ ALTER TABLE khi schema chưa có cột đó.
+  for (const [tableName, columnName, columnType] of definitions) {
+    const columns = db.prepare(`PRAGMA table_info(${tableName})`).all();
+    if (!columns.some((col) => col.name === columnName)) {
+      db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnType}`);
+    }
+  }
+}
+
+/**
+ * Bổ sung cột cho schema cũ. Với bản so sánh thiếu lane, chọn lane có rowid lớn nhất trong cùng task và revision.
+ * Nếu không tìm được lane khớp, trường này giữ NULL.
+ * @param db Kết nối SQLite đang chạy migration.
+ */
+function migrateLegacySchema(db) {
+  addColumns(db, MIGRATION_COLUMNS);
+  db.exec(`
+    UPDATE shadow_diffs
+    SET lane_id = (
+      SELECT l.lane_id FROM lanes l
+      WHERE l.task_id = shadow_diffs.task_id AND l.candidate_revision = shadow_diffs.candidate_revision
+      ORDER BY l.rowid DESC LIMIT 1
+    )
+    WHERE lane_id IS NULL;
+  `);
+}
+
+/**
+ * Kiểm tra phiên Owner còn giữ số thế hệ điều phối đã gửi trong yêu cầu.
+ * @param db Kết nối SQLite đang giữ giao dịch ghi. Bên gọi giữ giao dịch tới khi ghi xong.
+ * @param sessionId ID phiên Owner cần kiểm tra.
+ * @param generation Số thế hệ trong yêu cầu. Một phiên điều phối mới có số khác phiên cũ.
+ * @returns Hàng phiên đang khớp số thế hệ.
+ * @throws ERR_INVALID_ORCHESTRATOR_GENERATION khi số sai định dạng, ERR_STALE_ORCHESTRATOR_GENERATION khi phiên đã đổi.
+ */
+export function fenceOrchestrator(db, sessionId, generation) {
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    throw Object.assign(new Error('ERR_INVALID_ORCHESTRATOR_GENERATION'), { code: 'ERR_INVALID_ORCHESTRATOR_GENERATION' });
+  }
+  const { changes } = db.prepare(`
+    UPDATE sessions SET orchestrator_generation = orchestrator_generation
+    WHERE session_id = ? AND orchestrator_generation = ? AND role = 'OWNER'
+  `).run(sessionId, generation);
+  if (changes !== 1) {
+    throw Object.assign(new Error('ERR_STALE_ORCHESTRATOR_GENERATION'), { code: 'ERR_STALE_ORCHESTRATOR_GENERATION' });
+  }
+  return db.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId);
+}
+
+/**
+ * Chạy thao tác dưới khóa ghi SQLite và xác nhận giao dịch ngay khi thao tác trả về.
+ * @param db Kết nối SQLite chưa mở giao dịch khác.
+ * @param fn Hàm đồng bộ. Phải ghi xong khi trả về vì giao dịch không chờ Promise.
+ * @returns Giá trị của fn. Nếu fn hoặc lệnh xác nhận ném lỗi, thử hoàn tác rồi ném lại lỗi gốc.
+ */
+export function withImmediateTransaction(db, fn) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch {
+      // Giữ lỗi gốc nếu SQLite đã tự kết thúc giao dịch hoặc rollback thất bại.
+    }
+    throw error;
+  }
+}
+
+/**
+ * Mở harness_state.db, nâng lên phiên bản 25 và thêm hai tài khoản mặc định nếu bảng tài khoản trống.
+ * @param options.dataDir Thư mục chứa tệp SQLite. Tạo thư mục nếu cần.
+ * @returns Kết nối SQLite, hàm chạy giao dịch đồng bộ và hàm đóng gọi lại được.
+ * @throws ERR_HARNESS_SCHEMA_TOO_NEW khi tệp do phiên bản Harness mới hơn ghi.
+ */
+export function openHarnessDatabase({ dataDir }) {
+  fileSystem.mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(filePath.join(dataDir, 'harness_state.db'));
+  let closed = false;
+
+  /**
+   * Chạy callback đồng bộ trong giao dịch ghi SQLite.
+   * @param fn Thao tác cần hoàn tất trước khi giao dịch commit.
+   * @returns Kết quả của fn sau khi commit.
+   */
+  function withTransaction(fn) {
+    return withImmediateTransaction(db, fn);
+  }
+
+  /**
+   * Đóng kết nối một lần. Mặc định, thử ghi WAL vào tệp SQLite trước.
+   * @param [options.checkpoint=true] Đặt false để bỏ lần yêu cầu checkpoint khi đóng sau lỗi khởi tạo hoặc nâng cấp.
+   */
+  function close({ checkpoint = true } = {}) {
+    if (closed) return;
+    // Nếu lấy được khóa, nhập các thay đổi từ nhật ký ghi trước (WAL) vào tệp SQLite rồi thu gọn nhật ký.
+    try {
+      if (checkpoint) db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Vẫn đóng kết nối để SQLite có thể phục hồi WAL ở lần mở sau.
+    }
+    db.close();
+    closed = true;
+  }
+
+  /**
+   * Trả phiên bản schema và từ chối DB do phiên bản Harness mới hơn ghi.
+   * @returns Số phiên bản trong PRAGMA user_version.
+   */
+  const checkVersion = () => {
+    const { user_version: version } = db.prepare('PRAGMA user_version').get();
+    // Từ chối DB mới hơn v25 trước khi đổi journal mode hoặc ghi dữ liệu.
+    if (version > SCHEMA_VERSION) {
+      throw Object.assign(new Error('ERR_HARNESS_SCHEMA_TOO_NEW'), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
+    }
+    return version;
+  };
+
+  try {
+    checkVersion();
+    db.exec(`
+      PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+    `);
+    withTransaction(() => {
+      const version = checkVersion();
+      if (version < PRE_CHAT_SCHEMA_VERSION) {
+        db.exec(SCHEMA);
+        if (version < LEGACY_SCHEMA_VERSION) migrateLegacySchema(db);
+        addColumns(db, M32_COLUMNS);
+        db.exec(M32_SCHEMA);
+      }
+      // Giữ nâng cấp cũ đến v24; tạo schema hội thoại và chốt v25 cùng giao dịch.
+      if (version < SCHEMA_VERSION) {
+        db.exec(CHAT_SCHEMA);
+        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      }
+      // Bổ sung dữ liệu phụ cho Rewind trong cùng giao dịch, kể cả DB đã ở v25.
+      db.exec(CHAT_REWIND_SCHEMA);
+      // Thêm lịch chờ quota vào v25 mà không nâng version hoặc thay dữ liệu hội thoại đã có.
+      db.exec(CHAT_USAGE_WAIT_SCHEMA);
+      // Lưu yêu cầu Edit kèm hoàn tác để khi khởi động lại, Harness ghi một tin thay thế ở trạng thái INTERRUPTED.
+      addColumns(db, [['chat_rewind_file_intents', 'request_json', 'TEXT']]);
+      // Nâng index v25 đã tồn tại sang các trạng thái đầy đủ mà không đổi version dữ liệu.
+      ensureChatRunActiveIndex(db);
+      if (db.prepare('SELECT 1 FROM account_pool LIMIT 1').get()) return;
+      const insert = db.prepare(`
+        INSERT INTO account_pool
+          (slot_id, provider, workspace_type, label, models_desc, used_pct, status, reset_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      // Bảng account_pool đang trống; thêm từng slot mặc định để Harness có tài khoản ban đầu.
+      for (const slot of DEFAULT_ACCOUNT_SLOTS) {
+        insert.run(slot.slotId, slot.provider, slot.workspaceType, slot.label,
+          slot.modelsDesc, slot.usedPct, slot.status, slot.resetAt);
+      }
+    });
+  } catch (error) {
+    close({ checkpoint: false });
+    throw error;
+  }
+
+  return { db, withTransaction, close };
+}

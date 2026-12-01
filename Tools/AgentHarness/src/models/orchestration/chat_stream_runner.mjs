@@ -1,0 +1,1035 @@
+/** Lưu, chạy và dừng lượt chat sau khi runtime đã xác thực project và profile. */
+import { createHash, randomUUID } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { createFileSystemError } from '../../core/safe_file_system_operation.mjs';
+
+const ACTIVE_RUN_STATES = Object.freeze(['PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED']);
+const TERMINAL_RUN_STATES = new Set(['COMPLETED', 'FAILED', 'STOPPED', 'PAUSED_QUOTA', 'INTERRUPTED']);
+const MAXIMUM_PROVIDER_STDERR_BYTES = 64 * 1024;
+const MAXIMUM_CODEX_EVENT_LINE_BYTES = 1024 * 1024;
+const MAXIMUM_CAPABILITY_HELP_BYTES = 32 * 1024;
+const CAPABILITY_DISCOVERY_TIMEOUT_MS = 1500;
+const ANTIGRAVITY_CHAT_OPTIONS = Object.freeze([
+  '--app-data-dir', '--mode', '--sandbox', '--disable-slash-commands', '--model', '--effort', '--input-format', '--print',
+]);
+const PROVIDER_QUOTA_MARKERS = Object.freeze([
+  /\bRESOURCE_EXHAUSTED\b/i,
+  /\busage_limit_exceeded\b/i,
+  /\brate_limit_error\b/i,
+  /\b429\b[^\r\n]{0,160}\b(?:quota|rate\s+limit|usage\s+limit|too many requests)\b/i,
+  /\b(?:quota|rate\s+limit)\b[^\r\n]{0,160}\b429\b/i,
+  /\b(?:you(?:'|’)ve|you have) (?:hit|reached) your (?:usage|rate) limit\b/i,
+  /\b(?:you have )?(?:exceeded|exhausted) your (?:current )?quota\b/i,
+  /\bquota (?:has been |was )?(?:exceeded|exhausted)\b/i,
+]);
+
+/** Nhận diện thông báo hết quota trong luồng lỗi hoặc sự kiện lỗi của CLI. */
+function hasProviderQuotaMarker(errorText, provider) {
+  return ['codex', 'antigravity', 'claude'].includes(provider) &&
+    PROVIDER_QUOTA_MARKERS.some((marker) => marker.test(errorText));
+}
+
+/** Kiểm tra help có nêu đúng option và giá trị cần dùng cho chế độ đọc AGY hay không. */
+function advertisesOption(helpText, option) {
+  const escapedOption = option.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(^|[^\\w-])${escapedOption}(?=$|[^\\w-])`, 'im').test(helpText);
+}
+
+/** Yêu cầu mỗi giá trị an toàn xuất hiện gần phần mô tả của option tương ứng. */
+function advertisesOptionValue(helpText, option, value) {
+  const helpLines = helpText.split(/\r?\n/);
+  return helpLines.some((line, lineIndex) => {
+    if (!advertisesOption(line, option)) return false;
+    return helpLines.slice(lineIndex, lineIndex + 4).join(' ').toLowerCase().includes(value.toLowerCase());
+  });
+}
+
+/** Dò capability bằng help giới hạn thời gian, không gửi stdin hay khởi chạy nội dung chat. */
+export function discoverAntigravityChatCapabilities({ executablePath, workingDirectory, environment,
+  spawnSyncProcess = spawnSync } = {}) {
+  if (typeof executablePath !== 'string' || executablePath.length === 0 ||
+    typeof workingDirectory !== 'string' || workingDirectory.length === 0 ||
+    !environment || typeof environment !== 'object' || typeof spawnSyncProcess !== 'function') {
+    return { supported: false };
+  }
+  let result;
+  try {
+    result = spawnSyncProcess(executablePath, ['--help'], {
+      cwd: workingDirectory,
+      env: environment,
+      shell: false,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      encoding: 'utf8',
+      timeout: CAPABILITY_DISCOVERY_TIMEOUT_MS,
+      maxBuffer: MAXIMUM_CAPABILITY_HELP_BYTES * 2,
+    });
+  } catch {
+    return { supported: false };
+  }
+  if (result?.error || result?.signal || result?.status !== 0) return { supported: false };
+  const outputParts = [result.stdout, result.stderr].map((part) => Buffer.isBuffer(part)
+    ? part : Buffer.from(typeof part === 'string' ? part : '', 'utf8'));
+  if (outputParts.some((part) => part.length > MAXIMUM_CAPABILITY_HELP_BYTES)) return { supported: false };
+  const helpText = Buffer.concat(outputParts).toString('utf8');
+  const hasRequiredOptions = ANTIGRAVITY_CHAT_OPTIONS.every((option) => advertisesOption(helpText, option));
+  const hasReadOnlyModes = advertisesOptionValue(helpText, '--mode', 'plan') &&
+    advertisesOptionValue(helpText, '--input-format', 'text');
+  return { supported: hasRequiredOptions && hasReadOnlyModes };
+}
+
+/** Tạo runner chat có giao dịch SQLite và executor fixture để không gọi CLI thật trong kiểm chứng. */
+export function createChatStreamRunner({ database, withTransaction, authorizeChatRequest, createTaskInTransaction,
+  validateChatInput, executeChatRun, publishChatEvent, scheduleChatUsageWait, getCurrentTime = Date.now, stopConfirmationTimeoutMs = 2000,
+  drainTimeoutMs = 5000 }) {
+  if (!database || typeof withTransaction !== 'function' || typeof authorizeChatRequest !== 'function' ||
+    typeof createTaskInTransaction !== 'function' || typeof validateChatInput !== 'function' ||
+    typeof publishChatEvent !== 'function' || !Number.isSafeInteger(stopConfirmationTimeoutMs) || stopConfirmationTimeoutMs < 1 ||
+    !Number.isSafeInteger(drainTimeoutMs) || drainTimeoutMs < 1) {
+    throw createFileSystemError('ERR_CHAT_RUNNER_INVALID_OPTIONS');
+  }
+  const activeExecutions = new Map();
+  let closing = false;
+
+  /** Băm payload chuẩn hóa để nhận diện lần gửi trùng giữa các retry. */
+  function digestRequest(input) {
+    const normalizedPayload = {
+      projectId: input.projectId,
+      taskId: input.taskId ?? null,
+      requestId: input.requestId,
+      ...(input.sourceRunId ? { sourceRunId: input.sourceRunId } : {}),
+      text: input.text,
+      title: input.title ?? null,
+      mode: input.mode,
+      model: input.model,
+      effort: input.effort,
+      fast: input.fast,
+      profileId: input.profileId,
+      laneId: input.laneId ?? null,
+      attachmentIds: input.attachmentIds ?? [],
+      fileRefs: input.fileRefs ?? [],
+    };
+    return createHash('sha256').update(JSON.stringify(normalizedPayload)).digest('hex');
+  }
+
+  /** Chỉ giữ trường chat đã duyệt để lần kiểm quota sau khởi động lại có thể dựng lại yêu cầu. */
+  function normalizeWaitingChatInput(input) {
+    return {
+      projectId: input.projectId,
+      taskId: input.taskId ?? null,
+      requestId: input.requestId,
+      sourceRunId: input.sourceRunId ?? null,
+      text: input.text,
+      title: input.title ?? null,
+      mode: input.mode,
+      model: input.model,
+      effort: input.effort,
+      fast: input.fast,
+      profileId: input.profileId,
+      laneId: input.laneId ?? null,
+      attachmentIds: input.attachmentIds ?? [],
+      fileRefs: input.fileRefs ?? [],
+    };
+  }
+
+  /** Tạo tin USER ở vị trí tiếp theo trong phiên chat gắn với task. */
+  function insertUserMessage({ projectId, taskId, runId, text, createdAt }) {
+    const { next_sequence_number: sequenceNumber } = database.prepare(`
+      SELECT COALESCE(MAX(sequence_number), -1) + 1 AS next_sequence_number
+      FROM chat_messages WHERE project_id = ? AND task_id = ? AND session_id = ?
+    `).get(projectId, taskId, taskId);
+    const messageId = randomUUID();
+    database.prepare(`
+      INSERT INTO chat_messages (message_id, project_id, task_id, session_id, run_id,
+        sequence_number, role, body_text, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'USER', ?, ?)
+    `).run(messageId, projectId, taskId, taskId, runId, sequenceNumber, text, createdAt);
+    return { messageId, sequenceNumber };
+  }
+
+  /** Tăng revision ngay trong giao dịch nhận tin gửi mới, để preview cũ không thể áp dụng lại. */
+  function advanceChatConversationRevision({ projectId, taskId, updatedAt }) {
+    database.prepare(`
+      INSERT INTO chat_conversations (project_id, task_id, session_id, revision, updated_at)
+      VALUES (?, ?, ?, 1, ?)
+      ON CONFLICT(project_id, task_id, session_id) DO UPDATE SET
+        revision = chat_conversations.revision + 1,
+        updated_at = excluded.updated_at
+    `).run(projectId, taskId, taskId, updatedAt);
+  }
+
+  /** Gắn mọi ảnh chờ vào tin USER trong cùng giao dịch tạo run và message. */
+  function linkChatAttachmentsToUserMessage({ attachmentIds, messageId, projectId, taskId }) {
+    if (!attachmentIds?.length) return;
+    const updateAttachment = database.prepare(`
+      UPDATE chat_attachments SET message_id = ?
+      WHERE attachment_id = ? AND project_id = ? AND task_id = ? AND message_id IS NULL
+    `);
+    // Mỗi cập nhật phải gắn đúng một ảnh chờ trong cùng project/task, nếu không giao dịch sẽ rollback.
+    for (const attachmentId of attachmentIds) {
+      const result = updateAttachment.run(messageId, attachmentId.toLowerCase(), projectId, taskId);
+      if (result.changes !== 1) throw createFileSystemError('ERR_INVALID_CHAT_ATTACHMENT_REFERENCE');
+    }
+  }
+
+  /** Lưu đầu ra mới vào cùng tin ASSISTANT và phát lại ID để UI cập nhật đúng hàng. */
+  function appendAssistantOutput(execution, outputChunk) {
+    if (execution.closeTimedOut) return;
+    if (typeof outputChunk !== 'string' || outputChunk.length === 0) return;
+    execution.partialText += outputChunk;
+    const result = withTransaction(() => {
+      const run = database.prepare('SELECT status FROM chat_runs WHERE run_id = ?').get(execution.runId);
+      if (!run || !['RUNNING', 'STOPPING'].includes(run.status)) return null;
+      database.prepare(`
+        INSERT INTO chat_messages (message_id, project_id, task_id, session_id, run_id,
+          sequence_number, role, body_text, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'ASSISTANT', ?, ?)
+        ON CONFLICT(message_id) DO UPDATE SET body_text = excluded.body_text
+      `).run(execution.assistantMessageId, execution.projectId, execution.taskId, execution.taskId,
+        execution.runId, execution.assistantSequenceNumber, execution.partialText, new Date(getCurrentTime()).toISOString());
+      return { taskId: execution.taskId, runId: execution.runId, messageId: execution.assistantMessageId,
+        sequenceNumber: execution.assistantSequenceNumber, role: 'ASSISTANT', text: execution.partialText, status: run.status };
+    });
+    if (result) publishChatEvent({ projectId: execution.projectId, type: 'chat-message', data: result });
+  }
+
+  /** Chốt trạng thái khi executor trả kết quả hoặc đã xác nhận dừng sau Hủy. */
+  function finishRun(execution, status, errorCode = null) {
+    const finishedAt = new Date(getCurrentTime()).toISOString();
+    const result = withTransaction(() => {
+      const run = database.prepare('SELECT status FROM chat_runs WHERE run_id = ?').get(execution.runId);
+      if (!run || run.status === 'STOP_UNVERIFIED' || TERMINAL_RUN_STATES.has(run.status)) return run?.status ?? null;
+      const finalStatus = run.status === 'STOPPING' && !execution.nativeChatTransport ? 'STOPPED' : status;
+      database.prepare('UPDATE chat_runs SET status = ?, updated_at = ?, finished_at = ? WHERE run_id = ?')
+        .run(finalStatus, finishedAt, finishedAt, execution.runId);
+      database.prepare(`
+        UPDATE chat_usage_waits SET state = ?, next_check_at_utc = ?, updated_at = ?
+        WHERE run_id = ? AND state = 'STARTED'
+      `).run(finalStatus === 'PAUSED_QUOTA' ? 'MID_RUN_PAUSED' : 'COMPLETED', finishedAt, finishedAt, execution.runId);
+      return finalStatus;
+    });
+    if (execution.stopTimer) clearTimeout(execution.stopTimer);
+    if (result) publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+      taskId: execution.taskId, runId: execution.runId, status: result,
+      messageId: execution.assistantMessageId, sequenceNumber: execution.assistantSequenceNumber,
+      ...(result === 'PAUSED_QUOTA' && execution.providerCheckpoint
+        ? { providerCheckpoint: execution.providerCheckpoint } : {}),
+      ...(errorCode ? { error: errorCode } : {}),
+    } });
+    return result;
+  }
+
+  /** Lưu riêng checkpoint Codex đã xác nhận trong JSONL trước khi quota dừng executor. */
+  function persistCodexCheckpoint(execution, event) {
+    if (execution.provider !== 'codex' || !event || typeof event !== 'object') return;
+    const checkpoint = execution.providerCheckpoint ?? {
+      provider: 'codex', threadId: null, completedFileChangePaths: [],
+    };
+    if (event.type === 'thread.started' && typeof event.thread_id === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(event.thread_id)) {
+      checkpoint.threadId = event.thread_id;
+    }
+    if (event.type === 'item.completed' && event.item?.type === 'file_change' &&
+      event.item.status === 'completed' && Array.isArray(event.item.changes)) {
+      // Chỉ giữ đường dẫn tương đối đã hoàn tất để về sau đối chiếu với snapshot của workspace cô lập.
+      for (const change of event.item.changes) {
+        const relativePath = change?.path;
+        if (typeof relativePath !== 'string' || relativePath.length === 0 || relativePath.length > 1024 ||
+          relativePath.startsWith('/') || relativePath.includes('\\') || /[\u0000-\u001f\u007f]/.test(relativePath) ||
+          relativePath.split('/').some((part) => part === '' || part === '.' || part === '..')) continue;
+        if (!checkpoint.completedFileChangePaths.includes(relativePath)) checkpoint.completedFileChangePaths.push(relativePath);
+      }
+    }
+    if (!checkpoint.threadId && checkpoint.completedFileChangePaths.length === 0) return;
+    execution.providerCheckpoint = checkpoint;
+    withTransaction(() => {
+      const row = database.prepare(`
+        SELECT chat_input_json FROM chat_usage_waits WHERE run_id = ? AND state = 'STARTED'
+      `).get(execution.runId);
+      if (!row) return;
+      let savedInput;
+      try { savedInput = JSON.parse(row.chat_input_json); } catch { return; }
+      if (!savedInput || typeof savedInput !== 'object' || Array.isArray(savedInput)) return;
+      const envelope = Object.hasOwn(savedInput, 'chatInput')
+        ? savedInput : { chatInput: savedInput, providerCheckpoint: null };
+      envelope.providerCheckpoint = checkpoint;
+      database.prepare(`
+        UPDATE chat_usage_waits SET chat_input_json = ?, updated_at = ?
+        WHERE run_id = ? AND state = 'STARTED'
+      `).run(JSON.stringify(envelope), new Date(getCurrentTime()).toISOString(), execution.runId);
+    });
+  }
+
+  /** Ghi STOP_UNVERIFIED nếu executor không xác nhận dừng trong thời hạn đối soát. */
+  function markStopUnverified(execution) {
+    const updatedAt = new Date(getCurrentTime()).toISOString();
+    const changes = withTransaction(() => database.prepare(`
+      UPDATE chat_runs SET status = 'STOP_UNVERIFIED', updated_at = ?
+      WHERE run_id = ? AND status = 'STOPPING'
+    `).run(updatedAt, execution.runId).changes);
+    if (changes) publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+      taskId: execution.taskId, runId: execution.runId, status: 'STOP_UNVERIFIED',
+    } });
+  }
+
+  /** Chuyển PENDING sang RUNNING, lưu từng phần đầu ra và giữ phần đã có khi Hủy. */
+  async function runReservedChat(execution, validatedInput) {
+    const startedAt = new Date(getCurrentTime()).toISOString();
+    const started = withTransaction(() => {
+      const result = database.prepare(`
+        UPDATE chat_runs SET status = 'RUNNING', started_at = ?, updated_at = ?
+        WHERE run_id = ? AND status = 'PENDING'
+      `).run(startedAt, startedAt, execution.runId);
+      if (result.changes === 1) {
+        database.prepare(`
+          UPDATE chat_usage_waits SET state = 'STARTED', updated_at = ?
+          WHERE run_id = ? AND state = 'DISPATCHED'
+        `).run(startedAt, execution.runId);
+      }
+      return result.changes === 1;
+    });
+    if (!started) {
+      const status = database.prepare('SELECT status FROM chat_runs WHERE run_id = ?').get(execution.runId)?.status;
+      if (status === 'STOPPING') finishRun(execution, 'STOPPED');
+      return;
+    }
+    publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+      taskId: execution.taskId, runId: execution.runId, status: 'RUNNING',
+    } });
+    const isNativeChat = Boolean(validatedInput.nativeChatTransport);
+    try {
+      if (execution.controller.signal.aborted) return finishRun(execution, 'STOPPED');
+      const runInput = { ...validatedInput, taskId: execution.taskId, runId: execution.runId,
+        projectId: execution.projectId, userMessageId: execution.userMessageId,
+        cwd: execution.projectRoot, signal: execution.controller.signal,
+        onOutput: (chunk) => appendAssistantOutput(execution, chunk) };
+      if (execution.provider === 'codex' && validatedInput.mode === 'workspace_write') {
+        runInput.onProviderEvent = (event) => persistCodexCheckpoint(execution, event);
+      }
+      const result = await executeChatRun(runInput);
+      if (execution.closeTimedOut) return;
+      if (isNativeChat) {
+        const verifiedOutcome = result?.processExited === true && result.outputDrained === true &&
+          Number.isInteger(result.exitCode) && typeof result.stopConfirmed === 'boolean';
+        if (!verifiedOutcome) {
+          if (execution.controller.signal.aborted) markStopUnverified(execution);
+          else finishRun(execution, 'FAILED', 'ERR_CHAT_NATIVE_OUTCOME_UNVERIFIED');
+        } else if (result.exitCode === 130 && result.stopConfirmed === true) finishRun(execution, 'STOPPED');
+        else if (result.exitCode === 0 && result.stopConfirmed === false) finishRun(execution, 'COMPLETED');
+        else if (result.quotaFailure === 'PROVIDER_QUOTA' && !execution.controller.signal.aborted) {
+          finishRun(execution, 'PAUSED_QUOTA', 'ERR_CHAT_PROVIDER_QUOTA');
+        }
+        else if (execution.controller.signal.aborted) markStopUnverified(execution);
+        else finishRun(execution, 'FAILED');
+        return;
+      }
+      if (typeof result === 'string') appendAssistantOutput(execution, result);
+      else if (typeof result?.text === 'string' && result.text !== execution.partialText) {
+        appendAssistantOutput(execution, result.text.slice(execution.partialText.length));
+      }
+      finishRun(execution, 'COMPLETED');
+    } catch (error) {
+      if (execution.closeTimedOut) return;
+      if (isNativeChat && execution.controller.signal.aborted) markStopUnverified(execution);
+      else {
+        const isInvalidMediaReference = ['ERR_INVALID_CHAT_ATTACHMENT_REFERENCE', 'ERR_INVALID_CHAT_FILE_REFERENCE']
+          .includes(error?.code);
+        finishRun(execution, execution.controller.signal.aborted ? 'STOPPED' : 'FAILED',
+          isNativeChat && isInvalidMediaReference ? error.code : null);
+      }
+    } finally {
+      // Hủy timer kể cả khi lượt kết thúc với trạng thái chưa xác minh để timer không dùng SQLite đã đóng.
+      if (execution.stopTimer) clearTimeout(execution.stopTimer);
+      activeExecutions.delete(execution.runId);
+    }
+  }
+
+  /**
+   * Đặt trước run và tin USER trong giao dịch của bên gọi.
+   *
+   * validateOnly=true chỉ kiểm tra dữ liệu và quyền của lượt gửi; hàm không tăng revision,
+   * tạo run, lưu tin nhắn hay gắn tệp đính kèm. Rewind dùng bước này trước khi khôi phục tệp.
+   *
+   * @param {string} token Bearer đã đăng nhập cần xác thực.
+   * @param {object} input Nội dung và lựa chọn của lượt chat cần kiểm tra hoặc đặt trước.
+   * @param {object} [options] Điều khiển việc đặt trước run.
+   * @param {boolean} [options.advanceRevision=true] Có tăng revision khi thật sự tạo run hay không.
+   * @param {boolean} [options.validateOnly=false] Chỉ kiểm tra, không ghi dữ liệu vào SQLite.
+   * @param {object|null} [options.interruptedContext=null] Context project/task đã xác minh khi khởi động lại; khi có giá trị, chỉ lưu run INTERRUPTED và bỏ qua xác thực Bearer.
+   * @param {string|null} [options.expectedUserMessageId=null] Tin USER đã xác minh sở hữu ảnh được gửi lại cùng lượt.
+   * @returns {object} Kết quả kiểm tra hoặc thông tin run và tin USER đã đặt trước.
+   * @throws {Error} Khi giao dịch SQLite hoặc thao tác ghi tin nhắn thất bại.
+   */
+  function reserveWithinTransaction(token, input, { advanceRevision = true, validateOnly = false,
+    interruptedContext = null, expectedUserMessageId = null } = {}) {
+    if (closing) return { ok: false, status: 503, error: 'ERR_CHAT_RUNNER_CLOSING' };
+    if (typeof executeChatRun !== 'function') return { ok: false, status: 503, error: 'ERR_CHAT_EXECUTOR_UNAVAILABLE' };
+    if (validateOnly && !input.taskId) return { ok: false, status: 400, error: 'ERR_INVALID_CHAT_PAYLOAD' };
+    const bodyDigest = digestRequest(input);
+    const context = interruptedContext ?? authorizeChatRequest(token, input.projectId, input.taskId ?? null);
+    const existing = database.prepare('SELECT * FROM chat_runs WHERE project_id = ? AND request_id = ?')
+      .get(input.projectId, input.requestId);
+    if (existing) {
+      if (existing.body_digest !== bodyDigest) return { ok: false, status: 409, error: 'ERR_CHAT_IDEMPOTENCY_CONFLICT' };
+      return { ok: true, status: 200, deduplicated: true, taskId: existing.task_id,
+        runId: existing.run_id, state: existing.status };
+    }
+    if (!interruptedContext) validateChatInput(input, context, { discoverProviderCapabilities: false,
+      expectedUserMessageId });
+
+    let taskId = input.taskId;
+    if (!taskId) {
+      const clientRequestId = 'chat-' + createHash('sha256').update(input.projectId + ':' + input.requestId).digest('hex');
+      const taskResult = createTaskInTransaction(context.session, { clientRequestId, title: input.title || input.text.slice(0, 80),
+        prompt: input.text, taskType: 'UI_ONLY', projectPath: context.projectRoot, activateProject: false });
+      if (!taskResult.ok) return taskResult;
+      taskId = taskResult.task.taskId;
+    }
+    const boundContext = interruptedContext ?? authorizeChatRequest(token, input.projectId, taskId);
+    const activeRewindIntent = validateOnly ? null : database.prepare(`
+      SELECT intent_id FROM chat_rewind_file_intents
+      WHERE project_id = ? AND task_id = ? AND session_id = ? AND status IN ('APPLYING', 'UNCERTAIN')
+      LIMIT 1
+    `).get(input.projectId, taskId, taskId);
+    if (activeRewindIntent) return { ok: false, status: 409, error: 'ERR_CHAT_REWIND_INTENT_ACTIVE' };
+    const readyInput = interruptedContext ? null : validateChatInput(input, boundContext, {
+      discoverProviderCapabilities: true, expectedUserMessageId,
+    });
+    const reusedAttachmentIds = new Set();
+    if (expectedUserMessageId && Array.isArray(input.attachmentIds)) {
+      const sourceAttachment = database.prepare(`
+        SELECT 1 FROM chat_attachments
+        WHERE attachment_id = ? AND project_id = ? AND task_id = ? AND message_id = ?
+      `);
+      for (const attachmentId of input.attachmentIds) {
+        if (sourceAttachment.get(attachmentId.toLowerCase(), input.projectId, taskId, expectedUserMessageId)) {
+          reusedAttachmentIds.add(attachmentId.toLowerCase());
+        }
+      }
+    }
+    const activeRun = database.prepare(`
+      SELECT run_id FROM chat_runs WHERE project_id = ? AND task_id = ? AND session_id = ?
+        AND status IN (${ACTIVE_RUN_STATES.map(() => '?').join(', ')}) LIMIT 1
+    `).get(input.projectId, taskId, taskId, ...ACTIVE_RUN_STATES);
+    if (activeRun) return { ok: false, status: 409, error: 'ERR_CHAT_SESSION_BUSY' };
+
+    // Xác thực lượt gửi mà chưa ghi run, tin nhắn hoặc tệp đính kèm vào SQLite.
+    if (validateOnly) {
+      return { ok: true, status: 200, deduplicated: false, projectId: input.projectId,
+        taskId, validatedInput: readyInput };
+    }
+
+    const createdAt = new Date(getCurrentTime()).toISOString();
+    if (advanceRevision) advanceChatConversationRevision({ projectId: input.projectId, taskId, updatedAt: createdAt });
+    const runId = randomUUID();
+    const quotaWait = readyInput?.quotaWait ?? null;
+    database.prepare(`
+      INSERT INTO chat_runs (run_id, project_id, task_id, session_id, request_id, body_digest,
+        status, profile_reference, created_at, updated_at, started_at, finished_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+    `).run(runId, input.projectId, taskId, taskId, input.requestId, bodyDigest,
+      quotaWait ? 'WAITING_USAGE' : 'PENDING', readyInput?.profileId ?? input.profileId, createdAt, createdAt);
+    if (interruptedContext) {
+      // Lượt thay thế được khôi phục sau khi máy chủ khởi động chỉ lưu vào lịch sử với trạng thái INTERRUPTED.
+      database.prepare("UPDATE chat_runs SET status = 'INTERRUPTED', finished_at = ? WHERE run_id = ?").run(createdAt, runId);
+    }
+    const message = insertUserMessage({ projectId: input.projectId, taskId, runId, text: input.text, createdAt });
+    const newPendingAttachmentIds = (input.attachmentIds ?? []).filter((attachmentId) =>
+      !reusedAttachmentIds.has(attachmentId.toLowerCase()));
+    linkChatAttachmentsToUserMessage({ attachmentIds: newPendingAttachmentIds, messageId: message.messageId,
+      projectId: input.projectId, taskId });
+    const assistantMessageId = randomUUID();
+    const assistantSequenceNumber = message.sequenceNumber + 1;
+    const checkpointCandidates = readyInput?.nativeChatTransport && readyInput.provider === 'codex' &&
+      readyInput.mode === 'workspace_write' && Array.isArray(readyInput.resumeProfileCandidates)
+      ? readyInput.resumeProfileCandidates : null;
+    if (quotaWait || (checkpointCandidates && taskId)) {
+      const waitingInput = normalizeWaitingChatInput(input);
+      const savedInput = checkpointCandidates
+        ? JSON.stringify({ chatInput: waitingInput, providerCheckpoint: null }) : JSON.stringify(waitingInput);
+      const profileCandidates = quotaWait?.profileCandidates ?? checkpointCandidates;
+      const waitState = quotaWait ? 'WAITING' : 'DISPATCHED';
+      database.prepare(`
+        INSERT INTO chat_usage_waits (run_id, project_id, task_id, session_id, request_id, request_digest,
+          requested_profile_id, profile_candidates_json, chat_input_json, user_message_id,
+          assistant_message_id, assistant_sequence_number, next_check_at_utc, state, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(runId, input.projectId, taskId, taskId, input.requestId, bodyDigest, input.profileId,
+        JSON.stringify(profileCandidates), savedInput, message.messageId,
+        assistantMessageId, assistantSequenceNumber, quotaWait?.nextCheckAtUtc ?? createdAt, waitState, createdAt, createdAt);
+      if (!quotaWait) {
+        return { ok: true, status: 202, deduplicated: false, projectId: input.projectId, taskId, runId,
+          userMessageId: message.messageId, userSequenceNumber: message.sequenceNumber,
+          assistantMessageId, assistantSequenceNumber, projectRoot: boundContext.projectRoot,
+          validatedInput: readyInput };
+      }
+      return { ok: true, status: 202, deduplicated: false, waitingUsage: true,
+        projectId: input.projectId, taskId, runId, userMessageId: message.messageId,
+        userSequenceNumber: message.sequenceNumber, assistantMessageId, assistantSequenceNumber,
+        nextCheckAtUtc: quotaWait.nextCheckAtUtc };
+    }
+    return { ok: true, status: 202, deduplicated: false, projectId: input.projectId, taskId,
+      runId, userMessageId: message.messageId, userSequenceNumber: message.sequenceNumber,
+      assistantMessageId, assistantSequenceNumber,
+      projectRoot: boundContext.projectRoot, validatedInput: readyInput };
+  }
+
+  /** Phát reservation đã commit qua đúng luồng PENDING và khởi chạy executor một lần. */
+  function dispatchReserved(reserved, input, { publishUserMessage = true } = {}) {
+    if (!reserved.ok || reserved.deduplicated) return reserved;
+    if (reserved.waitingUsage) {
+      publishChatEvent({ projectId: reserved.projectId, type: 'chat-message', data: {
+        taskId: reserved.taskId, runId: reserved.runId, messageId: reserved.userMessageId,
+        sequenceNumber: reserved.userSequenceNumber, role: 'USER', text: input.text, status: 'WAITING_USAGE',
+      } });
+      publishChatEvent({ projectId: reserved.projectId, type: 'chat-run', data: {
+        taskId: reserved.taskId, runId: reserved.runId, status: 'WAITING_USAGE',
+        nextCheckAtUtc: reserved.nextCheckAtUtc,
+      } });
+      scheduleChatUsageWait?.(reserved.runId, reserved.nextCheckAtUtc);
+      return { ok: true, status: 202, taskId: reserved.taskId, runId: reserved.runId,
+        userMessageId: reserved.userMessageId, assistantMessageId: reserved.assistantMessageId,
+        state: 'WAITING_USAGE', nextCheckAtUtc: reserved.nextCheckAtUtc };
+    }
+    const execution = { projectId: reserved.projectId, taskId: reserved.taskId, runId: reserved.runId,
+      userMessageId: reserved.userMessageId,
+      assistantMessageId: reserved.assistantMessageId, assistantSequenceNumber: reserved.assistantSequenceNumber,
+      projectRoot: reserved.projectRoot, nativeChatTransport: Boolean(reserved.validatedInput.nativeChatTransport),
+      provider: reserved.validatedInput.provider ?? null, providerCheckpoint: null,
+      partialText: '', controller: new AbortController(), stopTimer: null, closeTimedOut: false };
+    activeExecutions.set(execution.runId, execution);
+    if (publishUserMessage) {
+      publishChatEvent({ projectId: execution.projectId, type: 'chat-message', data: {
+        taskId: execution.taskId, runId: execution.runId, messageId: reserved.userMessageId,
+        sequenceNumber: reserved.userSequenceNumber, role: 'USER', text: input.text, status: 'PENDING',
+      } });
+    }
+    publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: { taskId: execution.taskId, runId: execution.runId, status: 'PENDING' } });
+    const validatedInput = { ...input, ...reserved.validatedInput };
+    execution.promise = Promise.resolve().then(() => runReservedChat(execution, validatedInput));
+    return { ok: true, status: 202, taskId: execution.taskId, runId: execution.runId,
+      userMessageId: reserved.userMessageId, assistantMessageId: execution.assistantMessageId, state: 'PENDING' };
+  }
+
+  /** Đọc lịch chờ nội bộ; JSON lỗi được giữ nguyên trạng thái để runtime dừng an toàn. */
+  function readUsageWait(row) {
+    if (!row) return null;
+    let chatInput = null;
+    let profileCandidates = null;
+    let providerCheckpoint = null;
+    let savedInput = null;
+    try { savedInput = JSON.parse(row.chat_input_json); } catch { /* Runtime sẽ giữ run lại để Owner dừng hoặc kiểm tra. */ }
+    if (savedInput && typeof savedInput === 'object' && !Array.isArray(savedInput) &&
+      Object.hasOwn(savedInput, 'chatInput')) {
+      chatInput = savedInput.chatInput;
+      if (savedInput.providerCheckpoint && typeof savedInput.providerCheckpoint === 'object' &&
+        !Array.isArray(savedInput.providerCheckpoint)) providerCheckpoint = savedInput.providerCheckpoint;
+    } else {
+      chatInput = savedInput;
+    }
+    try { profileCandidates = JSON.parse(row.profile_candidates_json); } catch { /* Không suy đoán hồ sơ khi dữ liệu lỗi. */ }
+    return { ...row, chatInput, providerCheckpoint: providerCheckpoint ?? null, profileCandidates };
+  }
+
+  /** Trả các lượt chưa bắt đầu mà runtime phải hẹn lại hoặc đối soát lúc mở Harness. */
+  function listUsageWaits() {
+    return database.prepare(`
+      SELECT w.*, r.status AS run_status, r.started_at,
+        EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_id = w.run_id AND m.role = 'ASSISTANT') AS has_assistant_output
+      FROM chat_usage_waits w JOIN chat_runs r ON r.run_id = w.run_id
+      WHERE w.state IN ('WAITING', 'DISPATCHED')
+      ORDER BY w.next_check_at_utc, w.run_id
+    `).all().map(readUsageWait);
+  }
+
+  /** Đọc một lượt đang chờ mà không trả nội dung ra khỏi runtime. */
+  function getUsageWait(runId) {
+    return readUsageWait(database.prepare(`
+      SELECT w.*, r.status AS run_status, r.started_at,
+        EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_id = w.run_id AND m.role = 'ASSISTANT') AS has_assistant_output
+      FROM chat_usage_waits w JOIN chat_runs r ON r.run_id = w.run_id
+      WHERE w.run_id = ? AND w.state IN ('WAITING', 'DISPATCHED')
+    `).get(runId));
+  }
+
+  /** Đưa về WAITING chỉ khi DB chứng minh run chưa qua RUNNING và chưa lưu câu trả lời. */
+  function rearmUnstartedUsageWait(runId, nextCheckAtUtc) {
+    const updatedAt = new Date(getCurrentTime()).toISOString();
+    return withTransaction(() => {
+      const result = database.prepare(`
+        UPDATE chat_usage_waits SET state = 'WAITING', next_check_at_utc = ?,
+          selected_profile_id = NULL, claim_id = NULL, updated_at = ?
+        WHERE run_id = ? AND state = 'DISPATCHED'
+          AND EXISTS (SELECT 1 FROM chat_runs r WHERE r.run_id = chat_usage_waits.run_id
+            AND r.status = 'PENDING' AND r.started_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_id = chat_usage_waits.run_id
+            AND m.role = 'ASSISTANT')
+      `).run(nextCheckAtUtc, updatedAt, runId);
+      if (result.changes !== 1) return false;
+      const runUpdate = database.prepare(`
+        UPDATE chat_runs SET status = 'WAITING_USAGE', updated_at = ?
+        WHERE run_id = ? AND status = 'PENDING' AND started_at IS NULL
+      `).run(updatedAt, runId);
+      if (runUpdate.changes !== 1) throw createFileSystemError('ERR_CHAT_USAGE_WAIT_STATE_CHANGED');
+      return true;
+    });
+  }
+
+  /** Hẹn lại sau khi probe chưa cho thấy một hồ sơ dùng được ở cả hai cửa sổ. */
+  function rescheduleUsageWait(runId, nextCheckAtUtc) {
+    const updatedAt = new Date(getCurrentTime()).toISOString();
+    return withTransaction(() => database.prepare(`
+      UPDATE chat_usage_waits SET next_check_at_utc = ?, updated_at = ?
+      WHERE run_id = ? AND state = 'WAITING'
+        AND EXISTS (SELECT 1 FROM chat_runs r WHERE r.run_id = chat_usage_waits.run_id
+          AND r.status = 'WAITING_USAGE' AND r.started_at IS NULL)
+    `).run(nextCheckAtUtc, updatedAt, runId).changes === 1);
+  }
+
+  /** Claim nguyên tử và chỉ dispatch run chưa từng qua điểm bắt đầu của executor. */
+  function dispatchUsageWait(runId, { profileId, input, validatedInput }) {
+    if (closing) return { ok: false, status: 503, error: 'ERR_CHAT_RUNNER_CLOSING' };
+    const updatedAt = new Date(getCurrentTime()).toISOString();
+    const prepared = withTransaction(() => {
+      const row = database.prepare(`
+        SELECT w.*, r.status AS run_status, r.started_at, r.body_digest
+        FROM chat_usage_waits w JOIN chat_runs r ON r.run_id = w.run_id
+        WHERE w.run_id = ?
+      `).get(runId);
+      if (!row || row.state !== 'WAITING' || row.run_status !== 'WAITING_USAGE' || row.started_at !== null ||
+        row.body_digest !== row.request_digest || Date.parse(row.next_check_at_utc) > getCurrentTime() ||
+        validatedInput?.profileId !== profileId) return null;
+      let candidates;
+      try { candidates = JSON.parse(row.profile_candidates_json); } catch { return null; }
+      if (!Array.isArray(candidates) || !candidates.some((candidate) => candidate?.profileId === profileId)) return null;
+      const userMessage = database.prepare(`
+        SELECT message_id, sequence_number FROM chat_messages
+        WHERE message_id = ? AND project_id = ? AND task_id = ? AND session_id = ? AND run_id = ? AND role = 'USER'
+      `).get(row.user_message_id, row.project_id, row.task_id, row.session_id, runId);
+      if (!userMessage || database.prepare(`
+        SELECT 1 FROM chat_messages WHERE run_id = ? AND role = 'ASSISTANT' LIMIT 1
+      `).get(runId)) return null;
+      const claimId = randomUUID();
+      const runUpdate = database.prepare(`
+        UPDATE chat_runs SET status = 'PENDING', profile_reference = ?, updated_at = ?
+        WHERE run_id = ? AND status = 'WAITING_USAGE' AND started_at IS NULL AND body_digest = ?
+      `).run(profileId, updatedAt, runId, row.request_digest);
+      if (runUpdate.changes !== 1) return null;
+      const waitUpdate = database.prepare(`
+        UPDATE chat_usage_waits SET state = 'DISPATCHED', selected_profile_id = ?, claim_id = ?, updated_at = ?
+        WHERE run_id = ? AND state = 'WAITING'
+      `).run(profileId, claimId, updatedAt, runId);
+      if (waitUpdate.changes !== 1) throw createFileSystemError('ERR_CHAT_USAGE_WAIT_STATE_CHANGED');
+      return { ok: true, status: 202, projectId: row.project_id, taskId: row.task_id, runId,
+        userMessageId: userMessage.message_id, userSequenceNumber: userMessage.sequence_number,
+        assistantMessageId: row.assistant_message_id, assistantSequenceNumber: row.assistant_sequence_number,
+        projectRoot: validatedInput.projectRoot, validatedInput };
+    });
+    if (!prepared) return { ok: false, status: 409, error: 'ERR_CHAT_USAGE_WAIT_CLAIM_LOST' };
+    return dispatchReserved(prepared, input, { publishUserMessage: false });
+  }
+
+  /** Giữ nguyên hợp đồng send: giao dịch reserve trước rồi mới phát sự kiện và chạy executor. */
+  function send(token, input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, status: 400, error: 'ERR_INVALID_CHAT_PAYLOAD' };
+    }
+    if (closing) return { ok: false, status: 503, error: 'ERR_CHAT_RUNNER_CLOSING' };
+    if (typeof executeChatRun !== 'function') return { ok: false, status: 503, error: 'ERR_CHAT_EXECUTOR_UNAVAILABLE' };
+    const reserved = withTransaction(() => reserveWithinTransaction(token, input));
+    return dispatchReserved(reserved, input);
+  }
+
+  /** Nhận đúng lời bàn giao Điều phối viên gửi và chỉ claim checkpoint A một lần. */
+  function resume(token, input, { validateSource } = {}) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+      typeof input.sourceRunId !== 'string' || input.sourceRunId.length === 0) {
+      return { ok: false, status: 400, error: 'ERR_INVALID_CHAT_HANDOFF_PAYLOAD' };
+    }
+    if (closing) return { ok: false, status: 503, error: 'ERR_CHAT_RUNNER_CLOSING' };
+    if (typeof executeChatRun !== 'function') return { ok: false, status: 503, error: 'ERR_CHAT_EXECUTOR_UNAVAILABLE' };
+
+    const bodyDigest = digestRequest(input);
+    const reservation = withTransaction(() => {
+      const source = database.prepare(`
+        SELECT wait.state AS wait_state, wait.claim_id, wait.user_message_id, run.status AS run_status,
+          run.project_id, run.task_id, run.session_id
+        FROM chat_usage_waits AS wait JOIN chat_runs AS run ON run.run_id = wait.run_id
+        WHERE wait.run_id = ?
+      `).get(input.sourceRunId);
+      if (!source || source.project_id !== input.projectId || source.task_id !== input.taskId ||
+        source.session_id !== input.taskId) {
+        return { ok: false, status: 404, error: 'ERR_CHAT_HANDOFF_SOURCE_NOT_FOUND' };
+      }
+
+      const existingRun = database.prepare(`
+        SELECT run_id, body_digest, status, task_id FROM chat_runs
+        WHERE project_id = ? AND request_id = ?
+      `).get(input.projectId, input.requestId);
+      if (existingRun) {
+        if (existingRun.body_digest !== bodyDigest) {
+          return { ok: false, status: 409, error: 'ERR_CHAT_IDEMPOTENCY_CONFLICT' };
+        }
+        if (source.wait_state === 'DISPATCHED' && source.claim_id === existingRun.run_id) {
+          return { ok: true, status: 200, deduplicated: true, taskId: existingRun.task_id,
+            runId: existingRun.run_id, state: existingRun.status };
+        }
+        return { ok: false, status: 409, error: 'ERR_CHAT_HANDOFF_ALREADY_DISPATCHED' };
+      }
+      if (source.wait_state === 'DISPATCHED' && source.claim_id) {
+        return { ok: false, status: 409, error: 'ERR_CHAT_HANDOFF_ALREADY_DISPATCHED' };
+      }
+
+      if (source.run_status !== 'PAUSED_QUOTA' || source.wait_state !== 'MID_RUN_PAUSED') {
+        return { ok: false, status: 409, error: 'ERR_CHAT_HANDOFF_SOURCE_NOT_PAUSED' };
+      }
+
+      const sourceUserMessage = database.prepare(`
+        SELECT message_id FROM chat_messages
+        WHERE message_id = ? AND project_id = ? AND task_id = ? AND session_id = ? AND run_id = ? AND role = 'USER'
+      `).get(source.user_message_id, input.projectId, input.taskId, input.taskId, input.sourceRunId);
+      if (!sourceUserMessage) return { ok: false, status: 409, error: 'ERR_CHAT_HANDOFF_SOURCE_NOT_FOUND' };
+
+      const requestedAttachmentIds = Array.isArray(input.attachmentIds) ? input.attachmentIds : [];
+      const sourceAttachmentCount = requestedAttachmentIds.length > 0 && requestedAttachmentIds.length <= 4
+        ? requestedAttachmentIds.filter((attachmentId) => typeof attachmentId === 'string' && database.prepare(`
+          SELECT 1 FROM chat_attachments
+          WHERE attachment_id = ? AND project_id = ? AND task_id = ? AND message_id = ?
+        `).get(attachmentId.toLowerCase(), input.projectId, input.taskId, sourceUserMessage.message_id)).length
+        : 0;
+      const expectedUserMessageId = sourceAttachmentCount > 0
+        ? sourceUserMessage.message_id : null;
+
+      // Y?u c?u m?i ph?i ??i so?t ngu?n tr??c khi ??t l??t B. Y?u c?u g?i l?i ?? ???c x? l? ? tr?n.
+      validateSource?.();
+      const reserved = reserveWithinTransaction(token, input, { expectedUserMessageId });
+      if (!reserved.ok) return reserved;
+      if (reserved.deduplicated) return reserved;
+      if (reserved.waitingUsage || reserved.validatedInput?.profileId !== input.profileId) {
+        throw createFileSystemError('ERR_CHAT_HANDOFF_PROFILE_UNAVAILABLE');
+      }
+
+      const updatedAt = new Date(getCurrentTime()).toISOString();
+      const claimed = database.prepare(`
+        UPDATE chat_usage_waits SET state = 'DISPATCHED', claim_id = ?, updated_at = ?
+        WHERE run_id = ? AND state = 'MID_RUN_PAUSED'
+          AND EXISTS (SELECT 1 FROM chat_runs WHERE run_id = chat_usage_waits.run_id AND status = 'PAUSED_QUOTA')
+      `).run(reserved.runId, updatedAt, input.sourceRunId);
+      if (claimed.changes !== 1) throw createFileSystemError('ERR_CHAT_HANDOFF_SOURCE_NOT_PAUSED');
+      return reserved;
+    });
+
+    if (!reservation.ok || reservation.deduplicated) return reservation;
+    return dispatchReserved(reservation, input);
+  }
+
+  /** Xác thực project/task/run, nhận Hủy lặp an toàn và trả 202 khi chưa xác nhận dừng. */
+  function stop(token, input) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, status: 400, error: 'ERR_INVALID_CHAT_STOP_PAYLOAD' };
+    }
+    const { projectId, taskId, runId } = input;
+    const stopResult = withTransaction(() => {
+      authorizeChatRequest(token, projectId, taskId);
+      const run = database.prepare(`
+        SELECT run_id, status FROM chat_runs
+        WHERE project_id = ? AND task_id = ? AND session_id = ? AND run_id = ?
+      `).get(projectId, taskId, taskId, runId);
+      if (!run) return { ok: false, status: 404, error: 'ERR_CHAT_RUN_NOT_FOUND' };
+      if (run.status === 'WAITING_USAGE') {
+        const updatedAt = new Date(getCurrentTime()).toISOString();
+        database.prepare(`
+          UPDATE chat_runs SET status = 'STOPPED', updated_at = ?, finished_at = ?
+          WHERE run_id = ? AND status = 'WAITING_USAGE'
+        `).run(updatedAt, updatedAt, runId);
+        database.prepare(`
+          UPDATE chat_usage_waits SET state = 'CANCELLED', updated_at = ?
+          WHERE run_id = ? AND state IN ('WAITING', 'DISPATCHED')
+        `).run(updatedAt, runId);
+        return { ok: true, status: 200, taskId, runId, state: 'STOPPED', terminal: true,
+          stoppedBeforeSpawn: true };
+      }
+      if (TERMINAL_RUN_STATES.has(run.status) || run.status === 'STOP_UNVERIFIED') {
+        return { ok: true, status: 200, taskId, runId, state: run.status, terminal: true };
+      }
+      const updatedAt = new Date(getCurrentTime()).toISOString();
+      database.prepare("UPDATE chat_runs SET status = 'STOPPING', updated_at = ? WHERE run_id = ?").run(updatedAt, runId);
+      return { ok: true, status: 202, taskId, runId, state: 'STOPPING', terminal: false };
+    });
+    if (!stopResult.ok) return stopResult;
+    if (stopResult.stoppedBeforeSpawn) {
+      publishChatEvent({ projectId, type: 'chat-run', data: { taskId, runId, status: 'STOPPED' } });
+      return stopResult;
+    }
+    if (stopResult.terminal) return stopResult;
+    const execution = activeExecutions.get(runId);
+    if (!execution) {
+      markStopUnverified({ runId, projectId, taskId });
+      return { ok: true, status: 202, taskId, runId, state: 'STOP_UNVERIFIED' };
+    }
+    execution.controller.abort();
+    execution.stopTimer = setTimeout(() => markStopUnverified(execution), stopConfirmationTimeoutMs);
+    execution.stopTimer.unref();
+    publishChatEvent({ projectId, type: 'chat-run', data: { taskId, runId, status: 'STOPPING' } });
+    return stopResult;
+  }
+
+  /** Ngừng nhận lượt mới và gửi tín hiệu Hủy cho mọi lượt còn đang chạy. */
+  function beginClose() {
+    if (closing) return;
+    closing = true;
+    for (const execution of activeExecutions.values()) {
+      const updatedAt = new Date(getCurrentTime()).toISOString();
+      const changes = withTransaction(() => database.prepare(`
+        UPDATE chat_runs SET status = 'STOPPING', updated_at = ?
+        WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
+      `).run(updatedAt, execution.runId).changes);
+      if (changes) publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+        taskId: execution.taskId, runId: execution.runId, status: 'STOPPING',
+      } });
+      execution.controller.abort();
+    }
+  }
+
+  /** Chờ runner trong giới hạn cấu hình rồi để các lượt chưa dứt ở STOP_UNVERIFIED. */
+  async function close() {
+    beginClose();
+    const executions = [...activeExecutions.values()];
+    if (executions.length === 0) return { timedOutRunIds: [] };
+    let timeoutHandle;
+    const drained = Promise.allSettled(executions.map((execution) => execution.promise)).then(() => true);
+    const timedOut = await Promise.race([drained, new Promise((resolve) => {
+      timeoutHandle = setTimeout(() => resolve(false), drainTimeoutMs);
+    })]);
+    clearTimeout(timeoutHandle);
+    if (timedOut) return { timedOutRunIds: [] };
+
+    const timedOutExecutions = [...activeExecutions.values()];
+    for (const execution of timedOutExecutions) {
+      // Fixture có thể không tôn trọng AbortSignal; bỏ qua kết quả muộn trước khi SQLite đóng.
+      execution.closeTimedOut = true;
+      if (execution.stopTimer) clearTimeout(execution.stopTimer);
+      markStopUnverified(execution);
+      activeExecutions.delete(execution.runId);
+    }
+    return { timedOutRunIds: timedOutExecutions.map((execution) => execution.runId) };
+  }
+
+  return { send, resume, reserveWithinTransaction, dispatchReserved, listUsageWaits, getUsageWait,
+    rearmUnstartedUsageWait, rescheduleUsageWait, dispatchUsageWait, stop, beginClose, close };
+}
+
+/**
+ * Chạy CLI qua helper Win32, gửi đầu vào theo khung giao thức và chờ đóng đủ các luồng.
+ * @param {{spawnProcess?: typeof spawn}} options Bộ tạo tiến trình, có thể thay bằng fixture.
+ * @returns {(request: {absoluteHelperPath: string, executablePath: string, commandArguments: string[], workingDirectory: string, environment: NodeJS.ProcessEnv, standardInput: string, provider?: string, abortSignal?: AbortSignal, onStandardOutput?: (text: string) => void, onProviderEvent?: (event: object) => void}) => Promise<{exitCode: number | null, processExited: boolean, outputDrained: boolean, stopConfirmed: boolean, quotaFailure: string | null}>}
+ */
+export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
+  return async function run({
+    absoluteHelperPath,
+    executablePath,
+    commandArguments,
+    workingDirectory,
+    environment,
+    standardInput,
+    provider,
+    abortSignal,
+    onStandardOutput,
+    onProviderEvent,
+  }) {
+    if (abortSignal?.aborted) {
+      return { exitCode: 130, processExited: true, outputDrained: true, stopConfirmed: true, quotaFailure: null };
+    }
+
+    const inputBytes = Buffer.from(standardInput, 'utf8');
+    if (inputBytes.length > 16 * 1024 * 1024) {
+      throw new RangeError('standardInput exceeds the 16 MiB limit');
+    }
+
+    const child = spawnProcess(
+      absoluteHelperPath,
+      ['--m4-run-v1', executablePath, ...commandArguments],
+      {
+        cwd: workingDirectory,
+        env: environment,
+        shell: false,
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    const parseCodexJsonl = provider === 'codex' && typeof onProviderEvent === 'function';
+
+    return await new Promise((resolve, reject) => {
+      let abortRequested = false;
+      let settled = false;
+      let inputFrameWritten = false;
+      let outputHandlerError;
+      let processExitObserved = false;
+      let processExitCode = null;
+      let processExitSignal = null;
+      const standardErrorChunks = [];
+      let capturedStandardErrorBytes = 0;
+      let codexOutputLineBuffer = '';
+      let codexReportedQuota = false;
+      const emittedTextByItemId = new Map();
+
+      const removeAbortListener = () => {
+        abortSignal?.removeEventListener('abort', requestStop);
+      };
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        removeAbortListener();
+        reject(error);
+      };
+      const requestStop = () => {
+        if (abortRequested || settled) return;
+        abortRequested = true;
+        if (inputFrameWritten) {
+          try {
+            child.stdin.write('C');
+          } catch (error) {
+            fail(error);
+          }
+        }
+      };
+
+      /** Chuyển một dòng JSONL Codex thành checkpoint và nội dung tin nhắn đã hoàn tất/cập nhật. */
+      const handleCodexJsonLine = (line) => {
+        if (line.length === 0) return;
+        if (Buffer.byteLength(line, 'utf8') > MAXIMUM_CODEX_EVENT_LINE_BYTES) {
+          outputHandlerError ??= new RangeError('Codex structured event exceeds the 1 MiB limit');
+          return;
+        }
+        let event;
+        try { event = JSON.parse(line); }
+        catch {
+          // Giữ thông báo lỗi chữ thường từ CLI để người dùng còn thấy lý do dừng.
+          if (!line.startsWith('{') && typeof onStandardOutput === 'function') onStandardOutput(line + '\n');
+          return;
+        }
+        if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+        // Codex JSONL có thể báo usage_limit_exceeded trong lỗi của lượt dù stderr hoàn toàn rỗng.
+        // Chỉ đọc trường lỗi từ sự kiện lỗi. Nội dung câu trả lời về quota không đổi trạng thái lượt.
+        const providerError = event.type === 'turn.failed' ? event.error : event.type === 'error' ? event : null;
+        if (providerError) {
+          codexReportedQuota ||= [providerError.message, providerError.code].some((value) =>
+            typeof value === 'string' && hasProviderQuotaMarker(value, provider));
+        }
+        try { onProviderEvent(event); }
+        catch (error) { outputHandlerError ??= error; }
+        const item = event.item;
+        if ((event.type === 'item.updated' || event.type === 'item.completed') &&
+          item?.type === 'agent_message' && typeof item.text === 'string' && typeof onStandardOutput === 'function') {
+          const itemId = typeof item.id === 'string' ? item.id : 'codex-agent-message';
+          const previousText = emittedTextByItemId.get(itemId) ?? '';
+          if (item.text.startsWith(previousText)) {
+            const textDelta = item.text.slice(previousText.length);
+            if (textDelta.length > 0) onStandardOutput(textDelta);
+            emittedTextByItemId.set(itemId, item.text);
+          }
+        } else if (event.type === 'item.agent_message.delta' && typeof event.delta === 'string' &&
+          typeof onStandardOutput === 'function') {
+          const itemId = typeof event.item_id === 'string' ? event.item_id : 'codex-agent-message';
+          const previousText = emittedTextByItemId.get(itemId) ?? '';
+          onStandardOutput(event.delta);
+          emittedTextByItemId.set(itemId, previousText + event.delta);
+        }
+      };
+
+      /** Tách JSONL theo newline vì pipe có thể chia một event thành nhiều chunk. */
+      const handleCodexOutputChunk = (text) => {
+        codexOutputLineBuffer += text;
+        if (Buffer.byteLength(codexOutputLineBuffer, 'utf8') > MAXIMUM_CODEX_EVENT_LINE_BYTES &&
+          !codexOutputLineBuffer.includes('\n')) {
+          outputHandlerError ??= new RangeError('Codex structured event exceeds the 1 MiB limit');
+          codexOutputLineBuffer = '';
+          return;
+        }
+        let newlineIndex = codexOutputLineBuffer.indexOf('\n');
+        // Mỗi lần lặp chỉ gửi một event trọn vẹn để checkpoint không nhận JSON bị cắt giữa pipe.
+        while (newlineIndex >= 0) {
+          handleCodexJsonLine(codexOutputLineBuffer.slice(0, newlineIndex).replace(/\r$/, ''));
+          codexOutputLineBuffer = codexOutputLineBuffer.slice(newlineIndex + 1);
+          newlineIndex = codexOutputLineBuffer.indexOf('\n');
+        }
+      };
+
+      child.stdout.on('data', (text) => {
+        if (parseCodexJsonl) {
+          try { handleCodexOutputChunk(text); }
+          catch (error) { outputHandlerError ??= error; }
+          return;
+        }
+        if (typeof onStandardOutput !== 'function') return;
+        try {
+          onStandardOutput(text);
+        } catch (error) {
+          outputHandlerError ??= error;
+        }
+      });
+      child.stderr.on('data', (text) => {
+        const remainingBytes = MAXIMUM_PROVIDER_STDERR_BYTES - capturedStandardErrorBytes;
+        if (remainingBytes <= 0) return;
+        const chunkBytes = Buffer.from(text, 'utf8');
+        const boundedChunk = chunkBytes.subarray(0, remainingBytes);
+        standardErrorChunks.push(boundedChunk);
+        capturedStandardErrorBytes += boundedChunk.length;
+      });
+      child.stdin.on('error', fail);
+      child.stdout.on('error', fail);
+      child.stderr.on('error', fail);
+      child.on('error', fail);
+      child.once('exit', (exitCode, signal) => {
+        processExitObserved = true;
+        processExitCode = exitCode;
+        processExitSignal = signal;
+      });
+      child.on('close', (closeExitCode, closeSignal) => {
+        if (settled) return;
+        if (parseCodexJsonl && codexOutputLineBuffer.length > 0) {
+          try { handleCodexJsonLine(codexOutputLineBuffer.replace(/\r$/, '')); }
+          catch (error) { outputHandlerError ??= error; }
+          codexOutputLineBuffer = '';
+        }
+        if (outputHandlerError) {
+          fail(outputHandlerError);
+          return;
+        }
+        settled = true;
+        removeAbortListener();
+        const processExited = processExitObserved &&
+          (processExitCode === closeExitCode || (processExitCode === null && processExitSignal === closeSignal));
+        const stderrText = Buffer.concat(standardErrorChunks, capturedStandardErrorBytes).toString('utf8');
+        resolve({
+          exitCode: processExited ? processExitCode : null,
+          processExited,
+          outputDrained: true,
+          stopConfirmed: abortRequested && processExited && processExitCode === 130,
+          quotaFailure: !abortRequested && processExited && Number.isInteger(processExitCode) && processExitCode !== 0 &&
+            (codexReportedQuota || hasProviderQuotaMarker(stderrText, provider)) ? 'PROVIDER_QUOTA' : null,
+        });
+      });
+
+      if (abortSignal) {
+        abortSignal.addEventListener('abort', requestStop, { once: true });
+        if (abortSignal.aborted) requestStop();
+      }
+
+      const frame = Buffer.allocUnsafe(5 + inputBytes.length);
+      frame[0] = 'S'.charCodeAt(0);
+      frame.writeUInt32LE(inputBytes.length, 1);
+      inputBytes.copy(frame, 5);
+      try {
+        child.stdin.write(frame);
+        inputFrameWritten = true;
+        if (abortRequested) child.stdin.write('C');
+      } catch (error) {
+        fail(error);
+      }
+    });
+  };
+}

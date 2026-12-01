@@ -2,6 +2,69 @@
   "schemaVersion": 2,
   "updatedAt": "2026-11-26T22:24:00+07:00",
   "ownerApprovalOlId": "OL-2026-11-26-A32",
+  "assignmentTicketPolicies": {
+    "m4-x23": {
+      "policyId": "M4-X23",
+      "approvalId": "OL-2026-11-28-X23",
+      "provider": "codex",
+      "serviceTier": "fast",
+      "readOnlyRoles": ["RESEARCHER", "TESTER", "CTO"],
+      "writerRoles": ["EXECUTOR"],
+      "taskBundles": {
+        "harness-m4-gate7": {
+          "phase": "PHASE_1_DISCOVERY",
+          "slots": {
+            "m4-r": { "role": "RESEARCHER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 1 }
+          }
+        },
+        "harness-m4-1-2a": {
+          "phase": "PHASE_2_EXECUTION",
+          "branchSlug": "lane1-m4-1-2a",
+          "slots": {
+            "m4-1-2a-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 61, "supplementalApprovalOlId": "OL-2026-11-30-X38" },
+            "m4-1-2a-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
+            "m4-1-2a-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+          }
+        },
+        "harness-m4-1-2b": {
+          "phase": "PHASE_2_EXECUTION",
+          "branchSlug": "lane2-m4-1-2b",
+          "slots": {
+            "m4-1-2b-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 5 },
+            "m4-1-2b-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
+            "m4-1-2b-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+          }
+        },
+        "harness-m4-1-quota-windows": {
+          "phase": "PHASE_2_EXECUTION",
+          "branchSlug": "lane5-m4-1-quota-windows",
+          "slots": {
+            "m4-1-quota-windows-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 3, "supplementalApprovalOlId": "OL-2026-11-30-X38" },
+            "m4-1-quota-windows-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
+            "m4-1-quota-windows-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+          }
+        },
+        "harness-m4-2-3a": {
+          "phase": "PHASE_2_EXECUTION",
+          "branchSlug": "lane3-m4-2-3a",
+          "slots": {
+            "m4-2-3a-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 3 },
+            "m4-2-3a-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
+            "m4-2-3a-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+          }
+        },
+        "harness-m4-2-3b": {
+          "phase": "PHASE_2_EXECUTION",
+          "branchSlug": "lane4-m4-2-3b",
+          "slots": {
+            "m4-2-3b-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 3 },
+            "m4-2-3b-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
+            "m4-2-3b-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+          }
+        }
+      }
+    }
+  },
   "routingPolicy": {
     "mode": "live_usage_dynamic",
     "replacesFixedRatio": "70_30_removed_per_outsider_audit",
@@ -73,15 +136,14 @@
     "requiredFields": ["id", "displayName", "cli", "modelFlag", "effortFlag", "models"],
     "optionalFields": ["profileEnv", "profileFlag", "usageCommand", "supportsFastMode"]
   },
-  "defaultPreset": "do-an-3-default",
+  "defaultPreset": "harness-default",
   "presets": {
-    "do-an-3-default": {
-      "label": "Do an 3 Default (Gemini + Codex)",
-      "description": "Preset chuẩn theo luật dự án: Gemini điều phối/khảo sát/chú thích C#, Codex thực thi & kiểm định, định tuyến linh hoạt theo Live Usage 5h/7d.",
+    "harness-default": {
+      "label": "Harness Default (Gemini + Codex)",
+      "description": "Gemini điều phối và khảo sát. Codex thực thi và kiểm định. Harness định tuyến theo hạn mức còn lại.",
       "hardPins": {
         "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "RESEARCHER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
-        "COMMENTER": { "provider": "antigravity", "model": "gemini-4-hydrogen", "effort": "high", "appliesTo": "unity-csharp-only" }
+        "RESEARCHER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" }
       },
       "roles": {
         "ORCHESTRATOR": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high", "userSelectableEffort": true },

@@ -6,14 +6,14 @@
   "description": "Standalone Multi-Agent Orchestration Harness (Node.js 24, zero external node_modules)",
   "scripts": {
     "start": "node Tools/AgentHarness/src/server.mjs",
-    "test:ux": "node --test Tools/AgentHarness/test/test-m3-3-ux-api.mjs",
-    "test:cdp": "node --test Tools/AgentHarness/test/test-m3-3-ui-cdp.mjs",
-    "test:stacks": "node --test Tools/AgentHarness/test/test-m3-3-stacks.mjs",
-    "test:m32": "node --test Tools/AgentHarness/test/test-m3-2-orchestration.mjs",
-    "test:e2e": "node --test Tools/AgentHarness/test/test-harness-e2e.mjs",
+    "test:ux": "node --test Tools/AgentHarness/test/test_user_experience_endpoints.mjs",
+    "test:cdp": "node --test Tools/AgentHarness/test/test_browser_interface.mjs",
+    "test:stacks": "node --test Tools/AgentHarness/test/test_project_stacks.mjs",
+    "test:m32": "node --test Tools/AgentHarness/test/test_orchestration.mjs",
+    "test:e2e": "node --test Tools/AgentHarness/test/test_harness_end_to_end.mjs",
     "test:clean-room": "node Tools/AgentHarness/scripts/clean_room_smoke_test.mjs",
     "test:all": "npm run test:ux && npm run test:cdp && npm run test:stacks && npm run test:m32 && npm run test:e2e && npm run test:clean-room",
-    "scan:secrets": "node Tools/AIControlPlane/scan-secrets.mjs"
+    "scan:secrets": "node Tools/AIControlPlane/scan_secrets.mjs"
   },
   "engines": {
     "node": ">=24.0.0"

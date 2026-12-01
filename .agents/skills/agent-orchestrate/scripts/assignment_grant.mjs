@@ -1,17 +1,24 @@
 #!/usr/bin/env node
-// Quản lý Cổng duyệt Bảng phân công (Pre-Dispatch Assignment Grant),
-// cưỡng chế 3 Đinh Ghim Cố Định (Coding = gpt-6.2-sol high, Researcher = Gemini 4 Neon High, Commenter = Gemini 4 Hydrogen High),
-// khóa Gemini 4 Carbon (OWNER-LOCKED) và Argon Sunset Watchdog (2026-11-30T00:00:00+07:00) theo OL-2026-11-26-A01..A07.
+/** Kiểm bảng phân công đã được Owner duyệt và theo dõi số lượt còn lại của mỗi slot. */
 
-import fs from "node:fs";
-import path from "node:path";
+import fileSystem from "node:fs";
+import filePath from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export const ARGON_SUNSET_ISO = "2026-11-30T00:00:00+07:00";
 export const ARGON_SUNSET_MS = Date.parse(ARGON_SUNSET_ISO);
 
 const OL_ID_RE = /^OL-\d{4}-\d{2}-\d{2}-[A-Z]\d{2}$/;
+const X23_APPROVAL_ID = "OL-2026-11-28-X23";
 const GRANT_DIR_REL = "agents/branches/.control/grants";
+const GRANT_LOCK_TIMEOUT_MS = 5000;
+const STALE_GRANT_LOCK_MS = 30_000;
+const GRANT_LOCK_POLL_MS = 15;
+const MODEL_POLICY_PATH = filePath.resolve(
+  filePath.dirname(fileURLToPath(import.meta.url)),
+  "../../../config/model-policy.json"
+);
 
 const ALLOWED_ROLES = new Set([
   "ORCHESTRATOR",
@@ -28,6 +35,7 @@ const ALLOWED_ROLES = new Set([
   "CTO",
 ]);
 
+/** Dừng xử lý với mã thoát 2 khi điều kiện kiểm tra không đạt. */
 function requireRule(condition, message) {
   if (!condition) {
     const err = new Error(message);
@@ -36,12 +44,21 @@ function requireRule(condition, message) {
   }
 }
 
+/** Kiểm tra Argon đã tới mốc ngừng hỗ trợ. Khi bỏ tham số, ưu tiên HARNESS_NOW_ISO rồi mới dùng giờ hệ thống. */
 export function isArgonRetired(nowIso = process.env.HARNESS_NOW_ISO) {
   const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
   requireRule(!Number.isNaN(nowMs), `Mốc thời gian không hợp lệ: ${nowIso}`);
   return nowMs >= ARGON_SUNSET_MS;
 }
 
+/** Trả model Argon đã chọn và tự chuyển sang Neon nếu được cho phép sau ngày ngừng hỗ trợ.
+ * @param {string} modelLabel Tên model trong slot.
+ * @param {string} effort Mức effort của model.
+ * @param {boolean} autoFallback Cho phép tự chuyển model khi Argon hết hạn.
+ * @param {string} nowIso Mốc ISO dùng để kiểm tra thời hạn.
+ * @returns {{model: string, effort: string, autoFallbackFrom: string|null}} Model và effort cần dùng.
+ * @throws Khi mốc thời gian sai hoặc Argon đã hết hạn mà không cho phép tự chuyển.
+ */
 export function resolveArgonModel(
   modelLabel,
   effort,
@@ -69,47 +86,60 @@ export function resolveArgonModel(
 
 const ALLOWED_THREAT_TIERS = new Set(["TIER_A", "TIER_B", "TIER_C"]);
 
+/** Chuẩn hóa tên provider và đổi bí danh antigravity thành gemini. */
 function normalizeProvider(raw) {
   const p = String(raw || "").trim().toLowerCase();
   if (p === "antigravity") return "gemini";
   return p;
 }
 
+/** Chạy hàm được truyền vào khi giữ khóa grant rồi xóa khóa sau khi hàm kết thúc.
+ * @param {string} grantPath Đường dẫn tệp grant cần khóa.
+ * @param {Function} fn Thao tác đọc hoặc ghi grant.
+ * @returns {*} Kết quả của hàm được truyền vào.
+ * @throws Khi không lấy được khóa trong thời hạn hoặc thao tác bên trong thất bại.
+ */
 function withGrantLock(grantPath, fn) {
   const lockPath = `${grantPath}.lock`;
-  fs.mkdirSync(path.dirname(grantPath), { recursive: true });
-  const deadline = Date.now() + 5000;
-  let fd = null;
-  while (fd === null) {
+  fileSystem.mkdirSync(filePath.dirname(grantPath), { recursive: true });
+  const deadline = Date.now() + GRANT_LOCK_TIMEOUT_MS;
+  let lockHandle = null;
+  while (lockHandle === null) {
     try {
-      fd = fs.openSync(lockPath, "wx", 0o600);
-    } catch (err) {
-      if (err && err.code === "EEXIST") {
-        // Stale lock recovery (> 30s)
-        try {
-          const st = fs.statSync(lockPath);
-          if (Date.now() - st.mtimeMs > 30000) {
-            fs.rmSync(lockPath, { force: true });
-            continue;
-          }
-        } catch {}
-        if (Date.now() > deadline) {
-          requireRule(false, "ERR_GRANT_LOCK_TIMEOUT: Không lấy được khóa nguyên tử trên file Assignment Grant.");
+      // Chế độ wx chỉ tạo tệp khi chưa có khóa để hai lượt dùng cùng grant không ghi đè số lượt của nhau.
+      lockHandle = fileSystem.openSync(lockPath, "wx", 0o600);
+    } catch (error) {
+      if (!error || error.code !== "EEXIST") throw error;
+      try {
+        const lockInfo = fileSystem.statSync(lockPath);
+        if (Date.now() - lockInfo.mtimeMs > STALE_GRANT_LOCK_MS) {
+          fileSystem.rmSync(lockPath, { force: true });
+          continue;
         }
-        const waitUntil = Date.now() + 15;
-        while (Date.now() < waitUntil) {}
-        continue;
+      } catch {
+        // Khóa có thể vừa được tiến trình khác xóa. Thử mở lại cho đến khi hết thời gian chờ.
       }
-      throw err;
+      if (Date.now() > deadline) {
+        requireRule(false, "ERR_GRANT_LOCK_TIMEOUT: Không lấy được khóa nguyên tử trên file Assignment Grant.");
+      }
+      const nextPollAt = Date.now() + GRANT_LOCK_POLL_MS;
+      while (Date.now() < nextPollAt) {
+        // Giữ khoảng cách giữa hai lần thử mở tệp khóa đồng bộ.
+      }
     }
   }
   try {
     return fn();
   } finally {
-    try { fs.closeSync(fd); } catch {}
-    fs.rmSync(lockPath, { force: true });
+    try {
+      fileSystem.closeSync(lockHandle);
+    } catch {
+      // Vẫn thử xóa tệp khóa để lượt sau có thể tiếp tục.
+    }
+    fileSystem.rmSync(lockPath, { force: true });
   }
 }
+/** Đưa tên model về dạng chữ thường, bỏ ngoặc và nối các từ bằng dấu gạch ngang. */
 function normalizeModelKey(model) {
   return String(model || "")
     .trim()
@@ -118,12 +148,121 @@ function normalizeModelKey(model) {
     .replace(/\s+/g, "-");
 }
 
+function readModelPolicy() {
+  return JSON.parse(fileSystem.readFileSync(MODEL_POLICY_PATH, "utf8"));
+}
+
+// Chỉ mở ngoại lệ khi cả mã Owner và task khớp policy đã lưu.
+function ticketPolicyForSpec(rawSpec) {
+  let modelPolicy;
+  try {
+    modelPolicy = readModelPolicy();
+  } catch (error) {
+    if (error?.code === "ENOENT" && rawSpec.ownerApprovalOlId !== X23_APPROVAL_ID) return null;
+    throw error;
+  }
+  const configuredTickets = Object.values(modelPolicy.assignmentTicketPolicies || {});
+  const ticket = configuredTickets.find(
+    (candidate) => candidate.approvalId === rawSpec.ownerApprovalOlId
+  ) || null;
+  if (ticket) {
+    const bundle = ticket.taskBundles[rawSpec.taskId];
+    requireRule(
+      bundle,
+      `ERR_TICKET_TASK_MISMATCH: Task "${rawSpec.taskId}" is not listed in the X23 policy.`
+    );
+    requireRule(
+      rawSpec.phase === bundle.phase,
+      `ERR_TICKET_PHASE_MISMATCH: Task "${rawSpec.taskId}" requires phase "${bundle.phase}".`
+    );
+  } else {
+    requireRule(
+      !configuredTickets.some((candidate) => candidate.taskBundles?.[rawSpec.taskId]),
+      `ERR_TICKET_APPROVAL_MISMATCH: Task "${rawSpec.taskId}" requires its configured X23 approval.`
+    );
+  }
+  return ticket;
+}
+
+// Đối chiếu policy đã lưu với cấu hình hiện hành trước khi tin vào marker Fast.
+function ticketPolicyForGrant(grant) {
+  let modelPolicy;
+  try {
+    modelPolicy = readModelPolicy();
+  } catch (error) {
+    if (
+      error?.code === "ENOENT" &&
+      !grant.ticketPolicy &&
+      grant.ownerApprovalOlId !== X23_APPROVAL_ID
+    ) return null;
+    throw error;
+  }
+  if (!grant.ticketPolicy) {
+    const missingSnapshot = Object.values(modelPolicy.assignmentTicketPolicies || {}).some(
+      (ticket) =>
+        ticket.approvalId === grant.ownerApprovalOlId ||
+        ticket.taskBundles?.[grant.taskId]
+    );
+    requireRule(
+      !missingSnapshot,
+      `ERR_TICKET_POLICY_MISSING: X23 grant for task "${grant.taskId}" has no persisted ticket policy.`
+    );
+    return null;
+  }
+  const configured = Object.values(modelPolicy.assignmentTicketPolicies || {}).find(
+    (ticket) => ticket.policyId === grant.ticketPolicy.policyId
+  );
+  requireRule(
+    configured &&
+      JSON.stringify(configured) === JSON.stringify(grant.ticketPolicy) &&
+      grant.ownerApprovalOlId === configured.approvalId &&
+      typeof grant.grantId === "string" && grant.grantId.trim().length > 0 &&
+      configured.taskBundles?.[grant.taskId] &&
+      grant.phase === configured.taskBundles[grant.taskId].phase,
+    `ERR_TICKET_POLICY_MISMATCH: Ticket policy for task "${grant.taskId}" does not match model-policy.json.`
+  );
+  return configured;
+}
+
+// Đảm bảo grant không thể tạo thêm lượt bằng metadata âm, lẻ hoặc vượt giới hạn đã duyệt.
+function validateBudgetMetadata(rawSlot, maxTurnsCap = null) {
+  const maxTurns = Number(rawSlot.maxTurns ?? 1);
+  const consumedTurns = Number(rawSlot.consumedTurns ?? 0);
+  requireRule(
+    Number.isSafeInteger(maxTurns) && maxTurns >= 1,
+    `ERR_GRANT_BUDGET_INVALID: maxTurns must be a positive safe integer for slot "${rawSlot.slotId}".`
+  );
+  requireRule(
+    Number.isSafeInteger(consumedTurns) && consumedTurns >= 0 && consumedTurns <= maxTurns,
+    `ERR_GRANT_BUDGET_INVALID: consumedTurns must be between zero and maxTurns for slot "${rawSlot.slotId}".`
+  );
+  if (maxTurnsCap !== null) {
+    requireRule(
+      Number.isSafeInteger(maxTurnsCap) && maxTurns <= maxTurnsCap,
+      `ERR_TICKET_BUDGET_EXCEEDED: maxTurns exceeds the approved cap for slot "${rawSlot.slotId}".`
+    );
+  }
+  return { ...rawSlot, maxTurns, consumedTurns };
+}
+
+/** Kiểm tra slot theo vai trò và chính sách model, rồi trả về bản đã chuẩn hóa.
+ * @param {object} rawSlot Slot cần kiểm tra.
+ * @param {object} options Cờ tự chuyển model và mốc thời gian dùng để kiểm tra Argon.
+ * @returns {object} Bản sao slot đã chuẩn hóa provider, model và giới hạn lượt.
+ * @throws Khi slot vi phạm cấu trúc hoặc chính sách vai trò, provider, model hay effort.
+ */
 export function verifySlotInvariants(
   rawSlot,
-  { autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO } = {}
+  { autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO, ticketPolicy = null, ticketBundle = null } = {}
 ) {
   requireRule(rawSlot && typeof rawSlot === "object", "Slot phân công không hợp lệ.");
   const slot = { ...rawSlot };
+  // Bỏ marker do caller gửi; Fast phải được suy ra từ ticket đã xác minh.
+  delete slot.serviceTier;
+  delete slot.ticketPolicyId;
+  delete slot.ticketBranchSlug;
+  delete slot.ticketReadOnlyRequired;
+  delete slot.ticketWriterRequired;
   requireRule(
     typeof slot.slotId === "string" && /^[a-z0-9][a-z0-9_.-]{0,80}$/i.test(slot.slotId),
     `slotId không hợp lệ: ${slot.slotId}`
@@ -172,10 +311,26 @@ export function verifySlotInvariants(
 
   const mKey = normalizeModelKey(slot.model);
   const workerCount = Number(slot.workerCount ?? 1);
+  const ticketSlot = ticketBundle?.slots?.[slot.slotId];
+  const budgetCheckedSlot = validateBudgetMetadata(slot, ticketSlot?.maxTurns ?? null);
+  const ticketApproved = Boolean(
+    ticketSlot &&
+      ticketSlot.role === role &&
+      provider === ticketPolicy.provider &&
+      mKey === normalizeModelKey(ticketSlot.model) &&
+      slot.effort === String(ticketSlot.effort).toLowerCase() &&
+      budgetCheckedSlot.maxTurns <= ticketSlot.maxTurns
+  );
+  if (ticketPolicy) {
+    requireRule(
+      ticketApproved,
+      `ERR_TICKET_POLICY_SLOT: Role/model/effort is not approved by ${ticketPolicy.policyId} for slot ${slot.slotId}.`
+    );
+  }
   requireRule(Number.isInteger(workerCount) && workerCount >= 1 && workerCount <= 32, "workerCount không hợp lệ.");
 
   // 4. Đinh ghim cố định #1: RESEARCHER luôn là Gemini 4 Neon (High) (hoặc Neon XHigh / Argon trước 30/11 cho Gate 7 vượt cấp)
-  if (role === "RESEARCHER") {
+  if (role === "RESEARCHER" && !ticketApproved) {
     requireRule(
       provider === "gemini" &&
         (mKey.startsWith("gemini-4-neon") || mKey.startsWith("gemini-4-argon")) &&
@@ -195,7 +350,8 @@ export function verifySlotInvariants(
       const hasEscalation =
         typeof slot.explicitEscalationOlId === "string" && OL_ID_RE.test(slot.explicitEscalationOlId);
       requireRule(
-        (mKey === "gpt-6.2-sol" && slot.effort === "high") ||
+          ticketApproved ||
+          (mKey === "gpt-6.2-sol" && slot.effort === "high") ||
           (hasEscalation && mKey === "gpt-6.2-astra" && ["medium", "high"].includes(slot.effort)),
         `ERR_INVARIANT_CODING_MODEL: Vai EXECUTOR (Coding) tại slot ${slot.slotId} bắt buộc cố định là Codex gpt-6.2-sol (high) (OL-2026-11-26-A02).`
       );
@@ -203,7 +359,7 @@ export function verifySlotInvariants(
   }
 
   // 6. Đinh ghim cố định #3: COMMENTER chỉ dùng Gemini 4 Hydrogen (High)
-  if (role === "COMMENTER") {
+  if (role === "COMMENTER" && !ticketApproved) {
     requireRule(
       provider === "gemini" &&
         mKey.startsWith("gemini-4-hydrogen") &&
@@ -215,6 +371,7 @@ export function verifySlotInvariants(
   // 7. Kiểm tra tính hợp lệ của model Codex ở các vai Tầng 2/Tầng 3 (LEAD, TESTER, REVIEWER, CTO)
   if (provider === "codex") {
     const validCodex =
+      ticketApproved ||
       (mKey === "gpt-6.2-sol" && ["high", "xhigh"].includes(slot.effort)) ||
       (mKey === "gpt-6.2-astra" && ["medium", "high"].includes(slot.effort));
     requireRule(
@@ -226,30 +383,49 @@ export function verifySlotInvariants(
   slot.role = role;
   slot.provider = provider;
   slot.workerCount = workerCount;
-  slot.maxTurns = Number(slot.maxTurns ?? 1);
-  slot.consumedTurns = Number(slot.consumedTurns ?? 0);
+  slot.maxTurns = budgetCheckedSlot.maxTurns;
+  slot.consumedTurns = budgetCheckedSlot.consumedTurns;
+  if (ticketApproved) {
+    slot.ticketPolicyId = ticketPolicy.policyId;
+    slot.serviceTier = ticketPolicy.serviceTier;
+    slot.ticketBranchSlug = ticketBundle.branchSlug || null;
+    slot.ticketReadOnlyRequired = ticketPolicy.readOnlyRoles.includes(role);
+    slot.ticketWriterRequired = ticketPolicy.writerRoles.includes(role);
+  }
   return slot;
 }
 
+/** Tạo đường dẫn tệp grant từ thư mục gốc và mã task đã kiểm tra. */
 function grantFilePath(rootDir, taskId) {
   requireRule(
     typeof taskId === "string" && /^[a-z0-9][a-z0-9_.-]{0,80}$/i.test(taskId),
     `taskId không hợp lệ: ${taskId}`
   );
-  return path.join(rootDir, GRANT_DIR_REL, `${taskId}.json`);
+  return filePath.join(rootDir, GRANT_DIR_REL, `${taskId}.json`);
 }
 
+/** Ghi JSON qua tệp tạm rồi đổi tên vào đích để tránh để lại nội dung ghi dở.
+ * @param {string} targetPath Đường dẫn tệp JSON đích.
+ * @param {object} data Dữ liệu cần lưu.
+ * @throws Khi không tạo được thư mục, ghi tệp hoặc đổi tên tệp tạm.
+ */
 function atomicWriteJson(targetPath, data) {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  fileSystem.mkdirSync(filePath.dirname(targetPath), { recursive: true });
   const tmpPath = `${targetPath}.${randomUUID()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: "utf8", flag: "wx", mode: 0o600 });
+  fileSystem.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: "utf8", flag: "wx", mode: 0o600 });
   try {
-    fs.renameSync(tmpPath, targetPath);
+    fileSystem.renameSync(tmpPath, targetPath);
   } finally {
-    fs.rmSync(tmpPath, { force: true });
+    fileSystem.rmSync(tmpPath, { force: true });
   }
 }
 
+/**
+ * Kiểm bảng phân công, ghi grant theo task và trả bản ghi đã lưu.
+ * @param {string} rootDir Gốc dự án chứa vùng điều phối nhánh ảo.
+ * @param {object} rawSpec Bảng phân công gồm task, mã Owner duyệt và các slot.
+ * @throws Khi bảng không hợp lệ, không lấy được khóa hoặc không ghi được grant.
+ */
 export function issueAssignmentGrant(
   rootDir,
   rawSpec,
@@ -262,9 +438,11 @@ export function issueAssignmentGrant(
   );
   requireRule(Array.isArray(rawSpec.slots) && rawSpec.slots.length > 0, "Bảng phân công phải có ít nhất 1 slot.");
 
+  const ticketPolicy = ticketPolicyForSpec(rawSpec);
+  const ticketBundle = ticketPolicy?.taskBundles?.[rawSpec.taskId] || null;
   const seenSlots = new Set();
   const validatedSlots = rawSpec.slots.map((s) => {
-    const checked = verifySlotInvariants(s, { autoFallbackSunset, nowIso });
+    const checked = verifySlotInvariants(s, { autoFallbackSunset, nowIso, ticketPolicy, ticketBundle });
     requireRule(!seenSlots.has(checked.slotId), `Trùng slotId trong Bảng phân công: ${checked.slotId}`);
     seenSlots.add(checked.slotId);
     return checked;
@@ -280,12 +458,20 @@ export function issueAssignmentGrant(
     `threatTier không hợp lệ: ${rawSpec.threatTier} (cho phép: TIER_A, TIER_B, TIER_C).`
   );
 
+  const grantId = rawSpec.grantId || `grant-${rawSpec.taskId}-${tableSha256.slice(0, 12)}`;
+  if (ticketPolicy) {
+    requireRule(
+      typeof grantId === "string" && grantId.trim().length > 0,
+      "ERR_TICKET_GRANT_ID_INVALID: X23 grantId must be a non-empty string."
+    );
+  }
   const grantRecord = {
-    grantId: rawSpec.grantId || `grant-${rawSpec.taskId}-${tableSha256.slice(0, 12)}`,
+    grantId,
     taskId: rawSpec.taskId,
     phase: rawSpec.phase || "PHASE_1_DISCOVERY",
     threatTier,
     ownerApprovalOlId: rawSpec.ownerApprovalOlId,
+    ...(ticketPolicy ? { ticketPolicy: JSON.parse(JSON.stringify(ticketPolicy)) } : {}),
     consecutiveQaFails: Number(rawSpec.consecutiveQaFails ?? 0),
     tradeoffConflict: Boolean(rawSpec.tradeoffConflict ?? false),
     escalationLocked: Boolean(rawSpec.escalationLocked ?? false),
@@ -302,9 +488,38 @@ export function issueAssignmentGrant(
   });
 }
 
+/** Xác nhận slot tồn tại, còn được phép chạy và khớp model/provider đang gọi.
+ * @param {object} grant Bản ghi phân công đã đọc.
+ * @param {string} slotId Mã slot cần dùng.
+ * @param {object} options Provider, model, effort và tùy chọn kiểm tra thời hạn.
+ * @returns {object} Slot đã được duyệt trong grant.
+ * @throws Khi thiếu slot, slot bị khóa hoặc thông tin lệnh không khớp grant.
+ */
 function validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO }) {
   const slot = (grant.slots || []).find((s) => s.slotId === slotId);
+  const ticketPolicy = ticketPolicyForGrant(grant);
+  const ticketBundle = ticketPolicy?.taskBundles?.[grant.taskId] || null;
+  const checkedSlot = slot
+    ? ticketPolicy
+      ? verifySlotInvariants(slot, { ticketPolicy, ticketBundle, autoFallbackSunset, nowIso })
+      : validateBudgetMetadata(slot)
+    : null;
+  if (!ticketPolicy && checkedSlot) {
+    delete checkedSlot.serviceTier;
+    delete checkedSlot.ticketPolicyId;
+    delete checkedSlot.ticketBranchSlug;
+    delete checkedSlot.ticketReadOnlyRequired;
+    delete checkedSlot.ticketWriterRequired;
+  }
   requireRule(slot, `ERR_GRANT_SLOT_MISSING: Không tìm thấy slot "${slotId}" trong Bảng phân công của task "${grant.taskId}".`);
+
+  // X23 cần effort rõ ràng ngay cả khi caller gọi hàm trực tiếp thay vì qua CLI.
+  if (checkedSlot.ticketPolicyId === "M4-X23") {
+    requireRule(
+      typeof effort === "string" && effort.trim().length > 0,
+      `ERR_GRANT_EFFORT_REQUIRED: Slot X23 "${slotId}" yêu cầu truyền effort tường minh.`
+    );
+  }
 
   // Cưỡng chế cứng Escalation Cap = 2 & Tradeoff Conflict trên EXECUTOR/TESTER (R-03/R-04, OL-2026-11-27-A12)
   if (
@@ -324,8 +539,8 @@ function validateSlotAgainstGrant(grant, slotId, { provider, model, effort, auto
   }
 
   // Kiểm tra lại Argon Sunset Watchdog tại thời điểm thực thi
-  const resolved = resolveArgonModel(slot.model, slot.effort, autoFallbackSunset, nowIso);
-  const expectedProvider = normalizeProvider(slot.provider);
+  const resolved = resolveArgonModel(checkedSlot.model, checkedSlot.effort, autoFallbackSunset, nowIso);
+  const expectedProvider = normalizeProvider(checkedSlot.provider);
   const actualProvider = normalizeProvider(provider);
   requireRule(
     expectedProvider === actualProvider,
@@ -348,9 +563,17 @@ function validateSlotAgainstGrant(grant, slotId, { provider, model, effort, auto
       `ERR_GRANT_MODEL_MISMATCH: Slot "${slotId}" được duyệt mức effort "${resolved.effort}", nhưng lệnh đang cố gọi "${effort}".`
     );
   }
-  return slot;
+  return checkedSlot;
 }
 
+/** Đọc grant để kiểm tra slot còn lượt và khớp lệnh mà không ghi thay đổi.
+ * @param {string} rootDir Thư mục gốc dự án.
+ * @param {string} taskId Mã task cần kiểm tra.
+ * @param {string} slotId Mã slot cần kiểm tra.
+ * @param {object} options Provider, model, effort và cờ tự chuyển model.
+ * @returns {object} Kết quả kiểm tra cùng slot được duyệt.
+ * @throws Khi thiếu grant, lệnh không khớp hoặc slot đã hết lượt.
+ */
 export function checkAssignmentGrantSlot(
   rootDir,
   taskId,
@@ -358,21 +581,56 @@ export function checkAssignmentGrantSlot(
   { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO }
 ) {
   const file = grantFilePath(rootDir, taskId);
-  requireRule(fs.existsSync(file), `ERR_GRANT_MISSING: Chưa có Bảng phân công được Owner duyệt cho task "${taskId}".`);
-  const grant = JSON.parse(fs.readFileSync(file, "utf8"));
+  requireRule(fileSystem.existsSync(file), `ERR_GRANT_MISSING: Chưa có Bảng phân công được Owner duyệt cho task "${taskId}".`);
+  const grant = JSON.parse(fileSystem.readFileSync(file, "utf8"));
+  requireRule(grant.taskId === taskId, `ERR_GRANT_TASK_MISMATCH: Grant file does not belong to requested task "${taskId}".`);
   const slot = validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso });
   requireRule(
-    (slot.consumedTurns || 0) < (slot.maxTurns || 1),
+    slot.consumedTurns < slot.maxTurns,
     `ERR_GRANT_BUDGET_EXCEEDED: Slot "${slotId}" đã dùng hết trần lượt (${slot.consumedTurns}/${slot.maxTurns}).`
   );
   return { ok: true, readOnlyCheck: true, grantId: grant.grantId, taskId: grant.taskId, slot };
 }
 
+/** Kiểm tra trước grant X23 bằng đường chỉ đọc để effort sai không mở khóa ghi.
+ * @param {string} rootDir Thư mục gốc dự án.
+ * @param {string} taskId Mã task cần kiểm tra.
+ * @param {string} slotId Mã slot sắp dùng.
+ * @param {object} options Provider, model, effort và tùy chọn kiểm tra thời hạn.
+ * @returns {void} Không trả dữ liệu; grant X23 hợp lệ sẽ được kiểm tra lại trong khóa ghi.
+ * @throws Khi grant X23 thiếu effort, effort không khớp hoặc slot không thể chạy.
+ */
+function preflightX23GrantConsumption(
+  rootDir,
+  taskId,
+  slotId,
+  { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO }
+) {
+  // Đọc grant trước khóa để nhận diện policy mà không đổi consumedTurns hay tạo lượt chạy.
+  const file = grantFilePath(rootDir, taskId);
+  requireRule(fileSystem.existsSync(file), `ERR_GRANT_MISSING: Chưa có Bảng phân công được Owner duyệt cho task "${taskId}".`);
+  const grant = JSON.parse(fileSystem.readFileSync(file, "utf8"));
+  requireRule(grant.taskId === taskId, `ERR_GRANT_TASK_MISMATCH: Grant file does not belong to requested task "${taskId}".`);
+  const ticketPolicy = ticketPolicyForGrant(grant);
+
+  // Grant legacy giữ đường xử lý cũ; chỉ X23 cần qua kiểm tra effort trước khi mở khóa ghi.
+  if (ticketPolicy?.policyId !== "M4-X23") return;
+  // Trong khóa ghi, lượt trùng được nhận diện trước khi kiểm số lượt còn lại.
+  validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso });
+}
+
+/** Cập nhật các cờ escalation có kiểu hợp lệ trong grant của task.
+ * @param {string} rootDir Thư mục gốc dự án.
+ * @param {string} taskId Mã task cần cập nhật.
+ * @param {object} patch Các trường escalation muốn thay đổi.
+ * @returns {object} Grant sau khi lưu.
+ * @throws Khi không tìm thấy grant hoặc không ghi được tệp.
+ */
 export function recordGrantEscalationState(rootDir, taskId, patch = {}) {
   const file = grantFilePath(rootDir, taskId);
-  requireRule(fs.existsSync(file), `ERR_GRANT_MISSING: Chưa có Grant cho task "${taskId}".`);
+  requireRule(fileSystem.existsSync(file), `ERR_GRANT_MISSING: Chưa có Grant cho task "${taskId}".`);
   return withGrantLock(file, () => {
-    const grant = JSON.parse(fs.readFileSync(file, "utf8"));
+    const grant = JSON.parse(fileSystem.readFileSync(file, "utf8"));
     if (typeof patch.consecutiveQaFails === "number") grant.consecutiveQaFails = patch.consecutiveQaFails;
     if (typeof patch.tradeoffConflict === "boolean") grant.tradeoffConflict = patch.tradeoffConflict;
     if (typeof patch.escalationLocked === "boolean") grant.escalationLocked = patch.escalationLocked;
@@ -382,11 +640,19 @@ export function recordGrantEscalationState(rootDir, taskId, patch = {}) {
   });
 }
 
+/** Ghi lỗi hạ tầng của slot. Khi hoàn lượt, giảm bộ đếm và giữ lịch sử mã lượt chạy.
+ * @param {string} rootDir Thư mục gốc dự án.
+ * @param {string} taskId Mã task có grant.
+ * @param {string} slotId Slot gặp lỗi.
+ * @param {object} options Lý do lỗi và cờ hoàn lượt.
+ * @returns {object} Mã grant, mã task và slot sau khi lưu.
+ * @throws Khi thiếu grant hoặc slot.
+ */
 export function recordInfraAbort(rootDir, taskId, slotId, { reason = "INFRA_ABORT", refundLastTurn = false } = {}) {
   const file = grantFilePath(rootDir, taskId);
-  requireRule(fs.existsSync(file), `ERR_GRANT_MISSING: Chưa có Grant cho task "${taskId}".`);
+  requireRule(fileSystem.existsSync(file), `ERR_GRANT_MISSING: Chưa có Grant cho task "${taskId}".`);
   return withGrantLock(file, () => {
-    const grant = JSON.parse(fs.readFileSync(file, "utf8"));
+    const grant = JSON.parse(fileSystem.readFileSync(file, "utf8"));
     const slot = (grant.slots || []).find((s) => s.slotId === slotId);
     requireRule(slot, `ERR_GRANT_SLOT_MISSING: Không tìm thấy slot "${slotId}".`);
     slot.infraAborts = (slot.infraAborts || 0) + 1;
@@ -399,55 +665,138 @@ export function recordInfraAbort(rootDir, taskId, slotId, { reason = "INFRA_ABOR
   });
 }
 
+/** Kiểm tra grant và slot. Nếu mã lượt chạy còn trong 32 mã gần nhất đã lưu, trả slot hiện tại với cờ idempotentReplay và giữ nguyên số lượt đã dùng.
+ * @param {string} rootDir Thư mục gốc dự án.
+ * @param {string} taskId Mã task có grant.
+ * @param {string} slotId Slot sắp chạy.
+ * @param {object} options Provider, model, effort, mã attempt và tùy chọn fallback.
+ * @returns {object} Mã grant, mã task và slot. Có thêm cờ idempotentReplay khi mã lượt chạy đã được ghi nhận.
+ * @throws Khi grant không hợp lệ, slot không khớp hoặc đã dùng hết lượt.
+ */
 export function consumeAssignmentGrantSlot(
   rootDir,
   taskId,
   slotId,
-  { provider, model, effort, attemptId = null, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO }
+  { provider, model, effort, attemptId = null, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO, sandbox = null, expectedGrantId = null }
 ) {
   const file = grantFilePath(rootDir, taskId);
   requireRule(
-    fs.existsSync(file),
+    fileSystem.existsSync(file),
     `ERR_GRANT_MISSING: Chưa có Bảng phân công được Owner duyệt cho task "${taskId}".`
   );
+  // Với X23, xác nhận effort trước khi withGrantLock tạo hoặc chiếm khóa ghi.
+  preflightX23GrantConsumption(rootDir, taskId, slotId, {
+    provider,
+    model,
+    effort,
+    autoFallbackSunset,
+    nowIso,
+  });
   return withGrantLock(file, () => {
-    const grant = JSON.parse(fs.readFileSync(file, "utf8"));
+    const grant = JSON.parse(fileSystem.readFileSync(file, "utf8"));
+    requireRule(grant.taskId === taskId, `ERR_GRANT_TASK_MISMATCH: Grant file does not belong to requested task "${taskId}".`);
+    if (expectedGrantId !== null) {
+      requireRule(grant.grantId === expectedGrantId, `ERR_GRANT_ID_MISMATCH: Grant changed before consumption for task "${taskId}".`);
+    }
     const slot = validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso });
+    if (slot.ticketPolicyId === "M4-X23" && slot.ticketReadOnlyRequired) {
+      // Từ chối sandbox không chỉ đọc trước khi tiêu lượt nghiên cứu hoặc phản biện.
+      requireRule(
+        sandbox === "read-only",
+        "ERR_TICKET_READ_ONLY_SANDBOX: M4-X23 research and review slots require sandbox=read-only."
+      );
+    }
     const seenAttempts = Array.isArray(slot.consumedAttemptIds) ? slot.consumedAttemptIds : [];
     if (attemptId && seenAttempts.includes(attemptId)) {
       return { grantId: grant.grantId, taskId: grant.taskId, slot, idempotentReplay: true };
     }
     requireRule(
-      (slot.consumedTurns || 0) < (slot.maxTurns || 1),
+      slot.consumedTurns < slot.maxTurns,
       `ERR_GRANT_BUDGET_EXCEEDED: Slot "${slotId}" đã dùng hết trần lượt (${slot.consumedTurns}/${slot.maxTurns}).`
     );
 
-    slot.consumedTurns = (slot.consumedTurns || 0) + 1;
+    slot.consumedTurns += 1;
     slot.lastConsumedAt = nowIso || new Date().toISOString();
     if (attemptId) {
       seenAttempts.push(attemptId);
       slot.consumedAttemptIds = seenAttempts.slice(-32);
     }
+    const persistedSlot = (grant.slots || []).find((entry) => entry.slotId === slotId);
+    if (persistedSlot) Object.assign(persistedSlot, slot);
     atomicWriteJson(file, grant);
     return { grantId: grant.grantId, taskId: grant.taskId, slot };
   });
 }
 
+/** Đọc lệnh CLI issue, check hoặc verify và in kết quả dạng JSON. */
 function main() {
   const [cmd, ...args] = process.argv.slice(2);
-  const rootDir = fs.realpathSync(process.cwd());
+  const rootDir = fileSystem.realpathSync(process.cwd());
   if (cmd === "issue") {
     const specPath = args.find((a) => !a.startsWith("--"));
-    requireRule(specPath && fs.existsSync(specPath), "Cách gọi: assignment_grant.mjs issue <grant-spec.json> [--auto-fallback-sunset]");
+    requireRule(specPath && fileSystem.existsSync(specPath), "Cách gọi: assignment_grant.mjs issue <grant-spec.json> [--auto-fallback-sunset]");
     const autoFallbackSunset = args.includes("--auto-fallback-sunset");
-    const spec = JSON.parse(fs.readFileSync(specPath, "utf8").replace(/^\uFEFF/, ""));
+    const spec = JSON.parse(fileSystem.readFileSync(specPath, "utf8").replace(/^\uFEFF/, ""));
     const issued = issueAssignmentGrant(rootDir, spec, { autoFallbackSunset });
     console.log(JSON.stringify(issued, null, 2));
     return;
   }
+  /**
+   * Tách effort khỏi giá trị của các cờ, ví dụ max sau --attempt-id chỉ là mã lượt.
+   * @param {boolean} allowVerifyOptions Cho phép cờ dùng riêng khi tiêu lượt.
+   * @returns {object} Đối số vị trí và tùy chọn đã kiểm tra.
+   * @throws Khi cờ bị lặp, thiếu giá trị hoặc danh sách đối số không hợp lệ.
+   */
+  const parseCliArgs = (allowVerifyOptions) => {
+    const positionals = [];
+    const parsed = {
+      autoFallbackSunset: false,
+      attemptId: null,
+      expectedGrantId: null,
+      sandbox: null,
+    };
+    const seenOptions = new Set();
+    const valueOptions = allowVerifyOptions
+      ? new Map([
+          ["--attempt-id", "attemptId"],
+          ["--grant-id", "expectedGrantId"],
+          ["--sandbox", "sandbox"],
+        ])
+      : new Map();
+    // Khi gặp cờ có giá trị, lấy cả cặp rồi chuyển sang đối số tiếp theo.
+    for (let index = 0; index < args.length; index++) {
+      const argument = args[index];
+      if (argument === "--auto-fallback-sunset") {
+        if (seenOptions.has(argument)) throw new Error("Tùy chọn --auto-fallback-sunset bị lặp.");
+        seenOptions.add(argument);
+        parsed.autoFallbackSunset = true;
+        continue;
+      }
+      const valueKey = valueOptions.get(argument);
+      if (valueKey) {
+        if (seenOptions.has(argument)) throw new Error(`Tùy chọn ${argument} bị lặp.`);
+        const value = args[index + 1];
+        if (!value || value.startsWith("--")) {
+          throw new Error(`Thiếu giá trị cho tùy chọn ${argument}.`);
+        }
+        seenOptions.add(argument);
+        parsed[valueKey] = value;
+        index++;
+        continue;
+      }
+      if (argument.startsWith("--")) throw new Error(`Tùy chọn không được hỗ trợ: ${argument}.`);
+      positionals.push(argument);
+    }
+    if (positionals.length < 4 || positionals.length > 5) {
+      throw new Error("Cần 4 hoặc 5 đối số vị trí: task, slot, provider, model và effort.");
+    }
+    return { positionals, ...parsed };
+  };
+
   if (cmd === "check") {
-    const [taskId, slotId, provider, model, effort] = args.filter((a) => !a.startsWith("--"));
-    const autoFallbackSunset = args.includes("--auto-fallback-sunset");
+    const parsed = parseCliArgs(false);
+    const [taskId, slotId, provider, model, effort] = parsed.positionals;
+    const { autoFallbackSunset } = parsed;
     const res = checkAssignmentGrantSlot(rootDir, taskId, slotId, {
       provider,
       model,
@@ -458,16 +807,17 @@ function main() {
     return;
   }
   if (cmd === "verify") {
-    const [taskId, slotId, provider, model, effort] = args.filter((a) => !a.startsWith("--"));
-    const autoFallbackSunset = args.includes("--auto-fallback-sunset");
-    const attemptIdx = args.indexOf("--attempt-id");
-    const attemptId = attemptIdx >= 0 ? args[attemptIdx + 1] : null;
+    const parsed = parseCliArgs(true);
+    const [taskId, slotId, provider, model, effort] = parsed.positionals;
+    const { autoFallbackSunset, attemptId, expectedGrantId, sandbox } = parsed;
     const res = consumeAssignmentGrantSlot(rootDir, taskId, slotId, {
       provider,
       model,
       effort,
       attemptId,
       autoFallbackSunset,
+      sandbox,
+      expectedGrantId,
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -475,8 +825,8 @@ function main() {
   requireRule(false, "Cách gọi: assignment_grant.mjs <issue|check|verify> [args...]");
 }
 
-if (import.meta.url === `file://${path.resolve(process.argv[1]).replaceAll("\\", "/")}` ||
-    path.basename(process.argv[1] || "") === "assignment_grant.mjs") {
+if (import.meta.url === `file://${filePath.resolve(process.argv[1]).replaceAll("\\", "/")}` ||
+    filePath.basename(process.argv[1] || "") === "assignment_grant.mjs") {
   try {
     main();
   } catch (err) {

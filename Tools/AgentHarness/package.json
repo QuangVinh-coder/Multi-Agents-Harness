@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node ./src/server.mjs",
-    "test": "node --test ./test/test-harness-e2e.mjs",
+    "test": "node --test ./test/test_harness_end_to_end.mjs",
     "package:win": "node ./scripts/package_windows.mjs",
     "smoke:clean": "node ./scripts/clean_room_smoke_test.mjs"
   }

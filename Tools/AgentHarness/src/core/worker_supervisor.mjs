@@ -1,16 +1,21 @@
-import fs from 'node:fs';
-import path from 'node:path';
+/**
+ * Core mở Worker CLI trong workspace riêng sau khi kiểm phân công và quyền điều phối.
+ * SQLite giữ lượt đã đặt chỗ và trạng thái tiến trình để chặn chạy trùng lane, kể cả khi Harness mở lại.
+ */
+import fileSystem from 'node:fs';
+import filePath from 'node:path';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { fenceOrchestrator, withImmediateTransaction } from '../db/harness_db.mjs';
-import { fsError, isPathWithin, isSafeId, pathKey, sha256 } from './fs_safe.mjs';
+import { fenceOrchestrator, withImmediateTransaction } from '../models/harness_database.mjs';
+import { createFileSystemError, isPathWithin, isSafeId, pathKey, sha256 } from './safe_file_system_operation.mjs';
 import { isModelId, nativeExecutable, resolveDispatchFastMode, validateSlotWithPolicy } from './model_policy.mjs';
 import { latestPhysicalUsage } from './usage_probes.mjs';
-import { hashProjectRoot } from './workspace_isolation_a31.mjs';
+import { hashProjectRoot } from './workspace_isolation.mjs';
 
 const routingMode = 'live_usage_dynamic';
 const live = ['RESERVED', 'RUNNING', 'START_UNKNOWN'];
 const routeKeys = ['sessionId', 'orchestratorGeneration', 'requestId', 'taskId', 'laneId', 'grantId', 'role', 'model', 'effort', 'profileId'];
+/** Chuyển hàng lượt Worker trong SQLite thành dữ liệu gửi cho controller và View. */
 const view = (row) => ({
   runId: row.run_id, projectId: row.project_id, taskId: row.task_id, laneId: row.lane_id, grantId: row.grant_id,
   profileId: row.profile_id, launchGeneration: row.launch_generation, requestId: row.request_id, state: row.state,
@@ -18,6 +23,13 @@ const view = (row) => ({
   effectiveFastMode: Boolean(row.effective_fast_mode), evaluatedAtUtc: row.evaluated_at_utc, updatedAtUtc: row.updated_at_utc,
 });
 
+/**
+ * Tạo các hàm giao việc, theo dõi, yêu cầu dừng và ghi nhận kết quả Worker.
+ * @param options.broker Bộ cấp quyền giữ thư mục xác thực của CLI trong lúc Worker chạy.
+ * @param options.policy Chính sách phân công provider, model và effort.
+ * @param options.resolveLaunchSpec Hàm lấy tệp chạy, đối số, thư mục làm việc và dữ liệu đầu vào.
+ * @returns Bộ hàm quản lý Worker. `close` ngừng nhận việc và bỏ theo dõi tiến trình còn chạy.
+ */
 export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, now = Date.now, ownerIdentity, publish = () => {} }) {
   let closing = false;
   const children = new Map();
@@ -26,72 +38,106 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
   const getLane = db.prepare('SELECT * FROM lanes WHERE lane_id = ?');
   const getProfile = db.prepare('SELECT * FROM account_profiles WHERE profile_id = ?');
   const getTask = db.prepare('SELECT * FROM tasks WHERE task_id = ?');
+  /** Lấy thời điểm theo đồng hồ được inject và đổi sang chuỗi UTC cho DB. */
   const iso = () => new Date(now()).toISOString();
 
+  /** Xác minh thời điểm khởi chạy của tiến trình Orchestrator giữ lease. */
   function identity() {
     const inspected = ownerIdentity?.() ?? broker.inspectProcess(process.pid);
-    if (inspected?.status !== 'ALIVE') throw fsError('ERR_PROCESS_IDENTITY_UNKNOWN');
+    if (inspected?.status !== 'ALIVE') throw createFileSystemError('ERR_PROCESS_IDENTITY_UNKNOWN');
     return { ownerPid: process.pid, ownerProcessStartMs: inspected.startTimeMs };
   }
 
+  /** Nhả claim profile theo cách best-effort để lỗi dọn lease không che trạng thái Worker. */
   function release(claim) {
-    try { broker.releaseLease(claim); } catch {}
+    try {
+      broker.releaseLease(claim);
+    } catch {
+      // Lỗi nhả quyền giữ không che kết quả Worker. Broker vẫn có dữ liệu để xét thu hồi.
+    }
   }
 
+  /** Gửi sự kiện cho dự án nếu lượt Worker vẫn còn trong DB. */
   function notify(runId, type) {
     const row = read.get(runId);
     if (row) publish({ projectId: row.project_id, type, data: view(row) });
   }
 
+  /**
+   * Chặn profile đang bị khóa cho subagent hoặc có quota không khớp loại workspace.
+   * @param session Phiên Orchestrator đang yêu cầu mở Worker.
+   * @param profile Profile tài khoản được chọn cho lượt này.
+   * @throws ERR_SUBAGENT_SPAWN_LOCKED hoặc ERR_PROFILE_WORKSPACE_MISMATCH khi profile chưa dùng được.
+   */
   function assertProfileRouting(session, profile) {
     const active = session.active_profile_id && getProfile.get(session.active_profile_id);
     if (session.subagent_spawn_locked && active?.physical_dir_key === profile.physical_dir_key &&
-      active.provider === profile.provider) throw fsError('ERR_SUBAGENT_SPAWN_LOCKED');
+      active.provider === profile.provider) throw createFileSystemError('ERR_SUBAGENT_SPAWN_LOCKED');
     const snapshot = latestPhysicalUsage(db, profile);
     if (snapshot?.reason === 'WORKSPACE_MISMATCH' ||
       snapshot?.probeStatus === 'LIVE' && snapshot.workspaceType !== profile.workspace_type) {
-      throw fsError('ERR_PROFILE_WORKSPACE_MISMATCH');
+      throw createFileSystemError('ERR_PROFILE_WORKSPACE_MISMATCH');
     }
   }
 
+  /**
+   * Chọn tệp CLI đã duyệt; provider tùy chỉnh còn phải khớp đường dẫn và nhận diện tệp.
+   * @param adapter Cấu hình provider của lượt Worker.
+   * @param requested Đường dẫn CLI do adapter đề xuất.
+   * @returns Đường dẫn tệp chạy đã xác minh.
+   * @throws ERR_CUSTOM_PROVIDER_NOT_ALLOWED nếu CLI tùy chỉnh không khớp bản đã duyệt.
+   */
   function executableFor(adapter, requested) {
     const resolved = nativeExecutable(requested);
     if (!adapter.custom) return resolved;
     if (resolved !== adapter.approvedRealExecutable ||
       nativeExecutable(adapter.launchExecutable) !== adapter.approvedRealExecutable) {
-      throw fsError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED');
+      throw createFileSystemError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED');
     }
     let stat;
-    try { stat = fs.lstatSync(resolved, { bigint: true }); }
-    catch { throw fsError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED'); }
+    try { stat = fileSystem.lstatSync(resolved, { bigint: true }); }
+    catch { throw createFileSystemError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED'); }
     const identity = adapter.approvedExecutableIdentity;
+    // So mã thiết bị (dev) và số nhận diện tệp (ino) để bắt trường hợp CLI đổi nội dung bằng cách thay tệp.
     if (stat.dev !== identity.dev || stat.ino !== identity.ino || !stat.isFile() || stat.isSymbolicLink()) {
-      throw fsError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED');
+      throw createFileSystemError('ERR_CUSTOM_PROVIDER_NOT_ALLOWED');
     }
     return resolved;
   }
 
+  /**
+   * Ghi lane và lượt Worker sau khi kiểm tra phiên, quyền, slot, xung đột và số Worker đang chạy.
+   * @param args Phiên Owner cùng task, lane, grant và request cần chạy.
+   * @param requestHash Dấu kiểm các trường định tuyến của request.
+   * @param current Task, profile và slot đã được lookup xác minh.
+   * @param runId ID mới của lượt Worker.
+   * @param fast Chế độ Fast đã được policy tính cho lượt này.
+   * @param profile Profile tài khoản được cấp.
+   * @param slot Slot model, effort và số Worker của grant.
+   * @throws Lỗi quyền điều phối, dự án, lane hoặc grant nếu trạng thái không còn khớp.
+   */
   function reserve(args, requestHash, current, runId, fast, profile, slot) {
     const { sessionId, orchestratorGeneration, requestId, taskId, laneId, grantId } = args;
     return withImmediateTransaction(db, () => {
+      // Kiểm phiên và giữ lane trong một lượt ghi SQLite để hai lời gọi cùng lane không đặt chỗ đồng thời.
       const session = fenceOrchestrator(db, sessionId, orchestratorGeneration);
       const projectId = session.orchestrator_project_id;
-      if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw fsError('ERR_ORCHESTRATOR_HIBERNATED');
+      if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw createFileSystemError('ERR_ORCHESTRATOR_HIBERNATED');
       assertProfileRouting(session, profile);
       if (!projectId || current.projectId !== projectId || profile.project_id !== projectId) {
-        throw fsError('ERR_PROJECT_MISMATCH');
+        throw createFileSystemError('ERR_PROJECT_MISMATCH');
       }
       const lane = getLane.get(laneId);
       if (lane && (lane.task_id !== taskId || lane.dispatched_generation === null || lane.status === 'INTEGRATED' ||
         lane.role !== slot.role || lane.model !== slot.model || lane.effort !== slot.effort)) {
-        throw fsError('ERR_GRANT_SLOT_MISMATCH');
+        throw createFileSystemError('ERR_GRANT_SLOT_MISMATCH');
       }
       if (db.prepare("SELECT 1 FROM worker_runs WHERE lane_id = ? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')").get(laneId)) {
-        throw fsError('ERR_LANE_ALREADY_RUNNING');
+        throw createFileSystemError('ERR_LANE_ALREADY_RUNNING');
       }
       if (db.prepare("SELECT lane_ids_json FROM steering_events WHERE task_id = ? AND kind = 'SCOPE_CONFLICT' AND state <> 'CONSUMED'")
         .all(taskId).some((event) => JSON.parse(event.lane_ids_json).includes(laneId))) {
-        throw fsError('ERR_SCOPE_CONFLICT_PENDING');
+        throw createFileSystemError('ERR_SCOPE_CONFLICT_PENDING');
       }
       const otherLanes = db.prepare(`
         SELECT COUNT(DISTINCT w.lane_id) AS count FROM worker_runs w JOIN lanes l ON l.lane_id = w.lane_id
@@ -99,7 +145,7 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
         WHERE w.grant_id = ? AND w.lane_id <> ? AND w.state <> 'FAILED_TO_START'
           AND l.role = ? AND l.model = ? AND l.effort = ? AND p.provider = ?
       `).get(grantId, laneId, slot.role, slot.model, slot.effort, profile.provider).count;
-      if (otherLanes >= slot.workerCount) throw fsError('ERR_GRANT_SLOT_MISMATCH');
+      if (otherLanes >= slot.workerCount) throw createFileSystemError('ERR_GRANT_SLOT_MISMATCH');
       if (!lane) {
         db.prepare(`
           INSERT INTO lanes (lane_id, task_id, role, model, effort, worker_count, author_lineage_json, candidate_revision,
@@ -124,44 +170,63 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     });
   }
 
+  /**
+   * Xác minh request với phiên, task, grant, profile và đường dẫn dự án trước khi đặt lượt.
+   * @param args Các trường định tuyến do Owner gửi.
+   * @returns Dữ liệu đã kiểm tra để dự trữ lane và khởi chạy CLI.
+   * @throws Lỗi nếu generation cũ, request trùng nội dung khác hoặc phân công không hợp lệ.
+   */
   function lookup(args) {
     const { sessionId, orchestratorGeneration, taskId, profileId, grantId, laneId, role, model, effort } = args;
     const session = db.prepare('SELECT * FROM sessions WHERE session_id = ? AND role = ?').get(sessionId, 'OWNER');
-    if (session?.orchestrator_generation !== orchestratorGeneration) throw fsError('ERR_STALE_ORCHESTRATOR_GENERATION');
+    if (session?.orchestrator_generation !== orchestratorGeneration) throw createFileSystemError('ERR_STALE_ORCHESTRATOR_GENERATION');
     const existing = db.prepare('SELECT * FROM worker_runs WHERE session_id = ? AND request_id = ?').get(sessionId, args.requestId);
     const requestHash = sha256(JSON.stringify(routeKeys.map((key) => args[key])));
+    // Cùng requestId chỉ dùng lại lượt cũ khi mọi trường định tuyến khớp.
     if (existing) {
-      if (existing.request_sha256 !== requestHash) throw fsError('ERR_IDEMPOTENCY_PAYLOAD_MISMATCH');
+      if (existing.request_sha256 !== requestHash) throw createFileSystemError('ERR_IDEMPOTENCY_PAYLOAD_MISMATCH');
       return { existing };
     }
     const task = getTask.get(taskId);
-    if (!task) throw fsError('ERR_TASK_NOT_FOUND');
-    if (['DRAFT', 'DISCARDED', 'INTEGRATED'].includes(task.status)) throw fsError('ERR_GRANT_NOT_APPROVED');
+    if (!task) throw createFileSystemError('ERR_TASK_NOT_FOUND');
+    if (['DRAFT', 'DISCARDED', 'INTEGRATED'].includes(task.status)) throw createFileSystemError('ERR_GRANT_NOT_APPROVED');
     const grant = db.prepare('SELECT * FROM assignment_grants WHERE grant_id = ? AND task_id = ?').get(grantId, taskId);
     const slots = grant && JSON.parse(grant.slots_json);
-    if (!slots?.length || slots.some((item) => item.routingMode !== routingMode)) throw fsError('ERR_GRANT_NOT_APPROVED');
+    if (!slots?.length || slots.some((item) => item.routingMode !== routingMode)) throw createFileSystemError('ERR_GRANT_NOT_APPROVED');
     const profile = getProfile.get(profileId);
-    if (!profile) throw fsError('ERR_PROFILE_NOT_FOUND');
+    if (!profile) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
     const slot = slots.find((item) => item.role === role && item.model === model && item.effort === effort && item.provider === profile.provider);
-    if (!slot || profile.status !== 'ACTIVE') throw fsError('ERR_GRANT_SLOT_MISMATCH');
+    if (!slot || profile.status !== 'ACTIVE') throw createFileSystemError('ERR_GRANT_SLOT_MISMATCH');
     let projectRoot;
-    try { projectRoot = fs.realpathSync.native(JSON.parse(task.project_context_json).projectPath); }
-    catch { throw fsError('ERR_PROJECT_MISMATCH'); }
+    try { projectRoot = fileSystem.realpathSync.native(JSON.parse(task.project_context_json).projectPath); }
+    catch { throw createFileSystemError('ERR_PROJECT_MISMATCH'); }
     const projectId = hashProjectRoot(projectRoot);
-    if (session.orchestrator_project_id !== projectId || profile.project_id !== projectId) throw fsError('ERR_PROJECT_MISMATCH');
+    if (session.orchestrator_project_id !== projectId || profile.project_id !== projectId) throw createFileSystemError('ERR_PROJECT_MISMATCH');
     return { session, task, profile, slot, projectId, projectRoot, requestHash, lane: getLane.get(laneId) };
   }
 
+  /**
+   * Theo dõi các sự kiện mở CLI, cập nhật lease và trạng thái lượt khi tiến trình bắt đầu hoặc thoát.
+   * @param child Tiến trình con vừa tạo.
+   * @param runId ID lượt Worker trong DB.
+   * @param claim Claim profile cần gia hạn hoặc nhả.
+   * @param spec Lệnh đã duyệt, gồm dữ liệu gửi qua stdin.
+   * @returns Promise hoàn tất khi nhận sự kiện spawn hoặc lỗi tạo tiến trình.
+   */
   function awaitLaunch(child, runId, claim, spec) {
     return new Promise((resolve) => {
       const item = { child, spec, onSpawn, onError, onExit, onInputError };
       children.set(runId, item);
-      function onInputError() {}
+      /** Bỏ qua lỗi ghi stdin; sự kiện thoát mới chốt trạng thái của lượt Worker. */
+      function onInputError() {
+        // CLI có thể đóng đầu vào trước khi gửi xong. Sự kiện thoát vẫn quyết định trạng thái của lượt.
+      }
+      /** Ghi nhận PID đã chạy, cập nhật lease rồi gửi nội dung request cho CLI. */
       function onSpawn() {
         const processIdentity = broker.inspectProcess(child.pid);
         const start = processIdentity?.status === 'ALIVE' ? processIdentity.startTimeMs : null;
         try {
-          if (start === null) throw fsError('ERR_PROCESS_IDENTITY_UNKNOWN');
+          if (start === null) throw createFileSystemError('ERR_PROCESS_IDENTITY_UNKNOWN');
           broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'RUNNING', pid: child.pid, startTimeMs: start } });
           db.prepare("UPDATE worker_runs SET state='RUNNING',pid=?,process_start_ms=?,updated_at_utc=? WHERE run_id=? AND state='RESERVED'")
             .run(child.pid, start, iso(), runId);
@@ -173,6 +238,7 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
         notify(runId, 'worker-started');
         resolve();
       }
+      /** Nếu chưa có PID, đánh dấu không khởi chạy được và nhả claim profile. */
       function onError() {
         if (!child.pid) {
           db.prepare("UPDATE worker_runs SET state='FAILED_TO_START',updated_at_utc=? WHERE run_id=? AND state='RESERVED'").run(iso(), runId);
@@ -182,6 +248,7 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
         }
         resolve();
       }
+      /** Lưu mã thoát, nhả claim, bỏ theo dõi tiến trình và báo kết quả cho dự án. */
       function onExit(code, signal) {
         db.prepare("UPDATE worker_runs SET state='EXITED',exit_code=?,exit_signal=?,updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')")
           .run(code, signal, iso(), runId);
@@ -196,14 +263,21 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     });
   }
 
+  /**
+   * Kiểm tra quyền chạy, giữ profile và mở CLI trong workspace riêng của Worker.
+   * @param args Các trường định tuyến của task, lane, grant và profile.
+   * @returns Promise chứa run và deduplicated. Lỗi mở tiến trình trước khi có PID trả run ở FAILED_TO_START.
+   * Nếu tiến trình đã mở nhưng chưa xác minh được, run có thể ở START_UNKNOWN.
+   * @throws Promise bị từ chối khi bước kiểm quyền hoặc chuẩn bị thất bại, ví dụ quyền đã đổi, lane bận hoặc CLI không hợp lệ.
+   */
   async function launch(args) {
-    if (closing) throw fsError('ERR_WORKERS_CLOSING');
+    if (closing) throw createFileSystemError('ERR_WORKERS_CLOSING');
     if (!isModelId(args.model) || routeKeys.filter((key) => key !== 'orchestratorGeneration' && key !== 'model')
       .some((key) => !isSafeId(args[key]))) {
-      throw fsError('ERR_INVALID_WORKER_REQUEST');
+      throw createFileSystemError('ERR_INVALID_WORKER_REQUEST');
     }
     if (!Number.isSafeInteger(args.orchestratorGeneration) || args.orchestratorGeneration < 0) {
-      throw fsError('ERR_INVALID_ORCHESTRATOR_GENERATION');
+      throw createFileSystemError('ERR_INVALID_ORCHESTRATOR_GENERATION');
     }
     const current = lookup(args);
     if (current.existing) return { run: view(current.existing), deduplicated: true };
@@ -220,40 +294,42 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     let child;
     let reserved = false;
     try {
-      if (lease.physicalDirKey !== profile.physical_dir_key) throw fsError('ERR_AUTH_DIR_NOT_ALLOWED');
+      if (lease.physicalDirKey !== profile.physical_dir_key) throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
       reserve(args, current.requestHash, current, runId, fast, profile, slot);
       reserved = true;
       const spec = await resolveLaunchSpec({ ...args, projectId, projectRoot: current.projectRoot,
         task: current.task, profile, slot, fastMode: fast, runId });
       if (!spec || !Array.isArray(spec.args) || !spec.args.every((arg) => typeof arg === 'string' && !arg.includes('\0')) ||
-        typeof spec.stdin !== 'string' || !path.isAbsolute(spec.cwd ?? '') || !spec.env) {
-        throw fsError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
+        typeof spec.stdin !== 'string' || !filePath.isAbsolute(spec.cwd ?? '') || !spec.env) {
+        throw createFileSystemError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
       }
-      const cwd = fs.realpathSync.native(spec.cwd);
+      const cwd = fileSystem.realpathSync.native(spec.cwd);
       if (isPathWithin(pathKey(current.projectRoot), pathKey(cwd)) || pathKey(cwd) !== pathKey(spec.cwd)) {
-        throw fsError('ERR_WORKSPACE_INSIDE_PROJECT');
+        throw createFileSystemError('ERR_WORKSPACE_INSIDE_PROJECT');
       }
       broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'STARTING' } });
       withImmediateTransaction(db, () => {
+        // Chờ tạo cấu hình có thể làm phân công cũ đi. Kiểm các điều kiện lần cuối trong cùng lượt mở CLI.
         const session = fenceOrchestrator(db, args.sessionId, args.orchestratorGeneration);
         const row = read.get(runId);
         const lane = getLane.get(args.laneId);
         if (closing || row?.state !== 'RESERVED' || lane?.status !== 'OPEN' ||
           lane.dispatched_generation !== args.orchestratorGeneration || session.orchestrator_project_id !== projectId) {
-          throw fsError('ERR_LANE_ALREADY_RUNNING');
+          throw createFileSystemError('ERR_LANE_ALREADY_RUNNING');
         }
-        if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw fsError('ERR_ORCHESTRATOR_HIBERNATED');
+        if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw createFileSystemError('ERR_ORCHESTRATOR_HIBERNATED');
         assertProfileRouting(session, profile);
         if (db.prepare("SELECT lane_ids_json FROM steering_events WHERE task_id=? AND kind='SCOPE_CONFLICT' AND state<>'CONSUMED'")
           .all(args.taskId).some((event) => JSON.parse(event.lane_ids_json).includes(args.laneId))) {
-          throw fsError('ERR_SCOPE_CONFLICT_PENDING');
+          throw createFileSystemError('ERR_SCOPE_CONFLICT_PENDING');
         }
         const auth = broker.describeAuthDir(profile.auth_dir);
         if (auth.physicalDirKey !== claim.physicalDirKey || pathKey(auth.canonicalDir) !== pathKey(profile.auth_dir)) {
-          throw fsError('ERR_AUTH_DIR_NOT_ALLOWED');
+          throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
         }
         const executable = executableFor(adapter, spec.executable);
-        if (!executable) throw fsError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
+        if (!executable) throw createFileSystemError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
+        // Truyền đối số thẳng cho CLI để dữ liệu trong đối số không đi qua trình thông dịch lệnh.
         child = spawn(executable, spec.args, { cwd, env: spec.env, shell: false, windowsHide: true, detached: true,
           stdio: ['pipe', 'ignore', 'ignore'] });
       });
@@ -274,6 +350,7 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     }
   }
 
+  /** Theo dõi Promise khởi chạy để close có thể chờ các lượt đang thiết lập xong. */
   function dispatchWorker(args) {
     const promise = launch(args);
     pending.add(promise);
@@ -281,6 +358,7 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     return promise;
   }
 
+  /** Đối chiếu lượt đang chạy trong DB với PID sau khi Harness mở lại và thu hồi lượt đã chết. */
   function observeRecovered(row) {
     if (children.has(row.run_id) || !row.pid || !row.process_start_ms) return row;
     const processIdentity = broker.inspectProcess(row.pid);
@@ -298,19 +376,28 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     return row;
   }
 
+  /** Liệt kê lượt của dự án và kiểm tra lại PID cho các lượt còn được xem là đang chạy. */
   function listWorkers({ projectId }) {
     return db.prepare('SELECT * FROM worker_runs WHERE project_id=? ORDER BY rowid').all(projectId)
       .map((row) => view(live.includes(row.state) ? observeRecovered(row) : row));
   }
 
+  /**
+   * Đánh dấu kết quả đã thoát là COMMITTED rồi phát sự kiện cập nhật cho dự án.
+   * @param sessionId Phiên Owner đang ghi kết quả.
+   * @param orchestratorGeneration Đời Orchestrator được phép ghi.
+   * @param runId Lượt Worker đã kết thúc.
+   * @returns Trạng thái lượt sau khi commit.
+   * @throws ERR_WORKER_NOT_FOUND, ERR_PROJECT_MISMATCH hoặc ERR_WORKER_NOT_EXITED nếu chưa thể commit.
+   */
   function commitWorkerResult({ sessionId, orchestratorGeneration, runId }) {
     const result = withImmediateTransaction(db, () => {
       const session = fenceOrchestrator(db, sessionId, orchestratorGeneration);
       const row = read.get(runId);
-      if (!row) throw fsError('ERR_WORKER_NOT_FOUND');
-      if (row.project_id !== session.orchestrator_project_id) throw fsError('ERR_PROJECT_MISMATCH');
+      if (!row) throw createFileSystemError('ERR_WORKER_NOT_FOUND');
+      if (row.project_id !== session.orchestrator_project_id) throw createFileSystemError('ERR_PROJECT_MISMATCH');
       if (row.state === 'COMMITTED') return view(row);
-      if (row.state !== 'EXITED') throw fsError('ERR_WORKER_NOT_EXITED');
+      if (row.state !== 'EXITED') throw createFileSystemError('ERR_WORKER_NOT_EXITED');
       db.prepare("UPDATE worker_runs SET state='COMMITTED',updated_at_utc=? WHERE run_id=? AND state='EXITED'").run(iso(), runId);
       return view(read.get(runId));
     });
@@ -318,23 +405,33 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     return result;
   }
 
+  /**
+   * Gửi yêu cầu dừng nhẹ nếu adapter hỗ trợ, hoặc báo rằng Worker sẽ chạy đến khi tự thoát.
+   * @param runId ID lượt Worker cần dừng.
+   * @returns Trạng thái ALREADY_EXITED, STOP_REQUESTED hoặc DRAIN_AT_EXIT.
+   * @throws ERR_WORKER_NOT_FOUND nếu lượt không tồn tại.
+   */
   function requestSoftStop({ runId }) {
     const row = read.get(runId);
-    if (!row) throw fsError('ERR_WORKER_NOT_FOUND');
+    if (!row) throw createFileSystemError('ERR_WORKER_NOT_FOUND');
     if (!live.includes(row.state)) return { state: 'ALREADY_EXITED' };
     const worker = children.get(runId);
     if (!worker?.spec.requestSoftStop) return { state: 'DRAIN_AT_EXIT' };
     try {
-      return { state: worker.spec.requestSoftStop({ pid: row.pid, processStartMs: row.process_start_ms }) === true
-        ? 'STOP_REQUESTED' : 'DRAIN_AT_EXIT' };
+      const stopAccepted = worker.spec.requestSoftStop({ pid: row.pid, processStartMs: row.process_start_ms });
+      if (stopAccepted === true) return { state: 'STOP_REQUESTED' };
+      return { state: 'DRAIN_AT_EXIT' };
     } catch {
       return { state: 'DRAIN_AT_EXIT' };
     }
   }
 
+  /** Ngừng nhận lượt mới, chờ các lần mở CLI xong rồi tháo listener và bỏ theo dõi tiến trình. */
   async function close() {
     closing = true;
     await Promise.allSettled([...pending]);
+    // Khi việc đang chạy đã xong, tháo listener cũ và bỏ qua lỗi đến muộn từ mỗi tiến trình con.
+    // Đóng stdin rồi gọi unref để Node.js không phải chờ các tiến trình này.
     for (const { child, onSpawn, onError, onExit, onInputError } of children.values()) {
       child.off('spawn', onSpawn);
       child.off('error', onError);

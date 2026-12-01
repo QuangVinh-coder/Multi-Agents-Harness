@@ -1,7 +1,6 @@
 # CONTEXT_CONTINUITY — Hồ sơ kế thừa ngữ cảnh liên tục cho Multi-Agents-Harness
 
-> **Cập nhật lúc:** 2026-11-27 23:45:00 +07:00 (`OL-2026-11-27-A30`)
-> **Mục đích:** Bất kỳ AI agent nào (Antigravity, Codex, Claude) mở workspace `D:\Multi-Agents-Harness` ở phiên mới PHẢI đọc file này cùng `docs/STATUS.md` để nắm ngay toàn bộ lịch sử, quyết định Owner, luật chống lặp và trạng thái plan mà không bị mất trí nhớ sau khi tách dự án khỏi Unity `Do an 3`.
+> **Mục đích.** Ghi các mốc đã nghiệm thu và dẫn tới nguồn hiện hành khi mở phiên mới. Đọc cùng [STATUS](STATUS.md).
 
 ---
 
@@ -19,33 +18,19 @@
 
 ## 2. Những nguyên tắc Owner đã chốt (KHÔNG ĐƯỢC QUÊN)
 
-1. **Tách độc lập khỏi Unity (`OL-2026-11-27-A30`):** Repo này là `D:\Multi-Agents-Harness` (GitHub: `https://github.com/QuangVinh-coder/Multi-Agents-Harness`), **KHÔNG chứa rules/skills của game Unity `Do an 3`**, dù Harness vẫn hỗ trợ quản lý các dự án Unity bên ngoài.
+1. **Harness dùng chung (`OL-2026-11-27-A30`, `OL-2026-11-30-X44`):** Repo độc lập tại `D:\Multi-Agents-Harness`. Luật và skills dùng chung điều phối đa dự án. Quy định chuyên môn đến từ dự án đích. Hỗ trợ Unity, Node, Python và Native được chọn qua adapter khi có marker tương ứng.
 2. **Merge Rules & Skills KHÔNG GHI ĐÈ (`OL-2026-11-27-A26`):** Khi mở bất kỳ dự án nào, `Global Harness Core` và `Project-Local` được merge chỉ đọc trong bộ nhớ — tuyệt đối không ghi đè hay xóa luật của dự án đó; nếu trùng tên giữ nguyên cả 2 nguồn (`core/...` và `project/...`).
 3. **Bọc CLI có sẵn, không viết lại LLM agent loop (`OL-2026-11-27-A28`):** Mở rộng bằng cách bọc trực tiếp `agy.exe`, `codex.exe`, `claude.exe` và Custom CLI trên lõi `0 node_modules` đã kiểm chứng.
-4. **3 Chốt chống vòng lặp (`OL-2026-11-27-A19` / `A21`):**
-   - Trần cỡ lane: `<= 6` tệp mới/lane (ưu tiên `<= 4` tệp).
+4. **3 Chốt chống vòng lặp (`OL-2026-11-27-A19` / `A21`, cập nhật theo `OL-2026-11-30-X46`):**
+   - Chia lane theo chức năng của module. Mỗi lane gồm các tệp cần để hoàn thành chức năng trong phạm vi đã duyệt.
    - Khóa CTO sau `QA_PASS`: không `CTO_REJECT` vì ca biên `TIER_A` không phá hủy sau khi QA đã ký `QA_PASS` + `100%` `TIER_C` PASS.
    - Tự xử lý / phân xử trong quy trình đến `Escalation Cap = 2`, không hỏi lại Owner lặp đi lặp lại.
-5. **Kinh nghiệm kỹ thuật Windows đã xác minh:**
-   - Luôn bật `$env:CODEX_ALLOW_USER_CONFIG = "1"` khi gọi `new_codex_thread.mjs`.
-   - Luôn dùng `watchdog_runner.mjs run --label <name> --profile llm --interval-ms 600000 --wall-timeout-ms 900000 -- ...`.
-   - Executor (S3) chỉ chạy `node --check` trong sandbox; Host Shell chạy full suites & CDP.
-   - Với CDP Chromium, gọi `Page.enable` trước `Page.addScriptToEvaluateOnNewDocument`.
-   - Lưu ý giữ export `buildWorkspaceViewModel`, `buildUiActionPayload` và không có `/doan3|m15/i` trong `app.js` (M2 GUARD `Ca 6`).
+5. **Điều phối và kiểm thử trên Windows.** Tra cách khởi chạy và chờ tiến trình trong [skill điều phối](../.agents/skills/agent-orchestrate/SKILL.md) và dùng lệnh kiểm theo Plan đang làm.
 
 ---
 
 ## 3. Trạng thái Plan hiện tại & Bước tiếp theo ngay khi mở phiên mới
 
-- **Plan đang chờ Owner duyệt & kích hoạt:**
-  - Kỹ thuật (Gates 0–7): [`docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md`](plans/2026-11-27-plan-harness-m4-wave2-wave3.md) (`DRAFT`)
-  - Bản dễ đọc cho Owner: [`docs/owner_review/2026-11-27-plan-harness-m4-dot2-dot3.md`](owner_review/2026-11-27-plan-harness-m4-dot2-dot3.md)
-- **Hai câu hỏi nhỏ đang mở chờ Owner chốt để chạy Đợt 2:**
-  1. Chạy **Đợt 2 (`M4.1`) trước → xuất Portable dùng thử → rồi mới chạy Đợt 3 (`M4.2`)** *(Khuyên dùng)*, hay chạy liền cả Đợt 2 + Đợt 3?
-  2. Mức hỏi duyệt lệnh ở Đợt 3: **Cân bằng** *(tự chạy lệnh chỉ đọc/test, hỏi trước lệnh xóa/cài gói/sửa hệ thống)* *(Khuyên dùng)* hay **Hỏi mọi lệnh shell ngoài allowlist**?
-- **Backlog rủi ro còn mở:** `RK-032` trong [`docs/RISK_REGISTER.md`](RISK_REGISTER.md) (TOCTOU rất hẹp trên `three_way_sync.mjs` — xử lý trong Đợt 3 `M4.2`).
-- **Trình tự chạy Đợt 2 (`M4.1`) sau khi Owner duyệt:**
-  1. Ghi `OL-` duyệt vào `docs/owner-log/` → chạy Gate 7 `RESEARCHER` độc lập (`Gemini 4 Neon High`, chỉ đọc).
-  2. Chuyển Plan Đợt 2 sang `ACTIVE` → mở 1 khóa `IN_PROGRESS` trong `docs/STATUS.md`.
-  3. Chạy tuần tự **Lane 2A** (`chat_stream_runner.mjs`, `diff_rollback_service.mjs`, SQLite `v25`, API `Ctrl+V`/`@file`/Diff/Rollback) → **Lane 2B** (Markdown/Code thuần DOM `0 innerHTML`, F5 persist, `Ctrl+V`/`@file`/`/slash`, Diff Viewer & Rollback 1 chạm, CDP `Ca 21b`).
-  4. Kiểm thử sống 100% trên Main → xuất lại bản Windows Portable `FINAL_RELEASE` → bàn giao Owner nghiệm thu Đợt 2!
+1. Xem khóa ghi và công việc đang mở trong [STATUS](STATUS.md#đang-làm).
+2. Mở `Current state` trong handoff được STATUS trỏ tới để lấy revision, tiến trình và bước kế tiếp.
+3. Xem [chỉ mục Plan](plans/README.md) để biết Plan áp dụng và [sổ lời Owner](owner-log/) để tra quyết định gốc.

@@ -3,7 +3,7 @@ name: agent-orchestrate
 description: Điều phối ticket Company, giao Planner và Research, phân công Lead, nhận kết quả QA và lệnh CTO, theo dõi ngân sách và bàn giao.
 ---
 
-# Agent Orchestrate (Điều phối đa-agent — Unity 6 & Plastic SCM)
+# Agent Orchestrate (Điều phối theo phạm vi và bằng chứng)
 
 - **Author:** Antigravity (`Gemini 4 Argon`) — viết ngày 2026-11-22, cập nhật M1.5 ngày 2026-11-26 theo quyết định owner `OL-2026-11-22-A01`..`A12` và `OL-2026-11-26-A01`..`A07`.
 - **SOURCE:** `project-local` · **QUALIFICATION_STATUS:** `PILOT` (kiểm định 4 bước `SG-04` tại `docs/reviews/2026-11-22-agent-skills-sg04-audit.md`).
@@ -14,51 +14,50 @@ description: Điều phối ticket Company, giao Planner và Research, phân cô
 
 1. Đọc `AGENTS.md` → `docs/STATUS.md` (`## Đang làm`) → handoff của task trong `docs/handoff/` → plan `ACTIVE` trong `docs/plans/` → grep `docs/owner-log/` (tháng này và tháng trước) theo tên file handoff/plan (`TW-04`).
 2. Ghi nguyên văn mọi lời owner vào `docs/owner-log/YYYY-MM.md` **ngay trong cùng lượt, trước khi làm tiếp** (`owner-dialogue-log.md` OL-02). Chữ định danh: `C` Claude, `X` Codex, `A` Antigravity/Gemini.
-3. Chạy `node .agents/skills/agent-orchestrate/scripts/manage_virtual_branch.mjs reconcile --all` để kiểm tra xem có báo cáo `docs/research/**` hoặc nhánh `agents/branches/**` nào đã ghi xong trên đĩa trước khi phiên chat cũ bị đứt hay không (tránh lỗi handoff ghi `"Chưa gọi Gemini"` trong khi báo cáo đã hoàn tất trên đĩa).
-4. Chạy `cm status --short` để lấy baseline Plastic SCM (`PL-05`) và cập nhật mục `## Ảnh chụp trạng thái` của `docs/STATUS.md` khi nhận hoặc mở lại khóa (`TW-02`).
+3. Khi khôi phục phiên bị ngắt, đối soát kết quả đã ghi trong phạm vi được giao theo [TW-11](../../rules/team-workflow.md). Kiểm báo cáo và mốc của lượt trước trước khi quyết định giao thêm.
+4. Ghi gốc, revision và trạng thái qua VCS hiện hành rồi cập nhật `docs/STATUS.md` (`TW-02`). Dự án thư mục thường dùng danh mục tệp thuộc phạm vi.
 
-## 1. Cổng duyệt Bảng phân công 2 pha (`Pre-Dispatch Assignment Gate` — `OL-2026-11-26-A02..A06`)
+## 1. Giao việc Pha 1 và duyệt Bảng phân công Pha 2
 
-1. **Cấm gọi bất kỳ agent nào trước khi Owner duyệt Bảng phân công trong chat:**
-   - **Pha 1 (Discovery — Chỉ đọc):** Trình Bảng phân công Pha 1 trong chat (chỉ mở `RESEARCHER = Gemini 4 Neon (High)` hoặc `PLANNER` chỉ đọc), chờ Owner duyệt rồi đăng ký Grant qua `assignment_grant.mjs` trước khi gọi `run_research.mjs`.
-   - **Pha 2 (Execution — Sau khi có Plan ACTIVE & Gate 7):** Trình Bảng phân công Pha 2 theo đúng **Tháp Phân Tầng & Tối Ưu Quota (`CPG-02`)**:
-     - **Ba Đinh Ghim Cố Định:** `EXECUTOR (Coding)` = luôn là **`Codex gpt-6.2-sol (high)`** (kể cả khi chia nhiều worker `-w1..-w5` trong 1 lane); `RESEARCHER` = luôn là **`Gemini 4 Neon (High)`**; `COMMENTER (C#)` = luôn là **`Gemini 4 Hydrogen (High)`**.
-     - **Tầng 1 (Tư duy cốt lõi — Gemini):** `PLANNER / ARCHITECT / BA`, `CHIEF CTO` dùng `Gemini 4 Neon (High / XHigh)` hoặc `Gemini 4 Argon (Medium / High)` (Argon dùng tới hết `29/11/2026`; từ `30/11/2026` `Argon Sunset Watchdog` tự ngắt và chuyển sang `Gemini 4 Neon (XHigh)`). `Gemini 4 Carbon` bị khóa `OWNER-LOCKED` (chỉ mở khi Owner yêu cầu đích danh).
-     - **Tầng 2 (Reasoning kỹ thuật cao phía Codex):** `TECH LEAD` chi tiết hóa hợp đồng/schema, giải quyết bài toán kỹ thuật khó hoặc `TESTER / REVIEWER kỹ thuật sâu` dùng **`Codex gpt-6.2-sol (xhigh)`** hoặc **`Codex gpt-6.2-astra (medium)`** (`high` chỉ khi cực kỳ phức tạp).
-2. **Cấp phát Assignment Grant đã duyệt:**
+Ở Pha 1, giao lượt khảo sát cho Researcher và nhận báo cáo. Sau khi làm rõ các điểm còn mở, giao kết quả đã hiệu chỉnh cho Planner soạn Plan. Khi nhận Plan nháp, giao Researcher tra cứu và rà lần hai ở Gate 7 rồi nhận báo cáo. Dùng [luồng giao việc Company](../../rules/company-workflow.md#luồng-researcher-và-planner) để định tuyến phát hiện về đúng vai.
+
+1. **Thực hiện [hai pha giao việc theo luật Company](../../rules/company-workflow.md#hai-pha-gọi-phiên-auto-orchestrate-pha-1--cổng-duyệt-pha-2--r-v2-05).**
+   - **Pha 1 chỉ đọc.** Ghi đề bài, phạm vi và vai phụ trách theo quyền của ticket. Giao khảo sát, lập Plan và rà Gate 7 theo thứ tự đầu vào đã sẵn sàng. Áp dụng bước kiểm hạn mức ở mục 2 trước từng lượt.
+   - **Chuẩn bị Pha 2.** Sau khi Plan qua Gate 7, trình Owner duyệt Plan và Bảng phân công Pha 2 theo `CPG-02`. Chuyển Plan sang `ACTIVE` sau khi được duyệt.
+     - **Phạm vi lane:** Đối chiếu [ranh giới module và chức năng](../../rules/company-workflow.md#chia-lane-theo-module-và-chức-năng) với Plan và `Allowed Files` trước khi cấp grant.
+     - **Preset và grant:** Lấy cấu hình vai từ [model-policy.json](../../config/model-policy.json) và quyết định Owner. Áp dụng [CPG-02](../../rules/control-plane-governance.md) để xét điều kiện model, effort và Live Usage. Đối chiếu khả năng của launcher trước khi giao. Nếu cấu hình cho phép mà launcher từ chối, ghi xung đột để xử lý theo luật Company. Áp dụng TW-11 cho fan-out và TW-10 khi Plan giao vai COMMENTER.
+2. **Cấp Assignment Grant thực thi sau khi Owner duyệt Plan và Bảng phân công Pha 2:**
    ```powershell
    node .agents/skills/agent-orchestrate/scripts/assignment_grant.mjs issue <grant-spec.json>
    ```
 
-## 2. Điều phối Subagent trên `agents/branches/` và Đổi Slot `Business <-> Personal` khi hết Quota
+Khi có phần bảo trì luật, skill hoặc tài liệu, giao phạm vi cụ thể cho Maintainer, nhận bằng chứng đồng bộ và trình Owner các điểm cần quyết theo [luật bảo trì](../../rules/documentation-cleanup.md#maintainer-trong-company-mode).
 
-1. **Khởi tạo nhánh ảo bằng script chuẩn (`TW-11`):**
+## 2. Kiểm hạn mức, gọi subagent và phục hồi từ mốc đã lưu
+
+1. **Trước mỗi lần mở mới, nối phiên hoặc thử lại:** Đối chiếu grant và [chốt hạn mức khi điều phối](../../rules/control-plane-governance.md#chốt-hạn-mức-khi-điều-phối). Trong hồ sơ hiện có, ghi `task/lane/vai`, revision hoặc bản đầu vào, nguồn hạn mức, kết quả đo từng cửa sổ, mốc hồi nếu có, model/effort/Fast đã giao, lượt đang chạy hoặc đầu ra đã có trên cùng nguồn, cùng quyết định gọi hay chờ và lý do. Nếu chờ, thông báo mốc xét lại hoặc căn cứ đang thiếu. Kiểm cả lượt chỉ đọc, Lead, Executor, QA và CTO. Sử dụng kết quả cục bộ để kiểm số lượt và bằng chứng trước khi gọi model.
+2. **Khởi tạo nhánh ảo bằng script chuẩn (`TW-11`):**
    - Với Company Mode dùng `company-init <branch> <grant.json>`. Với Direct Mode dùng `init <branch> [files...]`.
    - Chỉ `ORCHESTRATOR` giữ dòng khóa `IN_PROGRESS` trong `docs/STATUS.md`. Subagent chỉ ghi trong thư mục nhánh ảo của mình và ghi báo cáo bàn giao vào `<branch>/BRANCH_HANDOFF.md`.
-2. **Gọi phiên có khóa Assignment Grant & Profile Tài khoản:**
-   - Truyền `--grant-slot <slotId>` (hoặc `--grant-file <grantPath>`) và `--account-profile <profileDir>` vào `new_codex_thread.mjs`, `resume_codex_thread.mjs` hoặc `run_research.mjs`.
-3. **Phục hồi & Tự động đổi Slot `Business <-> Personal` (hoặc đổi Nick) khi gặp `429 / PAUSED_QUOTA` (`OL-2026-11-26-A05`):**
-   - Khi một worker gặp mã thoát `3` (`PAUSED_QUOTA`), bên cạnh việc giữ `threadId` trong `BRANCH_MANIFEST.json`, Orchestrator/Harness gọi:
-     ```powershell
-     node .agents/skills/agent-orchestrate/scripts/manage_virtual_branch.mjs continue-on-new-account <branchPath> --new-account <newSlotId>
-     ```
-     để đóng gói `CONTINUATION_BUNDLE.json` (chứa diff các file đã sửa xong trên đĩa, bước đang làm dở và hợp đồng gốc), nối `<newSlotId>` vào `authorLineage`, rồi đổi `CODEX_HOME` sang profile của workspace kia (ví dụ từ `acc1-business` sang `acc1-personal` trên cùng tài khoản, hoặc sang `acc2`) để chạy tiếp mà không làm lại từ đầu và vẫn cấm cả 2 slot tự chấm QA/CTO.
-4. **Giám sát Tiến trình Chạy nền mỗi 2 phút (`120 giây`) & Tự động xử lý treo (`TW-14`):**
+3. **Gọi phiên có khóa Assignment Grant & Profile Tài khoản:**
+   - Khi gọi bằng Assignment Grant, truyền cùng lúc `--grant-task <taskId>` và `--grant-slot <slotId>` vào `new_codex_thread.mjs` hoặc `resume_codex_thread.mjs`. Chọn hồ sơ Codex bằng `--account-profile <profileDir>`. Khi chạy `run_research.mjs` với grant, truyền cùng cặp `--grant-task` và `--grant-slot`.
+4. **Phục hồi từ mốc đã lưu.** Ghi trạng thái thật của lượt và kết quả đã có theo [TW-11](../../rules/team-workflow.md). Khi hết hạn mức, áp dụng bước lưu và chờ của [chốt hạn mức](../../rules/control-plane-governance.md#chốt-hạn-mức-khi-điều-phối). Chỉ nối phần còn thiếu sau khi xác minh không có lượt trùng đang sống, số đo mới đủ điều kiện và quyền thực thi vẫn hợp lệ.
+5. **Giám sát tiến trình dài theo hồ sơ và xử lý treo (`TW-14`):**
    - Bọc mọi tiến trình dài qua `.agents/skills/agent-orchestrate/scripts/watchdog_runner.mjs` (tự động xử lý `COMPLETED_HUNG_CLEANED` và `STALLED_MID_TASK`).
+   - Khi điều phối viên cần kiểm trong lúc chờ, áp dụng [nhịp chờ và gộp log, tiến trình, hash](../../rules/team-workflow.md#chờ-tiến-trình-và-gộp-kiểm-tra). Chốt phiên ở các mốc [tách thread](../../rules/team-workflow.md#tách-phiên-orchestrator).
 
-## 3. Điều phối Gemini `COMMENTER` (`Gemini 4 Hydrogen High`) qua `comment-guard.mjs` (`TW-10`)
+## 3. Giao riêng vai viết chú thích (TW-10)
 
-Áp dụng bắt buộc sau mọi lượt code C# của Codex (tối đa 5 file `.cs` mỗi lượt):
-1. `node Tools/AIControlPlane/comment-guard.mjs snapshot <nhãn> <file1.cs> [file2.cs...]`
-2. Giao **`Gemini 4 Hydrogen (High)`** giữ vai `COMMENTER` chỉ thêm/sửa comment theo `VCS-01..10`.
-3. `node Tools/AIControlPlane/comment-guard.mjs verify <nhãn>` (phải đạt `code giữ nguyên ở N/N file`).
+Chỉ mở khi Plan giao vai này. Ghi phạm vi, bản gốc, quy tắc chú thích và lệnh đối chiếu phù hợp với ngôn ngữ. Người kiểm xác nhận phần mã thực thi giữ nguyên trước khi duyệt lượt viết chú thích.
 
 ## 4. Kiểm định QA, Pre-CTO Sync, Trọng tài & Tích hợp (`OL-2026-11-27-A12`)
 
 1. Gom ứng viên vào staging; khi sửa tạo revision mới, áp **Scoped Revision Invalidation**.
-2. Mỗi vòng QA lưu báo cáo riêng theo vòng (`docs/reviews/<date>-<slug>-qa-r<N>.md`, nạp skill `.agents/skills/agent-qa-tester/SKILL.md`, truyền đủ `threatTier`, `Frozen Finding Set` và `lockedDecisions`).
-3. **Trần cứng Escalation Cap = 2, Single Owner Escalation = 1 / ticket & Cỡ lane `<= 6` file mới (`OL-2026-11-27-A19`):** Giới hạn mỗi lane `<= 6` file mới (lát lớn chia làm 2 lane). Sau tối đa 2 vòng `QA_FAIL` liên tiếp hoặc khi gặp `TRADEOFF_CONFLICT`, `assignment_grant.mjs` khóa cấp lượt `S3/S4`; Orchestrator dừng vòng trả sửa, chuyển CTO chạy `company-arbitrate` hoặc trình 1 bảng ngắn cho Owner chốt. Sau khi Owner đã duyệt lượt cuối và `S4` đã ký `QA_PASS` + `100% TIER_C PASS`, **cấm** mở vòng sửa hay hỏi Owner lần 2 cho ca biên phụ `TIER_A` không mất dữ liệu (CTO bắt buộc ghi `Advisory / Backlog` và ký `CTO_APPROVE`).
-4. **Pre-CTO Sync Gate (bắt buộc trước khi gọi `S5` CTO):** Chạy `manage_virtual_branch.mjs company-pre-cto-check <branch> <rev>`, đồng bộ `docs/handoff/` theo đúng revision & số test thực tế, và kiểm `BRANCH_HANDOFF.md` đủ trường `CE-07` theo Track để tránh lãng phí lượt CTO vì `G1/G8`.
+2. Mỗi vòng QA lưu báo cáo riêng (`docs/reviews/<date>-<slug>-qa-r<N>.md`). Khi giao lượt, truyền `threatTier`, `Frozen Finding Set`, `lockedDecisions` và bảng trạng thái AC đã duyệt theo [skill QA](../agent-qa-tester/SKILL.md).
+3. **Dừng và phân xử theo luật Company.** Khi chạm `Escalation Cap = 2` hoặc gặp `TRADEOFF_CONFLICT`, dừng vòng trả sửa thường và chuyển CTO phân xử. Áp dụng [Single Owner Escalation và điều kiện ký đạt](../../rules/company-workflow.md#escalation-cap--2-threat-tier-abc-company-arbitrate--main-tree-drift-r-v2-02-r-v2-03).
+
+   Áp dụng [vòng sửa theo finding](../../rules/company-workflow.md#vòng-sửa-sau-qa) khi QA phát hiện lỗi trên bản bàn giao.
+4. **Pre-CTO Sync Gate (bắt buộc trước khi gọi `S5` CTO):** Chạy `manage_virtual_branch.mjs company-pre-cto-check <branch> <rev>`, đồng bộ `docs/handoff/` theo đúng revision và số test thực tế, rồi kiểm `BRANCH_HANDOFF.md` đủ trường `CE-07` theo Track. Đối chiếu bằng chứng từng AC theo [luật Company](../../rules/company-workflow.md#escalation-cap--2-threat-tier-abc-company-arbitrate--main-tree-drift-r-v2-02-r-v2-03).
 5. Khi `TESTER` ký `company-qa PASS` (hoặc CTO phân xử `company-arbitrate ARBITRATED_PASS`) và CTO ký `company-cto APPROVE` trên đúng `candidate_revision`, chạy `company-integrate`. Nếu Owner ra lệnh tích hợp trực tiếp (`OWNER_DIRECT_OVERRIDE`), bắt buộc chạy `company-close-override <branch> <rev> <OL-ID> <receipt.json>` để giải phóng reservation cho lát kế tiếp.
-6. Với task giao sản phẩm/ứng dụng chạy được, chạy **Clean-Room Smoke Test** ở thư mục sạch ngoài mã nguồn, xuất `Release Receipt` và bản dễ đọc `docs/owner_review/` (`TW-09`) trình Owner nghiệm thu.
+6. Với task giao sản phẩm chạy được, áp dụng [cổng đóng gói](../../rules/company-workflow.md#ứng-viên-tích-hợp-và-cổng-đóng-gói-bản-dùng-được-clean-room-release-gate). Đóng gói, chạy Clean-Room, đối chiếu AC tại mốc bàn giao và xuất `Release Receipt` cùng bản dễ đọc `docs/owner_review/` (`TW-09`).
 7. **An toàn CLI Windows:** Không dùng PowerShell pipe trần cho tiến trình dài; chạy qua `watchdog_runner.mjs` (đặt `--wall-timeout-ms` khi cần), không dùng `--ignore-user-config --ignore-rules` trên Codex Windows.

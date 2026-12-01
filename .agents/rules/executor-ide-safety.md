@@ -15,7 +15,7 @@ description: An toàn workspace và ranh giới thực thi cho mọi agent làm 
 
 ## IDE-03 — An toàn Git & lệnh nguy hiểm
 - Không tự ý `git push --force`, `git reset --hard`, hay xóa lịch sử remote; chỉ `git commit`/`git push` khi Owner yêu cầu rõ ràng.
-- Luôn chạy `node Tools/AIControlPlane/scan-secrets.mjs` (`0/0`) trước khi commit/push.
+- Luôn chạy `node Tools/AIControlPlane/scan_secrets.mjs` (`0/0`) trước khi commit/push.
 
 ## IDE-04 — Ranh giới thư mục
 - Nhánh ảo cô lập đặt tại `agents/branches/` (đã nằm trong `.gitignore`).

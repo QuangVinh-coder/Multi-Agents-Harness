@@ -1,27 +1,37 @@
-import path from 'node:path';
-import { fsError, windows } from './fs_safe.mjs';
+/**
+ * Core thu thập loại dự án và phiên bản CLI cho bảng chẩn đoán khi Owner mở Harness.
+ */
+import filePath from 'node:path';
+import { createFileSystemError, windows } from './safe_file_system_operation.mjs';
 import { isolatedCliEnv, resolveNativeTool } from './model_policy.mjs';
 import { detectProjectStack } from './stack_adapter.mjs';
 import { runBoundedCli } from './usage_probes.mjs';
 
-export async function runStartupDoctor({ projectRoot, dataDir, executables = {}, timeoutMs = 3000 } = {}) {
+const DEFAULT_TIMEOUT_MS = 3_000;
+const MAX_OUTPUT_BYTES = 65_536;
+const REQUIRED_NODE_MAJOR = 24;
+
+/** Kiểm các CLI theo thời hạn riêng và trả phiên bản, trạng thái cùng hướng dẫn cho dự án đang mở. */
+export async function runStartupDoctor({ projectRoot, dataDir, executables = {}, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const { stack, detectedStacks } = detectProjectStack(projectRoot);
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw fsError('ERR_INVALID_DOCTOR_OPTIONS');
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw createFileSystemError('ERR_INVALID_DOCTOR_OPTIONS');
   const tools = await Promise.all(['node', 'agy', 'codex', 'claude', 'git', 'cm'].map(async (name) => {
     const executable = resolveNativeTool(name, name === 'node' ? process.execPath : executables[name]);
     if (!executable) return { name, status: 'MISSING', version: null };
     const result = await runBoundedCli({
       executable, args: [name === 'cm' ? 'version' : '--version'], cwd: projectRoot, env: isolatedCliEnv(),
-      timeoutMs, maxBytes: 65536,
+      timeoutMs, maxBytes: MAX_OUTPUT_BYTES,
     });
     if (result.reason) return { name, status: result.reason === 'TIMEOUT' ? 'TIMEOUT' : 'ERROR', version: null };
     const output = result.value.toString('utf8') + '\n' + result.stderr.toString('utf8');
     const version = /(?:^|\s)v?(\d{1,4}\.\d{1,8}(?:\.\d{1,8}){0,3}(?:-[a-z0-9][a-z0-9.-]{0,30})?)(?=\s|$)/i.exec(output)?.[1] ?? null;
-    const status = !version ? 'ERROR' : name === 'node' && Number(version.split('.')[0]) !== 24 ? 'UNSUPPORTED' : 'OK';
+    if (!version) return { name, status: 'ERROR', version };
+    const isUnsupportedNode = name === 'node' && Number(version.split('.')[0]) !== REQUIRED_NODE_MAJOR;
+    const status = isUnsupportedNode ? 'UNSUPPORTED' : 'OK';
     return { name, status, version };
   }));
   const guidance = windows ? [{ type: 'OWNER-ONLY',
     message: 'Chỉ Owner mới có thể thêm thư mục dữ liệu này vào danh sách loại trừ của Microsoft Defender.',
-    dataDir: path.resolve(dataDir) }] : [];
+    dataDir: filePath.resolve(dataDir) }] : [];
   return { stack, tools, guidance, detectedStacks };
 }

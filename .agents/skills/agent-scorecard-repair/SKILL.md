@@ -1,6 +1,6 @@
 ---
 name: agent-scorecard-repair
-description: Dùng khi EXECUTOR hoặc COMMENTER được giao sửa một hoặc nhiều cổng FAIL / BLOCKED từ bảng chấm G1–G10 (agent-review-scorecard) trong dự án Do an 3, tạo test hồi quy RED->GREEN và ghi bài học vào .agents/rules/error-ledger.md Part 2.
+description: Sửa finding G1–G10 trong phạm vi được duyệt, chạy ca hồi quy và lưu bằng chứng.
 ---
 
 # Agent Scorecard Repair (Xử lý & Khắc phục Finding từ Bảng cổng G1–G10)
@@ -18,13 +18,9 @@ Company Mode: phản hồi đúng finding ID và reply-to, trả revision sửa 
 3. Tự chạy lại đúng lệnh mà Reviewer đã dùng để tái hiện cổng `FAIL` hoặc `BLOCKED`. Không tự ý hạ mức severity hay bỏ qua cổng `FAIL`.
 4. Nếu việc sửa đòi hỏi phải chạm vào file nằm ngoài Allowed Files của Plan hiện tại → dừng lại và báo `BLOCKED: plan` để Planner lập `## Plan fix N` (`CE-10`).
 
-## 2. Thực thi Sửa lỗi theo Đúng Phân vai (`TW-10`)
+## 2. Sửa đúng phạm vi (TW-10)
 
-- **Nếu lỗi thuộc về Code / Test / Chuẩn UCC (`G2`, `G3`, `G4`, `G5`, `G7 code`, `G9 code`):**
-  - Nếu Executor là **Codex**: sửa code và bổ sung test hồi quy (chứng minh RED trước sửa → GREEN sau sửa), **không viết thêm comment mới**; sau khi code xanh, bàn giao để Orchestrator chụp `comment-guard.mjs snapshot` và giao **Gemini `COMMENTER`** cập nhật comment.
-  - Nếu Executor là **Gemini**: sửa code, bổ sung test hồi quy RED→GREEN, và cập nhật luôn comment tiếng Việt chuẩn `VCS-01..10`.
-- **Nếu lỗi chỉ thuộc về Comment (`G7/G9 comment` hoặc `comment-guard.mjs verify` lệch):**
-  - Giao **Gemini `COMMENTER`** khôi phục đúng dòng code gốc từ bản chụp `comment-guard.mjs`, chỉ sửa comment theo nhận xét của Reviewer (không chép nguyên văn câu mẫu nếu có, tự diễn đạt đúng bản chất kỹ thuật theo `VCS-01..10`), rồi chạy `node Tools/AIControlPlane/comment-guard.mjs verify <nhãn>` đạt exit code `0`.
+Executor tái hiện lỗi trên baseline rồi kiểm lại bản sửa. Cập nhật chú thích liên quan theo chuẩn dự án. Với finding chỉ thuộc chú thích, đối chiếu phần mã thực thi trước/sau theo phương pháp của Plan.
 
 ## 3. Ghi Sổ lỗi (`TW-08`) và Trả bài Review
 
@@ -32,5 +28,5 @@ Company Mode: phản hồi đúng finding ID và reply-to, trả revision sửa 
    Khi sửa xong một lỗi có bằng chứng thật, thêm một dòng vào cuối bảng Part 2 của `.agents/rules/error-ledger.md` theo đúng 5 cột:
    `| Ngày / agent | Triệu chứng | Nguyên nhân đã chứng minh | Cách phòng | Cách kiểm |`
    *(Nếu `.agents/rules/error-ledger.md` chưa nằm trong phạm vi khóa ghi của subagent thì ghi nguyên văn dòng đề xuất đó vào `BRANCH_HANDOFF.md` để Orchestrator/Maintainer chèn vào `error-ledger.md`)*.
-2. Chạy lại toàn bộ các lệnh kiểm của cổng vừa sửa (`scan-csharp-rules.mjs`, `scan-secrets.mjs`, `comment-guard.mjs verify`, `validate-control-plane.mjs`, Unity batchmode EditMode test).
+2. Chạy lại các phép kiểm của cổng bị ảnh hưởng theo stack và Plan. Lưu revision, lệnh, kết quả và ca vẫn cần kiểm.
 3. Cập nhật handoff / `BRANCH_HANDOFF.md` kèm báo cáo đủ 12 trường `CE-07` và chuyển trạng thái về `READY_FOR_REVIEW` để Reviewer tự chạy lại bảng cổng `G1–G10`.
