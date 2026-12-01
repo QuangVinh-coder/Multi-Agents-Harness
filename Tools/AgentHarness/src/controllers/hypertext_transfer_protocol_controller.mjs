@@ -113,6 +113,31 @@ const MAX_CHAT_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 const CHAT_ATTACHMENT_BODY_TIMEOUT_MS = 15_000;
 const PICK_FOLDER_TIMEOUT_MS = 120_000;
 const USAGE_PROBE_TIMEOUT_MS = 8_000;
+const DEFAULT_LOGIN_RATE_LIMIT_MAXIMUM_ATTEMPTS = 5;
+const DEFAULT_LOGIN_RATE_LIMIT_WINDOW_MILLISECONDS = 60_000;
+const MAXIMUM_TRACKED_LOGIN_PEERS = 1_024;
+
+/** Kiểm tra Content-Type của yêu cầu đăng nhập có phải application/json hay không. */
+function isJavaScriptObjectNotationContentType(contentTypeHeader) {
+  return typeof contentTypeHeader === 'string'
+    && /^application\/json(?:\s*;.*)?$/i.test(contentTypeHeader.trim());
+}
+
+/** Kiểm tra Origin của yêu cầu đăng nhập (nếu trình duyệt gửi kèm) có khớp Host hợp lệ hay không. */
+function isAllowedLoginOrigin(originHeader, hostHeader) {
+  if (originHeader === undefined) return true;
+  if (typeof originHeader !== 'string' || typeof hostHeader !== 'string') return false;
+  try {
+    const parsedOrigin = new URL(originHeader);
+    if ((parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:')
+      || parsedOrigin.username !== '' || parsedOrigin.password !== '') {
+      return false;
+    }
+    return parsedOrigin.host.toLowerCase() === hostHeader.trim().toLowerCase();
+  } catch {
+    return false;
+  }
+}
 
 // URL cũ và URL dưới /views/ cùng trỏ tới tệp hiện hành. Chỉ các đích liệt kê ở đây được gửi cho trình duyệt.
 const staticFiles = new Map([
@@ -260,6 +285,43 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
   const engine = createHarnessEngine({ ...engineOptions, repoRoot, dataDir });
   const server = http.createServer((request, response) => serve(request, response, false));
   const remoteAccess = createRemoteAccessController({ server, engine, serveRequest: serve, system });
+  const loginRateLimitMaximumAttempts = Number.isSafeInteger(engineOptions.loginRateLimitMaximumAttempts)
+    && engineOptions.loginRateLimitMaximumAttempts >= 1
+    ? engineOptions.loginRateLimitMaximumAttempts
+    : DEFAULT_LOGIN_RATE_LIMIT_MAXIMUM_ATTEMPTS;
+  const loginRateLimitWindowMilliseconds = Number.isSafeInteger(engineOptions.loginRateLimitWindowMilliseconds)
+    && engineOptions.loginRateLimitWindowMilliseconds >= 1_000
+    ? engineOptions.loginRateLimitWindowMilliseconds
+    : DEFAULT_LOGIN_RATE_LIMIT_WINDOW_MILLISECONDS;
+  const failedLoginAttemptsByPeer = new Map();
+
+  /** Đọc danh sách mốc đăng nhập thất bại còn hiệu lực trong cửa sổ thời gian của địa chỉ khách. */
+  function readActiveFailedLoginTimestamps(peerAddress, currentMilliseconds) {
+    const cutoffMilliseconds = currentMilliseconds - loginRateLimitWindowMilliseconds;
+    const storedTimestamps = failedLoginAttemptsByPeer.get(peerAddress);
+    if (!storedTimestamps) return [];
+    const activeTimestamps = storedTimestamps.filter((attemptTime) => attemptTime > cutoffMilliseconds);
+    if (activeTimestamps.length === 0) failedLoginAttemptsByPeer.delete(peerAddress);
+    else failedLoginAttemptsByPeer.set(peerAddress, activeTimestamps);
+    return activeTimestamps;
+  }
+
+  /** Ghi nhận một lần đăng nhập sai trong bộ nhớ để chặn brute-force mà không gây bão ghi SQLite. */
+  function recordFailedLoginAttempt(peerAddress, currentMilliseconds) {
+    if (failedLoginAttemptsByPeer.size >= MAXIMUM_TRACKED_LOGIN_PEERS
+      && !failedLoginAttemptsByPeer.has(peerAddress)) {
+      const oldestKey = failedLoginAttemptsByPeer.keys().next().value;
+      if (oldestKey !== undefined) failedLoginAttemptsByPeer.delete(oldestKey);
+    }
+    const activeTimestamps = readActiveFailedLoginTimestamps(peerAddress, currentMilliseconds);
+    activeTimestamps.push(currentMilliseconds);
+    failedLoginAttemptsByPeer.set(peerAddress, activeTimestamps);
+  }
+
+  /** Xóa bộ đếm thất bại của địa chỉ khách khi đăng nhập hợp lệ thành công. */
+  function clearFailedLoginAttempts(peerAddress) {
+    failedLoginAttemptsByPeer.delete(peerAddress);
+  }
 
   /** Xác thực Owner rồi mở hộp thoại chọn thư mục trên máy chủ.
    * Dùng picker của hệ thống nếu có, nếu không chỉ chạy PowerShell trên Windows.
@@ -327,7 +389,12 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/project/rules-and-skills', () => ({ ok: true, status: 200, ...engine.getActiveProjectScan() })],
     ['/api/timeline', (token, url) => engine.getTaskTimeline(token, { taskId: url.searchParams.get('taskId') })],
     ['/api/reviews/shadow-diff', (token, url) => engine.getShadowDiffs(token, { taskId: url.searchParams.get('taskId') })],
-    ['/api/remote/status', (token, url) => engine.getRemoteControlStatus(token, { keepAwakePath: url.searchParams.get('keepAwakePath') })],
+    ['/api/remote/status', (token, url) => {
+      if (url.searchParams.has('keepAwakePath')) {
+        return { ok: false, status: 400, error: 'ERROR_KEEP_AWAKE_PATH_NOT_ALLOWED' };
+      }
+      return engine.getRemoteControlStatus(token);
+    }],
     ['/api/remote/pending-approvals', (token) => engine.getPendingRemoteApprovals(token)],
     ['/api/live/codex', async () => {
       const live = await probeCodexAppServerLive();
@@ -451,14 +518,32 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     const isPublicRemoteRoute = (isStatic || isLogin) && request.url.split('?', 1)[0] === url.pathname;
     const remoteAuth = remoteRequest && !isPublicRemoteRoute ? engine.requireOwner(token) : null;
     if (remoteAuth && !remoteAuth.ok) return sendJson(response, remoteAuth);
+    if (remoteRequest && request.method === 'POST' && url.pathname === '/api/system/pick-folder') {
+      return sendJson(response, { ok: false, status: 403, error: 'ERROR_REMOTE_FOLDER_PICKER_FORBIDDEN' });
+    }
     if (isLogin) {
+      if (!isJavaScriptObjectNotationContentType(request.headers['content-type'])) {
+        return sendJson(response, { ok: false, status: 415, error: 'ERROR_UNSUPPORTED_MEDIA_TYPE' });
+      }
+      if (!isAllowedLoginOrigin(request.headers.origin, host)) {
+        return sendJson(response, { ok: false, status: 403, error: 'ERROR_INVALID_ORIGIN' });
+      }
+      const peerKey = typeof peer === 'string' && peer.length > 0 ? peer : 'unknown';
+      const nowMilliseconds = Date.now();
+      const recentFailures = readActiveFailedLoginTimestamps(peerKey, nowMilliseconds);
+      if (recentFailures.length >= loginRateLimitMaximumAttempts) {
+        return sendJson(response, { ok: false, status: 429, error: 'ERROR_AUTHENTICATION_RATE_LIMITED' });
+      }
       const payload = await readBody(request);
       if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
       // Remote có thể đã bị tắt trong lúc chờ client gửi hết body đăng nhập.
       if (remoteRequest && !remoteAccess.isEnabled()) {
         return sendJson(response, { ok: false, status: 403, error: 'LOCAL_HOST_REQUIRED' });
       }
-      return sendJson(response, engine.login(payload.body, { remote: remoteRequest }));
+      const loginResult = engine.login(payload.body, { remote: remoteRequest });
+      if (loginResult.status === 401) recordFailedLoginAttempt(peerKey, Date.now());
+      else if (loginResult.ok) clearFailedLoginAttempts(peerKey);
+      return sendJson(response, loginResult);
     }
     if (health && request.method === 'GET' && url.pathname === '/api/health' &&
       request.socket.remoteAddress === '127.0.0.1') {

@@ -9,7 +9,8 @@ Mỗi plan trong thư mục này có banner `TRẠNG THÁI` ở dòng 3. Luôn �
 
 ## ACTIVE — đang thực hiện
 
-- [Phân vai và xử lý xung đột](2026-12-01-plan-harness-roles-and-conflicts.md) — X30 duyệt và mở riêng X29-A. Các làn X28 khác đang chuẩn bị.
+- [Master Plan cải tổ toàn diện (Hệ thống A & B)](2026-12-01-plan-harness-reform-master-plan.md) — **PHASE 0 ACTIVE (`OL-2026-12-01-A01`).** Hợp nhất X28, X29-A, phần còn hiệu lực M4.1/M4.2 và 3 Plan ngày 01/12 theo lộ trình `Phase 0 → 1A → 1B → 2 → 3`; chưa đánh dấu `SUPERSEDED` Plan cũ trước khi hoàn tất bảng kiểm chuyển giao.
+- [Phân vai và xử lý xung đột](2026-12-01-plan-harness-roles-and-conflicts.md) — X30 mở X29-A (bảo toàn nguyên trạng chờ chuyển giao sang Phase 1A). Các làn X28 được hợp nhất vào Master Plan.
 - [Plan M4](2026-11-27-plan-harness-m4-wave2-wave3.md) — **M4.1 ACTIVE.** Theo `OL-2026-11-30-X27`, phạm vi hiện tại gồm Codex và Antigravity, quota Free chỉ có cửa sổ tuần và phạm vi giao việc theo từng phần còn lại. Giữ các tiêu chí xoay tài khoản, chuyển hãng hai chiều, phân vai, khung hỏi, bộ chọn mô hình và Rules & Skills. Xem [trạng thái 2A và việc còn lại](../handoff/2026-11-28-codex-readable-harness.md#current-state). Theo quyết định X38, hoàn tất M4.1 rồi tiếp tục M4.2 khi đạt tiêu chí nghiệm thu.
 
 - [Chuẩn hóa cách viết mã toàn Harness](2026-11-28-codex-readable-harness.md) — Sáu nhóm của X20 đã tích hợp và đang chờ Owner xem kết quả. Xem [trạng thái](../STATUS.md#đang-làm).

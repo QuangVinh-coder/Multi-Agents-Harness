@@ -6,6 +6,9 @@ Nguồn sự thật **duy nhất** cho: khóa ghi, việc đang làm, việc c�
 
 ## Ảnh chụp trạng thái
 
+- **2026-12-01 23:39 +07:00, Chốt Phase 0 & Cấp quyền mở Phase 1A (`OL-2026-12-01-A04`).** Owner xác nhận chốt Phase 0 sau kiểm thử thực tế từ mã nguồn `Tools/AgentHarness/src/server.mjs` (`http://127.0.0.1:4790`, dữ liệu cô lập `%LOCALAPPDATA%\AH-Phase0-UAT`) và cấp quyền triển khai tự chủ **Phase 1A (`Reform the Factory`)**. Đã ghi nhận trung thực từng phần UAT: **Owner đã kiểm đạt** đăng nhập cục bộ + 4/4 chốt API Phần B (`415`, `403`, `400`, `429` gồm cả `ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED` & `ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED`); **chưa kiểm thủ công bởi Owner (`UAT_NOT_EXECUTED_BY_OWNER`)** các bước `1.2`, `2.1–2.3`, `3.1–3.6` (Remote LAN/Tailscale, đã phủ ở test tự động `test_phase0_security_containment.mjs`), `5.1`; **tái hiện lỗi tồn đọng trước Phase 0 (`RK-036`, `REPRODUCED_CURRENT` theo `OL-2026-12-01-A03`)** tại mục `4.1` (`Chọn thư mục trên Windows...`: `PID 7088`, `MainWindowHandle = 0`) → đã đưa vào **Phase 1B** để sửa dứt điểm và kiểm bằng thao tác thật không mock. Đã dừng server UAT (`PID 13448`) và dọn sạch `PID 7088` (`PORT_4790_IN_USE=False`, `TRUE_ORPHAN_COUNT=0`).
+- **2026-12-01 22:56 +07:00, Hoàn tất Phase 0 (`Slice 0A → 0B → 0C`) — `QA_PASS` vòng 2 · `READY_FOR_PHASE_1A`.** Đã triển khai và nghiệm thu độc lập (read-only QA `489a0b7c-5fbe-4814-9fe3-8d83db7a4e38`) toàn bộ `P0-AC-01..09` + `BR-026`: sửa `codex_turn.mjs` (`AUD3-01`, `AUD3-08`), nâng cấp `scan_secrets.mjs` (`AUD3-10`, `270` tệp `0/0`), phân tách `UNREPORTED_BY_PROBE` / `WORKSPACE_MISMATCH` / `WORKSPACE_UNVERIFIED` (`AUD3-02`), chặn mặc định tự xoay tài khoản cùng nhà cung cấp (`POL-04` / `F-19`) và xoay chéo `BUSINESS -> PERSONAL` (`F-24`), chặn `keepAwakePath`/UNC (`AUD3-07`), siết bảo mật Remote Access (`F-16`), đóng `RK-035` và đồng bộ `RSK-01..RSK-10` trong [RISK_REGISTER.md](RISK_REGISTER.md). Bằng chứng offline sau sửa vòng 2: **8/8** test Phase 0 + **102/102** hồi quy (`110/110` PASS), `scan_javascript_rules.mjs` `0` blocker (`35` tệp), `scan_secrets.mjs` `0/0` (`270` tệp), `0` vi phạm `BR-026` mới; đối chiếu `102` vs baseline `106` đã làm rõ 4 ca chênh (`Ca 2, 3` lỗi thời `SUPERSEDED`; `Ca 7` FAIL đúng chủ đích theo `F-24`; `Ca 16` PASS); bảo toàn nguyên trạng `X29-A` và 4 tệp `X31–X33`. [Master Plan](plans/2026-12-01-plan-harness-reform-master-plan.md)
+- **2026-12-01 22:03 +07:00, Phê duyệt Master Plan & Mở thực thi Phase 0 (`OL-2026-12-01-A01`).** Git `main` tại `a7424482df6f1013d60920a28cbedce2e407586e`, bảo toàn nguyên vẹn 4 tệp `X31–X33` và hồ sơ `X29-A` (`BLOCKED` do hết credits + `AUD3-01`). Owner phê duyệt [Master Plan cải tổ toàn diện](plans/2026-12-01-plan-harness-reform-master-plan.md) và cấp quyền mở thực thi **Phase 0 (`Slice 0A → 0B → 0C`)** theo cơ chế Bootstrap độc lập. [Báo cáo Kiểm toán lần ba](research/2026-12-01-plan-harness-reform-master-plan/2026-12-01-independent-audit-report.md)
 - **2026-12-01 11:20:28 +07:00, Gate 7 của X29-A.** Git `main` tại `dc129aa`, 239 mục đang thay đổi trước khi cập nhật. Làn đầu X28 sẵn sàng trình duyệt Plan và bảng phân công. Phạm vi 2 tệp mã, 1 tệp test. [Trình duyệt](owner_review/2026-12-01-x29-a-duyet-quyen-researcher-codex.md)
 - **2026-12-01 11:06:07 +07:00, X28.** Owner yêu cầu thay các cơ chế agent còn theo luật cũ trên toàn Harness. Rà cả luật, skill, cấu hình, điểm vào, mã chạy và test. Làn X27 chưa mở Executor. Phạm vi X28 có bản nháp sáu làn và cổng Company dùng chung. Đang hoàn thiện phạm vi từng làn trước Gate 7 mới. [Bàn giao](handoff/2026-11-28-codex-readable-harness.md#current-state)
 - **2026-12-01 10:52:37 +07:00, X27.** Owner mở thực thi riêng làn cổng nghiệm thu Company theo Gate 7 X25 và cấu hình `all-codex` X26. Làn API grant 70/30 tiếp tục chờ. [Bàn giao](handoff/2026-11-28-codex-readable-harness.md#current-state)
@@ -107,7 +110,8 @@ Chỉ agent có dòng `IN_PROGRESS` ở đây mới được ghi. Ngày 28/11 l�
 
 | Agent / vai | Việc | File handoff | Bắt đầu | Trạng thái |
 |---|---|---|---|---|
-| Codex — ORCHESTRATOR | X30 · X29-A ACTIVE, Executor theo grant riêng trên nhánh cô lập | [Bàn giao hiện tại](handoff/2026-11-28-codex-readable-harness.md#current-state) | 2026-11-28 23:15:58 +07:00 | IN_PROGRESS |
+| Antigravity — ORCHESTRATOR | Master Plan Cải tổ · Phase 0 đã chốt (`OL-2026-12-01-A04`) → Đang thực thi **Phase 1A (`Reform the Factory`)** | [Master Plan](plans/2026-12-01-plan-harness-reform-master-plan.md) | 2026-12-01 23:39:00 +07:00 | IN_PROGRESS |
+| Codex — ORCHESTRATOR | X30 · X29-A (bảo toàn nguyên trạng chờ chuyển giao ở Phase 1A theo Q1) | [Bàn giao hiện tại](handoff/2026-11-28-codex-readable-harness.md#current-state) | 2026-11-28 23:15:58 +07:00 | PAUSED_PRESERVED |
 | Codex — ORCHESTRATOR | X23 · Đồng bộ luật và skill về phân vai và nghiệm thu giao diện | [Bàn giao X23](handoff/2026-11-28-codex-readable-harness.md#current-state) | 2026-12-01 09:49:00 +07:00 | READY_FOR_REVIEW |
 | Codex — ORCHESTRATOR | Rút gọn supervisor và bổ sung chú thích hàm trên toàn cây theo X20 | [Handoff X20](handoff/2026-11-28-codex-readable-harness.md) | 2026-11-28 21:51:47 +07:00 | READY_FOR_REVIEW |
 | Codex — ORCHESTRATOR | Viết lại chú thích đầu hàm supervisor theo X19 | [Handoff X19](handoff/2026-11-28-codex-readable-harness.md) | 2026-11-28 20:15:03 +07:00 | READY_FOR_REVIEW |
@@ -119,11 +123,9 @@ Chỉ agent có dòng `IN_PROGRESS` ở đây mới được ghi. Ngày 28/11 l�
 
 ## Cần owner quyết
 
-
+1. **Phase 0 đã chốt & Phase 1A đang chạy (`OL-2026-12-01-A04`):** Owner đã xác nhận chốt Phase 0 và cấp quyền tự chủ triển khai **Phase 1A (`Reform the Factory`)**. Chưa `git push`; chỉ trình Owner lại khi chạm mốc chốt Phase 1A, gặp xung đột kiến trúc/quyền hạn hoặc cần quyết định đánh đổi.
+2. **Nghiệm thu UAT `TASK-2026-1128-HARNESS-MVC-R0-R4` & lệnh `git commit`/`git push`:** Đọc báo cáo dễ hiểu [`docs/owner_review/2026-11-28-ket-qua-refactor-mvc-r0-r4.md`](owner_review/2026-11-28-ket-qua-refactor-mvc-r0-r4.md), xem cấu trúc 3 gốc MVC trong `Tools/AgentHarness/src/`, và xác nhận nghiệm thu / cho phép commit & push.
 - Xem [chuẩn và mẫu hợp nhất theo X13](owner_review/2026-11-28-codex-readable-harness.md#chuẩn-mới-theo-góp-ý-của-owner). Kết quả tích hợp X04 vẫn lưu ở cùng báo cáo.
-
-
-1. **Nghiệm thu UAT `TASK-2026-1128-HARNESS-MVC-R0-R4` & lệnh `git commit`/`git push`:** Đọc báo cáo dễ hiểu [`docs/owner_review/2026-11-28-ket-qua-refactor-mvc-r0-r4.md`](owner_review/2026-11-28-ket-qua-refactor-mvc-r0-r4.md), xem cấu trúc 3 gốc MVC trong `Tools/AgentHarness/src/`, và xác nhận nghiệm thu / cho phép commit & push.
 
 ## Chỉ mục nguồn trạng thái
 
@@ -131,5 +133,5 @@ Chỉ agent có dòng `IN_PROGRESS` ở đây mới được ghi. Ngày 28/11 l�
 - Mục lục Plan: [`docs/plans/README.md`](plans/README.md)
 - Mục lục bản dễ đọc cho Owner: [`docs/owner_review/README.md`](owner_review/README.md)
 - Sổ rủi ro Harness: [`docs/RISK_REGISTER.md`](RISK_REGISTER.md)
-- Sổ lời Owner: [`docs/owner-log/2026-11.md`](owner-log/2026-11.md)
+- Sổ lời Owner: [`docs/owner-log/2026-11.md`](owner-log/2026-11.md) · [`docs/owner-log/2026-12.md`](owner-log/2026-12.md)
 - Hướng dẫn sử dụng: [`Tools/AgentHarness/HUONG_DAN_SU_DUNG.md`](../Tools/AgentHarness/HUONG_DAN_SU_DUNG.md)

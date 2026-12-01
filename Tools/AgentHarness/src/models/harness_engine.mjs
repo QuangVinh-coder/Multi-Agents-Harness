@@ -722,6 +722,7 @@ export function createHarnessEngine({
   remoteControlRunner,
   keepAwakeRunner,
   hostName = os.hostname() || 'desktop-ki1h1jr-quantum-spark',
+  allowSameProviderAutomaticRotation = false,
 } = {}) {
   if (m32 !== undefined && !isRecord(m32)) throw createFileSystemError('ERR_MODEL_POLICY_INVALID');
   const policy = m32 === undefined ? null : loadModelPolicy(m32);
@@ -740,6 +741,7 @@ export function createHarnessEngine({
   const getTask = db.prepare('SELECT * FROM tasks WHERE task_id = ?');
   const getLane = db.prepare('SELECT * FROM lanes WHERE lane_id = ?');
   const getSession = db.prepare('SELECT * FROM sessions WHERE token = ?');
+  const remoteIssuedSessionTokens = new Set();
   const getSlot = db.prepare('SELECT * FROM account_pool WHERE slot_id = ?');
   const getWorkspace = db.prepare('SELECT * FROM account_pool WHERE workspace_type = ?');
   const openLanes = db.prepare("SELECT * FROM lanes WHERE status <> 'INTEGRATED' AND dispatched_generation IS NULL ORDER BY rowid");
@@ -1249,7 +1251,8 @@ export function createHarnessEngine({
         INSERT INTO sessions (token, username, role, active_workspace, active_slot_id, created_at)
         VALUES (?, ?, 'OWNER', ?, ?, ?)
       `).run(token, username, activeWorkspace, activeSlotId, createdAt);
-      audit('LOGIN', username, activeSlotId, { activeWorkspace });
+      if (remote) remoteIssuedSessionTokens.add(token);
+      audit('LOGIN', username, activeSlotId, { activeWorkspace, remote: Boolean(remote) });
       const session = sessionView(getSession.get(token));
       return success({ token, ...session, session });
     });
@@ -1263,6 +1266,7 @@ export function createHarnessEngine({
     const row = typeof token === 'string' ? getSession.get(token) : null;
     const result = authenticatedWrite(token, (session) => {
       db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
+      remoteIssuedSessionTokens.delete(token);
       audit('LOGOUT', session.username, null);
       return success();
     });
@@ -1271,6 +1275,28 @@ export function createHarnessEngine({
       if (row?.session_id) orchestration?.revokeSession(row);
     }
     return result;
+  }
+
+  /** Thu hồi ngay mọi phiên được cấp qua Remote Access khỏi SQLite và các kênh stream đang mở. */
+  function revokeRemoteSessions({ actorUsername = 'owner' } = {}) {
+    if (remoteIssuedSessionTokens.size === 0) return success({ revokedCount: 0 });
+    const tokensToRevoke = [...remoteIssuedSessionTokens];
+    const revokedRows = [];
+    withTransaction(() => {
+      const deleteSessionStatement = db.prepare('DELETE FROM sessions WHERE token = ?');
+      for (const remoteToken of tokensToRevoke) {
+        const existingRow = getSession.get(remoteToken);
+        if (existingRow) revokedRows.push(existingRow);
+        deleteSessionStatement.run(remoteToken);
+        remoteIssuedSessionTokens.delete(remoteToken);
+      }
+      audit('REMOTE_SESSIONS_REVOKED', actorUsername, null, { revokedCount: revokedRows.length });
+    });
+    for (const remoteToken of tokensToRevoke) orchestration?.revokeChatToken(remoteToken);
+    for (const revokedRow of revokedRows) {
+      if (revokedRow?.session_id) orchestration?.revokeSession(revokedRow);
+    }
+    return success({ revokedCount: revokedRows.length });
   }
 
   /** Tạo task từ payload hợp lệ, request trùng được trả lại nếu nội dung và dự án khớp.
@@ -1658,10 +1684,20 @@ export function createHarnessEngine({
       });
     }
 
-    // Dưới ngưỡng an toàn (< 15%) trên bước high/xhigh
+    // Dưới ngưỡng an toàn (< 15%) trên bước high/xhigh: tuyệt đối không xoay chéo workspace và mặc định chặn xoay cùng nhà cung cấp.
     if (policy === 'AUTO_ROTATE' || policy === 'AUTO_ROTATE_OR_THROTTLE') {
-      const candidateSlots = db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' ORDER BY rowid").all();
-      const backup = candidateSlots.find((s) => s.slot_id !== currentSlot?.slot_id && (100 - s.used_pct) >= safeRemainingThresholdPct);
+      const currentWorkspaceType = currentSlot?.workspace_type ?? null;
+      const canRotateWithinSameWorkspace = allowSameProviderAutomaticRotation === true
+        && currentWorkspaceType !== null
+        && currentWorkspaceType !== 'PERSONAL';
+      const candidateSlots = canRotateWithinSameWorkspace
+        ? db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type = ? ORDER BY rowid")
+          .all(currentWorkspaceType)
+        : [];
+      const backup = candidateSlots.find(
+        (candidateSlot) => candidateSlot.slot_id !== currentSlot?.slot_id
+          && (100 - candidateSlot.used_pct) >= safeRemainingThresholdPct,
+      );
       if (backup) {
         const fromSlotId = currentSlot?.slot_id ?? null;
         activateSlot(backup);
@@ -1676,6 +1712,26 @@ export function createHarnessEngine({
         };
         audit('CIRCUIT_BREAKER_AUTO_ROTATED', session.username, taskId, circuitBreaker);
         return success({ circuitBreaker, selectedSlot: backup, effectiveEffort: effort, initialLineage });
+      }
+      if (currentWorkspaceType === 'PERSONAL') {
+        audit('POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', session.username, taskId, {
+          fromSlotId: currentSlot?.slot_id ?? null,
+          fromWorkspaceType: currentWorkspaceType,
+          policy,
+        }, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED');
+      } else if (currentWorkspaceType) {
+        const alternateWorkspaceSlot = db.prepare(
+          "SELECT slot_id, workspace_type FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type <> ? ORDER BY rowid LIMIT 1",
+        ).get(currentWorkspaceType);
+        if (alternateWorkspaceSlot) {
+          audit('CROSS_WORKSPACE_FAILOVER_BLOCKED', session.username, taskId, {
+            fromSlotId: currentSlot?.slot_id ?? null,
+            fromWorkspaceType: currentWorkspaceType,
+            blockedTargetSlotIdentifier: alternateWorkspaceSlot.slot_id,
+            blockedTargetWorkspaceType: alternateWorkspaceSlot.workspace_type,
+            policy,
+          }, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
+        }
       }
     }
 
@@ -2573,6 +2629,10 @@ export function createHarnessEngine({
   function getRemoteControlStatus(token, { keepAwakePath } = {}) {
     const auth = requireAuth(token);
     if (!auth.ok) return auth;
+    // AUD3-07: Không bao giờ chấp nhận đường dẫn cục bộ hoặc đường dẫn mạng UNC do client truyền vào.
+    if (keepAwakePath !== undefined && keepAwakePath !== null && String(keepAwakePath).length > 0) {
+      return failure(400, 'ERROR_KEEP_AWAKE_PATH_NOT_ALLOWED');
+    }
     let daemonStatus = 'NOT_REGISTERED';
     let instanceName = null;
     let cliVerified = false;
@@ -2591,7 +2651,9 @@ export function createHarnessEngine({
 
     const workerScriptVerified = readKeepAwakeScript() === 'VERIFIED';
 
-    const targetKeepAwakePath = hasText(keepAwakePath) ? keepAwakePath : keepAwakeStatePath;
+    const targetKeepAwakePath = typeof keepAwakeStatePath === 'string' && !/^(?:\\\\|\/\/)/.test(keepAwakeStatePath)
+      ? keepAwakeStatePath
+      : null;
     let keepAwake = {
       status: 'STALE_OR_INACTIVE',
       active: false,
@@ -2603,7 +2665,7 @@ export function createHarnessEngine({
       workerScriptVerified,
       powerPlanModified: false,
     };
-    if (fileSystem.existsSync(targetKeepAwakePath)) {
+    if (targetKeepAwakePath && fileSystem.existsSync(targetKeepAwakePath)) {
       try {
         const parsed = JSON.parse(fileSystem.readFileSync(targetKeepAwakePath, 'utf8'));
         if (isRecord(parsed)) {
@@ -2771,17 +2833,74 @@ export function createHarnessEngine({
       if (requestedLane?.dispatched_generation != null) return failure(409, 'ERR_PHYSICAL_LANE_REQUIRES_BRIDGE');
       const active = db.prepare("SELECT * FROM account_pool WHERE status = 'ACTIVE'").get();
       const fromSlotId = active?.slot_id ?? null;
+      const fromWorkspaceType = active?.workspace_type ?? null;
       if (active) {
         db.prepare("UPDATE account_pool SET status = 'COOLDOWN_429', used_pct = 100 WHERE slot_id = ?")
           .run(fromSlotId);
       }
-      const next = db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' ORDER BY rowid LIMIT 1").get();
+      if (fromWorkspaceType === 'PERSONAL') {
+        updateSessionWorkspace(null);
+        reassignOpenLanes(null);
+        audit('POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, {
+          fromSlotId,
+          fromWorkspaceType,
+          activeWorkspace: 'NONE',
+          activeSlotId: null,
+        }, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED');
+        return failure(429, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', {
+          fromSlotId,
+          fromWorkspaceType,
+          activeWorkspace: 'NONE',
+          activeSlotId: null,
+        });
+      }
+      const next = fromWorkspaceType
+        ? db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type = ? ORDER BY rowid LIMIT 1")
+          .get(fromWorkspaceType)
+        : null;
       if (!next) {
         updateSessionWorkspace(null);
         reassignOpenLanes(null);
+        const alternateWorkspaceSlot = fromWorkspaceType
+          ? db.prepare("SELECT slot_id, workspace_type FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type <> ? ORDER BY rowid LIMIT 1")
+            .get(fromWorkspaceType)
+          : null;
+        if (alternateWorkspaceSlot) {
+          audit('CROSS_WORKSPACE_FAILOVER_BLOCKED', session.username, laneId ?? fromSlotId, {
+            fromSlotId,
+            fromWorkspaceType,
+            blockedTargetSlotIdentifier: alternateWorkspaceSlot.slot_id,
+            blockedTargetWorkspaceType: alternateWorkspaceSlot.workspace_type,
+            activeWorkspace: 'NONE',
+            activeSlotId: null,
+          }, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
+          return failure(429, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', {
+            fromSlotId,
+            fromWorkspaceType,
+            activeWorkspace: 'NONE',
+            activeSlotId: null,
+          });
+        }
         audit('ALL_SLOTS_EXHAUSTED', session.username, laneId ?? fromSlotId,
           { fromSlotId, activeWorkspace: 'NONE', activeSlotId: null }, 'ALL_SLOTS_EXHAUSTED');
         return failure(429, 'ALL_SLOTS_EXHAUSTED', { activeWorkspace: 'NONE', activeSlotId: null });
+      }
+      if (allowSameProviderAutomaticRotation !== true) {
+        updateSessionWorkspace(null);
+        reassignOpenLanes(null);
+        audit('POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, {
+          fromSlotId,
+          fromWorkspaceType,
+          candidateSlotIdentifier: next.slot_id,
+          activeWorkspace: 'NONE',
+          activeSlotId: null,
+        }, 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED');
+        return failure(429, 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED', {
+          fromSlotId,
+          fromWorkspaceType,
+          activeWorkspace: 'NONE',
+          activeSlotId: null,
+        });
       }
       activateSlot(next);
       const toSlotId = next.slot_id;
@@ -3259,7 +3378,7 @@ export function createHarnessEngine({
   }
 
   return {
-    login, prepareRemoteLogin, logout, requireAuth, requireOwner, createTask, deleteSessionTask,
+    login, prepareRemoteLogin, logout, revokeRemoteSessions, requireAuth, requireOwner, createTask, deleteSessionTask,
     createVoiceTicketDraft, confirmVoiceTicketDraft, discardVoiceTicketDraft,
     approveGrant, evaluateCircuitBreaker, dispatchLane, sendMessage, mutateLaneDiff,
     recordVerdict, integrateLane, ingestTimeline, getTaskTimeline,

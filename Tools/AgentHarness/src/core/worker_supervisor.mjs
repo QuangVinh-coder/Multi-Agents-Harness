@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { fenceOrchestrator, withImmediateTransaction } from '../models/harness_database.mjs';
 import { createFileSystemError, isPathWithin, isSafeId, pathKey, sha256 } from './safe_file_system_operation.mjs';
 import { isModelId, nativeExecutable, resolveDispatchFastMode, validateSlotWithPolicy } from './model_policy.mjs';
-import { latestPhysicalUsage } from './usage_probes.mjs';
+import { isWorkspaceCompatibleForQuota, latestPhysicalUsage } from './usage_probes.mjs';
 import { hashProjectRoot } from './workspace_isolation.mjs';
 
 const routingMode = 'live_usage_dynamic';
@@ -74,8 +74,8 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     if (session.subagent_spawn_locked && active?.physical_dir_key === profile.physical_dir_key &&
       active.provider === profile.provider) throw createFileSystemError('ERR_SUBAGENT_SPAWN_LOCKED');
     const snapshot = latestPhysicalUsage(db, profile);
-    if (snapshot?.reason === 'WORKSPACE_MISMATCH' ||
-      snapshot?.probeStatus === 'LIVE' && snapshot.workspaceType !== profile.workspace_type) {
+    if (snapshot?.reason === 'WORKSPACE_MISMATCH' || snapshot?.reason === 'WORKSPACE_UNVERIFIED' ||
+      (snapshot?.probeStatus === 'LIVE' && !isWorkspaceCompatibleForQuota(snapshot, profile))) {
       throw createFileSystemError('ERR_PROFILE_WORKSPACE_MISMATCH');
     }
   }

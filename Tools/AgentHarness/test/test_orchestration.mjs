@@ -832,6 +832,8 @@ test('F-05 · native detached workers keep two PIDs through runtime quota failov
     const probe = filePath.join(base, 'quota-fixture.mjs');
     cliFixture(probe);
     return httpSettings({ base }, {
+      // Mặc định production tắt xoay tự động (POL-04, kiểm ở test_phase0_provider_containment.mjs); fixture này bật tường minh để kiểm cơ chế checkpoint + worker tách nền trên BUSINESS.
+      allowSameProviderAutomaticRotation: true,
       executables: { codex: process.execPath }, inspectProcess: inspectProcessIdentity,
       probeExecutableArgs: { codex: [probe, 'codex', 'rate-limit', filePath.join(base, 'quota-trace.jsonl')] },
       /* Gắn PID/release fixture vào spec và lưu spec để assertion đọc. */ resolveLaunchSpec({ spec, laneId }) {
@@ -1006,7 +1008,9 @@ test('Ca 21 · quota floor, failure before commit, same-provider checkpoint, hib
    * @returns {object} Supervisor phục vụ các assertion trong ca quota.
    */
   const make = (brokerRef = broker) => createHarnessSupervisor({ db, broker: brokerRef, workers: { /* Trả hai worker giả đang chạy để checkpoint lưu đúng ID. */ listWorkers: () => workerTrace },
-    /* Đọc snapshot quota theo profile từ Map fixture. */ probes: async ({ profile_id: id }) => snapshots.get(id), now, schedule });
+    /* Đọc snapshot quota theo profile từ Map fixture. */ probes: async ({ profile_id: id }) => snapshots.get(id), now, schedule,
+    // Mặc định production là false (POL-04); ca cơ học này bật tường minh để kiểm rollback SQLite, checkpoint và wake sau mở lại trên BUSINESS.
+    allowSameProviderAutomaticRotation: true });
   // Ghi snapshot usage vào SQLite để supervisor đọc như dữ liệu đã lưu.
   const insertSample = (id, snapshot) => db.prepare('INSERT INTO usage_probe_snapshots(profile_id,probe_status,observed_at_utc,valid_until_utc,payload_json) VALUES (?,?,?,?,?)')
     .run(id, snapshot.probeStatus, snapshot.observedAtUtc, snapshot.validUntilUtc, JSON.stringify(snapshot));
@@ -1805,7 +1809,10 @@ test('F-09 · Owner HTTP verdict labels cannot approve a physical receipt', asyn
 });
 
 test('F-05 · facade consumes a trusted RPC quota notification and delivers ready steering once', async (t) => {
-  const f = await httpFixture(t, ({ base }) => httpSettings({ base }, { executables: { codex: process.execPath } }));
+  // Mặc định production tắt xoay tự động (POL-04); fixture này bật tường minh để kiểm đường truyền RPC 429 và phát steering một lần trên BUSINESS.
+  const f = await httpFixture(t, ({ base }) => httpSettings({ base }, {
+    executables: { codex: process.execPath }, allowSameProviderAutomaticRotation: true,
+  }));
   const projectId = hashProjectRoot(canon(f.root));
   const { source, destination } = createAuth(filePath.join(f.base, 'auth'), 'source', 'destination');
   for (const [profileId, authDir] of [['source', source], ['destination', destination]]) {

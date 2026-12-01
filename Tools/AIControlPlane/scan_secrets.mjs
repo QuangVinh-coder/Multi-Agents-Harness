@@ -11,7 +11,7 @@
 //   - Mặc định: bỏ qua thư mục SDK bên thứ ba (Photon, Plugins, TextMesh Pro) và không đọc .prefab/.unity (rất nhiều, rất lớn).
 //   - Chỉ định đường dẫn: đọc cả các thư mục đó và cả .prefab/.unity bên trong đường dẫn được chỉ.
 //
-// Mã thoát: 0 = không có dấu hiệu CHẮC; 1 = có ít nhất một dấu hiệu CHẮC; 2 = gọi sai cách.
+// Mã thoát: 0 = sạch; 1 = có ít nhất một dấu hiệu CHẮC hoặc NGHI VẤN chưa có lý do miễn trừ hợp lệ; 2 = gọi sai cách.
 // Kết quả ghi đường dẫn, số dòng, nhóm và giá trị đã che. Nếu có giá trị, chỉ bốn ký tự đầu hiện ra.
 // Sạch máy quét không chứng minh repo không có bí mật; nó chỉ bắt các mẫu đã biết
 // (cross-audit 2026-11-13 đã chỉ ra nhiều ca lọt; bản này sửa các ca đó, không phải mọi ca).
@@ -22,15 +22,21 @@ import filePath from "node:path";
 
 const SKIP_ALWAYS = new Set(["Library", "Temp", "obj", "Logs", ".plastic", ".git", "node_modules", "UserSettings", ".vs", "Build", "Builds"]);
 const SKIP_IN_DEFAULT_MODE = new Set(["Photon", "TextMesh Pro", "Plugins"]);
-const TEXT_EXT = new Set([".cs", ".mjs", ".js", ".cjs", ".ts", ".json", ".md", ".txt", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".sh", ".ps1", ".bat", ".cmd", ".xml", ".asset", ".html", ".service", ".fusion"]);
-const EXTRA_EXT_WHEN_EXPLICIT = new Set([".prefab", ".unity"]);
-const DEFAULT_TARGETS = ["Assets/Scripts", "Assets/Editor", "Assets/Resources", "Assets/Settings", "Assets/Test", "Tools", "docs", ".claude", ".agents", "ProjectSettings", "AGENTS.md", "CLAUDE.md", "CODEBASE_MAP.md", "todo.md"];
+const TEXT_EXTENSIONS = new Set([".cs", ".mjs", ".js", ".cjs", ".ts", ".json", ".md", ".txt", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".conf", ".env", ".key", ".sh", ".ps1", ".bat", ".cmd", ".xml", ".asset", ".html", ".service", ".fusion"]);
+const EXTRA_EXTENSIONS_WHEN_EXPLICIT = new Set([".prefab", ".unity"]);
+const DEFAULT_TARGETS = ["Assets/Scripts", "Assets/Editor", "Assets/Resources", "Assets/Settings", "Assets/Test", "Tools", "docs", ".claude", ".agents", "ProjectSettings", "AGENTS.md", "CLAUDE.md", "README.md", "package.json", "CODEBASE_MAP.md", "todo.md"];
 const MAX_BYTES = 2 * 1024 * 1024;
+const JUSTIFIED_ALLOW_PATTERN = /secret-scan:\s*allow\s*(?:—|--|:|-)\s*\S+/i;
 
 const summaryOnly = process.argv.includes("--summary");
 const requestedTargets = process.argv.slice(2).filter((argument) => argument !== "--summary");
 const hasExplicitTargets = requestedTargets.length > 0;
-const targets = hasExplicitTargets ? requestedTargets : DEFAULT_TARGETS.filter((target) => existsSync(target));
+const rootSensitiveEntries = hasExplicitTargets
+  ? []
+  : readdirSync(process.cwd()).filter((entryName) => entryName.startsWith(".env") || entryName.endsWith(".key"));
+const targets = hasExplicitTargets
+  ? requestedTargets
+  : [...new Set([...DEFAULT_TARGETS, ...rootSensitiveEntries])].filter((target) => existsSync(target));
 for (const target of requestedTargets) {
   if (!existsSync(target)) {
     console.log(`Không tìm thấy: ${target}`);
@@ -52,9 +58,9 @@ function collectTextFiles(target, collectedFiles) {
   const fileName = filePath.basename(target);
   const extension = filePath.extname(fileName).toLowerCase();
   if (fileInfo.size > MAX_BYTES) return;
-  const isTextFile = TEXT_EXT.has(extension)
+  const isTextFile = TEXT_EXTENSIONS.has(extension)
     || fileName.startsWith(".env")
-    || (hasExplicitTargets && EXTRA_EXT_WHEN_EXPLICIT.has(extension));
+    || (hasExplicitTargets && EXTRA_EXTENSIONS_WHEN_EXPLICIT.has(extension));
   if (isTextFile) collectedFiles.push(target);
 }
 const files = [];
@@ -116,7 +122,8 @@ const RULES = [
   { level: "CHẮC", kind: "chuỗi kết nối có mật khẩu", connection: true, re: /\b(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis|amqp)s?:\/\/[^\s:@/"'`]*:([^\s@/"'`]{3,})@([^\s/"'`:?]+)/gi },
   { level: "CHẮC", kind: "khóa AWS", re: /\b(AKIA[0-9A-Z]{16})\b/g },
   { level: "CHẮC", kind: "khóa Google API", re: /\b(AIza[0-9A-Za-z_-]{35})\b/g },
-  { level: "CHẮC", kind: "token GitHub/Slack", re: /\b((?:gh[pousr]_[A-Za-z0-9]{30,})|(?:xox[baprs]-[A-Za-z0-9-]{10,}))\b/g },
+  { level: "CHẮC", kind: "khóa OpenAI/Anthropic", re: /\b(sk-(?:proj-|ant-(?:api\d+-)?|live-|test-|svcacct-)?[A-Za-z0-9_-]{24,})\b/g },
+  { level: "CHẮC", kind: "token GitHub/Slack", re: /\b((?:gh[pousr]_[A-Za-z0-9]{30,})|(?:github_pat_[A-Za-z0-9_]{30,})|(?:xox[baprs]-[A-Za-z0-9-]{10,}))\b/g },
   { level: "NGHI VẤN", kind: "JWT", re: /\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g },
   { level: "NGHI VẤN", kind: "Bearer token viết thẳng", re: /\bBearer\s+([A-Za-z0-9._~+/-]{20,}=*)/g },
   { level: "NGHI VẤN", kind: "gán giá trị cho tên giống bí mật", random: true, re: new RegExp(`(?<![\\w.-])[\\w.-]*${SECRET_NAME}[\\w-]*["']?\\s*[:=]\\s*["'\`]([^"'\`\\s]{12,})["'\`]`, "gi") },
@@ -138,18 +145,18 @@ for (const file of files) {
   if (text.includes("\u0000")) continue; // Bỏ qua nội dung nhị phân.
   const rel = filePath.relative(process.cwd(), file).split(filePath.sep).join("/");
   const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.length > 4000 || /secret-scan:\s*allow/i.test(line)) continue;
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const lineContent = lines[lineIndex];
+    if (JUSTIFIED_ALLOW_PATTERN.test(lineContent)) continue;
     for (const rule of RULES) {
-      for (const m of line.matchAll(rule.re)) {
-        const value = m[1] || "";
+      for (const matchedResult of lineContent.matchAll(rule.re)) {
+        const value = matchedResult[1] || "";
         let level = rule.level;
         let kind = rule.kind;
         if (rule.connection) {
           if (isPlaceholder(value)) continue;
           // Chuỗi ví dụ trong tài liệu vẫn được báo, nhưng ở mức nghi vấn để không chặn oan.
-          if (EXAMPLE_PASSWORD.test(value) || EXAMPLE_HOST.test(m[2] || "")) {
+          if (EXAMPLE_PASSWORD.test(value) || EXAMPLE_HOST.test(matchedResult[2] || "")) {
             level = "NGHI VẤN";
             kind = "chuỗi kết nối trông như ví dụ (kiểm lại)";
           }
@@ -159,7 +166,7 @@ for (const file of files) {
           continue;
         }
         const masked = value ? `${value.slice(0, 4)}…(${value.length} ký tự, đã che)` : "(đã che)";
-        findings.push({ level, kind, file: rel, line: i + 1, masked });
+        findings.push({ level, kind, file: rel, line: lineIndex + 1, masked });
       }
     }
   }
@@ -182,4 +189,5 @@ for (const [key, items] of groups) {
 const sure = findings.filter((f) => f.level === "CHẮC").length;
 console.log(`\nTỔNG: CHẮC = ${sure} · NGHI VẤN = ${findings.length - sure}`);
 if (findings.length) console.log("Nếu là bí mật thật: KHÔNG chép giá trị đi đâu; báo file:dòng và đổi (rotate) bí mật đó (secure-coding.md SC-07).");
-process.exit(sure > 0 ? 1 : 0);
+// Thoát mã lỗi 1 cho cả CHẮC lẫn NGHI VẤN chưa có lý do miễn trừ hợp lệ để không lọt ở cổng tự động.
+process.exit(findings.length > 0 ? 1 : 0);

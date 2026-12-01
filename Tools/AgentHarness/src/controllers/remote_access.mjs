@@ -93,6 +93,8 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
       companion.once('error', reject);
       companion.listen({ port: 0, host: '0.0.0.0' }, () => {
         companion.off('error', reject);
+        // Giữ listener lỗi sau khi mở cổng để lỗi socket lúc vận hành không gây crash tiến trình.
+        companion.on('error', () => {});
         resolve();
       });
     });
@@ -130,7 +132,10 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
         }
       }
       remoteWebAccess.enabled = enabled;
-      if (!enabled) await stopCompanion(response);
+      if (!enabled) {
+        engine.revokeRemoteSessions?.({ actorUsername: auth.session.username });
+        await stopCompanion(response);
+      }
       try { return getStatus(); }
       catch (error) {
         if (enabled && !wasEnabled) {
@@ -168,6 +173,7 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
     shuttingDown = true;
     closing ??= remoteChange.then(() => {
       remoteWebAccess.enabled = false;
+      engine.revokeRemoteSessions?.({ actorUsername: 'system' });
       return stopCompanion();
     });
     return closing;
@@ -379,12 +385,19 @@ export function buildQrSvgModel(text) {
   return { size, modules, pathData: svgPathSegments.join(' ') };
 }
 
-const loopbackHost = /^(127\.0\.0\.1|localhost)(:\d+)?$/i;
-/** Kiểm tra header Host có tên `localhost` hoặc địa chỉ `127.0.0.1` hay không.
+const loopbackHostPattern = /^(?:127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?$/i;
+/** Kiểm tra header Host có thuộc loopback (`localhost`, `127.0.0.1`, `[::1]`) kèm cổng hợp lệ hay không.
  * @param {string} hostHeader Giá trị Host nhận từ request.
  * @returns {boolean} Header có trỏ về máy đang chạy Harness hay không.
  */
-export const isLoopbackHostHeader = (hostHeader) => typeof hostHeader === 'string' && loopbackHost.test(hostHeader);
+export function isLoopbackHostHeader(hostHeader) {
+  if (typeof hostHeader !== 'string') return false;
+  const match = loopbackHostPattern.exec(hostHeader);
+  if (!match) return false;
+  if (match[1] === undefined) return true;
+  const portNumber = Number(match[1]);
+  return Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
+}
 
 // Dùng cùng dải IPv4 cho Host Remote và URL quảng bá để địa chỉ public không lọt vào hai luồng.
 function ipv4Scope(address) {
@@ -403,6 +416,16 @@ function ipv4Scope(address) {
  */
 function parseHostHeader(value) {
   if (typeof value !== 'string' || /[\s\x00-\x1f\x7f]/u.test(value)) return null;
+  const internetProtocolVersionSixLoopbackMatch = /^(\[::1\])(?::(\d+))?$/i.exec(value);
+  if (internetProtocolVersionSixLoopbackMatch) {
+    if (
+      internetProtocolVersionSixLoopbackMatch[2] !== undefined
+      && (Number(internetProtocolVersionSixLoopbackMatch[2]) < 1 || Number(internetProtocolVersionSixLoopbackMatch[2]) > 65535)
+    ) {
+      return null;
+    }
+    return '[::1]';
+  }
   const match = /^([a-z0-9-]+(?:\.[a-z0-9-]+)*)(?::(\d+))?$/i.exec(value);
   if (!match || match[2] !== undefined && (Number(match[2]) < 1 || Number(match[2]) > 65535)) return null;
   return match[1].toLowerCase();

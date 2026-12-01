@@ -188,86 +188,292 @@ function nativeCodex() {
   throw new Error("Không tìm thấy Codex CLI native ngoài workspace.");
 }
 
-/** Đọc JSONL của Codex và xác nhận thread, turn cùng phản hồi cuối đã hoàn tất.
- * @param {string} stdout Nội dung sự kiện Codex ghi ra stdout.
- * @returns {{threadId: string|null, ok: boolean, final: string, diagnostic: string}} Kết quả lượt đã giải mã.
- */
-function decodeTurn(stdout) {
-  // Lượt hợp lệ phải mở thread, bắt đầu turn và kết thúc sau khi đã có phản hồi của agent.
+const DIAGNOSTIC_SECRET_PATTERNS = [
+  /mongodb(?:\+srv)?:\/\/[^\s/:@]+:[^\s@]+@/gi,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}\b/g,
+  /\bAIza[\w-]{35}\b/g,
+  /\bsk-(?:proj-|ant-|live-|test-|svcacct-)?[A-Za-z0-9_-]{24,}\b/g,
+  /\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,})\b/g,
+  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9]+ )*PRIVATE KEY-----/g,
+];
+
+const ALLOWED_CODEX_ENVIRONMENT_KEYS = new Set([
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "WINDIR",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMDATA",
+  "OS",
+  "NUMBER_OF_PROCESSORS",
+  "PROCESSOR_ARCHITECTURE",
+  "LANG",
+  "LC_ALL",
+  "TERM",
+  "NO_COLOR",
+  "FORCE_COLOR",
+]);
+
+const QUOTA_ERROR_CODE_PATTERNS = [
+  "usage_limit_exceeded",
+  "rate_limit_exceeded",
+  "insufficient_quota",
+  "credits_depleted",
+  "workspace_owner_credits_depleted",
+  "workspace_member_credits_depleted",
+  "workspace_owner_usage_limit_reached",
+  "workspace_member_usage_limit_reached",
+];
+
+/** Che các chuỗi khớp mẫu bí mật trước khi lưu thông tin chẩn đoán vào manifest hoặc stderr. */
+function redactDiagnosticText(rawText) {
+  let sanitizedText = String(rawText ?? "");
+  for (const secretPattern of DIAGNOSTIC_SECRET_PATTERNS) {
+    sanitizedText = sanitizedText.replace(secretPattern, "[REDACTED]");
+  }
+  return sanitizedText.replace(/\s+/g, " ").trim().slice(0, 400);
+}
+
+/** Tạo danh sách đối số CLI Codex, luôn giữ đầy đủ cờ cách ly kể cả khi bật CODEX_ALLOW_USER_CONFIG=1. */
+export function buildCodexExecutionArguments({
+  allowUserConfiguration = false,
+  workingDirectory,
+  sandboxMode,
+  modelName,
+  reasoningEffort,
+  fastModeEnabled = false,
+  isResume = false,
+  threadIdentity = null,
+}) {
+  const executionArguments = ["-a", "never", "exec"];
+  if (!allowUserConfiguration) {
+    executionArguments.push("--ignore-user-config", "--ignore-rules");
+  }
+  executionArguments.push(
+    "-C",
+    workingDirectory,
+    "-s",
+    sandboxMode,
+    "-c",
+    "sandbox_workspace_write.writable_roots=[]",
+    "-c",
+    "sandbox_workspace_write.exclude_slash_tmp=true",
+    "-c",
+    "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+    "-c",
+    "sandbox_workspace_write.network_access=false",
+    "-c",
+    "features.multi_agent=false",
+    "-c",
+    "features.apps=false",
+    "-c",
+    "features.plugins=false",
+    "-m",
+    modelName,
+    "-c",
+    "model_reasoning_effort=" + JSON.stringify(reasoningEffort),
+  );
+  if (fastModeEnabled) {
+    executionArguments.push("-c", "service_tier=" + JSON.stringify("fast"));
+  }
+  if (isResume) {
+    executionArguments.push("resume");
+  }
+  executionArguments.push("--json", "--skip-git-repo-check");
+  if (isResume && threadIdentity) {
+    executionArguments.push(threadIdentity);
+  }
+  executionArguments.push("-");
+  return executionArguments;
+}
+
+/** Chỉ chuyển các biến hệ điều hành thiết yếu cho tiến trình Codex, chặn rò bí mật môi trường host. */
+export function buildIsolatedCodexEnvironment(sourceEnvironment = process.env, resolvedProfileDirectory = null) {
+  const isolatedEnvironment = {};
+  for (const environmentKey of Object.keys(sourceEnvironment || {})) {
+    if (!ALLOWED_CODEX_ENVIRONMENT_KEYS.has(environmentKey.toUpperCase())) continue;
+    const environmentValue = sourceEnvironment[environmentKey];
+    if (environmentValue !== undefined) {
+      isolatedEnvironment[environmentKey] = environmentValue;
+    }
+  }
+  if (resolvedProfileDirectory) {
+    isolatedEnvironment.CODEX_HOME = resolvedProfileDirectory;
+  }
+  return isolatedEnvironment;
+}
+
+/** Xác minh đường dẫn tệp đầu ra nằm an toàn trong thư mục gốc dự án và không chạm vùng nhạy cảm. */
+export function resolveSafeOutputFilePath(projectRootDirectory, requestedOutputPath) {
+  const canonicalProjectRoot = fileSystem.realpathSync.native(filePath.resolve(projectRootDirectory));
+  const resolvedOutputPath = filePath.resolve(canonicalProjectRoot, requestedOutputPath);
+  const relativeOutputPath = filePath.relative(canonicalProjectRoot, resolvedOutputPath);
+  if (
+    !relativeOutputPath ||
+    relativeOutputPath === ".." ||
+    relativeOutputPath.startsWith(".." + filePath.sep) ||
+    filePath.isAbsolute(relativeOutputPath)
+  ) {
+    throw new Error("ERROR_OUTPUT_PATH_OUTSIDE_ROOT: Đường dẫn tệp đầu ra vượt khỏi thư mục gốc dự án.");
+  }
+  const pathSegments = relativeOutputPath.split(filePath.sep).map((segment) => segment.toLowerCase());
+  if (pathSegments.includes(".git") || pathSegments.includes(".codex")) {
+    throw new Error("ERROR_OUTPUT_PATH_RESERVED: Không cho phép ghi tệp đầu ra vào thư mục .git hoặc .codex.");
+  }
+  let existingAncestorDirectory = filePath.dirname(resolvedOutputPath);
+  while (!fileSystem.existsSync(existingAncestorDirectory)) {
+    const nextParentDirectory = filePath.dirname(existingAncestorDirectory);
+    if (nextParentDirectory === existingAncestorDirectory) break;
+    existingAncestorDirectory = nextParentDirectory;
+  }
+  checkedPath(existingAncestorDirectory);
+  if (fileSystem.existsSync(resolvedOutputPath)) {
+    checkedPath(resolvedOutputPath);
+  }
+  return resolvedOutputPath;
+}
+
+/** Đọc JSONL của Codex và trích xuất thread, phản hồi cuối cùng mã lỗi có cấu trúc. */
+export function decodeCodexTurnOutput(standardOutput) {
   let threadId = null;
-  let state = "initial";
-  let final = "";
-  let diagnostic = "";
-  let invalid = false;
-  for (const line of (stdout || "").split(/\r?\n/).filter((s) => s.trim())) {
-    let event;
+  let turnState = "initial";
+  let finalResponse = "";
+  let diagnosticText = "";
+  const errorCodes = [];
+  let hasProtocolError = false;
+  for (const outputLine of (standardOutput || "").split(/\r?\n/).filter((textLine) => textLine.trim())) {
+    let parsedEvent;
     try {
-      event = JSON.parse(line);
+      parsedEvent = JSON.parse(outputLine);
     } catch {
-      invalid = true;
+      hasProtocolError = true;
       continue;
     }
-    if (!event || typeof event.type !== "string" || state === "completed") {
-      invalid = true;
+    if (!parsedEvent || typeof parsedEvent.type !== "string" || turnState === "completed") {
+      hasProtocolError = true;
       continue;
     }
-    if (event.type === "thread.started") {
-      if (state !== "initial" || !uuid.test(event.thread_id || "")) {
-        invalid = true;
+    if (parsedEvent.type === "thread.started") {
+      if (turnState !== "initial" || !uuid.test(parsedEvent.thread_id || "")) {
+        hasProtocolError = true;
         continue;
       }
-      threadId = event.thread_id;
-      state = "thread";
-    } else if (event.type === "turn.started") {
-      if (state !== "thread") invalid = true;
-      state = "active";
+      threadId = parsedEvent.thread_id;
+      turnState = "thread";
+    } else if (parsedEvent.type === "turn.started") {
+      if (turnState !== "thread") hasProtocolError = true;
+      turnState = "active";
     } else if (
-      event.type === "item.completed" &&
-      event.item?.type === "agent_message"
+      parsedEvent.type === "item.completed" &&
+      parsedEvent.item?.type === "agent_message"
     ) {
-      if (state !== "active" || typeof event.item.text !== "string")
-        invalid = true;
-      else final = event.item.text.trim();
-    } else if (event.type === "turn.completed") {
-      if (state !== "active") invalid = true;
-      state = "completed";
-    } else if (event.type === "error" || event.type === "turn.failed") {
-      invalid = true;
-      diagnostic += " " + String(event.error?.message ?? event.message ?? "");
+      if (turnState !== "active" || typeof parsedEvent.item.text !== "string") {
+        hasProtocolError = true;
+      } else {
+        finalResponse = parsedEvent.item.text.trim();
+      }
+    } else if (parsedEvent.type === "turn.completed") {
+      if (turnState !== "active") hasProtocolError = true;
+      turnState = "completed";
+    } else if (parsedEvent.type === "error" || parsedEvent.type === "turn.failed") {
+      hasProtocolError = true;
+      const structuredErrorInformation = parsedEvent.error?.codex_error_info ?? parsedEvent.codex_error_info ?? "";
+      const structuredErrorCode = parsedEvent.error?.code ?? parsedEvent.code ?? "";
+      if (typeof structuredErrorInformation === "string" && structuredErrorInformation.trim()) {
+        errorCodes.push(structuredErrorInformation.trim());
+      }
+      if (typeof structuredErrorCode === "string" && structuredErrorCode.trim()) {
+        errorCodes.push(structuredErrorCode.trim());
+      }
+      const eventMessage = String(parsedEvent.error?.message ?? parsedEvent.message ?? "").trim();
+      if (eventMessage) {
+        diagnosticText += (diagnosticText ? " " : "") + eventMessage;
+      }
     }
   }
   return {
     threadId,
-    ok: !invalid && state === "completed" && Boolean(final),
-    final,
-    diagnostic,
+    ok: !hasProtocolError && turnState === "completed" && Boolean(finalResponse),
+    final: finalResponse,
+    diagnostic: diagnosticText,
+    errorCodes,
   };
 }
 
-/** Phân loại kết quả CLI thành hoàn tất, hết quota, lỗi mạng hoặc bị chặn. */
-function outcome(res, turn) {
-  if (!res.error && !res.signal && res.status === 0 && turn.ok) {
+/** Phân loại kết quả CLI Codex kèm mã nguyên nhân chuẩn và chẩn đoán đã che bí mật. */
+export function classifyCodexTurnOutcome(processResult, decodedTurn) {
+  if (!processResult.error && !processResult.signal && processResult.status === 0 && decodedTurn.ok) {
+    const blockedByPlan = /^\s*BLOCKED:\s*plan\b/im.test(decodedTurn.final);
     return {
-      status: /^\s*BLOCKED:\s*plan\b/im.test(turn.final)
-        ? "BLOCKED"
-        : "COMPLETED",
+      status: blockedByPlan ? "BLOCKED" : "COMPLETED",
       code: 0,
+      reasonCode: blockedByPlan ? "BLOCKED_BY_PLAN" : "COMPLETED",
+      diagnosticSummary: "",
     };
   }
-  const message = turn.diagnostic + " " + (res.stderr || "");
-  if (
-    /(429|usage\s+limit|rate\s+limit|quota|too\s+many\s+requests)/i.test(
-      message,
-    )
-  )
-    return { status: "PAUSED_QUOTA", code: 3 };
+  const normalizedErrorCodes = (decodedTurn.errorCodes || []).map((codeItem) => codeItem.toLowerCase());
+  const rawCombinedMessage = [
+    ...normalizedErrorCodes,
+    decodedTurn.diagnostic || "",
+    processResult.stderr || "",
+    processResult.error?.message || "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const diagnosticSummary = redactDiagnosticText(rawCombinedMessage);
+  const matchesCreditsDepleted =
+    normalizedErrorCodes.some((codeItem) => codeItem.includes("credits_depleted")) ||
+    /(out\s+of\s+credits|credits?\s+(?:depleted|exhausted))/i.test(rawCombinedMessage);
+  const matchesQuotaOrRateLimit =
+    matchesCreditsDepleted ||
+    normalizedErrorCodes.some((codeItem) => QUOTA_ERROR_CODE_PATTERNS.includes(codeItem)) ||
+    /(429|usage[\s_-]+limit|rate[\s_-]+limit|insufficient[\s_-]+quota|quota|too\s+many\s+requests)/i.test(
+      rawCombinedMessage,
+    );
+  if (matchesQuotaOrRateLimit) {
+    return {
+      status: "PAUSED_QUOTA",
+      code: 3,
+      reasonCode: matchesCreditsDepleted ? "CREDITS_DEPLETED" : "QUOTA_EXHAUSTED",
+      diagnosticSummary,
+    };
+  }
   if (
     /(ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket\s+hang\s+up|network\s+error|fetch\s+failed|connection\s+refused)/i.test(
-      message,
+      rawCombinedMessage,
     )
-  )
-    return { status: "PAUSED_NETWORK", code: 4 };
-  return { status: "BLOCKED", code: 1 };
+  ) {
+    return {
+      status: "PAUSED_NETWORK",
+      code: 4,
+      reasonCode: "NETWORK_ERROR",
+      diagnosticSummary,
+    };
+  }
+  const isDeadlineExceeded = Boolean(processResult.timedOut)
+    || /deadline\s+exceeded/i.test(processResult.error?.message || "");
+  const fallbackReasonCode = isDeadlineExceeded
+    ? "TURN_TIMEOUT"
+    : processResult.signal
+      ? `SIGNAL_${String(processResult.signal).toUpperCase()}`
+      : "TURN_FAILED";
+  return {
+    status: "BLOCKED",
+    code: 1,
+    reasonCode: fallbackReasonCode,
+    diagnosticSummary,
+  };
 }
 
 /**
@@ -512,6 +718,11 @@ export async function codexTurn(resume, args) {
     }
   }
 
+  if (sandbox === "read-only" && out) {
+    throw new Error("ERROR_READ_ONLY_OUTPUT_FILE_FORBIDDEN: Chế độ chỉ đọc không được phép ghi tệp đầu ra [out].");
+  }
+  const validatedOutputPath = out ? resolveSafeOutputFilePath(root, out) : null;
+
   const exe = nativeCodex();
   const attemptId = randomUUID();
   // Chỉ tiêu lượt Grant SAU KHI đã kiểm xong profile, nhánh, manifest và executable (R-05, OL-2026-11-27-A12).
@@ -541,7 +752,7 @@ export async function codexTurn(resume, args) {
    * @returns {void} Không trả dữ liệu; checkpoint root X23 và lane được ghi theo phạm vi của chúng.
    * @throws Khi UUID X23 đã gắn với định danh khác hoặc không thể ghi checkpoint.
    */
-  function checkpoint(status, threadId, lastError = null, finalSha256 = null) {
+  function checkpoint(status, threadId, lastError = null, finalSha256 = null, reasonCode = null) {
     const rootScopedX23 = !branch && preflightIsX23;
     // Root legacy không có binding nếu không phải X23; các lượt đó giữ nguyên hành vi cũ.
     if (!branch && !rootScopedX23) return;
@@ -563,6 +774,7 @@ export async function codexTurn(resume, args) {
       branch: branch || null,
       threadId,
       status,
+      reasonCode,
       sandbox,
       model,
       effort,
@@ -612,98 +824,63 @@ export async function codexTurn(resume, args) {
       );
     }
   }
-  // Mặc định giữ cờ strict isolation; trên Windows khi sandbox cần whitelist PowerShell/Node đặt CODEX_ALLOW_USER_CONFIG=1.
-  const allowUserConfig = process.env.CODEX_ALLOW_USER_CONFIG === "1";
-  const flags = allowUserConfig
-    ? [
-        "exec",
-        "-C",
-        cwd,
-        "-s",
-        sandbox,
-        "-m",
-        model,
-        "-c",
-        "model_reasoning_effort=" + JSON.stringify(effort),
-      ]
-    : [
-        "-a",
-        "never",
-        "exec",
-        "--ignore-user-config",
-        "--ignore-rules",
-        "-C",
-        cwd,
-        "-s",
-        sandbox,
-        "-c",
-        "sandbox_workspace_write.writable_roots=[]",
-        "-c",
-        "sandbox_workspace_write.exclude_slash_tmp=true",
-        "-c",
-        "sandbox_workspace_write.exclude_tmpdir_env_var=true",
-        "-c",
-        "sandbox_workspace_write.network_access=false",
-        "-c",
-        "features.multi_agent=false",
-        "-c",
-        "features.apps=false",
-        "-c",
-        "features.plugins=false",
-        "-m",
-        model,
-        "-c",
-        "model_reasoning_effort=" + JSON.stringify(effort),
-      ];
-  // Fast chỉ bật theo slot ticket mà bước consume grant vừa xác minh.
-  if (fastMode) flags.push("-c", "service_tier=" + JSON.stringify("fast"));
-  if (resume) flags.push("resume");
-  flags.push("--json", "--skip-git-repo-check");
-  if (resume) flags.push(identity);
-  flags.push("-");
+  // Giữ đầy đủ cờ cách ly kể cả khi CODEX_ALLOW_USER_CONFIG=1 để không làm mất bảo vệ sandbox trên Windows.
+  const allowUserConfiguration = process.env.CODEX_ALLOW_USER_CONFIG === "1";
+  const executionArguments = buildCodexExecutionArguments({
+    allowUserConfiguration,
+    workingDirectory: cwd,
+    sandboxMode: sandbox,
+    modelName: model,
+    reasoningEffort: effort,
+    fastModeEnabled: fastMode,
+    isResume: resume,
+    threadIdentity: identity,
+  });
   checkpoint("RUNNING", resume ? identity : null);
-  const childEnv = resolvedProfileDir
-    ? { ...process.env, CODEX_HOME: resolvedProfileDir }
-    : process.env;
-  const timeoutMs = Math.max(60_000, Number(process.env.CODEX_TURN_TIMEOUT_MS || 1_200_000) || 1_200_000);
-  const res = await startCodexTurnProcess(exe, flags, { cwd, env: childEnv, input: prompt, timeout: timeoutMs });
-  const turn = decodeTurn(res.stdout);
-  if (resume && turn.threadId?.toLowerCase() !== identity.toLowerCase()) turn.ok = false;
-  const result = outcome(res, turn);
-  const finalSha256 = result.code
+  const isolatedChildEnvironment = buildIsolatedCodexEnvironment(process.env, resolvedProfileDir);
+  const timeoutMilliseconds = Math.max(60_000, Number(process.env.CODEX_TURN_TIMEOUT_MS || 1_200_000) || 1_200_000);
+  const processResult = await startCodexTurnProcess(exe, executionArguments, {
+    cwd,
+    env: isolatedChildEnvironment,
+    input: prompt,
+    timeout: timeoutMilliseconds,
+  });
+  const decodedTurn = decodeCodexTurnOutput(processResult.stdout);
+  if (resume && decodedTurn.threadId?.toLowerCase() !== identity.toLowerCase()) decodedTurn.ok = false;
+  const turnOutcome = classifyCodexTurnOutcome(processResult, decodedTurn);
+  const finalSha256 = turnOutcome.code
     ? null
-    : createHash("sha256").update(turn.final, "utf8").digest("hex");
-  const resultingThread = resume ? identity : turn.threadId;
-  if (result.code) {
-    checkpoint(result.status, resultingThread, result.status);
-    console.error("[codex] " + result.status);
-    return result.code;
+    : createHash("sha256").update(decodedTurn.final, "utf8").digest("hex");
+  const resultingThread = resume ? identity : decodedTurn.threadId;
+  if (turnOutcome.code) {
+    const recordedErrorDetail = turnOutcome.diagnosticSummary
+      ? `${turnOutcome.reasonCode}: ${turnOutcome.diagnosticSummary}`
+      : turnOutcome.reasonCode;
+    checkpoint(turnOutcome.status, resultingThread, recordedErrorDetail, null, turnOutcome.reasonCode);
+    console.error(`[codex] ${turnOutcome.status} (${turnOutcome.reasonCode})${turnOutcome.diagnosticSummary ? `: ${turnOutcome.diagnosticSummary}` : ""}`);
+    return turnOutcome.code;
   }
   try {
-    if (out) {
-      const output = filePath.resolve(out);
-      const parent = filePath.dirname(output);
-      let existing = parent;
-      while (!fileSystem.existsSync(existing)) existing = filePath.dirname(existing);
-      checkedPath(existing);
-      fileSystem.mkdirSync(parent, { recursive: true });
-      checkedPath(parent);
-      atomicWrite(output, turn.final);
+    if (validatedOutputPath) {
+      const outputParentDirectory = filePath.dirname(validatedOutputPath);
+      fileSystem.mkdirSync(outputParentDirectory, { recursive: true });
+      checkedPath(outputParentDirectory);
+      atomicWrite(validatedOutputPath, decodedTurn.final);
     }
   } catch {
-    checkpoint("BLOCKED", resultingThread, "OUTPUT_WRITE_FAILED", finalSha256);
+    checkpoint("BLOCKED", resultingThread, "OUTPUT_WRITE_FAILED", finalSha256, "OUTPUT_WRITE_FAILED");
     throw new Error("Không lưu được đầu ra của lượt. Thread đã được giữ để đối soát.");
   }
-  checkpoint(result.status, resultingThread, null, finalSha256);
+  checkpoint(turnOutcome.status, resultingThread, null, finalSha256, turnOutcome.reasonCode);
   console.log(
     "[codex] thread=" +
-      turn.threadId +
+      decodedTurn.threadId +
       " attempt=" +
       attemptId +
       " status=" +
-      result.status,
+      turnOutcome.status,
   );
   console.log("=== FINAL ===");
-  console.log(turn.final);
+  console.log(decodedTurn.final);
   return 0;
 }

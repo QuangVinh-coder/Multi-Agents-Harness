@@ -14,7 +14,14 @@ import { createFileSystemError, ensureTreeDirectory, inspectTreePath, isPathWith
   reparsePoints, requirePhysicalDirectory, runGuardedFileMutation, sha256, syncDirectory } from '../../core/safe_file_system_operation.mjs';
 import { detectProjectStack } from '../../core/stack_adapter.mjs';
 import { isolatedCliEnv, nativeExecutable, normalizePresetId, resolveDispatchFastMode, resolveNativeTool, validateSlotWithPolicy } from '../../core/model_policy.mjs';
-import { mapCodexPlanToWorkspaceType, probeAgyUsageLive, probeCodexUsageLive, runBoundedCli, unknownUsage } from '../../core/usage_probes.mjs';
+import {
+  isWorkspaceCompatibleForQuota,
+  mapCodexPlanToWorkspaceType,
+  probeAgyUsageLive,
+  probeCodexUsageLive,
+  runBoundedCli,
+  unknownUsage,
+} from '../../core/usage_probes.mjs';
 import { findAntigravityWindowsSubsystemBinding, listAntigravityWindowsSubsystemBindings,
   buildAntigravityWindowsSubsystemChatLaunch, registerAntigravityWindowsSubsystemProfiles,
   selectAntigravityWindowsSubsystemUsage } from '../../core/antigravity_windows_subsystem_transport.mjs';
@@ -207,8 +214,8 @@ export function readVerifiedChatUsage(profile, usage, currentTimeMilliseconds) {
   const fiveHours = usage?.windows?.['5h'];
   const sevenDays = usage?.windows?.['7d'];
   const observedAtMilliseconds = Date.parse(usage?.observedAtUtc);
-  if (usage?.probeStatus !== 'LIVE' || usage.provider !== profile.provider ||
-    usage.workspaceType !== profile.workspace_type || !(observedAtMilliseconds <= currentTimeMilliseconds) ||
+  if (usage?.probeStatus !== 'LIVE' || !isWorkspaceCompatibleForQuota(usage, profile) ||
+    !(observedAtMilliseconds <= currentTimeMilliseconds) ||
     !(Date.parse(usage.validUntilUtc) > currentTimeMilliseconds) ||
     ![fiveHours, sevenDays].every((window) => Number.isFinite(window?.remainingPct) &&
       window.remainingPct >= 0 && window.remainingPct <= 100 &&
@@ -289,6 +296,8 @@ export function createOrchestration({
     WHERE project_id = ? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')
   `);
   const allowlist = validateAllowlist(m32.workspaceAllowlist ?? []);
+  // Chính sách POL-04: mặc định chặn xoay tài khoản tự động cùng nhà cung cấp trong production.
+  const allowSameProviderAutomaticRotation = m32.allowSameProviderAutomaticRotation === true;
   const probePromises = new Map();
   const antigravityWindowsSubsystemProfiles = registerAntigravityWindowsSubsystemProfiles(m32.antigravityWindowsSubsystemProfiles);
   const activeChatLeases = new Map();
@@ -1739,7 +1748,8 @@ export function createOrchestration({
     supervisor = createHarnessSupervisor({ db, broker,
       /** Cấp snapshot usage của hồ sơ cho supervisor khi nó cần chọn bước tiếp theo. */
       probes: async (profile) => (await probeProfile(profile)).usage, workers, ownerIdentity, now,
-      schedule: m32.schedule, quotaFloorPct: policy.routingPolicy.orchestratorQuotaFloorPct, publish });
+      schedule: m32.schedule, quotaFloorPct: policy.routingPolicy.orchestratorQuotaFloorPct,
+      allowSameProviderAutomaticRotation, publish });
     bridge = createIntegrationReceiptBridge({ db, receiptDir: filePath.join(physicalDataDirectory, 'receipts'),
       dataDir: physicalDataDirectory,
       persistCompanyBinding: typeof m32.readCompanyReceipt !== 'function',
@@ -2291,8 +2301,8 @@ export function createOrchestration({
         const sample = JSON.parse(latestUsageSnapshot.get(profile.profile_id)?.payload_json ?? 'null');
         const fiveHours = sample?.windows?.['5h'];
         const sevenDays = sample?.windows?.['7d'];
-        if (sample?.probeStatus !== 'LIVE' || sample.provider !== profile.provider ||
-          sample.workspaceType !== profile.workspace_type || !(Date.parse(sample.validUntilUtc) > currentTime) ||
+        if (sample?.probeStatus !== 'LIVE' || !isWorkspaceCompatibleForQuota(sample, profile) ||
+          !(Date.parse(sample.validUntilUtc) > currentTime) ||
           !(Date.parse(fiveHours?.resetAtUtc) > currentTime) || !(Date.parse(sevenDays?.resetAtUtc) > currentTime) ||
           ![fiveHours?.remainingPct, sevenDays?.remainingPct].every((amount) =>
             Number.isFinite(amount) && amount >= 0 && amount <= 100)) return null;
@@ -2306,14 +2316,16 @@ export function createOrchestration({
     // Không chọn hồ sơ dự phòng bằng cách đoán khi hồ sơ Owner chọn thiếu số đo tin cậy.
     if (!requestedQuota) return { profile: requestedProfile };
     if (requestedQuota.fiveHours > 10 && requestedQuota.sevenDays > 0) return { profile: requestedProfile };
-    const eligibleAlternateProfiles = db.prepare(`
-      SELECT * FROM account_profiles
-      WHERE project_id = ? AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
-        AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
-      ORDER BY priority DESC, profile_id
-    `).all(requestedProfile.project_id, requestedProfile.provider, requestedProfile.workspace_type,
-      requestedProfile.physical_dir_key, iso()).filter((profile) =>
-      !allowedProfileIds || allowedProfileIds.has(profile.profile_id));
+    const eligibleAlternateProfiles = allowSameProviderAutomaticRotation
+      ? db.prepare(`
+          SELECT * FROM account_profiles
+          WHERE project_id = ? AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
+            AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
+          ORDER BY priority DESC, profile_id
+        `).all(requestedProfile.project_id, requestedProfile.provider, requestedProfile.workspace_type,
+          requestedProfile.physical_dir_key, iso()).filter((profile) =>
+          !allowedProfileIds || allowedProfileIds.has(profile.profile_id))
+      : [];
     /** Xác nhận hồ sơ còn hạn mức dương ở cả hai cửa sổ.
      * @param {{fiveHours:number,sevenDays:number}|null} quotaRemaining Số dư đã đọc hoặc null khi số đo không hợp lệ.
      * @returns {boolean} True khi cả hai cửa sổ còn hạn mức.
@@ -2499,13 +2511,15 @@ export function createOrchestration({
     if (!usesFixtureExecutor) {
       let resumeProfileCandidates = null;
       if (profile.provider === 'codex' && input.mode === 'workspace_write') {
-        const alternateProfiles = db.prepare(`
-          SELECT * FROM account_profiles
-          WHERE project_id = ? AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
-            AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
-          ORDER BY priority DESC, profile_id
-        `).all(context.projectId, profile.provider, profile.workspace_type, profile.physical_dir_key, iso());
-        // Chỉ ghi tham chiếu hồ sơ cùng hãng và cùng loại workspace để một lần quota không đổi nhà cung cấp.
+        const alternateProfiles = allowSameProviderAutomaticRotation
+          ? db.prepare(`
+              SELECT * FROM account_profiles
+              WHERE project_id = ? AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
+                AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
+              ORDER BY priority DESC, profile_id
+            `).all(context.projectId, profile.provider, profile.workspace_type, profile.physical_dir_key, iso())
+          : [];
+        // Khi tắt xoay tự động mặc định (POL-04), chỉ giữ chính hồ sơ gốc; không ghi hồ sơ thay thế cùng nhà cung cấp.
         resumeProfileCandidates = [profile, ...alternateProfiles].map((candidate) => ({
           profileId: candidate.profile_id,
           provider: candidate.provider,
@@ -2904,7 +2918,10 @@ export function createOrchestration({
     if (!savedInput || savedInput.projectId !== waitingRun.project_id || savedInput.requestId !== waitingRun.request_id ||
       savedInput.profileId !== waitingRun.requested_profile_id || !Array.isArray(waitingRun.profileCandidates)) return;
     const context = requireRegisteredChatProjectTask(waitingRun.project_id, waitingRun.task_id);
-    const candidateProfiles = waitingRun.profileCandidates.map((candidate) => {
+    const permittedProfileCandidates = allowSameProviderAutomaticRotation
+      ? waitingRun.profileCandidates
+      : waitingRun.profileCandidates.filter((candidate) => candidate?.profileId === savedInput.profileId);
+    const candidateProfiles = permittedProfileCandidates.map((candidate) => {
       const profile = candidate && getProfile.get(candidate.profileId, waitingRun.project_id);
       if (!profile || profile.status !== 'ACTIVE' || profile.provider !== candidate.provider ||
         profile.workspace_type !== candidate.workspaceType || sha256(profile.physical_dir_key) !== candidate.physicalDirKeySha256 ||
@@ -2992,6 +3009,7 @@ export function createOrchestration({
       publish(event);
       if (event.type !== 'chat-run' || !isSafeId(event.data?.runId)) return;
       if (event.data.status === 'PAUSED_QUOTA') {
+        if (!allowSameProviderAutomaticRotation) return;
         const hasPausedCodexCheckpoint = db.prepare(`
           SELECT 1 FROM chat_usage_waits WHERE run_id = ? AND state = 'MID_RUN_PAUSED'
         `).get(event.data.runId);
@@ -3148,7 +3166,7 @@ export function createOrchestration({
 
   /** Dùng Coordinator đang ACTIVE để soạn instruction rồi claim A một lần qua runner.resume(). */
   async function createCoordinatorAuthoredHandoff(sourceRunId, ownerToken) {
-    if (closing || coordinatorHandoffRunIdsInProgress.has(sourceRunId)) return;
+    if (closing || !allowSameProviderAutomaticRotation || coordinatorHandoffRunIdsInProgress.has(sourceRunId)) return;
     coordinatorHandoffRunIdsInProgress.add(sourceRunId);
     try {
       const source = readCoordinatorHandoffSource(sourceRunId, ownerToken);
@@ -3311,7 +3329,8 @@ export function createOrchestration({
     if (input?.mode === 'auto_orchestrate') return sendAutoOrchestrateMessage(token, input);
     try {
       const result = chatStreamRunner.send(token, input);
-      if (result.ok && isSafeId(result.runId) && input?.mode === 'workspace_write' && !input.sourceRunId &&
+      if (allowSameProviderAutomaticRotation && result.ok && isSafeId(result.runId) &&
+        input?.mode === 'workspace_write' && !input.sourceRunId &&
         ['PENDING', 'RUNNING', 'WAITING_USAGE', 'PAUSED_QUOTA'].includes(result.state)) {
         chatAuthorizationTokensByRunId.set(result.runId, token);
         const quotaEventArrivedFirst = pausedQuotaRunIdsAwaitingAuthorization.delete(result.runId);

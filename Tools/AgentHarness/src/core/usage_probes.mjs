@@ -230,16 +230,66 @@ export async function runBoundedCli({ executable, args, cwd, env, timeoutMs, max
 }
 
 /** Tạo kết quả UNKNOWN khi quota không đo được, đồng thời giữ lại snapshot cũ nếu có. */
-export function unknownUsage(provider, nowMs, reason, staleSnapshot = null, workspaceType = 'UNKNOWN') {
-  return { provider, probeStatus: 'UNKNOWN', observedAtUtc: iso(nowMs), validUntilUtc: null, workspaceType,
-    windows: { '5h': null, '7d': null }, reason, staleSnapshot };
+export function unknownUsage(
+  provider,
+  nowMs,
+  reason,
+  staleSnapshot = null,
+  workspaceType = 'UNKNOWN',
+  workspaceVerification = null,
+) {
+  return {
+    provider,
+    probeStatus: 'UNKNOWN',
+    observedAtUtc: iso(nowMs),
+    validUntilUtc: null,
+    workspaceType,
+    workspaceVerification,
+    windows: { '5h': null, '7d': null },
+    reason,
+    staleSnapshot,
+  };
+}
+
+/**
+ * Kiểm tra trạng thái xác minh workspace của snapshot có tương thích với hồ sơ tài khoản hay không.
+ * Tuyệt đối không coi trạng thái UNKNOWN hay UNREPORTED_BY_PROBE là xác thực hợp lệ cho workspace BUSINESS.
+ * @param {object|null} snapshot Snapshot hạn mức vừa đo hoặc đã lưu.
+ * @param {object|null} profile Hồ sơ tài khoản trong SQLite, hoặc null khi kiểm nội bộ snapshot.
+ * @returns {boolean} True khi snapshot phù hợp nhà cung cấp và loại workspace của hồ sơ.
+ */
+export function isWorkspaceCompatibleForQuota(snapshot, profile) {
+  if (!profile) return true;
+  if (!snapshot || profile.provider !== snapshot.provider) return false;
+  if (snapshot.workspaceVerification === 'MISMATCH' || snapshot.workspaceVerification === 'UNVERIFIED') {
+    return false;
+  }
+  if (snapshot.workspaceType === profile.workspace_type) return true;
+  if (snapshot.workspaceVerification === 'UNREPORTED_BY_PROBE' && snapshot.workspaceType === 'UNKNOWN') {
+    return profile.workspace_type !== 'BUSINESS';
+  }
+  return false;
+}
+
+/**
+ * Phân biệt giữa đầu dò không trả metadata workspace, thiếu xác minh và lệch workspace thực sự.
+ * @param {object|null} snapshot Snapshot LIVE hoặc staleSnapshot cần đối chiếu.
+ * @param {string|undefined} expectedWorkspaceType Loại workspace hồ sơ đăng ký, nếu caller yêu cầu đối chiếu.
+ * @returns {'OK'|'WORKSPACE_MISMATCH'|'WORKSPACE_UNVERIFIED'} Kết quả đối chiếu workspace.
+ */
+function verifySnapshotWorkspaceMatch(snapshot, expectedWorkspaceType) {
+  if (!snapshot || expectedWorkspaceType === undefined) return 'OK';
+  if (snapshot.workspaceVerification === 'UNREPORTED_BY_PROBE') return 'OK';
+  if (snapshot.workspaceType === expectedWorkspaceType) return 'OK';
+  if (snapshot.workspaceType === 'UNKNOWN') return 'WORKSPACE_UNVERIFIED';
+  return 'WORKSPACE_MISMATCH';
 }
 
 /** Lấy phần trăm quota thấp hơn giữa 5 giờ và 7 ngày, hoặc `null` nếu số đo hết hạn hay lệch tài khoản. */
 export function quotaFloor(snapshot, nowMs, profile) {
   if (snapshot?.probeStatus !== 'LIVE' || !Number.isFinite(Date.parse(snapshot.validUntilUtc)) ||
     Date.parse(snapshot.validUntilUtc) <= nowMs ||
-    (profile && (profile.provider !== snapshot.provider || profile.workspace_type !== snapshot.workspaceType))) return null;
+    !isWorkspaceCompatibleForQuota(snapshot, profile)) return null;
   const windows = ['5h', '7d'].map((key) => snapshot.windows?.[key]);
   if (windows.some((item) => !isValidPercentageValue(item?.remainingPct) || !Number.isFinite(Date.parse(item.resetAtUtc)) ||
     Date.parse(item.resetAtUtc) <= nowMs)) return null;
@@ -295,7 +345,11 @@ function agyWindows(payload) {
   }
   walk(payload);
   if (found.size !== 2) return null;
-  return { workspaceType: 'UNKNOWN', windows: Object.fromEntries([...found].map(([id, quota]) => [ids.get(id), quota])) };
+  return {
+    workspaceType: 'UNKNOWN',
+    workspaceVerification: 'UNREPORTED_BY_PROBE',
+    windows: Object.fromEntries([...found].map(([id, quota]) => [ids.get(id), quota])),
+  };
 }
 
 /**
@@ -352,7 +406,11 @@ function codexProtocol(onQuota429) {
         if (!key || windows[key] || !isValidPercentageValue(item.usedPercent) || !resetAtUtc) throw createFileSystemError('INVALID_RESPONSE');
         windows[key] = { remainingPct: 100 - item.usedPercent, resetAtUtc };
       }
-      value = { workspaceType, windows: { ...windows } };
+      value = {
+        workspaceType,
+        workspaceVerification: workspaceType === 'UNKNOWN' ? 'UNVERIFIED' : 'VERIFIED',
+        windows: { ...windows },
+      };
       stream.end();
     }
   };
@@ -453,11 +511,15 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
     result = await entry.inflight;
   }
   if (result.probeStatus === 'LIVE' && quotaFloor(result, now()) === null) {
-    return unknownUsage(provider, now(), 'INVALID_RESPONSE', structuredClone(result), result.workspaceType);
+    return unknownUsage(provider, now(), 'INVALID_RESPONSE', structuredClone(result), result.workspaceType, result.workspaceVerification ?? null);
   }
-  if (workspaceType !== undefined && (result.probeStatus === 'LIVE' && result.workspaceType !== workspaceType ||
-    result.staleSnapshot && result.staleSnapshot.workspaceType !== workspaceType)) {
-    return unknownUsage(provider, now(), 'WORKSPACE_MISMATCH');
+  const snapshotToVerify = result.probeStatus === 'LIVE' ? result : result.staleSnapshot;
+  const workspaceVerificationOutcome = verifySnapshotWorkspaceMatch(snapshotToVerify, workspaceType);
+  if (workspaceVerificationOutcome === 'WORKSPACE_MISMATCH') {
+    return unknownUsage(provider, now(), 'WORKSPACE_MISMATCH', null, 'UNKNOWN', 'MISMATCH');
+  }
+  if (workspaceVerificationOutcome === 'WORKSPACE_UNVERIFIED') {
+    return unknownUsage(provider, now(), 'WORKSPACE_UNVERIFIED', null, 'UNKNOWN', 'UNVERIFIED');
   }
   return structuredClone(result);
 }
