@@ -8,9 +8,21 @@ import { computeMerkleRevision, hashPhysicalProjectRoot, readPhysicalManifest, w
 import { computeThreeWayPlan, executeThreeWayIntegration } from "../../../../Tools/AgentHarness/src/core/three_way_synchronization.mjs";
 import { applyTextFormat, normalizeLfNoBom, syncDirectory } from "../../../../Tools/AgentHarness/src/core/safe_file_system_operation.mjs";
 import { readIntegrationJournal } from "../../../../Tools/AgentHarness/src/core/rollback_journal.mjs";
+import {
+  extractAcceptanceEvidencePacket,
+  normalizeRequiredAcceptanceCriteria,
+  verifyAcceptanceEvidencePacket,
+} from "../../../../Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs";
+import {
+  createRemediationAttemptLedger,
+  detectWaitForGraphCycle,
+} from "../../../../Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs";
+import { recordUnifiedQaOutcome } from "./assignment_grant.mjs";
 
 const root = fileSystem.realpathSync.native(process.cwd());
 const directory = "agents/branches/.control/merge";
+const ledgerDirectory = "agents/branches/.control/ledger";
+const PASSING_ACCEPTANCE_STATUS_SET = new Set(["PASS", "FIX_VERIFIED", "FULL_ACCEPTED"]);
 const reserved = new Set(["BRANCH_HANDOFF.md", "PROMPT.md", "BRANCH_MANIFEST.json", "CONTINUATION_BUNDLE.json"]);
 /** Tính SHA-256 của dữ liệu để so sánh nội dung tệp. */
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -127,6 +139,50 @@ function atomicJson(file, value) {
   } finally {
     fileSystem.rmSync(tmp, { force: true });
   }
+}
+
+/** Mở sổ nhật ký chống vòng lặp và 5 phương pháp khắc phục (Lõi 1) theo mã ticket. */
+function openTicketRemediationLedger(ticketIdentifier) {
+  const ledgerRelativePath = `${ledgerDirectory}/${hash(ticketIdentifier)}.json`;
+  const ledgerFilePath = safePath(root, ledgerRelativePath);
+  return createRemediationAttemptLedger({
+    ledgerFilePath,
+    taskIdentifier: ticketIdentifier,
+  });
+}
+
+/** Rút danh sách mã tiêu chí nghiệm thu đang trượt từ gói bằng chứng QA nếu có. */
+function extractFailingAcceptanceIdentifiers(evidenceText) {
+  let packet = null;
+  try {
+    packet = extractAcceptanceEvidencePacket(evidenceText);
+  } catch {
+    return { packet: null, failingAcceptanceIds: [] };
+  }
+  if (!packet || typeof packet !== "object" || Array.isArray(packet)) {
+    return { packet: null, failingAcceptanceIds: [] };
+  }
+  const collectedIdentifiers = new Set();
+  if (Array.isArray(packet.failingAcceptanceIds)) {
+    for (const rawIdentifier of packet.failingAcceptanceIds) {
+      const normalizedIdentifier = String(rawIdentifier ?? "").trim();
+      if (normalizedIdentifier) collectedIdentifiers.add(normalizedIdentifier);
+    }
+  }
+  if (Array.isArray(packet.acceptanceResults)) {
+    for (const resultEntry of packet.acceptanceResults) {
+      if (!resultEntry || typeof resultEntry !== "object") continue;
+      const entryIdentifier = String(resultEntry.id ?? "").trim();
+      const entryStatus = String(resultEntry.status ?? "").trim().toUpperCase();
+      if (entryIdentifier && !PASSING_ACCEPTANCE_STATUS_SET.has(entryStatus)) {
+        collectedIdentifiers.add(entryIdentifier);
+      }
+    }
+  }
+  return {
+    packet,
+    failingAcceptanceIds: [...collectedIdentifiers].sort(),
+  };
 }
 
 /** Đọc và xác nhận hồ sơ registry của nhánh. */
@@ -285,9 +341,24 @@ function init(info, file) {
     credentialHashes[role] = hash(value);
     return keyPath;
   }
+  const requiredAcceptanceCriteria = normalizeRequiredAcceptanceCriteria(grant.requiredAcceptanceCriteria);
+  requireThat(
+    requiredAcceptanceCriteria.length > 0,
+    "ERROR_ACCEPTANCE_CRITERIA_REQUIRED: Grant Company bắt buộc khai báo ít nhất 1 tiêu chí nghiệm thu trong requiredAcceptanceCriteria."
+  );
+  if (Array.isArray(grant.dependencyEdges) && grant.dependencyEdges.length > 0) {
+    const cycleCheck = detectWaitForGraphCycle(grant.dependencyEdges);
+    requireThat(
+      !cycleCheck.hasCycle,
+      `${cycleCheck.errorCode}: Phát hiện chu trình phụ thuộc lane (${cycleCheck.cyclePath.join(" -> ")})`
+    );
+  }
   const credentials = { qa: issue("qa"), ctos: Object.fromEntries(Object.keys(grant.ctos).map((domain) => [domain, issue("cto-" + domain)])) };
   const state = { version: 1, branch: info.rel, ticket: grant.ticket, author: grant.author, authorLineage, qa: grant.qa, ctos: grant.ctos,
-    mergeCto: grant.mergeCto, allowedFiles: files, baseline, credentialHashes, history: [], intent: null, receipt: null };
+    mergeCto: grant.mergeCto, allowedFiles: files, baseline, credentialHashes, credentialDirectory: keyDir,
+    requiredAcceptanceCriteria,
+    pendingRemediationAttempts: [],
+    history: [], intent: null, receipt: null };
   const registry = safePath(root, directory, "directory");
   fileSystem.mkdirSync(registry, { recursive: true });
   atomicJson(stateFile(info.rel), state);
@@ -461,12 +532,103 @@ function verdict(state, snapshot, role, actor, revision, decision, file) {
   const allowed = role === "qa" ? ["PASS", "FAIL"] : ["APPROVE", "REJECT"];
   requireThat(allowed.includes(decision), "Invalid verdict");
   const bytes = independentInput(file);
+  const evidenceText = bytes.toString("utf8");
+  let acceptanceGateSummary = null;
+  if (role === "qa" && decision === "PASS") {
+    requireThat(
+      Array.isArray(state.requiredAcceptanceCriteria) && state.requiredAcceptanceCriteria.length > 0,
+      "ERROR_ACCEPTANCE_CRITERIA_REQUIRED: Hồ sơ nhánh Company thiếu requiredAcceptanceCriteria bắt buộc."
+    );
+    acceptanceGateSummary = verifyAcceptanceEvidencePacket({
+      requiredAcceptanceCriteria: state.requiredAcceptanceCriteria,
+      expectedCandidateRevision: revision,
+      rawEvidenceText: evidenceText,
+    });
+  }
   const sha = hash(bytes);
   const evidenceSnapshot = saveEvidenceSnapshot(state, role, bytes, sha);
-  const record = { role, actor, revision, decision, evidenceSha256: sha, evidence: filePath.resolve(file), evidenceSnapshot, at: time() };
+  const record = {
+    role,
+    actor,
+    revision,
+    decision,
+    evidenceSha256: sha,
+    evidence: filePath.resolve(file),
+    evidenceSnapshot,
+    ...(acceptanceGateSummary ? { acceptanceGateVerified: true, verifiedCriteriaIds: acceptanceGateSummary.verifiedCriteriaIds } : {}),
+    at: time(),
+  };
+  // Đồng bộ Lõi 1 chống vòng lặp và Assignment Grant trước khi lưu lịch sử nhánh để tránh lệch state.history.
+  if (role === "qa") {
+    const remediationLedger = openTicketRemediationLedger(state.ticket);
+    const parsedEvidence = extractFailingAcceptanceIdentifiers(evidenceText);
+    const existingHistoryLength = remediationLedger.getSnapshot().acceptanceHistory.length;
+    if (parsedEvidence.failingAcceptanceIds.length > 0 || (decision === "PASS" && existingHistoryLength > 0)) {
+      remediationLedger.recordCandidateAcceptanceResult({
+        candidateHash: revision,
+        failingAcceptanceIds: decision === "PASS" ? [] : parsedEvidence.failingAcceptanceIds,
+      });
+    }
+    if (Array.isArray(state.pendingRemediationAttempts) && state.pendingRemediationAttempts.length > 0) {
+      const mappedOutcome = decision === "PASS" ? "QA_PASS" : "QA_FAIL";
+      const hasTradeoffConflict = Boolean(parsedEvidence.packet?.tradeoffConflict);
+      for (const pendingAttempt of state.pendingRemediationAttempts) {
+        remediationLedger.recordAttemptOutcome({
+          findingId: pendingAttempt.findingId,
+          attemptIdentifier: pendingAttempt.attemptIdentifier,
+          outcome: mappedOutcome,
+          candidateHash: revision,
+          tradeoffConflict: hasTradeoffConflict,
+        });
+      }
+      state.pendingRemediationAttempts = [];
+    }
+    const grantTaskIdentifier = state.grantTaskId || state.ticket;
+    recordUnifiedQaOutcome(root, grantTaskIdentifier, {
+      decision,
+      revision,
+      actor,
+      evidenceSha256: sha,
+    });
+  }
   state.history.push(record);
   atomicJson(stateFile(state.branch), state);
   return record;
+}
+
+/** Đăng ký một phương pháp khắc phục (REMEDIATION_STRATEGY) vào sổ nhật ký Lõi 1 trước khi mở lượt sửa. */
+function registerCompanyRemediation(state, attemptFilePath) {
+  requireThat(!state.intent && !state.receipt, "Cannot register remediation on closed or merging candidate");
+  const rawAttemptBytes = independentInput(attemptFilePath);
+  const attemptPayload = JSON.parse(rawAttemptBytes.toString("utf8").replace(/^\uFEFF/, ""));
+  const remediationLedger = openTicketRemediationLedger(state.ticket);
+  const registeredAttempt = remediationLedger.registerRemediationAttempt({
+    finding: attemptPayload.finding,
+    strategy: attemptPayload.strategy,
+    candidateHash: attemptPayload.candidateHash ?? null,
+    actorContext: attemptPayload.actorContext ?? {},
+  });
+  if (!Array.isArray(state.pendingRemediationAttempts)) {
+    state.pendingRemediationAttempts = [];
+  }
+  state.pendingRemediationAttempts.push({
+    findingId: registeredAttempt.findingId,
+    attemptIdentifier: registeredAttempt.attemptIdentifier,
+    registeredAt: time(),
+  });
+  atomicJson(stateFile(state.branch), state);
+  return registeredAttempt;
+}
+
+/** Ghi nhận hoàn tất RCA Checkpoint sau 2 lần QA_FAIL liên tiếp để mở quyền thử chiến lược 3..5. */
+function recordCompanyRootCauseAnalysis(state, findingIdentifier, rootCauseSummary, evidenceReference) {
+  requireThat(!state.intent && !state.receipt, "Cannot record RCA on closed or merging candidate");
+  const remediationLedger = openTicketRemediationLedger(state.ticket);
+  return remediationLedger.recordRootCauseAnalysisCheckpoint({
+    findingId: findingIdentifier,
+    rootCauseSummary,
+    evidenceReference,
+  });
 }
 
 /** Tìm tag lỗi đã xác nhận, bỏ qua các dòng phủ định rõ ràng. */
@@ -668,6 +830,25 @@ function preCtoCheck(state, revision) {
   };
 }
 
+/** Dọn thư mục tệp tạm credential trong hệ điều hành sau khi nhánh Company đã đóng/tích hợp (AUD3-10). */
+function cleanupCredentialDirectory(state) {
+  const credentialDirectory = state?.credentialDirectory;
+  if (typeof credentialDirectory !== "string" || !credentialDirectory.trim()) return;
+  const resolvedDirectory = filePath.resolve(credentialDirectory);
+  const expectedPrefix = filePath.resolve(os.tmpdir()) + filePath.sep;
+  if (
+    resolvedDirectory.toLowerCase().startsWith(expectedPrefix.toLowerCase()) &&
+    filePath.basename(resolvedDirectory).startsWith("company-credentials-")
+  ) {
+    try {
+      fileSystem.rmSync(resolvedDirectory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // Không làm hỏng biên lai tích hợp nếu tệp tạm đã được dọn trước đó.
+    }
+  }
+  state.credentialDirectory = null;
+}
+
 /** Đóng lane theo quyết định Owner sau khi đối chiếu receipt và mã băm tệp main.
  * @param {object} state Hồ sơ grant của lane.
  * @param {string} revision Revision cần đóng.
@@ -705,6 +886,7 @@ function closeOwnerOverride(state, revision, ownerOlId, receiptFile) {
     closedAt: time(),
   };
   state.receipt = closedReceipt;
+  cleanupCredentialDirectory(state);
   atomicJson(stateFile(state.branch), state);
   return closedReceipt;
 }
@@ -1006,7 +1188,15 @@ function verifyCompletedGuardedCompanyJournal(journal, binding, runId, state, ap
  * @returns Receipt chỉ sau khi WAL và hậu kiểm đều hoàn tất.
  * @throws Khi scope, plan, guard, WAL hoặc postimage không khớp.
  */
-function integrateBoundCompanyCandidate(state, revision, snapshot, bindingRecord, approvals, needsOwnerAck) {
+function integrateBoundCompanyCandidate(
+  state,
+  revision,
+  snapshot,
+  bindingRecord,
+  approvals,
+  needsOwnerAck,
+  verifiedAcceptanceEvidence = null
+) {
   const { binding, laneDirectory } = bindingRecord;
   const candidateByPath = new Map(binding.manifest.map((entry) => [entry.relativePath, entry]));
   const approvedByPath = new Map(snapshot.manifest.map((entry) => [entry.file, entry]));
@@ -1109,11 +1299,20 @@ function integrateBoundCompanyCandidate(state, revision, snapshot, bindingRecord
   const evidence = persistGuardedApplyEvidence(binding, runId, verifiedJournal, snapshot.manifest, appliedManifest, candidateFiles);
   state.receipt = {
     ticket: state.ticket, branch: state.branch, revision, actor: state.ctos[state.mergeCto],
-    authorLineage: state.authorLineage || [state.author], needsOwnerAck, files: snapshot.manifest, approvals,
+    authorLineage: state.authorLineage || [state.author], needsOwnerAck,
+    ...(Array.isArray(state.requiredAcceptanceCriteria) && state.requiredAcceptanceCriteria.length > 0
+      ? {
+          acceptanceGateVerified: true,
+          requiredAcceptanceCriteria: state.requiredAcceptanceCriteria,
+          acceptanceEvidence: verifiedAcceptanceEvidence,
+        }
+      : {}),
+    files: snapshot.manifest, approvals,
     integration: { ...stableBinding, runId, journalPath: verifiedJournal.journalPath,
       applyPrefix: verifiedJournal.applyPrefix, evidencePath: evidence.path, evidenceSha256: evidence.sha256 },
     at: time(),
   };
+  cleanupCredentialDirectory(state);
   atomicJson(stateFile(state.branch), state);
   return state.receipt;
 }
@@ -1161,7 +1360,27 @@ function integrate(state, revision) {
     }
   }
   requireThat(Boolean(qaApproval), "Missing current approval for qa");
-  requireThat(hash(independentInput(qaApproval.evidence)) === qaApproval.evidenceSha256, "Evidence changed after review");
+  const qaApprovalBytes = independentInput(qaApproval.evidence);
+  requireThat(hash(qaApprovalBytes) === qaApproval.evidenceSha256, "Evidence changed after review");
+  requireThat(
+    Array.isArray(state.requiredAcceptanceCriteria) && state.requiredAcceptanceCriteria.length > 0,
+    "ERROR_ACCEPTANCE_CRITERIA_REQUIRED: Hồ sơ nhánh Company thiếu requiredAcceptanceCriteria bắt buộc."
+  );
+  const verificationResult = verifyAcceptanceEvidencePacket({
+    requiredAcceptanceCriteria: state.requiredAcceptanceCriteria,
+    expectedCandidateRevision: revision,
+    rawEvidenceText: qaApprovalBytes.toString("utf8"),
+  });
+  const acceptanceGateVerified = true;
+  const verifiedAcceptanceEvidence = verificationResult.packet;
+
+  const ledgerSnapshot = openTicketRemediationLedger(state.ticket).getSnapshot();
+  const hasUnresolvedTradeoffConflict = Object.values(ledgerSnapshot.findingsByFingerprint ?? {})
+    .some((findingRecord) => findingRecord?.tradeoffConflict === true);
+  requireThat(
+    !hasUnresolvedTradeoffConflict,
+    "ERROR_TRADEOFF_CONFLICT_LOCKED: Ticket còn finding bị khóa do TRADEOFF_CONFLICT chưa được phân xử."
+  );
 
   const ctoRoles = Object.keys(state.ctos).map((domain) => "cto-" + domain);
   const ctoApprovals = ctoRoles.map((role) => {
@@ -1177,7 +1396,15 @@ function integrate(state, revision) {
   });
   const approvals = [qaApproval, ...ctoApprovals];
   if (harnessBinding) {
-    return integrateBoundCompanyCandidate(state, revision, snapshot, bindingRecord, approvals, needsOwnerAck);
+    return integrateBoundCompanyCandidate(
+      state,
+      revision,
+      snapshot,
+      bindingRecord,
+      approvals,
+      needsOwnerAck,
+      verifiedAcceptanceEvidence
+    );
   }
   const transaction = recover ? state.intent.transaction : randomUUID();
   requireThat(typeof transaction === "string" && /^[0-9a-f-]{36}$/.test(transaction), "Invalid merge journal");
@@ -1236,7 +1463,19 @@ function integrate(state, revision) {
     fileSystem.unlinkSync(stage);
   }
   for (const entry of dirty.values()) requireThat(currentHash(entry.file) === entry.sha256, "Post-merge hash mismatch");
-  state.receipt = { ticket: state.ticket, branch: state.branch, revision, actor: state.ctos[state.mergeCto], authorLineage: state.authorLineage || [state.author], needsOwnerAck, files: snapshot.manifest, approvals, at: time() };
+  state.receipt = {
+    ticket: state.ticket, branch: state.branch, revision, actor: state.ctos[state.mergeCto],
+    authorLineage: state.authorLineage || [state.author], needsOwnerAck,
+    ...(acceptanceGateVerified
+      ? {
+          acceptanceGateVerified: true,
+          requiredAcceptanceCriteria: state.requiredAcceptanceCriteria,
+          acceptanceEvidence: verifiedAcceptanceEvidence,
+        }
+      : {}),
+    files: snapshot.manifest, approvals, at: time(),
+  };
+  cleanupCredentialDirectory(state);
   atomicJson(stateFile(state.branch), state);
   return state.receipt;
 }
@@ -1264,6 +1503,16 @@ export function companyCommand(cmd, info, args) {
     requireThat(args.length === 3, "Invalid company command arguments");
     const state = stateFor(info.rel);
     return closeOwnerOverride(state, args[0], args[1], args[2]);
+  }
+  if (cmd === "company-remediation") {
+    requireThat(args.length === 1, "Invalid company command arguments");
+    const state = stateFor(info.rel);
+    return registerCompanyRemediation(state, args[0]);
+  }
+  if (cmd === "company-rca") {
+    requireThat(args.length === 3, "Invalid company command arguments");
+    const state = stateFor(info.rel);
+    return recordCompanyRootCauseAnalysis(state, args[0], args[1], args[2]);
   }
   const sizes = { "company-init": 1, "company-revision": 0, "company-qa": 3, "company-cto": 4, "company-integrate": 1 };
   requireThat(Object.hasOwn(sizes, cmd) && args.length === sizes[cmd], "Invalid company command arguments");

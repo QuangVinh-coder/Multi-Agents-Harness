@@ -39,6 +39,7 @@ Executor cập nhật chú thích cùng mã theo chuẩn dự án. Với JavaScr
 3. **Chạy máy quét trên phạm vi file đã chạm:**
    - Với dự án đích, dùng build, test và phép kiểm tĩnh do Plan chỉ định.
    - Với Harness, dùng `node --check`, `node --test`, `scan_javascript_rules.mjs` và `scan_secrets.mjs` theo phạm vi.
-4. **Bàn giao (`CE-07` theo Track):**
+4. **Bàn giao (`CE-07`, `CE-08` theo Track):**
    - [Track 1](../../rules/company-workflow.md#phạm-vi-áp-dụng--hai-đường-chạy-r-v2-06-ol-2026-11-26-a22-a32): báo cáo rút gọn **6 trường**; Track 2 Vòng 1: đủ **12 trường**; Vòng 2+ vá finding: **Delta Report 4 trường** (`Revision & Diff Hash`, `Findings Fixed`, `Test Output`, `Locked Trade-offs`).
+   - **Tệp Markdown hướng dẫn nghiệm thu step-by-step (`OL-2026-12-02-A01`):** Mọi chức năng mới, bản sửa hành vi hoặc chặng bàn giao cho Owner đều phải kèm 1 tệp `docs/owner_review/YYYY-MM-DD-huong-dan-nghiem-thu-<slug>.md` nêu rõ cần bấm nút nào / chạy lệnh nào và tiêu chí PASS đo được cho từng bước (và cập nhật `docs/owner_review/README.md`).
    - **Cấm tuyệt đối** chạy `cm checkin`, `cm undo`, `cm switch` hay các lệnh Git.

@@ -71,4 +71,4 @@ Lấy lệnh từ Plan hoặc manifest của dự án. Ghi thư mục chạy, re
 2. Finding theo `code-audit.md`, từ nặng đến nhẹ; finding chưa tái hiện được là “nghi vấn”. Nếu vấn đề chỉ là câu comment AI/khó hiểu, dẫn `file:line` và đề xuất câu mới ngắn, tự nhiên; không nâng severity vô căn cứ.
 3. Một câu verdict suy ra **chỉ** từ RS-04.
 4. Giới hạn trung thực ở RS-04.
-5. Đóng review theo `team-workflow.md`: STATUS/ handoff `REVIEWED` hoặc trả lại `IN_PROGRESS`; thêm REVIEW vào `docs/DEVELOPMENT_HISTORY.md`; viết bản dễ đọc vào `docs/owner_review/` theo TW-09.
+5. Đóng review theo `team-workflow.md`: STATUS/ handoff `REVIEWED` hoặc trả lại `IN_PROGRESS`; cập nhật mốc nghiệm thu vào `docs/CONTEXT_CONTINUITY.md` và `docs/STATUS.md`; viết bản dễ đọc vào `docs/owner_review/` theo TW-09.

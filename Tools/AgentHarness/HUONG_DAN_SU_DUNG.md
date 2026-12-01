@@ -93,7 +93,7 @@ Giao diện gồm **2 cột tinh gọn**:
    - **`Auto-Orchestrate`:** cho phép Orchestrator tự chạy Pha 1 chỉ đọc (khảo sát/lập phương án) rồi trình kết quả.
    - **`Plan Only`:** chỉ phân tích và lập kế hoạch, không ghi file.
    - **`Workspace Write`:** cho phép triển khai/sửa mã trong vùng được ủy quyền.
-2. **`Orchestrator Model` (góc dưới phải):** chọn model điều phối từ danh sách động (`Gemini 4 Neon`, `Gemini 4 Argon`, `GPT-6.2 Sol`, `GPT-6.2 Astra`, `Claude Opus 5.5`...). Model bị khóa (`Gemini 4 Carbon`) được đánh dấu `OWNER-LOCKED` và không cho chọn nhầm.
+2. **`Orchestrator Model` (góc dưới phải):** chọn model điều phối theo danh sách chính sách hiện hành (`Gemini 4 Neon`, `Gemini 4 Carbon`, `GPT-6.2 Sol`, `GPT-6.2 Astra`, `Claude Opus 5.5`...). Model `Gemini 4 Carbon` không còn bị khóa `OWNER-LOCKED`; khả năng chọn theo từng tài khoản thật sẽ đồng bộ tự động ở Phase 2 (`ACC-05`).
 3. **`Effort` tách riêng:** chọn **`Low` · `Medium` · `High` · `XHigh`** độc lập với model (ví dụ chọn `Low` khi chỉ muốn hỏi nhanh).
 4. **Nút gạt nhanh `⚡ Fast`:**
    - **Chỉ hiện khi model đang chọn thuộc Codex (`GPT-6.2 Sol` / `GPT-6.2 Astra`)**, tự động ẩn khi bạn chuyển sang Gemini hoặc Claude.

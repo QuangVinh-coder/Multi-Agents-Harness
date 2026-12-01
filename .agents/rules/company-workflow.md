@@ -37,7 +37,7 @@ Pha 1 gồm khảo sát, lập Plan và rà độc lập bản nháp ở Gate 7 
 
 1. **Pha 1 chỉ đọc.** Khi đề bài rõ và nằm trong phạm vi Owner đã giao, Orchestrator được tự giao lượt khảo sát cho Researcher, lượt lập Plan cho Planner và lượt rà Gate 7 cho Researcher độc lập, theo preset đang dùng và quyền của ticket. Ghi nhận phạm vi và người thực hiện. Nếu launcher yêu cầu grant, dùng quyền chỉ đọc có căn cứ từ nhiệm vụ đã giao. Các vai trả kết quả cho Orchestrator, người giữ khóa lưu hồ sơ. Trình Plan đã qua Gate 7 và Bảng phân công Pha 2 để Owner duyệt trước khi thực thi theo quyết định OL-2026-11-30-X53.
 2. **Pha 2 (Execution / Có ghi file):** Bắt buộc có Plan `ACTIVE` đã qua Gate 7, Hợp đồng liên mảng (với Track 2), quyết định duyệt của Owner (`Assignment Grant`) và khóa `IN_PROGRESS` của Orchestrator.
-3. **Kiểm tra cứng trước khi khởi chạy (`assignment_grant.mjs`):** Đối chiếu `role`, `provider`, `model`, `effort`, `fastMode`, `consumedTurns < maxTurns`, `Argon Sunset Watchdog` và không tự mở model bị khóa (`Gemini 4 Carbon`, `Gemini 3.8 Flash`).
+3. **Kiểm tra cứng trước khi khởi chạy (`assignment_grant.mjs`):** Đối chiếu `role`, `provider`, `model`, `effort`, `fastMode`, `consumedTurns < maxTurns`, `Argon Sunset Watchdog` và không tự mở model bị cấm (`Gemini 3.8 Flash`, Claude trong cổng Gemini, Claude effort `max`); `Gemini 4 Carbon` theo năng lực tài khoản (`OL-2026-11-30-X12`, không còn `OWNER-LOCKED`).
 4. **Quyết định có mở lượt hay xếp chờ.** Áp dụng [chốt hạn mức khi điều phối](control-plane-governance.md#chốt-hạn-mức-khi-điều-phối) cho cả hai pha. Khi có chuyển giao đã được duyệt, lưu mốc bàn giao và giữ đủ `authorLineage` theo [TW-11](team-workflow.md).
 
 ### Luồng Researcher và Planner

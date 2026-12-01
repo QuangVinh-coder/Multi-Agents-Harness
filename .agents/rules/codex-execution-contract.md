@@ -85,9 +85,14 @@ Nếu trao đổi với user **quá 5 lượt về cùng một vấn đề chưa
 11. **Documentation Updated** — section nào của `CODEBASE_MAP.md` / `docs/owner_review/`, hoặc "none needed" kèm lý do.
 12. **Follow-up Suggestions** — gợi ý tiếp theo (+ khuyến nghị model/effort cho milestone kế nếu là báo cáo đóng phase).
 
-## CE-08 — Bảo trì tài liệu là một phần của "done"
+## CE-08 — Bảo trì tài liệu & Hướng dẫn nghiệm thu từng bước là một phần của "done"
 
-Khi task làm thay đổi kiến trúc, hành vi hoặc sự thật đã ghi trong `CODEBASE_MAP.md` (hoặc tài liệu có bản dễ đọc trong `docs/owner_review/` theo `TW-09`), cập nhật đúng section bị ảnh hưởng **trước khi** báo done, giữ đúng nhãn độ tin cậy.
+- Khi task làm thay đổi kiến trúc, hành vi hoặc sự thật đã ghi trong `CODEBASE_MAP.md` (hoặc tài liệu có bản dễ đọc trong `docs/owner_review/` theo `TW-09`), cập nhật đúng section bị ảnh hưởng **trước khi** báo done, giữ đúng nhãn độ tin cậy.
+- **Bắt buộc xuất tệp Markdown hướng dẫn nghiệm thu step-by-step (`OL-2026-12-02-A01`):** Từ mốc `2026-12-02` trở đi, **mỗi khi agent triển khai một chức năng mới, bản sửa hành vi hoặc hoàn tất một chặng/lát có tác động người dùng/API/CLI**, trước khi báo hoàn tất **BẮT BUỘC** tạo (hoặc cập nhật) 1 tệp Markdown hướng dẫn nghiệm thu từng bước trong `docs/owner_review/YYYY-MM-DD-huong-dan-nghiem-thu-<slug>.md` (và gắn link vào `docs/owner_review/README.md`). Tệp phải nêu rõ:
+  1. Cách khởi chạy an toàn (cô lập dữ liệu, không đốt quota thật nếu không cần).
+  2. Từng bước thao tác cụ thể (`bấm nút nào` trên giao diện hoặc `chạy lệnh nào` trên terminal).
+  3. **Tiêu chí nghiệm thu đo được (`PASS` khi đạt đủ gì)** tương ứng với từng bước.
+  4. Mục nào chưa thuộc phạm vi hiện tại hoặc cần thao tác thật (`UAT_PENDING`) ghi trung thực, không đánh dấu PASS thay Owner.
 
 ## CE-09 — Tiêu chí nghiệm thu phải đo được
 

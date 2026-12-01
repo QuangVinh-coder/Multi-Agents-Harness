@@ -24,6 +24,7 @@ const ALLOWED_ROLES = new Set([
   "ORCHESTRATOR",
   "PLANNER",
   "RESEARCHER",
+  "MAINTAINER",
   "BA",
   "ARCHITECT",
   "LEAD",
@@ -293,13 +294,7 @@ export function verifySlotInvariants(
     `ERR_FORBIDDEN_MODEL: Cấm dùng model Claude trong hệ Gemini tại slot ${slot.slotId} (CPG-02).`
   );
 
-  // 2. Khóa cứng Gemini 4 Carbon (OWNER-LOCKED theo OL-2026-11-26-A04)
-  if (/carbon/i.test(modelStr)) {
-    requireRule(
-      typeof slot.ownerCarbonApprovalOlId === "string" && OL_ID_RE.test(slot.ownerCarbonApprovalOlId),
-      `ERR_CARBON_OWNER_LOCKED: Model "${modelStr}" tại slot ${slot.slotId} bị khóa cứng (OL-2026-11-26-A04). Chỉ được mở khi có ownerCarbonApprovalOlId hợp lệ do Owner yêu cầu đích danh.`
-    );
-  }
+  // 2. Gemini 4 Carbon không còn bị khóa cứng OWNER-LOCKED (OL-2026-11-30-X12); quyền dùng phụ thuộc năng lực tài khoản.
 
   // 3. Argon Sunset Watchdog (30/11/2026 theo OL-2026-11-26-A06)
   const resolved = resolveArgonModel(modelStr, effortStr, autoFallbackSunset, nowIso);
@@ -329,46 +324,15 @@ export function verifySlotInvariants(
   }
   requireRule(Number.isInteger(workerCount) && workerCount >= 1 && workerCount <= 32, "workerCount không hợp lệ.");
 
-  // 4. Đinh ghim cố định #1: RESEARCHER luôn là Gemini 4 Neon (High) (hoặc Neon XHigh / Argon trước 30/11 cho Gate 7 vượt cấp)
-  if (role === "RESEARCHER" && !ticketApproved) {
+  // 4. Quy tắc fanout đa-agent Codex (> 1 worker yêu cầu gpt-6.2-sol high để tránh vượt hạn mức).
+  if (provider === "codex" && workerCount > 1) {
     requireRule(
-      provider === "gemini" &&
-        (mKey.startsWith("gemini-4-neon") || mKey.startsWith("gemini-4-argon")) &&
-        ["high", "xhigh", "medium"].includes(slot.effort),
-      `ERR_INVARIANT_RESEARCHER: Vai RESEARCHER tại slot ${slot.slotId} bắt buộc dùng Gemini 4 Neon (High) (cấm giao cho "${provider}/${slot.model}" — OL-2026-11-26-X19, A02).`
+      mKey === "gpt-6.2-sol" && slot.effort === "high",
+      `ERR_INVARIANT_EXECUTOR_FANOUT: Lane đa-agent có ${workerCount} sub-agent (${slot.slotId}) bắt buộc dùng Codex gpt-6.2-sol (high) để tối ưu quota (OL-2026-11-26-A05).`
     );
   }
 
-  // 5. Đinh ghim cố định #2: CODING EXECUTOR và Đa-Agent nhiều worker luôn là Codex gpt-6.2-sol (high)
-  if (role === "EXECUTOR") {
-    if (workerCount > 1) {
-      requireRule(
-        provider === "codex" && mKey === "gpt-6.2-sol" && slot.effort === "high",
-        `ERR_INVARIANT_EXECUTOR_FANOUT: Lane đa-agent có ${workerCount} sub-agent (${slot.slotId}) bắt buộc dùng Codex gpt-6.2-sol (high) để tối ưu quota (OL-2026-11-26-A05).`
-      );
-    } else if (provider === "codex") {
-      const hasEscalation =
-        typeof slot.explicitEscalationOlId === "string" && OL_ID_RE.test(slot.explicitEscalationOlId);
-      requireRule(
-          ticketApproved ||
-          (mKey === "gpt-6.2-sol" && slot.effort === "high") ||
-          (hasEscalation && mKey === "gpt-6.2-astra" && ["medium", "high"].includes(slot.effort)),
-        `ERR_INVARIANT_CODING_MODEL: Vai EXECUTOR (Coding) tại slot ${slot.slotId} bắt buộc cố định là Codex gpt-6.2-sol (high) (OL-2026-11-26-A02).`
-      );
-    }
-  }
-
-  // 6. Đinh ghim cố định #3: COMMENTER chỉ dùng Gemini 4 Hydrogen (High)
-  if (role === "COMMENTER" && !ticketApproved) {
-    requireRule(
-      provider === "gemini" &&
-        mKey.startsWith("gemini-4-hydrogen") &&
-        ["high", "xhigh"].includes(slot.effort),
-      `ERR_INVARIANT_COMMENTER: Vai COMMENTER tại slot ${slot.slotId} bắt buộc chỉ dùng Gemini 4 Hydrogen (High) để không tốn quota Neon (OL-2026-11-26-A04).`
-    );
-  }
-
-  // 7. Kiểm tra tính hợp lệ của model Codex ở các vai Tầng 2/Tầng 3 (LEAD, TESTER, REVIEWER, CTO)
+  // 5. Kiểm tra tính hợp lệ của model/effort Codex theo nguồn chính sách thống nhất (hỗ trợ cả RESEARCHER, PLANNER, MAINTAINER, EXECUTOR, LEAD, TESTER, REVIEWER, CTO).
   if (provider === "codex") {
     const validCodex =
       ticketApproved ||
@@ -395,10 +359,17 @@ export function verifySlotInvariants(
   return slot;
 }
 
+const VALID_GRANT_TASK_IDENTIFIER_PATTERN = /^[a-z0-9][a-z0-9_.-]{0,80}$/i;
+
+/** Kiểm tra chuỗi có hợp lệ làm mã taskId của tệp Assignment Grant hay không. */
+export function isValidAssignmentGrantTaskIdentifier(taskIdentifier) {
+  return typeof taskIdentifier === "string" && VALID_GRANT_TASK_IDENTIFIER_PATTERN.test(taskIdentifier);
+}
+
 /** Tạo đường dẫn tệp grant từ thư mục gốc và mã task đã kiểm tra. */
 function grantFilePath(rootDir, taskId) {
   requireRule(
-    typeof taskId === "string" && /^[a-z0-9][a-z0-9_.-]{0,80}$/i.test(taskId),
+    isValidAssignmentGrantTaskIdentifier(taskId),
     `taskId không hợp lệ: ${taskId}`
   );
   return filePath.join(rootDir, GRANT_DIR_REL, `${taskId}.json`);
@@ -483,8 +454,222 @@ export function issueAssignmentGrant(
 
   const outPath = grantFilePath(rootDir, rawSpec.taskId);
   return withGrantLock(outPath, () => {
+    // Bất biến BR-024 / N05: cấp lại grant cho cùng task tuyệt đối không reset lượt đã tiêu hay lịch sử QA fail.
+    let existingGrant = null;
+    if (fileSystem.existsSync(outPath)) {
+      try {
+        existingGrant = JSON.parse(fileSystem.readFileSync(outPath, "utf8"));
+      } catch {
+        existingGrant = null;
+      }
+    }
+    if (existingGrant && existingGrant.taskId === rawSpec.taskId) {
+      /** Gộp lịch sử lượt đã tiêu, lỗi hạ tầng và mã attempt của một slot theo nguyên tắc đơn điệu tăng. */
+      const mergeSlotHistoryEntry = (existingEntry, sourceSlot) => {
+        const previousAttempts = Array.isArray(existingEntry?.consumedAttemptIds) ? existingEntry.consumedAttemptIds : [];
+        const incomingAttempts = Array.isArray(sourceSlot?.consumedAttemptIds) ? sourceSlot.consumedAttemptIds : [];
+        const mergedAttempts = [...new Set([...previousAttempts, ...incomingAttempts])].slice(-32);
+        return {
+          role: String(sourceSlot?.role || existingEntry?.role || "").toUpperCase(),
+          consumedTurns: Math.max(Number(existingEntry?.consumedTurns ?? 0), Number(sourceSlot?.consumedTurns ?? 0)),
+          infraAborts: Math.max(Number(existingEntry?.infraAborts ?? 0), Number(sourceSlot?.infraAborts ?? 0)),
+          consumedAttemptIds: mergedAttempts,
+          lastConsumedAt: sourceSlot?.lastConsumedAt || existingEntry?.lastConsumedAt || null,
+          lastInfraAbortReason: sourceSlot?.lastInfraAbortReason || existingEntry?.lastInfraAbortReason || null,
+          transferredToSlotId: existingEntry?.transferredToSlotId || sourceSlot?.transferredToSlotId || null,
+        };
+      };
+
+      const preservedSlotHistory = {};
+      for (const [historicalSlotIdentifier, historicalSlotEntry] of Object.entries(
+        existingGrant.historicalSlotStateById || {}
+      )) {
+        preservedSlotHistory[historicalSlotIdentifier] = mergeSlotHistoryEntry(null, historicalSlotEntry);
+      }
+      for (const [historicalSlotIdentifier, historicalTurnCount] of Object.entries(
+        existingGrant.historicalConsumedTurnsBySlot || {}
+      )) {
+        preservedSlotHistory[historicalSlotIdentifier] = mergeSlotHistoryEntry(
+          preservedSlotHistory[historicalSlotIdentifier],
+          { consumedTurns: Number(historicalTurnCount ?? 0) }
+        );
+      }
+      for (const existingSlot of existingGrant.slots || []) {
+        preservedSlotHistory[existingSlot.slotId] = mergeSlotHistoryEntry(
+          preservedSlotHistory[existingSlot.slotId],
+          existingSlot
+        );
+        // Slot còn hoạt động trong bản cũ chưa bị chuyển giao sang slot khác.
+        preservedSlotHistory[existingSlot.slotId].transferredToSlotId = null;
+      }
+
+      /** Áp lịch sử slot vào slot mới và kiểm tra không vượt trần maxTurns. */
+      const applyHistoricalSlotState = (targetSlot, historicalState, accumulateTurns = false) => {
+        if (!historicalState) return;
+        const previousTurns = Number(historicalState.consumedTurns ?? 0);
+        const currentTurns = Number(targetSlot.consumedTurns ?? 0);
+        const mergedTurns = accumulateTurns ? currentTurns + previousTurns : Math.max(currentTurns, previousTurns);
+        requireRule(
+          mergedTurns <= targetSlot.maxTurns,
+          `ERR_GRANT_BUDGET_INVALID: maxTurns (${targetSlot.maxTurns}) không được nhỏ hơn số lượt đã tiêu (${mergedTurns}) của slot "${targetSlot.slotId}".`
+        );
+        targetSlot.consumedTurns = mergedTurns;
+        targetSlot.infraAborts = Math.max(Number(targetSlot.infraAborts ?? 0), Number(historicalState.infraAborts ?? 0));
+        const mergedAttemptIds = [
+          ...(Array.isArray(historicalState.consumedAttemptIds) ? historicalState.consumedAttemptIds : []),
+          ...(Array.isArray(targetSlot.consumedAttemptIds) ? targetSlot.consumedAttemptIds : []),
+        ];
+        if (mergedAttemptIds.length > 0) {
+          targetSlot.consumedAttemptIds = [...new Set(mergedAttemptIds)].slice(-32);
+        }
+        if (historicalState.lastConsumedAt && !targetSlot.lastConsumedAt) {
+          targetSlot.lastConsumedAt = historicalState.lastConsumedAt;
+        }
+        if (historicalState.lastInfraAbortReason && !targetSlot.lastInfraAbortReason) {
+          targetSlot.lastInfraAbortReason = historicalState.lastInfraAbortReason;
+        }
+      };
+
+      const nextSlotIdentifiers = new Set(grantRecord.slots.map((nextSlot) => nextSlot.slotId));
+      const newSlotsByRole = new Map();
+
+      // Bước 1: khôi phục đầy đủ lịch sử (turns, infraAborts, attempts) cho các slot trùng mã hoặc từng bị xóa rồi thêm lại.
+      for (const nextSlot of grantRecord.slots) {
+        const priorState = preservedSlotHistory[nextSlot.slotId];
+        if (priorState) {
+          applyHistoricalSlotState(nextSlot, priorState, false);
+          // Nếu slot này từng chuyển giao sang slot hậu duệ nay bị gỡ bỏ, kế thừa tiếp trạng thái mới nhất từ chuỗi chuyển giao.
+          const visitedTransferIds = new Set([nextSlot.slotId]);
+          let descendantSlotId = priorState.transferredToSlotId;
+          while (descendantSlotId && !visitedTransferIds.has(descendantSlotId)) {
+            visitedTransferIds.add(descendantSlotId);
+            const descendantState = preservedSlotHistory[descendantSlotId];
+            if (!descendantState) break;
+            const nextDescendantSlotId = descendantState.transferredToSlotId;
+            if (!nextSlotIdentifiers.has(descendantSlotId)) {
+              applyHistoricalSlotState(nextSlot, descendantState, false);
+              descendantState.transferredToSlotId = nextSlot.slotId;
+            }
+            descendantSlotId = nextDescendantSlotId;
+          }
+          priorState.transferredToSlotId = null;
+        } else {
+          const roleKey = String(nextSlot.role || "").toUpperCase();
+          if (!newSlotsByRole.has(roleKey)) newSlotsByRole.set(roleKey, []);
+          newSlotsByRole.get(roleKey).push(nextSlot);
+        }
+      }
+
+      // Bước 2: chống lách đổi tên slot (ví dụ exec-1 -> exec-2 cùng task và role) để xóa lượt tiêu hoặc infraAborts.
+      const unclaimedDroppedSlotsByRole = new Map();
+      for (const [historicalSlotIdentifier, historicalSlotEntry] of Object.entries(preservedSlotHistory)) {
+        if (nextSlotIdentifiers.has(historicalSlotIdentifier)) continue;
+        if (historicalSlotEntry.transferredToSlotId) continue;
+        const hasHistoryDebt =
+          historicalSlotEntry.consumedTurns > 0 ||
+          historicalSlotEntry.infraAborts > 0 ||
+          historicalSlotEntry.consumedAttemptIds.length > 0;
+        if (!hasHistoryDebt || !historicalSlotEntry.role) continue;
+        if (!unclaimedDroppedSlotsByRole.has(historicalSlotEntry.role)) {
+          unclaimedDroppedSlotsByRole.set(historicalSlotEntry.role, []);
+        }
+        unclaimedDroppedSlotsByRole.get(historicalSlotEntry.role).push({
+          slotId: historicalSlotIdentifier,
+          entry: historicalSlotEntry,
+        });
+      }
+
+      for (const [roleKey, droppedSlots] of unclaimedDroppedSlotsByRole.entries()) {
+        const candidateNewSlots = newSlotsByRole.get(roleKey) || [];
+        if (candidateNewSlots.length === 0) continue;
+        droppedSlots.sort((leftItem, rightItem) =>
+          (rightItem.entry.consumedTurns - leftItem.entry.consumedTurns) ||
+          (rightItem.entry.infraAborts - leftItem.entry.infraAborts)
+        );
+        for (let index = 0; index < droppedSlots.length; index++) {
+          const targetIndex = Math.min(index, candidateNewSlots.length - 1);
+          const targetSlot = candidateNewSlots[targetIndex];
+          const droppedItem = droppedSlots[index];
+          const shouldAccumulate = index >= candidateNewSlots.length;
+          applyHistoricalSlotState(targetSlot, droppedItem.entry, shouldAccumulate);
+          droppedItem.entry.transferredToSlotId = targetSlot.slotId;
+        }
+      }
+
+      const preservedHistoricalTurns = {};
+      for (const nextSlot of grantRecord.slots) {
+        preservedSlotHistory[nextSlot.slotId] = mergeSlotHistoryEntry(
+          preservedSlotHistory[nextSlot.slotId],
+          nextSlot
+        );
+        preservedSlotHistory[nextSlot.slotId].transferredToSlotId = null;
+      }
+      for (const [historicalSlotIdentifier, historicalSlotEntry] of Object.entries(preservedSlotHistory)) {
+        preservedHistoricalTurns[historicalSlotIdentifier] = historicalSlotEntry.consumedTurns;
+      }
+
+      grantRecord.historicalSlotStateById = preservedSlotHistory;
+      grantRecord.historicalConsumedTurnsBySlot = preservedHistoricalTurns;
+      grantRecord.consecutiveQaFails = Math.max(
+        Number(existingGrant.consecutiveQaFails ?? 0),
+        Number(grantRecord.consecutiveQaFails ?? 0)
+      );
+      grantRecord.totalQaFails = Math.max(
+        Number(existingGrant.totalQaFails ?? 0),
+        Number(rawSpec.totalQaFails ?? 0)
+      );
+      grantRecord.tradeoffConflict = Boolean(existingGrant.tradeoffConflict || grantRecord.tradeoffConflict);
+      grantRecord.escalationLocked = Boolean(
+        existingGrant.escalationLocked || grantRecord.escalationLocked || grantRecord.consecutiveQaFails >= 2
+      );
+      grantRecord.lockedDecisions = [
+        ...new Set([
+          ...(Array.isArray(existingGrant.lockedDecisions) ? existingGrant.lockedDecisions : []),
+          ...grantRecord.lockedDecisions,
+        ]),
+      ];
+      if (Array.isArray(existingGrant.qaVerdictHistory)) {
+        grantRecord.qaVerdictHistory = [...existingGrant.qaVerdictHistory];
+      }
+    }
     atomicWriteJson(outPath, grantRecord);
     return grantRecord;
+  });
+}
+
+/** Đồng bộ kết luận QA từ company_merge trực tiếp vào Assignment Grant của task để triệt tiêu split-brain (N05). */
+export function recordUnifiedQaOutcome(
+  repositoryRootDirectory,
+  taskIdentifier,
+  { decision, revision = null, actor = null, evidenceSha256 = null } = {}
+) {
+  const normalizedDecision = String(decision || "").trim().toUpperCase();
+  requireRule(["PASS", "FAIL"].includes(normalizedDecision), `Kết luận QA không hợp lệ: ${decision}`);
+  if (!isValidAssignmentGrantTaskIdentifier(taskIdentifier)) return null;
+  const grantPath = grantFilePath(repositoryRootDirectory, taskIdentifier);
+  if (!fileSystem.existsSync(grantPath)) return null;
+  return withGrantLock(grantPath, () => {
+    const grant = JSON.parse(fileSystem.readFileSync(grantPath, "utf8"));
+    const history = Array.isArray(grant.qaVerdictHistory) ? grant.qaVerdictHistory : [];
+    history.push({
+      decision: normalizedDecision,
+      revision,
+      actor,
+      evidenceSha256,
+      recordedAt: new Date().toISOString(),
+    });
+    grant.qaVerdictHistory = history;
+    if (normalizedDecision === "FAIL") {
+      grant.consecutiveQaFails = Number(grant.consecutiveQaFails ?? 0) + 1;
+      grant.totalQaFails = Number(grant.totalQaFails ?? 0) + 1;
+      if (grant.consecutiveQaFails >= 2) {
+        grant.escalationLocked = true;
+      }
+    } else if (normalizedDecision === "PASS") {
+      grant.consecutiveQaFails = 0;
+    }
+    atomicWriteJson(grantPath, grant);
+    return grant;
   });
 }
 
@@ -825,8 +1010,10 @@ function main() {
   requireRule(false, "Cách gọi: assignment_grant.mjs <issue|check|verify> [args...]");
 }
 
-if (import.meta.url === `file://${filePath.resolve(process.argv[1]).replaceAll("\\", "/")}` ||
-    filePath.basename(process.argv[1] || "") === "assignment_grant.mjs") {
+const entryScriptArgument = process.argv[1];
+if (entryScriptArgument && (
+    import.meta.url === `file://${filePath.resolve(entryScriptArgument).replaceAll("\\", "/")}` ||
+    filePath.basename(entryScriptArgument) === "assignment_grant.mjs")) {
   try {
     main();
   } catch (err) {

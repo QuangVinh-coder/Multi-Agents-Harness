@@ -47,8 +47,8 @@ Không bao giờ làm tiếp dựa vào trí nhớ cuộc chat hay bản tóm t�
 ## 4. Đóng Handoff sau khi Owner Nghiệm thu (`TW-05`, `TW-09`)
 
 Chỉ thực hiện khi owner đã chính thức nghiệm thu (`ACCEPTED`):
-1. **Bước 1 (Ghi lịch sử trước):** Thêm mục tóm tắt vào đầu `docs/DEVELOPMENT_HISTORY.md`. Nếu tổng số mục vượt quá **30**, chuyển nguyên văn mục cũ nhất sang `docs/history/YYYY-MM.md` trong cùng lượt.
+1. **Bước 1 (Ghi lịch sử trước):** Thêm mốc nghiệm thu vào `docs/CONTEXT_CONTINUITY.md` (mục lịch sử chặng đã hoàn tất) và `docs/STATUS.md`.
 2. **Bước 2 (Chuyển bản dễ đọc):** Chuyển bản dễ đọc của task từ `docs/owner_review/` vào `docs/owner_review/DaNghiemThu/` và cập nhật `docs/owner_review/README.md` (`TW-09` mục 6).
 3. **Bước 3 (Cập nhật Plan & STATUS):** Đổi banner dòng 3 của plan trong `docs/plans/` sang `COMPLETED` (và chuyển mục trong `docs/plans/README.md`), cập nhật `docs/STATUS.md`.
-4. **Bước 4 (Xóa handoff cuối cùng):** Xóa file handoff đã đóng trong `docs/handoff/` và dòng tương ứng trong `docs/STATUS.md` → `## Đang làm`. Không bao giờ xóa handoff trước khi có mục trong `docs/DEVELOPMENT_HISTORY.md`.
+4. **Bước 4 (Xóa handoff cuối cùng):** Xóa file handoff đã đóng trong `docs/handoff/` và dòng tương ứng trong `docs/STATUS.md` → `## Đang làm`. Không bao giờ xóa handoff trước khi đã ghi mốc vào `docs/CONTEXT_CONTINUITY.md`.
 5. Đối chiếu liên kết, trạng thái và mã quyết định với hồ sơ đã ghi.

@@ -699,7 +699,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       }
       assert.equal(await page.evaluate(selector => {
         const carbon = document.querySelector(selector + ' option[value="gemini-4-carbon"]');
-        return carbon?.disabled && carbon.textContent.includes('OWNER-LOCKED');
+        return Boolean(carbon) && !carbon.disabled && !carbon.textContent.includes('OWNER-LOCKED');
       }, model), true);
     });
 
@@ -1669,7 +1669,9 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const portableDirectory = filePath.join(tmpDataDir, 'ca_21b_portable');
       const companyRoot = filePath.join(tmpDataDir, 'ca_21b_company');
       const companyModuleRelativePath = '.agents/skills/agent-orchestrate/scripts/company_merge.mjs';
+      const assignmentGrantRelativePath = '.agents/skills/agent-orchestrate/scripts/assignment_grant.mjs';
       const modulePath = filePath.join(companyRoot, companyModuleRelativePath);
+      const assignmentGrantPath = filePath.join(companyRoot, assignmentGrantRelativePath);
       const branch = 'agents/branches/feature/lane2-m4-browser-diff/codex-gpt-6-luna-max';
       const ticket = 'ca-21b-company-diff';
       const laneId = 'ca-21b-lane-diff';
@@ -1684,10 +1686,12 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       // Company và máy chủ dùng cùng mã Portable, nhưng chạy với thư mục fixture tách khỏi dự án thật.
       await fileSystem.cp(portableDirectory, filePath.join(companyRoot, 'Tools/AgentHarness'), { recursive: true });
       await fileSystem.copyFile(filePath.join(repoRoot, companyModuleRelativePath), modulePath);
+      await fileSystem.copyFile(filePath.join(repoRoot, assignmentGrantRelativePath), assignmentGrantPath);
       await fileSystem.writeFile(targetFile, originalText);
       const grantPath = filePath.join(tmpDataDir, 'ca_21b_diff_grant.json');
       await fileSystem.writeFile(grantPath, JSON.stringify({ ticket, author: 'fixture-diff-author', qa: 'fixture-diff-qa',
-        ctos: { app: 'fixture-diff-cto' }, mergeCto: 'app', allowedFiles: [relativeFile] }));
+        ctos: { app: 'fixture-diff-cto' }, mergeCto: 'app', allowedFiles: [relativeFile],
+        requiredAcceptanceCriteria: [{ id: 'AC-DIFF-01', requireRealInteraction: false }] }));
       const context = { projectDirectory, modulePath, branch };
       const { credentials } = portableCompanyCommand(context, 'company-init', [grantPath]);
       await fileSystem.writeFile(filePath.join(projectDirectory, branch, relativeFile), candidateText);
@@ -1734,7 +1738,23 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         const candidateInput = { laneId, orchestratorGeneration: 0 };
         const { merkleRevision } = await request('/api/integration/candidate', candidateInput);
         const evidence = filePath.join(tmpDataDir, 'ca_21b_fixture_only.md');
-        await fileSystem.writeFile(evidence, 'Fixture cho ca kiểm Diff. Đây là dữ liệu được dựng cho bài kiểm.\n');
+        await fileSystem.writeFile(evidence, [
+          'Fixture cho ca kiểm Diff. Đây là dữ liệu được dựng cho bài kiểm.',
+          '```json acceptance-evidence',
+          JSON.stringify({
+            candidateRevision: companyRevision,
+            acceptanceResults: [{
+              id: 'AC-DIFF-01',
+              status: 'FIX_VERIFIED',
+              evidenceLevel: 'INTEGRATION',
+              command: 'node --test test_browser_interface.mjs',
+              exitCode: 0,
+              rawOutputSha256: 'a'.repeat(64),
+            }],
+          }),
+          '```',
+          '',
+        ].join('\n'));
         const [qaCredential, ctoCredential] = await Promise.all([fileSystem.readFile(credentials.qa),
           fileSystem.readFile(credentials.ctos.app)]);
         portableCompanyCommand(context, 'company-qa', [companyRevision, 'PASS', evidence], qaCredential);

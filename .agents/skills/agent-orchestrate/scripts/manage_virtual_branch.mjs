@@ -15,7 +15,11 @@ import {
   safePath,
   withWriterLock,
 } from "./company_merge.mjs";
-import { ARGON_SUNSET_ISO, isArgonRetired } from "./assignment_grant.mjs";
+import {
+  ARGON_SUNSET_ISO,
+  checkAssignmentGrantSlot,
+  isArgonRetired,
+} from "./assignment_grant.mjs";
 
 const ROOT = fileSystem.realpathSync(process.cwd());
 const ORCHESTRATOR_STATE_REL = "agents/branches/ORCHESTRATOR_STATE.json";
@@ -56,6 +60,23 @@ const FORBIDDEN_PREFIXES = [
   "UserSettings/",
   ".claude/agents/",
 ];
+
+/** Tách provider, model và effort mặc định từ định danh nhánh chuẩn CPG-02 cho bước preflight. */
+function parseBranchGrantDefaults(baseModelEffort) {
+  const effortMatch = /^(.*)-(low|medium|high|xhigh)$/i.exec(String(baseModelEffort || ""));
+  const effort = effortMatch ? effortMatch[2].toLowerCase() : "high";
+  const modelWithoutEffort = effortMatch ? effortMatch[1] : String(baseModelEffort || "");
+  if (modelWithoutEffort.startsWith("codex-")) {
+    return { provider: "codex", model: modelWithoutEffort.slice("codex-".length), effort };
+  }
+  if (modelWithoutEffort.startsWith("gemini-")) {
+    return { provider: "gemini", model: modelWithoutEffort, effort };
+  }
+  if (modelWithoutEffort.startsWith("claude-")) {
+    return { provider: "claude", model: modelWithoutEffort, effort };
+  }
+  return { provider: "codex", model: modelWithoutEffort, effort };
+}
 
 /** In thông báo lỗi của CLI rồi dừng với mã thoát 2. */
 function fail(msg) {
@@ -375,9 +396,10 @@ function buildRecoveryPlan(taskDirs) {
       const modelName = codexParts ? codexParts[1] : m.baseModelEffort;
       const effortName = codexParts ? codexParts[2] : null;
       const action = m.threadId ? "RESUME_THREAD" : "RESTART_FROM_BRANCH_DISK";
+      const grantTaskPlaceholder = m.assignedTask || "<taskId>";
       const resumeCommand =
         isCodex && m.threadId && effortName
-          ? `node .agents/skills/agent-orchestrate/scripts/resume_codex_thread.mjs ${m.threadId} ${modelName} ${effortName} ${m.promptFile || "<promptFile>"} --branch ${m.branch}`
+          ? `node .agents/skills/agent-orchestrate/scripts/resume_codex_thread.mjs ${m.threadId} ${modelName} ${effortName} ${m.promptFile || "<promptFile>"} --branch ${m.branch} --grant-task ${grantTaskPlaceholder} --grant-slot <slotId>`
           : null;
       actions.push({
         branch: m.branch,
@@ -656,6 +678,55 @@ function run() {
         bundlePath: bundleRel,
       })
     );
+  } else if (cmd === "preflight") {
+    const preflightStartedAt = Date.now();
+    const branchInformation = parseBranchPath(targetArg);
+    const branchAbsolutePath = safePath(ROOT, branchInformation.rel, "directory");
+    if (!fileSystem.existsSync(branchAbsolutePath)) {
+      fail(`ERROR_PREFLIGHT_BRANCH_MISSING: Nhánh ảo không tồn tại: ${branchInformation.rel}`);
+    }
+    const manifest = readManifest(branchAbsolutePath);
+    if (!manifest || manifest.branch !== branchInformation.rel) {
+      fail(`ERROR_PREFLIGHT_MANIFEST_INVALID: Thiếu hoặc sai BRANCH_MANIFEST.json trong ${branchInformation.rel}`);
+    }
+    const currentStatus = companyStatus(branchInformation.rel) || manifest.status;
+    if (currentStatus === "INTEGRATED" || currentStatus === "MERGING") {
+      fail(`ERROR_PREFLIGHT_BRANCH_CLOSED: Nhánh "${branchInformation.rel}" đang ở trạng thái ${currentStatus}.`);
+    }
+    const allowedFiles = Array.isArray(manifest.allowedFiles) ? manifest.allowedFiles : [];
+    const baselineHashes = manifest.baselineHashes || {};
+    for (const relativeFile of allowedFiles) {
+      const normalizedFile = norm(relativeFile);
+      if (isForbiddenTarget(normalizedFile)) {
+        fail(`ERROR_PREFLIGHT_FORBIDDEN_FILE: Đường dẫn cấm trong allowedFiles: ${normalizedFile}`);
+      }
+      const targetInsideBranch = safePath(branchAbsolutePath, normalizedFile, "file");
+      if (baselineHashes[normalizedFile] && !fileSystem.existsSync(targetInsideBranch)) {
+        fail(`ERROR_PREFLIGHT_MISSING_ALLOWED_FILE: Thiếu tệp nền đã cấp phép trong nhánh ảo: ${normalizedFile}`);
+      }
+    }
+    const flags = parseFlags(restArgs);
+    let grantChecked = false;
+    if (flags["grant-task"] || flags["grant-slot"]) {
+      if (!flags["grant-task"] || !flags["grant-slot"]) {
+        fail("ERROR_PREFLIGHT_GRANT_FLAGS: Phải truyền đủ cả --grant-task và --grant-slot.");
+      }
+      const defaultGrantParameters = parseBranchGrantDefaults(branchInformation.baseModelEffort);
+      checkAssignmentGrantSlot(ROOT, flags["grant-task"], flags["grant-slot"], {
+        provider: flags.provider || defaultGrantParameters.provider,
+        model: flags.model || defaultGrantParameters.model,
+        effort: flags.effort || defaultGrantParameters.effort,
+      });
+      grantChecked = true;
+    }
+    console.log(JSON.stringify({
+      ok: true,
+      branch: branchInformation.rel,
+      status: currentStatus,
+      checkedFilesCount: allowedFiles.length,
+      grantChecked,
+      durationMs: Date.now() - preflightStartedAt,
+    }));
   } else if (cmd === "reconcile") {
     const report = buildReconcileReport();
     syncOrchestratorState();
@@ -756,7 +827,7 @@ function run() {
 }
 
 try {
-  if (cmd === "recover" || cmd === "reconcile" || (cmd === "status" && targetArg !== "--all")) run();
+  if (cmd === "preflight" || cmd === "recover" || cmd === "reconcile" || (cmd === "status" && targetArg !== "--all")) run();
   else await withWriterLock(run);
 } catch (error) {
   fail(error.message);

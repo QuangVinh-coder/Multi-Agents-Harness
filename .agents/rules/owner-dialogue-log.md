@@ -47,7 +47,7 @@ Không ghi: chào hỏi, "ok"/"tiếp tục", nhờ in một lệnh, câu hỏi 
 
 ## OL-05 — Dùng sổ
 
-- Mục "Quyết định" của handoff, plan, và mục `docs/DEVELOPMENT_HISTORY.md` **trích mã `OL-`** của mọi quyết định owner mà chúng ghi lại.
+- Mục "Quyết định" của handoff, plan, và [`docs/CONTEXT_CONTINUITY.md`](../../docs/CONTEXT_CONTINUITY.md) **trích mã `OL-`** của mọi quyết định owner mà chúng ghi lại.
 - **Bắt đầu phiên, sau compact, resume** (`team-workflow.md` TW-04): grep sổ của tháng này và tháng trước theo tên file handoff hoặc plan của task **cộng đọc 10 tiêu đề `### OL-` cuối cùng** (`R-V2-10`) để không bỏ lỡ quyết định mới nhất của owner.
 - **Trước khi hỏi owner** (`control-plane-governance.md` CPG-09): grep theo chủ đề. Nếu owner đã trả lời rồi thì trích mã, chỉ hỏi lại "câu trả lời này còn đúng không".
 - **Không bao giờ đọc cả file tháng.** Chỉ grep theo mã, tên file, hoặc từ khóa.

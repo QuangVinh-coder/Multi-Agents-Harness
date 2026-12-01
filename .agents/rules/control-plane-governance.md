@@ -27,7 +27,7 @@ Luật dùng chung cho mọi agent (Claude, Codex, Antigravity/Gemini). Canonica
    - Khi hai vai có quan hệ cấp trên đã chốt trong cùng phân công, chọn model mạnh hơn cho vai cao hơn, hoặc cùng model với effort cao hơn 1–2 nấc mà hãng hỗ trợ. Nếu chưa có căn cứ so năng lực giữa hai model hoặc không có lựa chọn phù hợp trong quyền được cấp, báo Orchestrator để trình Owner. [Quyết định X02](../../docs/owner-log/2026-12.md#ol-2026-12-01-x02--chốt-track-theo-ảnh-hưởng-và-yêu-cầu-rà-vòng-qa-phân-vai-đồ-thị-kiến-trúc)
 4. **Ranh giới CẤM tuyệt đối:**
    - **Cấm tạo `.claude/agents/**`**; **cấm subagent tự đẻ subagent**; **cấm chọn model ngầm** lệch `Assignment Grant`.
-   - **CẤM `Gemini 3.8 Flash`** (mọi dòng Flash/Flash-Lite), **cấm gọi model Claude qua cổng Gemini/Antigravity**, **cấm mức effort `Max` của Claude Code**, **khóa cứng `Gemini 4 Carbon` (`OWNER-LOCKED`)** trừ khi có mã `OL-` mở đích danh.
+   - **CẤM `Gemini 3.8 Flash`** (mọi dòng Flash/Flash-Lite), **cấm gọi model Claude qua cổng Gemini/Antigravity**, **cấm mức effort `Max` của Claude Code**. Model `Gemini 4 Carbon` không còn khóa cứng `OWNER-LOCKED` (`OL-2026-11-30-X12`); khả dụng phụ thuộc năng lực thật của tài khoản.
    - **Argon Sunset Watchdog:** từ `2026-11-30T00:00:00+07:00`, mọi yêu cầu `Gemini 4 Argon` tự fallback sang `Gemini 4 Neon (XHigh)`.
 5. **Độc lập thẩm định (Gate 7 & Review G1–G10):**
    - TESTER và CTO ký đúng revision và nằm ngoài `authorLineage` của ứng viên. Khi thiếu người đủ điều kiện hoặc cần thu bằng chứng ở phiên sạch, áp dụng [TW-11](team-workflow.md).

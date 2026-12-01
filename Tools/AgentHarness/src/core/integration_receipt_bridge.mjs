@@ -13,6 +13,7 @@ import { writeFileAtomicallyOnSameVolume, createFileSystemError, inspectTreePath
   isPathWithin, pathKey, readRegularFile, requirePhysicalDirectory, sha256, syncDirectory, windows } from './safe_file_system_operation.mjs';
 import { hashProjectRoot } from './workspace_isolation.mjs';
 import { readIntegrationJournal } from './rollback_journal.mjs';
+import { verifyAcceptanceEvidencePacket } from './acceptance_evidence_gate.mjs';
 
 /**
  * Chia sẻ một khóa liên tiến trình giữa Company CLI và các thao tác tích hợp của Harness.
@@ -355,6 +356,15 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
     const registry = readCompanyRegistry(projectRoot, binding.branch);
     if (registry.state.harnessBindingRequired !== true ||
       !isDeepStrictEqual(registry.state.harnessBinding, binding)) throw mismatch();
+    return registry;
+  }
+
+  /** Đọc registry Company trên đĩa nếu tồn tại để đối chiếu danh sách tiêu chí AC gốc (không chỉ tin trường tự khai trong receipt). */
+  function readOptionalCompanyRegistry(projectRoot, branch) {
+    const relative = 'agents/branches/.control/merge/' + sha256(branch) + '.json';
+    const found = inspectTreePath(projectRoot, relative);
+    if (found.kind === 'absent') return null;
+    return readCompanyRegistry(projectRoot, branch);
   }
 
   /** Xác minh receipt M4 trỏ đúng WAL đã áp và snapshot ngoài vùng dữ liệu dự án.
@@ -475,13 +485,42 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
     const binding = candidate?.binding;
     if (!binding || !isSafeId(binding.ticket) || !isSafeRelativePath(binding.branch) || !isSha256(binding.companyRevision) ||
       computeMerkleRevision(candidate.manifest) !== expectedRevision) throw mismatch();
-    verifyPersistedBinding({ binding, row, taskRow, projectRoot, expectedRevision });
+    const authoritativeRegistry = verifyPersistedBinding({ binding, row, taskRow, projectRoot, expectedRevision })
+      ?? readOptionalCompanyRegistry(projectRoot, binding.branch);
     const receipt = readCompanyReceipt({ laneId: row.lane_id, binding, task: taskRow, projectRoot });
     const at = receipt?.at ?? receipt?.integratedAt;
     if (!receipt || receipt.ticket !== binding.ticket || receipt.branch !== binding.branch ||
       receipt.revision !== binding.companyRevision || !Array.isArray(receipt.files) ||
       !Number.isFinite(Date.parse(at))) throw mismatch();
     const approvedReviewers = approvals(row, taskRow, receipt);
+    const registryRequiredCriteria = Array.isArray(authoritativeRegistry?.state?.requiredAcceptanceCriteria)
+      ? authoritativeRegistry.state.requiredAcceptanceCriteria
+      : [];
+    const receiptRequiredCriteria = Array.isArray(receipt.requiredAcceptanceCriteria)
+      ? receipt.requiredAcceptanceCriteria
+      : [];
+    if (registryRequiredCriteria.length > 0 && !isDeepStrictEqual(receiptRequiredCriteria, registryRequiredCriteria)) {
+      throw mismatch();
+    }
+    const effectiveRequiredCriteria = registryRequiredCriteria.length > 0
+      ? registryRequiredCriteria
+      : receiptRequiredCriteria;
+    if (effectiveRequiredCriteria.length === 0) {
+      throw createFileSystemError(
+        'ERR_COMPANY_RECEIPT_MISMATCH',
+        {},
+        createFileSystemError('ERROR_ACCEPTANCE_CRITERIA_REQUIRED'),
+      );
+    }
+    try {
+      verifyAcceptanceEvidencePacket({
+        requiredAcceptanceCriteria: effectiveRequiredCriteria,
+        expectedCandidateRevision: receipt.revision,
+        packet: receipt.acceptanceEvidence ?? null,
+      });
+    } catch (cause) {
+      throw createFileSystemError('ERR_COMPANY_RECEIPT_MISMATCH', {}, cause);
+    }
     const manifest = candidate.manifest;
     const expectedFiles = new Map(manifest.map((item) => [item.relativePath, item.sha256]));
     if (receipt.files.length !== expectedFiles.size) throw mismatch();

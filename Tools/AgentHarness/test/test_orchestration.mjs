@@ -379,12 +379,17 @@ test('Ca 19 · policy presets, hard pins, Argon fallback, Fast cutoff and Custom
   }
   const codex = { provider: 'codex', model: 'gpt-6.2-sol', effort: 'high' };
   const argon = { role: 'PLANNER', provider: 'antigravity', model: 'gemini-4-argon', effort: 'medium' };
-  assert.throws(() => check({ role: 'ORCHESTRATOR', provider: 'antigravity', model: 'gemini-4-carbon', effort: 'high' }),
+  assert.equal(check({ role: 'ORCHESTRATOR', provider: 'antigravity', model: 'gemini-4-carbon', effort: 'high' }).model, 'gemini-4-carbon');
+  const lockedPolicyFixture = structuredClone(policy);
+  lockedPolicyFixture.providers.antigravity.models['gemini-4-carbon'].ownerLocked = true;
+  assert.throws(() => check({ role: 'ORCHESTRATOR', provider: 'antigravity', model: 'gemini-4-carbon', effort: 'high' }, { policy: lockedPolicyFixture }),
     { code: 'ERR_POLICY_OWNER_LOCKED' });
   assert.throws(() => check({ role: 'LEAD', ...codex, effort: 'xhigh', workerCount: 2 }),
     { code: 'ERR_FANOUT_REQUIRES_SOL_HIGH' });
-  assert.throws(() => check({ role: 'EXECUTOR', ...codex, effort: 'medium' }), { code: 'ERR_POLICY_HARD_PIN' });
-  assert.throws(() => check({ role: 'RESEARCHER', ...codex }), { code: 'ERR_POLICY_ROLE_FORBIDDEN' });
+  assert.equal(check({ role: 'EXECUTOR', ...codex, effort: 'medium' }).effort, 'medium');
+  assert.equal(check({ role: 'RESEARCHER', ...codex }).role, 'RESEARCHER');
+  assert.equal(check({ role: 'MAINTAINER', provider: 'antigravity', model: 'gemini-4-neon', effort: 'high' }).role, 'MAINTAINER');
+  assert.throws(() => check({ role: 'COMMENTER', ...codex }), { code: 'ERR_POLICY_ROLE_FORBIDDEN' });
   assert.throws(() => check({ role: 'CTO', provider: 'claude', model: 'claude-opus-5.5', effort: 'max' }), { code: 'ERR_POLICY_BANNED' });
   assert.throws(() => check({ role: 'COMMENTER', provider: 'antigravity', model: 'gemini-4-hydrogen', effort: 'low' }),
     { code: 'ERR_POLICY_EFFORT_FORBIDDEN' });
@@ -431,8 +436,11 @@ test('Ca 19 · policy presets, hard pins, Argon fallback, Fast cutoff and Custom
     check({ role: 'EXECUTOR', ...codex }));
   const commenter = { role: 'COMMENTER', provider: 'antigravity', model: 'gemini-4-hydrogen', effort: 'xhigh' };
   const projectPolicy = structuredClone(legacyPolicy);
-  projectPolicy.presets['harness-default'].hardPins.COMMENTER = {
-    ...commenter, effort: 'high', appliesTo: 'unity-csharp-only',
+  projectPolicy.presets['harness-default'].hardPins = {
+    ...(projectPolicy.presets['harness-default'].hardPins ?? {}),
+    COMMENTER: {
+      ...commenter, effort: 'high', appliesTo: 'unity-csharp-only',
+    },
   };
   assert.equal(check(commenter, { policy: projectPolicy }).effort, 'xhigh');
   assert.throws(() => check(commenter, { policy: projectPolicy, scope: 'unity' }), { code: 'ERR_POLICY_HARD_PIN' });
@@ -1322,7 +1330,20 @@ test('Merkle · trusted Company evidence and applied bytes agree, with receipt r
   const taskId = 'task-m';
   const at = '2026-11-27T12:00:00.000Z';
   const binding = { ticket: 'TASK-S1-1', branch: 'agents/branches/feature/lane-m', companyRevision: sha256('company revision') };
+  const requiredAcceptanceCriteria = [{ id: 'AC-MERKLE-01', requireRealInteraction: false }];
+  const acceptanceEvidence = {
+    candidateRevision: binding.companyRevision,
+    acceptanceResults: [{
+      id: 'AC-MERKLE-01',
+      status: 'FIX_VERIFIED',
+      evidenceLevel: 'INTEGRATION',
+      command: 'node --test test_orchestration.mjs',
+      exitCode: 0,
+      rawOutputSha256: sha256('merkle-output'),
+    }],
+  };
   const good = { ticket: binding.ticket, branch: binding.branch, revision: binding.companyRevision, at,
+    requiredAcceptanceCriteria, acceptanceEvidence,
     files: [{ file: relativePath, sha256: sha256(candidate) }] };
   let authority = good;
   const bridge = createIntegrationReceiptBridge({ db, receiptDir, /* Cho phép ca thử đổi receipt có thẩm quyền để kiểm lỗi đối chiếu. */ readCompanyReceipt: () => authority,

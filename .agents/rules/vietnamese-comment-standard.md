@@ -25,17 +25,16 @@ description: "VCS-01..10: chuẩn comment tiếng Việt tự nhiên cho Node.js
 
 ---
 
-## VCS-02 — Chú thích hàm, khai báo khó hiểu và từng vòng lặp
+## VCS-02 — Chú thích tinh gọn đúng chỗ có giá trị nghiệp vụ (`BR-026` / `Q4`)
 
-Theo `OL-2026-11-28-X05`, chú thích phải giúp người đọc hiểu **giá trị dùng để làm gì, hàm thực thi quy tắc nghiệp vụ nào và mỗi vòng lặp đóng góp gì vào kết quả**.
+Theo quyết định **`Q4` (`OL-2026-12-01-A01`, cập nhật `OL-2026-11-28-X05`)**: giữ tuyệt đối quy tắc **không viết tắt trong mọi tên tự định nghĩa**, đồng thời **tinh giản số lượng và độ dài chú thích tiếng Việt**. Tập trung giải thích nghiệp vụ, lý do thiết kế, hợp đồng, bất biến, tác dụng phụ và rủi ro; **bỏ bắt buộc comment trên mọi vòng lặp 1–2 dòng hoặc đoạn mã đã tự rõ nghĩa**.
 
 | Đối tượng | Quy tắc |
 |---|---|
-| Đầu file / module | **SHOULD** có 1 khối JSDoc ngắn 1–2 câu nêu rõ vai trò của file trong kiến trúc MVC/Core và điểm nối chính (ai gọi vào / gọi đi đâu) để người mở file nắm ngay bản đồ. |
-| Hàm công khai và hàm nội bộ | **MUST** có chú thích ngay trên khai báo. Nêu nghiệp vụ hoặc nhiệm vụ hàm phục vụ, điều kiện quyết định hành vi và kết quả. Ghi `@param` cho từng tham số, gồm ý nghĩa, đơn vị, giá trị mặc định và trường tùy chọn có ảnh hưởng khi áp dụng. Ghi `@returns` cho từng kết quả có ý nghĩa, `@throws` cho lỗi người gọi cần xử lý và mô tả tác dụng phụ nếu có. Hàm ngắn có thể dùng một câu nếu câu đó giải thích đầy đủ hành vi. |
-| Biến, hằng số và giá trị khó hiểu | **MUST** có chú thích ngay trên khai báo hoặc nhóm khai báo có chung mục đích. Nêu giá trị đại diện cho điều gì, nó được dùng ở bước nào và quy tắc nào phụ thuộc vào nó. Với con số, nêu đơn vị và ý nghĩa của số chính xác nếu đã xác minh được. |
-| Mỗi vòng lặp | **MUST** có chú thích ngay trước vòng lặp `for`, `for…of`, `for…in`, `while`, `do…while` hoặc `for await…of`. Vòng lặp lồng nhau có chú thích riêng. Nêu tập phần tử đang xử lý để đạt kết quả gì và vì sao phải giữ thứ tự hoặc điều kiện dừng, khi điều đó ảnh hưởng đến nghiệp vụ. |
-| Nhánh hoặc bước thực thi quy tắc nghiệp vụ | **MUST** giải thích ngay trước khối nếu tên và điều kiện chưa nói rõ lý do, hậu quả, trường hợp biên hoặc thứ tự bắt buộc. Với phép duyệt bằng `map`, `filter` hoặc `reduce`, giải thích mục đích ngay trước biểu thức khi nó thực hiện một quy tắc nghiệp vụ. |
+| Đầu file / module | **SHOULD** có 1 khối JSDoc ngắn 1–2 câu nêu vai trò của file trong kiến trúc và điểm nối chính. |
+| Hàm công khai & hàm xử lý nghiệp vụ không hiển nhiên | **MUST** có chú thích ngắn ngay trên khai báo (1 câu súc tích cho hàm nhỏ; thêm `@param`/`@returns`/`@throws` chỉ khi tên hàm và tham số chưa nói rõ đơn vị, ràng buộc, lỗi hoặc tác dụng phụ). |
+| Hằng số, ngưỡng số và giá trị đặc biệt | **MUST** giải thích ngắn đơn vị, nguồn gốc nghiệp vụ hoặc hậu quả khi đổi giá trị (bỏ qua nếu tên đầy đủ đã tự rõ). |
+| Vòng lặp & nhánh xử lý phức tạp | **SHOULD** chú thích khi vòng lặp hoặc nhánh thực thi quy tắc nghiệp vụ không hiển nhiên, thứ tự bắt buộc, chống lặp/chống race condition hoặc xử lý trường hợp biên. **Không ép** viết comment cho vòng lặp duyệt đơn giản đã tự rõ từ tên biến đầy đủ. |
 
 Theo `OL-2026-11-28-X08` và `OL-2026-11-28-X09`, chú thích đầu hàm và chú thích trong thân hàm bổ sung cho nhau. Chú thích ngay tại từng bước người mới cần hiểu, gồm các nhóm kiểm đầu vào, điều kiện trả về sớm, nhánh phân loại lỗi, dữ liệu kết quả và phần dọn tài nguyên. Với các trường có cùng lý do, giải thích theo nhóm. Ví dụ khi công cụ chưa chạy, `exitCode` và `signal` là `null`, còn hai luồng đầu ra là chuỗi rỗng vì chưa có tiến trình nào gửi dữ liệu.
 
@@ -66,14 +65,14 @@ Theo `OL-2026-11-28-X08` và `OL-2026-11-28-X09`, chú thích đầu hàm và ch
 
 - **Khai báo:** Với thời gian chờ thử lại, nêu nó được dùng giữa những lần thử nào, tính theo đơn vị gì và giới hạn nào ngăn thao tác chờ quá lâu.
 - **Đầu hàm:** Đủ chi tiết để người mới gọi và sử dụng kết quả đúng. Ví dụ, khi đọc tệp, mô tả riêng kết quả tìm được tệp, tệp bị từ chối và tệp bị thiếu. Hàm bất đồng bộ cần nói rõ kết quả sau khi chờ.
-- **Trong hàm:** Chú thích ngay trước mỗi vòng lặp và trước các quyết định nghiệp vụ khó nhận ra. Nêu điều kiện dừng, trạng thái cần bảo toàn và hậu quả nếu đổi thứ tự ở nơi chúng có ý nghĩa.
+- **Trong hàm:** Chú thích tại các vòng lặp có điều kiện thoát hoặc biến đổi trạng thái phức tạp và trước các quyết định nghiệp vụ khó nhận ra (không bắt buộc chú thích rập khuôn trước mọi vòng lặp đơn giản theo `Q4`). Nêu điều kiện dừng, trạng thái cần bảo toàn và hậu quả nếu đổi thứ tự ở nơi chúng có ý nghĩa.
 
 ---
 
 ## VCS-05 — Checklist review (chấm theo chất lượng, không đếm %)
 
 1. Comment khớp 100% với implementation và caller thật (không hứa quá code).
-2. Có chú thích đầu từng hàm, ngay trước từng vòng lặp và tại các khai báo khó hiểu thuộc phạm vi VCS-02.
+2. Có chú thích đầu hàm ngắn gọn và giải thích tại các điểm phức tạp (vòng lặp phức tạp, bất biến, ranh giới dữ liệu/quyền) thuộc phạm vi VCS-02.
 3. Chú thích mô tả mục đích nghiệp vụ và hành vi cần bảo toàn. Tỷ lệ dòng comment không đo được hai yếu tố này.
 4. Đọc như người mới. Kiểm chủ thể, tên hàm, điều kiện, ví dụ và cách ngắt dòng theo VCS-06/10.
 5. Không làm thay đổi logic chạy khi thực hiện task chỉ chuẩn hóa comment (`TW-10`).
@@ -130,6 +129,6 @@ Theo `OL-2026-11-28-X08` và `OL-2026-11-28-X09`, chú thích đầu hàm và ch
 - **MUST:** Viết để thực tập sinh mới vào dự án có thể lần theo luồng. Khi lần đầu nhắc một khái niệm như *gốc kho mã*, giải nghĩa bằng thao tác và giá trị thật. Ví dụ với `D:/Shop/src`, nếu tìm thấy `D:/Shop/.git` thì `versionControlType` là `'git'` và `repositoryRoot` là `D:/Shop`.
 - **MUST:** Dùng tên chức năng chung để nói mục đích của đoạn mã, ví dụ *công cụ quản lý mã nguồn*. Nhắc tên cụ thể như Git hoặc Plastic khi nó giải thích một nhánh, dấu nhận biết, lệnh hoặc giá trị thật trong mã.
 
-### Quy trình viết và biên tập
+### Quy trình viết và biên tập (`Q4` — `OL-2026-12-01-A01`)
 
-Theo `OL-2026-11-28-X08`, soạn chú thích kỹ thuật bằng tiếng Anh dựa trên thân hàm, nơi gọi và test. Dùng skill `humanizer` trên bản tiếng Anh, dịch bản đã biên tập sang tiếng Việt, rồi dùng `humanizer` lần nữa để câu tiếng Việt đọc tự nhiên. Sau lượt cuối, đối chiếu tên, số, ví dụ, điều kiện và kết quả với mã. Bản tiếng Việt đã kiểm là bản đưa vào mã nguồn.
+Viết trực tiếp chú thích bằng **tiếng Việt tự nhiên, ngắn gọn** dựa trên thân hàm, nơi gọi và kiểm thử (đã bãi bỏ quy trình dịch 4 lượt Anh → humanizer → Việt → humanizer cũ). Trước khi bàn giao, đối chiếu trực tiếp tên hàm, điều kiện, mã lỗi và giá trị với mã nguồn để không viết sai hoặc hứa quá hành vi thật.

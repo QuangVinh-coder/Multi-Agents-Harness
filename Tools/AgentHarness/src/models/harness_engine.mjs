@@ -29,23 +29,45 @@ const OFFLINE_NOTE = 'Chưa có số liệu — xem /usage chính thức';
 const LIVE_MODELS_NOTE = 'CLI agy.exe trả danh sách model thật; phần trăm quota gói xem tại /usage chính thức';
 const COOLDOWN = 'COOLDOWN_429';
 const HARD_PIN_ROLES = new Set(['EXECUTOR', 'RESEARCHER', 'COMMENTER']);
+const ALLOWED_GRANT_ROLES = new Set([
+  'ORCHESTRATOR',
+  'PLANNER',
+  'RESEARCHER',
+  'MAINTAINER',
+  'BA',
+  'ARCHITECT',
+  'LEAD',
+  'LEAD_UI',
+  'LEAD_BACKEND',
+  'QA_LEAD',
+  'EXECUTOR',
+  'COMMENTER',
+  'TESTER',
+  'REVIEWER',
+  'CTO',
+]);
+const ALLOWED_POLICY_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh']);
+const CODEX_ALLOWED_EFFORTS_BY_MODEL = new Map([
+  ['gpt-6.2-sol', new Set(['high', 'xhigh'])],
+  ['gpt-6.2-astra', new Set(['medium', 'high'])],
+]);
 const CONTEXT_TIERS = [
   'Tier 1: Hiến pháp Công ty AGENTS.md',
-  'Tier 2: Điều lệ Vai trò Role Charter (70% Codex / 30% Gemini)',
+  'Tier 2: Điều lệ Vai trò Role Charter (Phân bổ động theo năng lực & Live Usage)',
   'Tier 3: Túi Skill Dự án Domain Skill Pack',
 ];
 export const HARNESS_ALLOCATION_POLICY = Object.freeze({
-  codexTargetPct: 70,
-  geminiTargetPct: 30,
-  codexScope: 'ROUTINE_TO_MEDIUM_HARD',
-  geminiScope: 'HARD_PLUS_CORE_BRAIN',
-  ruleOlId: 'OL-2026-11-26-A14',
+  mode: 'live_usage_dynamic',
+  replacesFixedRatio: '70_30_removed_per_master_plan',
+  codexScope: 'DYNAMIC_BY_CAPABILITY_AND_QUOTA',
+  geminiScope: 'DYNAMIC_BY_CAPABILITY_AND_QUOTA',
+  ruleOlId: 'OL-2026-12-01-A01',
 });
 const ANTIGRAVITY_MODELS = [
   { model: 'Gemini 4 Neon (High / XHigh)', status: 'AVAILABLE', usedPct: null },
   { model: 'Gemini 4 Argon (Medium / High)', status: 'AVAILABLE', sunsetWatchdog: ARGON_SUNSET, usedPct: null },
   { model: 'Gemini 4 Hydrogen (High)', status: 'AVAILABLE', usedPct: null },
-  { model: 'Gemini 4 Carbon', status: 'OWNER_LOCKED', usedPct: null },
+  { model: 'Gemini 4 Carbon', status: 'AVAILABLE', usedPct: null },
 ];
 const PLATFORM_ICONS = {
   antigravity: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" data-testid="icon-antigravity" aria-hidden="true"><path d="M3 20 12 4l9 16h-4l-5-9-5 9z" fill="currentColor"/></svg>',
@@ -77,7 +99,7 @@ function isWithin(parent, candidate) {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${filePath.sep}`) && !filePath.isAbsolute(relative));
 }
 
-/** Tính tỷ lệ phân bổ slot Codex/Gemini dựa trên tên model thật để kiểm tra chuẩn 70/30. */
+/** Tính tỷ lệ phân bổ thực tế theo nhà cung cấp cho mục đích quan sát; không áp tỷ lệ cứng 70/30. */
 export function evaluateAllocationRatio(slots = []) {
   const list = Array.isArray(slots) ? slots : [];
   if (list.length === 0) {
@@ -85,18 +107,15 @@ export function evaluateAllocationRatio(slots = []) {
       ...HARNESS_ALLOCATION_POLICY,
       codexSlots: 0,
       geminiSlots: 0,
-      codexActualPct: 70,
-      geminiActualPct: 30,
-      compliant7030: true,
+      codexActualPct: 0,
+      geminiActualPct: 0,
     };
   }
   let codexSlots = 0;
   let geminiSlots = 0;
-  // Duyệt các slot đã gán để đếm model Codex và Gemini cho tỷ lệ thực tế; vòng kết thúc sau slot cuối.
   for (const slot of list) {
     const model = String(slot?.model ?? '').trim();
-    // Tỷ lệ dựa vào tên model đã giao. Trường provider do người gửi điền có thể khác model.
-    if (/^gpt-6\.2-(?:sol|astra)\b/i.test(model)) codexSlots += 1;
+    if (/^gpt-/i.test(model)) codexSlots += 1;
     else geminiSlots += 1;
   }
   const total = codexSlots + geminiSlots || 1;
@@ -108,7 +127,6 @@ export function evaluateAllocationRatio(slots = []) {
     geminiSlots,
     codexActualPct,
     geminiActualPct,
-    compliant7030: codexActualPct >= 70 && geminiActualPct <= 30,
   };
 }
 
@@ -239,9 +257,7 @@ function shadowDiffView(row) {
 
 /** Chọn các slot mặc định theo loại task, thêm LEAD_BACKEND cho task liên miền. */
 function recommendedSlots(taskType) {
-  // Quy tắc 70% Codex (thường ngày, trung bình - khó trở xuống) / 30% Gemini (khó trở lên, tư duy cốt lõi & Gate 7) theo OL-2026-11-26-A14:
-  // UI_ONLY: 1 Gemini (RESEARCHER = 25%) + 3 Codex (LEAD_UI, EXECUTOR, TESTER = 75%)
-  // CROSS_DOMAIN_UI_API: 1 Gemini (RESEARCHER = 20%) + 4 Codex (LEAD_UI, LEAD_BACKEND, EXECUTOR, TESTER = 80%)
+  // Đề xuất slot mặc định theo loại task; tỷ lệ phân bổ thực tế chạy động theo năng lực và Live Usage (đã gỡ 70/30).
   const slots = [
     { role: 'RESEARCHER', model: 'Gemini 4 Neon (High)', effort: 'high', workerCount: 1 },
     { role: 'LEAD_UI', model: 'gpt-6.2-sol', effort: 'xhigh', workerCount: 1 },
@@ -265,7 +281,7 @@ function fanoutError({ model, effort, workerCount, provider }) {
   return null;
 }
 
-/** Kiểm tra model, provider, vai trò và hạn Argon của slot Owner gửi duyệt.
+/** Kiểm tra model, provider, vai trò và quy tắc cấm thống nhất của slot Owner gửi duyệt.
  * @param slot Slot cần kiểm tra.
  * @param options Thời điểm duyệt, mã duyệt Carbon và lựa chọn dùng model dự phòng.
  * @returns Phản hồi lỗi hoặc slot đã chuẩn hóa sau khi kiểm tra.
@@ -274,40 +290,60 @@ function validateGrantSlot(slot, { approvalTime, ownerCarbonApprovalOlId, autoFa
   if (!isRecord(slot) || !hasText(slot.role) || !hasText(slot.model)) {
     return failure(400, 'INVALID_GRANT_SLOT');
   }
-  const effort = slot.effort ?? (/\(XHigh\)$/i.test(slot.model) ? 'xhigh' : 'high');
+  const normalizedRole = String(slot.role).trim().toUpperCase();
+  if (!ALLOWED_GRANT_ROLES.has(normalizedRole)) {
+    return failure(403, 'ERR_POLICY_ROLE_FORBIDDEN');
+  }
+  const effort = String(slot.effort ?? (/\(XHigh\)$/i.test(slot.model) ? 'xhigh' : 'high')).trim().toLowerCase();
   const workerCount = slot.workerCount ?? 1;
-  const { role, model, provider } = slot;
+  const { model, provider } = slot;
   if (!hasText(effort) || !Number.isSafeInteger(workerCount) || workerCount < 1) {
     return failure(400, 'INVALID_GRANT_SLOT');
   }
-  const isCodexModel = /^gpt-6\.2-(?:sol|astra)\b/i.test(model);
-  const isGeminiModel = /^Gemini 4 /i.test(model);
-  if (hasText(provider)) {
-    if ((/^codex$/i.test(provider) && !isCodexModel) || (/^gemini$/i.test(provider) && !isGeminiModel)) {
+  if (/flash/i.test(model)) {
+    return failure(403, 'ERR_FORBIDDEN_MODEL');
+  }
+  const isCodexModel = /^gpt-/i.test(model);
+  const isGeminiModel = /^gemini[\s-]/i.test(model);
+  const isClaudeModel = /^claude[\s-]/i.test(model);
+  const normalizedProvider = hasText(provider) ? String(provider).trim().toLowerCase() : null;
+  if (!isCodexModel && !isGeminiModel && !isClaudeModel) {
+    return failure(403, 'ERR_FORBIDDEN_MODEL');
+  }
+  if ((normalizedProvider === 'claude' || isClaudeModel) && effort === 'max') {
+    return failure(403, 'ERR_FORBIDDEN_EFFORT');
+  }
+  if (!ALLOWED_POLICY_EFFORTS.has(effort)) {
+    return failure(403, 'ERR_POLICY_EFFORT_FORBIDDEN');
+  }
+  if (normalizedProvider) {
+    const isGeminiProvider = normalizedProvider === 'gemini' || normalizedProvider === 'antigravity';
+    if (isGeminiProvider && isClaudeModel) {
+      return failure(403, 'ERR_FORBIDDEN_MODEL');
+    }
+    if ((normalizedProvider === 'codex' && !isCodexModel) ||
+      (isGeminiProvider && !isGeminiModel) ||
+      (normalizedProvider === 'claude' && !isClaudeModel)) {
       return failure(403, 'ERR_PROVIDER_MODEL_MISMATCH');
     }
   }
-  if (/Carbon/i.test(model) && !/^OL-\S+$/.test(ownerCarbonApprovalOlId ?? '')) {
-    return failure(403, 'ERR_CARBON_OWNER_LOCKED');
+  if (isCodexModel) {
+    const normalizedCodexModel = String(model).trim().toLowerCase();
+    const allowedCodexEfforts = CODEX_ALLOWED_EFFORTS_BY_MODEL.get(normalizedCodexModel);
+    if (allowedCodexEfforts && !allowedCodexEfforts.has(effort)) {
+      return failure(403, 'ERR_POLICY_EFFORT_FORBIDDEN');
+    }
   }
-  if (role === 'RESEARCHER' && !/^Gemini 4 (Neon|Argon)(?: \([^()]+\))?$/.test(model)) {
-    return failure(403, 'ERR_INVARIANT_RESEARCHER');
-  }
-  if (role === 'EXECUTOR' && (model !== 'gpt-6.2-sol' || effort !== 'high')) {
-    return failure(403, 'ERR_INVARIANT_CODING_EXECUTOR');
-  }
-  if (role === 'COMMENTER' && model !== 'Gemini 4 Hydrogen (High)') {
-    return failure(403, 'ERR_INVARIANT_COMMENTER');
-  }
+  // Gemini 4 Carbon không còn bị khóa cứng OWNER-LOCKED theo OL-2026-11-30-X12; năng lực tài khoản được kiểm động ở Phase 2 (ACC-05).
   const fanout = fanoutError({ ...slot, effort, workerCount });
   if (fanout) return failure(403, fanout);
   if (/Argon/i.test(model) && approvalTime >= Date.parse(ARGON_SUNSET)) {
     if (autoFallbackSunset !== true) return failure(403, 'ERR_ARGON_SUNSET_EXPIRED');
     return success({
-      slot: { ...slot, model: 'Gemini 4 Neon (XHigh)', effort: 'xhigh', workerCount, sunsetFallbackApplied: true },
+      slot: { ...slot, role: normalizedRole, model: 'Gemini 4 Neon (XHigh)', effort: 'xhigh', workerCount, sunsetFallbackApplied: true },
     });
   }
-  return success({ slot: { ...slot, effort, workerCount } });
+  return success({ slot: { ...slot, role: normalizedRole, effort, workerCount } });
 }
 
 /** Thêm slot vào authorLineage nếu chưa có, giữ nguyên mảng khi slot rỗng hoặc đã có. */
@@ -879,8 +915,12 @@ export function createHarnessEngine({
   /** Gộp rules và skills của dự án với phần Harness dùng chung theo lựa chọn đã lưu. */
   function projectRulesAndSkills(scan) {
     return mergeRulesAndSkills({
-      projectRules: scan.rules, projectSkills: scan.skills,
-      inheritGlobalCore: projectInheritance.get(projectContextKey(scan.projectPath)) ?? true, userGlobalSkillsDir,
+      projectRules: scan.rules,
+      projectSkills: scan.skills,
+      inheritGlobalCore: projectInheritance.get(projectContextKey(scan.projectPath)) ?? true,
+      userGlobalSkillsDir,
+      projectStacks: scan.stacks ?? (scan.stack ? [scan.stack] : []),
+      projectVersionControl: scan.vcs ?? null,
     });
   }
 
@@ -1586,10 +1626,6 @@ export function createHarnessEngine({
         }
         approvedSlots.push(result.slot);
       }
-      const allocation = evaluateAllocationRatio(approvedSlots);
-      if (approvedSlots.length >= 2 && allocation.geminiSlots > 0 && !allocation.compliant7030) {
-        return rejectSpawn(session, 'APPROVE_GRANT', taskId, 'ERR_ALLOCATION_70_30_VIOLATION', 403, allocation);
-      }
       const grantId = randomUUID();
       const sunsetFallbackApplied = approvedSlots.some((slot) => slot.sunsetFallbackApplied === true);
       db.prepare(`
@@ -1617,7 +1653,7 @@ export function createHarnessEngine({
     if (!Number.isFinite(safeRemainingThresholdPct) || safeRemainingThresholdPct < 1 || safeRemainingThresholdPct > 95) {
       return failure(400, 'INVALID_CIRCUIT_BREAKER_THRESHOLD');
     }
-    const isGemini = /^Gemini/i.test(model ?? '') || role === 'RESEARCHER' || role === 'COMMENTER';
+    const isGemini = /^gemini[\s-]/i.test(model ?? '');
     const liveCodex = useLiveCodexProbe
       && LIVE_PROBE_CACHE.codex?.liveVerified === true
       && Date.now() < LIVE_PROBE_CACHE.codexExpires
@@ -2740,12 +2776,31 @@ export function createHarnessEngine({
         if (taskRow.status === 'DRAFT') return failure(409, 'ERR_VOICE_TICKET_STILL_DRAFT');
         if (taskRow.status === 'DISCARDED') return failure(409, 'ERR_VOICE_TICKET_DISCARDED');
         if (decision === 'APPROVE') {
-          const slots = parse(taskRow.recommended_slots_json) ?? recommendedSlots(taskRow.task_type);
+          const candidateSlots = parse(taskRow.recommended_slots_json) ?? recommendedSlots(taskRow.task_type);
+          if (!Array.isArray(candidateSlots) || candidateSlots.length === 0) {
+            return failure(400, 'INVALID_GRANT_PAYLOAD');
+          }
+          const validatedRemoteSlots = [];
+          const approvalTimestampMilliseconds = Date.now();
+          for (const candidateSlot of candidateSlots) {
+            const validationResult = validateGrantSlot(candidateSlot, {
+              approvalTime: approvalTimestampMilliseconds,
+              autoFallbackSunset: false,
+            });
+            if (!validationResult.ok) {
+              return rejectSpawn(session, 'REMOTE_APPROVE_GRANT', targetId, validationResult.error, validationResult.status, {
+                role: candidateSlot?.role ?? null,
+                model: candidateSlot?.model ?? null,
+                sourceDevice,
+              });
+            }
+            validatedRemoteSlots.push(validationResult.slot);
+          }
           const grantId = randomUUID();
           db.prepare(`
             INSERT INTO assignment_grants (grant_id, task_id, owner_approval_ol_id, slots_json, approved_at)
             VALUES (?, ?, ?, ?, ?)
-          `).run(grantId, targetId, ownerApprovalOlId, JSON.stringify(slots), timestamp());
+          `).run(grantId, targetId, ownerApprovalOlId, JSON.stringify(validatedRemoteSlots), timestamp());
           db.prepare("UPDATE tasks SET status = 'GRANT_APPROVED' WHERE task_id = ?").run(targetId);
           actionResult = { grantId, task: taskView(getTask.get(targetId)) };
         } else {
@@ -3057,23 +3112,23 @@ export function createHarnessEngine({
     });
   }
 
-  /** Kiểm tra Harness từ chối slot RESEARCHER dùng model Codex, qua CLI hoặc bộ kiểm tra nội bộ.
+  /** Kiểm tra Harness từ chối slot chứa model cấm theo chính sách thống nhất, qua CLI hoặc bộ kiểm tra nội bộ.
    * @param token Token phiên.
-   * @param options Chế độ fixture cần chạy, hiện chỉ hỗ trợ INVALID_SOL_RESEARCHER.
+   * @param options Chế độ fixture cần chạy (mặc định FORBIDDEN_FLASH_MODEL).
    * @returns Kết quả DENIED và mã lỗi đã nhận diện, hoặc lỗi khi kiểm tra thất bại.
    */
-  function runWindowsGrantCheck(token, { mode = 'INVALID_SOL_RESEARCHER' } = {}) {
+  function runWindowsGrantCheck(token, { mode = 'FORBIDDEN_FLASH_MODEL' } = {}) {
     const auth = requireAuth(token);
     if (!auth.ok) return auth;
-    if (mode !== 'INVALID_SOL_RESEARCHER') return failure(400, 'INVALID_GRANT_CHECK_MODE');
+    if (mode !== 'FORBIDDEN_FLASH_MODEL') return failure(400, 'INVALID_GRANT_CHECK_MODE');
     const script = filePath.join(scriptRoot, 'assignment_grant.mjs');
     const fixture = {
       taskId: 'TASK-HARNESS-GRANT-CHECK',
       phase: 'PHASE_1_DISCOVERY',
-      ownerApprovalOlId: 'OL-2026-11-26-A10',
+      ownerApprovalOlId: 'OL-2026-12-01-A04',
       slots: [{
-        slotId: 'slot-check', role: 'RESEARCHER', provider: 'codex',
-        model: 'gpt-6.2-sol', effort: 'high', maxTurns: 1,
+        slotId: 'slot-check', role: 'RESEARCHER', provider: 'gemini',
+        model: 'gemini-3.8-flash', effort: 'high', maxTurns: 1,
       }],
     };
     let error;
@@ -3085,7 +3140,7 @@ export function createHarnessEngine({
         const specPath = filePath.join(tempDir, 'spec.json');
         fileSystem.writeFileSync(specPath, JSON.stringify(fixture), 'utf8');
         const result = runCli(script, ['issue', specPath], tempDir);
-        error = result.stderr?.match(/\bERR_INVARIANT_RESEARCHER\b/)?.[0];
+        error = result.stderr?.match(/\bERR_FORBIDDEN_MODEL\b/)?.[0];
         if (!error || result.error || result.status === 0) {
           audit('WINDOWS_GRANT_CHECK', auth.session.username, null,
             { source, exitCode: result.status, processError: result.error?.code ?? null }, 'FAILED');

@@ -476,6 +476,48 @@ export function classifyCodexTurnOutcome(processResult, decodedTurn) {
   };
 }
 
+/** Tạo bản ghi checkpoint chuẩn gắn đầy đủ định danh grant (task, grant, slot) cho mọi lane.
+ * @param {object} options Thông tin lượt chạy và grant preflight đã xác minh.
+ * @returns {object} Bản ghi checkpoint sẽ lưu vào tệp binding và manifest.
+ */
+export function buildCodexCheckpointRecord({
+  attemptId,
+  branch,
+  threadId,
+  status,
+  reasonCode,
+  sandbox,
+  model,
+  effort,
+  accountProfile,
+  grantPreflight,
+  grantSlot,
+  finalSha256,
+  updatedAt = new Date().toISOString(),
+}) {
+  return {
+    attemptId,
+    branch: branch || null,
+    threadId,
+    status,
+    reasonCode,
+    sandbox,
+    model,
+    effort,
+    accountProfile,
+    ...(grantPreflight
+      ? {
+          ...(grantPreflight.slot.ticketPolicyId === "M4-X23" ? { ticketPolicyId: "M4-X23" } : {}),
+          taskId: grantPreflight.taskId,
+          grantId: grantPreflight.grantId,
+          slotId: grantSlot,
+        }
+      : {}),
+    finalSha256,
+    updatedAt,
+  };
+}
+
 /**
  * Chạy điểm vào dùng chung cho lệnh mở và tiếp tục một thread Codex.
  * @param {boolean} resume Nếu true, nhận thread ID. Khi có nhánh, đối chiếu ID với hồ sơ khởi chạy.
@@ -516,6 +558,9 @@ export async function codexTurn(resume, args) {
   const prompt = fileSystem.readFileSync(promptFile, "utf8");
   const root = fileSystem.realpathSync.native(process.cwd());
 
+  if (resume && (!grantTask || !grantSlot)) {
+    throw new Error("ERROR_RESUME_GRANT_REQUIRED: Tiếp tục phiên Codex bắt buộc cung cấp --grant-task và --grant-slot hợp lệ (fail-closed).");
+  }
   if (grantTask || grantSlot) {
     if (!grantTask || !grantSlot) {
       throw new Error("Phải truyền đủ cả --grant-task và --grant-slot.");
@@ -539,6 +584,7 @@ export async function codexTurn(resume, args) {
   const launchDirectory = filePath.join(controlDirectory, "launch");
   const x23ThreadBindingDirectory = filePath.join(launchDirectory, "x23-threads");
   const rootX23BindingDirectory = filePath.join(launchDirectory, "root-x23");
+  const grantThreadBindingDirectory = filePath.join(launchDirectory, "grant-threads");
   let cwd = root;
   let manifest;
   let manifestFile;
@@ -549,19 +595,28 @@ export async function codexTurn(resume, args) {
   let x23ThreadBinding = null;
   let rootX23BindingFile = null;
   let rootX23Binding = null;
+  let grantThreadBindingFile = null;
+  let grantThreadBinding = null;
 
   // Resume tra UUID dùng chung trước; thư mục root-x23 cũ vẫn được đọc để tương thích.
   if (resume) {
     x23ThreadBindingFile = filePath.join(x23ThreadBindingDirectory, `${identity.toLowerCase()}.json`);
     rootX23BindingFile = filePath.join(rootX23BindingDirectory, `${identity.toLowerCase()}.json`);
+    grantThreadBindingFile = filePath.join(grantThreadBindingDirectory, `${identity.toLowerCase()}.json`);
     // Mọi thư mục checkpoint đã tồn tại phải là thư mục thật, không phải đường dẫn liên kết.
     for (const directory of [
       controlDirectory,
       launchDirectory,
       x23ThreadBindingDirectory,
       rootX23BindingDirectory,
+      grantThreadBindingDirectory,
     ]) {
       if (fileSystem.existsSync(directory)) checkedPath(directory);
+    }
+    if (fileSystem.existsSync(grantThreadBindingFile)) {
+      grantThreadBinding = JSON.parse(
+        fileSystem.readFileSync(checkedPath(grantThreadBindingFile), "utf8"),
+      );
     }
     if (fileSystem.existsSync(x23ThreadBindingFile)) {
       x23ThreadBinding = JSON.parse(
@@ -627,7 +682,7 @@ export async function codexTurn(resume, args) {
   if (rootX23Binding && legacyX23LaneBinding) {
     throw new Error("Cùng một mã thread M4 xuất hiện ở cả checkpoint gốc và checkpoint của làn.");
   }
-  binding = x23ThreadBinding || rootX23Binding || legacyX23LaneBinding || laneBinding;
+  binding = x23ThreadBinding || rootX23Binding || legacyX23LaneBinding || laneBinding || grantThreadBinding;
   const bindingIsX23 = binding?.ticketPolicyId === "M4-X23";
 
   // Nếu nhiều checkpoint cùng nhận một UUID, mọi bản phải giữ nguyên cùng một định danh.
@@ -718,6 +773,19 @@ export async function codexTurn(resume, args) {
     }
   }
 
+  if (resume && (!grantTask || !grantSlot)) {
+    throw new Error("ERROR_RESUME_GRANT_REQUIRED: Tiếp tục phiên Codex bắt buộc cung cấp --grant-task và --grant-slot hợp lệ (fail-closed).");
+  }
+  if (resume && branch && (!binding?.taskId || !binding?.slotId)) {
+    throw new Error("ERROR_RESUME_GRANT_MISMATCH: Checkpoint của lane thiếu liên kết task và slot grant gốc.");
+  }
+  if (resume && binding?.taskId && binding.taskId !== grantTask) {
+    throw new Error("ERROR_RESUME_GRANT_MISMATCH: Mã task của grant không khớp với phiên đã khởi tạo.");
+  }
+  if (resume && binding?.slotId && binding.slotId !== grantSlot) {
+    throw new Error("ERROR_RESUME_GRANT_MISMATCH: Mã slot của grant không khớp với phiên đã khởi tạo.");
+  }
+
   if (sandbox === "read-only" && out) {
     throw new Error("ERROR_READ_ONLY_OUTPUT_FILE_FORBIDDEN: Chế độ chỉ đọc không được phép ghi tệp đầu ra [out].");
   }
@@ -754,24 +822,35 @@ export async function codexTurn(resume, args) {
    */
   function checkpoint(status, threadId, lastError = null, finalSha256 = null, reasonCode = null) {
     const rootScopedX23 = !branch && preflightIsX23;
-    // Root legacy không có binding nếu không phải X23; các lượt đó giữ nguyên hành vi cũ.
-    if (!branch && !rootScopedX23) return;
+    const rootScopedGrant = !branch && !preflightIsX23 && Boolean(grantPreflight);
+    // Root không có grant hay X23 thì giữ hành vi cũ, không ghi checkpoint thừa.
+    if (!branch && !rootScopedX23 && !rootScopedGrant) return;
     checkedPath(cwd);
     let targetBindingFile = bindingFile;
     if (branch) {
       checkedPath(filePath.dirname(bindingFile));
-    } else {
+    } else if (rootScopedX23) {
       // Root X23 chỉ có checkpoint khi Codex đã cấp UUID để đặt tên tệp.
       if (!threadId || !uuid.test(threadId)) return;
       checkedPath(rootX23BindingDirectory);
       targetBindingFile =
         rootX23BindingFile || filePath.join(rootX23BindingDirectory, `${threadId.toLowerCase()}.json`);
+    } else {
+      if (!threadId || !uuid.test(threadId)) return;
+      for (const directory of [controlDirectory, launchDirectory, grantThreadBindingDirectory]) {
+        if (!fileSystem.existsSync(directory)) {
+          fileSystem.mkdirSync(directory, { recursive: true, mode: 0o700 });
+        }
+        checkedPath(directory);
+      }
+      targetBindingFile =
+        grantThreadBindingFile || filePath.join(grantThreadBindingDirectory, `${threadId.toLowerCase()}.json`);
     }
 
-    // Cùng một UUID phải giữ nguyên lane, task, grant, slot và sandbox ở mọi lần cập nhật.
-    const checkpointRecord = {
+    // Mọi checkpoint có grant đều lưu cố định lane, task, grant, slot và sandbox để chặn tráo grant khi resume.
+    const checkpointRecord = buildCodexCheckpointRecord({
       attemptId,
-      branch: branch || null,
+      branch,
       threadId,
       status,
       reasonCode,
@@ -779,17 +858,10 @@ export async function codexTurn(resume, args) {
       model,
       effort,
       accountProfile: resolvedProfileDir,
-      ...(grantPreflight?.slot.ticketPolicyId === "M4-X23"
-        ? {
-            ticketPolicyId: "M4-X23",
-            taskId: grantPreflight.taskId,
-            grantId: grantPreflight.grantId,
-            slotId: grantSlot,
-          }
-        : {}),
+      grantPreflight,
+      grantSlot,
       finalSha256,
-      updatedAt: new Date().toISOString(),
-    };
+    });
 
     if (preflightIsX23 && threadId && uuid.test(threadId)) {
       checkedPath(x23ThreadBindingDirectory);
@@ -809,6 +881,8 @@ export async function codexTurn(resume, args) {
       if (!branch) {
         writeX23ThreadBindingCheckpoint(targetBindingFile, checkpointRecord);
       }
+    } else if (rootScopedGrant && targetBindingFile) {
+      atomicWrite(targetBindingFile, JSON.stringify(checkpointRecord, null, 2));
     }
 
     if (branch) {

@@ -214,6 +214,10 @@ export async function runCleanRoomSmokeTest() {
     packageWindowsPortable({ outDir: cleanAppDir });
     const manifest = verifyManifest(cleanAppDir);
     assert.ok(!fileSystem.existsSync(filePath.join(cleanAppDir, '.agents')));
+    assert.ok(!fileSystem.existsSync(filePath.join(cleanAppDir, 'node_modules')),
+      'Windows Portable production bundle must never include node_modules or Playwright.');
+    assert.ok(!manifest.files.some((entry) => /(?:^|\/)(?:node_modules|playwright)(?:\/|$)/i.test(entry.path)),
+      'RELEASE_MANIFEST.json must never contain Playwright or node_modules.');
     await verifyWindowsM4Guard(cleanAppDir);
     // Nạp điểm vào từ bản vừa chép để phát hiện tài nguyên hoặc module thiếu trong gói.
     const serverUrl = pathToFileURL(filePath.join(cleanAppDir, 'src', 'server.mjs'));
@@ -268,14 +272,12 @@ export async function runCleanRoomSmokeTest() {
     assert.deepEqual(integratedReceipt.ctoApprovals.map(({ domain }) => domain), ['ui', 'backend']);
 
     const openLaneId = 'lane-clean-room-continuation';
-    const { lane: openLane } = await request('/api/lanes/dispatch', { status: 201, body: { taskId, laneId: openLaneId } });
-    const failover = await request('/api/agent/simulate-429', { body: { laneId: openLaneId } });
-    assert.equal(failover.activeWorkspace, 'PERSONAL');
-    assert.equal(failover.activeSlotId, 'acc1-personal');
-    assert.deepEqual(failover.continuationBundle, {
-      reason: '429_AUTO_FAILOVER', fromSlotId: 'acc1-business', toSlotId: 'acc1-personal',
-      preservedRevision: openLane.candidateRevision, authorLineage: ['acc1-business', 'acc1-personal'],
-    });
+    await request('/api/lanes/dispatch', { status: 201, body: { taskId, laneId: openLaneId } });
+    // F-24: chặn cứng xoay chéo BUSINESS -> PERSONAL khi hết hạn mức.
+    const blockedFailover = await request('/api/agent/simulate-429', { status: 429, body: { laneId: openLaneId } });
+    assert.equal(blockedFailover.error, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
+    assert.equal(blockedFailover.activeWorkspace, 'NONE');
+    assert.equal(blockedFailover.activeSlotId, null);
     const usage = await request('/api/usage');
     for (const platform of ['antigravity', 'codex']) {
       assert.equal(usage[platform].iconId, `icon-${platform}`);
@@ -285,9 +287,9 @@ export async function runCleanRoomSmokeTest() {
     const reconciled = await request('/api/agent/reconcile', { body: {} });
     assert.equal(reconciled.source, 'STANDALONE_SQLITE_RECONCILE');
     assert.ok(reconciled.reconciledLanes.some((lane) => lane.laneId === laneId));
-    const denied = await request('/api/agent/test-grant', { status: 403, body: {} });
+    const denied = await request('/api/agent/test-grant', { status: 403, body: { mode: 'FORBIDDEN_FLASH_MODEL' } });
     assert.equal(denied.decision, 'DENIED');
-    assert.equal(denied.cliStderrCode, 'ERR_INVARIANT_RESEARCHER');
+    assert.equal(denied.cliStderrCode, 'ERR_FORBIDDEN_MODEL');
     const beforeRestart = await request('/api/state');
 
     await app.close();
@@ -298,7 +300,7 @@ export async function runCleanRoomSmokeTest() {
     await start(createHarnessServer);
     const restored = await request('/api/state');
     assert.deepEqual(restored, beforeRestart);
-    assert.equal(restored.session.activeSlotId, 'acc1-personal');
+    assert.equal(restored.session.activeSlotId, null);
     assert.equal(restored.tasks.find((item) => item.taskId === taskId).status, 'INTEGRATED');
     assert.deepEqual(restored.lanes.find((lane) => lane.laneId === laneId).integratedReceipt, integratedReceipt);
     assert.deepEqual(restored.messages.find((message) => message.msgId === finding.msgId).dataPayload, findingPayload);

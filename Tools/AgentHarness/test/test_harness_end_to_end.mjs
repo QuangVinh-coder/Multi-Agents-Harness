@@ -163,7 +163,7 @@ test('Ca 1 · EC-M2-08 · local Host, login và thu hồi token', () => withHarn
   await expectError(request, '/api/auth/logout', 401, 'UNAUTHORIZED', {});
 }));
 
-test('Ca 2 · EC-M2-01, EC-M2-02 và OL-2026-11-26-A14 · idempotency, miền CTO và cưỡng chế luật phân vai 70% Codex / 30% Gemini', () => withHarness(async ({ request, login }) => {
+test('Ca 2 · EC-M2-01, EC-M2-02 · idempotency, miền CTO và phân bổ động theo năng lực (đã gỡ 70/30)', () => withHarness(async ({ request, login }) => {
   await login();
   const body = { clientRequestId: 'ui-key', title: 'Đổi bảng điểm', prompt: 'Cập nhật giao diện', taskType: 'UI_ONLY' };
   const first = await request('/api/tasks', { status: 201, body });
@@ -174,23 +174,23 @@ test('Ca 2 · EC-M2-01, EC-M2-02 và OL-2026-11-26-A14 · idempotency, miền CT
   assert.deepEqual(first.task.requiredCtoDomains, ['ui']);
   assert.deepEqual(first.task.recommendedSlots.map((slot) => slot.role), ['RESEARCHER', 'LEAD_UI', 'EXECUTOR', 'TESTER']);
   assert.ok(first.task.allocationSummary);
-  assert.equal(first.task.allocationSummary.codexTargetPct, 70);
-  assert.equal(first.task.allocationSummary.geminiTargetPct, 30);
-  assert.ok(first.task.allocationSummary.codexActualPct >= 70);
-  assert.ok(first.task.allocationSummary.geminiActualPct <= 30);
-  assert.equal(first.task.allocationSummary.compliant7030, true);
+  assert.equal(first.task.allocationSummary.mode, 'live_usage_dynamic');
 
-  // Chặn cấp Grant đa vai khi tỷ lệ Gemini > 30% (ví dụ 1 Gemini + 1 Codex = 50% Gemini > 30%)
-  await expectError(request, '/api/grants/approve', 403, 'ERR_ALLOCATION_70_30_VIOLATION', {
-    taskId: first.task.taskId,
-    ownerApprovalOlId: 'OL-7030-CHECK',
-    slots: [
-      { role: 'RESEARCHER', model: 'Gemini 4 Neon (High)', effort: 'high', workerCount: 1 },
-      executor,
-    ],
+  // Tỷ lệ 50% Gemini / 50% Codex được chấp nhận theo chính sách phân bổ động (không còn chặn 70/30).
+  const dynamicGrant = await request('/api/grants/approve', {
+    body: {
+      taskId: first.task.taskId,
+      ownerApprovalOlId: 'OL-DYNAMIC-CHECK',
+      slots: [
+        { role: 'RESEARCHER', model: 'Gemini 4 Neon (High)', effort: 'high', workerCount: 1 },
+        executor,
+      ],
+    },
   });
+  assert.equal(dynamicGrant.ok, true);
+  assert.equal(dynamicGrant.grant.allocationSummary.mode, 'live_usage_dynamic');
 
-  // Chặn giả mạo provider: 'codex' trên model Gemini để lách luật 70/30
+  // Chặn giả mạo provider: 'codex' trên model Gemini
   await expectError(request, '/api/grants/approve', 403, 'ERR_PROVIDER_MODEL_MISMATCH', {
     taskId: first.task.taskId,
     ownerApprovalOlId: 'OL-SPOOF-CHECK',
@@ -207,42 +207,47 @@ test('Ca 2 · EC-M2-01, EC-M2-02 và OL-2026-11-26-A14 · idempotency, miền CT
   } });
   assert.deepEqual(cross.task.requiredCtoDomains, ['ui', 'backend']);
   assert.ok(cross.task.recommendedSlots.some((slot) => slot.role === 'LEAD_BACKEND'));
-  assert.equal(cross.task.allocationSummary.compliant7030, true);
+  assert.equal(cross.task.allocationSummary.mode, 'live_usage_dynamic');
   assert.equal((await request('/api/state')).tasks.length, 2);
 }));
 
-test('Ca 3 · EC-M2-03 · grant trước dispatch, model pins, Carbon và Argon', () => withHarness(async ({ request, login }) => {
+test('Ca 3 · EC-M2-03 · grant trước dispatch, quy tắc cấm thống nhất, Carbon và Argon', () => withHarness(async ({ request, login }) => {
   await login();
   const { taskId } = await createTask(request);
   await expectError(request, '/api/lanes/dispatch', 403, 'ERR_GRANT_NOT_APPROVED', { taskId, laneId: 'pre-grant' });
   const base = { taskId, ownerApprovalOlId: 'OL-GATE' };
   const cases = [
-    [{ ...executor, role: 'RESEARCHER' }, 'ERR_INVARIANT_RESEARCHER'],
-    [{ ...executor, effort: 'xhigh' }, 'ERR_INVARIANT_CODING_EXECUTOR'],
-    [{ role: 'COMMENTER', model: 'Gemini 4 Neon (High)', effort: 'high' }, 'ERR_INVARIANT_COMMENTER'],
+    [{ role: 'RESEARCHER', provider: 'gemini', model: 'gemini-3.8-flash', effort: 'high' }, 'ERR_FORBIDDEN_MODEL'],
+    [{ role: 'CTO', provider: 'claude', model: 'claude-opus-5.5', effort: 'max' }, 'ERR_FORBIDDEN_EFFORT'],
+    [{ role: 'UNKNOWN_ROLE', model: 'gpt-6.2-sol', effort: 'high' }, 'ERR_POLICY_ROLE_FORBIDDEN'],
     [{ role: 'LEAD_UI', model: 'gpt-6.2-sol', effort: 'xhigh', workerCount: 2 }, 'ERR_FANOUT_REQUIRES_SOL_HIGH'],
-    [{ role: 'ARCHITECT', model: 'Gemini 4 Carbon', effort: 'high' }, 'ERR_CARBON_OWNER_LOCKED'],
   ];
   for (const [slot, error] of cases) {
     await expectError(request, '/api/grants/approve', 403, error, { ...base, slots: [slot] });
   }
+  const carbonGrant = await request('/api/grants/approve', { body: {
+    ...base, slots: [{ role: 'ORCHESTRATOR', provider: 'antigravity', model: 'Gemini 4 Carbon', effort: 'high', workerCount: 1 }],
+  } });
+  assert.equal(carbonGrant.grant.slots[0].model, 'Gemini 4 Carbon');
+  const { taskId: sunsetTaskId } = await createTask(request, 'UI_ONLY', 'sunset-task-request');
+  const sunsetBase = { taskId: sunsetTaskId, ownerApprovalOlId: 'OL-GATE' };
   const argon = { role: 'RESEARCHER', model: 'Gemini 4 Argon (High)', effort: 'high', workerCount: 1 };
   const leadSlot = { role: 'LEAD_UI', model: 'gpt-6.2-sol', effort: 'xhigh', workerCount: 1 };
   const testerSlot = { role: 'TESTER', model: 'gpt-6.2-sol', effort: 'high', workerCount: 1 };
   const afterSunset = '2026-11-30T00:00:05+07:00';
   await expectError(request, '/api/grants/approve', 403, 'ERR_ARGON_SUNSET_EXPIRED', {
-    ...base, slots: [argon, leadSlot, executor, testerSlot], nowIso: afterSunset,
+    ...sunsetBase, slots: [argon, leadSlot, executor, testerSlot], nowIso: afterSunset,
   });
-  assert.equal((await request('/api/state')).grants.length, 0);
+  assert.equal((await request('/api/state')).grants.length, 1);
   const accepted = await request('/api/grants/approve', { body: {
-    ...base, slots: [argon, leadSlot, executor, testerSlot], nowIso: afterSunset, autoFallbackSunset: true,
+    ...sunsetBase, slots: [argon, leadSlot, executor, testerSlot], nowIso: afterSunset, autoFallbackSunset: true,
   } });
   assert.equal(accepted.grant.slots[0].model, 'Gemini 4 Neon (XHigh)');
   assert.equal(accepted.grant.slots[0].sunsetFallbackApplied, true);
-  assert.equal(accepted.grant.allocationSummary.compliant7030, true);
+  assert.equal(accepted.grant.allocationSummary.mode, 'live_usage_dynamic');
   assert.equal(accepted.task.status, 'GRANT_APPROVED');
-  await expectError(request, '/api/lanes/dispatch', 403, 'ERR_GRANT_SLOT_MISMATCH', { taskId, laneId: 'not-approved', ...argon });
-  await dispatch(request, taskId, 'after-grant');
+  await expectError(request, '/api/lanes/dispatch', 403, 'ERR_GRANT_SLOT_MISMATCH', { taskId: sunsetTaskId, laneId: 'not-approved', ...argon });
+  await dispatch(request, sunsetTaskId, 'after-grant');
   const { auditEvents } = await request('/api/audit');
   for (const code of ['ERR_GRANT_NOT_APPROVED', 'ERR_ARGON_SUNSET_EXPIRED', ...cases.map(([, error]) => error)]) {
     assert.ok(auditEvents.some((event) => event.action === 'REJECTED_PRE_SPAWN' && event.details.error === code), code);
@@ -312,21 +317,18 @@ test('Ca 4 · EC-M2-04 · reply, Finding F-01, thu hồi theo lane và tích h�
   ]);
 }));
 
-test('Ca 5 · EC-M2-05 · failover nguyên tử, chặn tự ký và reset', () => withHarness(async ({ request, login }) => {
+test('Ca 5 · EC-M2-05 & F-24 · chặn xoay chéo BUSINESS->PERSONAL, chặn tự ký và reset cooldown', () => withHarness(async ({ request, login }) => {
   await login();
   const { taskId } = await createTask(request);
   await approve(request, taskId);
   const laneId = 'failover-lane';
   const original = await dispatch(request, taskId, laneId);
   const { candidateRevision } = original;
-  const result = await request('/api/agent/simulate-429', { body: { laneId } });
-  const lineage = ['acc1-business', 'acc1-personal'];
-  assert.equal(result.activeSlotId, 'acc1-personal');
-  assert.deepEqual(result.continuationBundle, {
-    reason: '429_AUTO_FAILOVER', fromSlotId: lineage[0], toSlotId: lineage[1], preservedRevision: candidateRevision, authorLineage: lineage,
-  });
+  const blocked = await expectError(request, '/api/agent/simulate-429', 429, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', { laneId });
+  assert.equal(blocked.activeSlotId, null);
+  assert.equal(blocked.activeWorkspace, 'NONE');
+  const lineage = ['acc1-business'];
   const active = (await request('/api/state')).lanes[0];
-  assert.deepEqual(active.continuationBundle, result.continuationBundle);
   assert.deepEqual(active.authorLineage, lineage);
   for (const actorId of lineage) {
     for (const [role, decision] of [['QA', 'PASS'], ['CTO', 'APPROVE']]) {
@@ -336,24 +338,17 @@ test('Ca 5 · EC-M2-05 · failover nguyên tử, chặn tự ký và reset', () 
     }
   }
   await expectError(request, '/api/workspace/switch', 409, 'SLOT_IN_COOLDOWN_429', { targetWorkspace: 'BUSINESS' });
-  const exhausted = await expectError(request, '/api/agent/simulate-429', 429, 'ALL_SLOTS_EXHAUSTED', { laneId });
-  assert.equal(exhausted.activeSlotId, null);
-  assert.equal((await request('/api/state')).session.activeWorkspace, 'NONE');
-  assert.equal((await login('PERSONAL')).activeWorkspace, 'NONE');
-  await expectError(request, '/api/lanes/dispatch', 429, 'ALL_SLOTS_EXHAUSTED', { taskId, laneId: 'out-of-quota' });
   const reset = await request('/api/workspace/reset-cooldown', { body: { workspaceType: 'ALL' } });
   assert.equal(reset.activeSlotId, 'acc1-business');
   const stateAfterReset = await request('/api/state');
   assert.deepEqual(stateAfterReset.usage.codex.workspaces.map(({ usedPct }) => usedPct), [45, 18]);
-  const { codex } = await request('/api/usage');
-  assert.deepEqual(codex.workspaces.map(({ usedPct }) => usedPct), [codex.liveProbe.effectiveUsedPct, 18]);
   const switched = await request('/api/workspace/switch', { body: { targetWorkspace: 'PERSONAL' } });
   assert.equal(switched.activeSlotId, 'acc1-personal');
   const { lanes, auditEvents } = await request('/api/state');
-  assert.deepEqual(lanes[0].authorLineage, lineage);
+  assert.deepEqual(lanes[0].authorLineage, ['acc1-business', 'acc1-personal']);
   assert.equal(lanes[0].candidateRevision, candidateRevision);
-  assert.ok(auditEvents.some((event) => event.action === '429_AUTO_FAILOVER'));
-  assert.equal(auditEvents.filter((event) => event.action === 'SELF_APPROVAL_BLOCKED').length, 4);
+  assert.ok(auditEvents.some((event) => event.action === 'CROSS_WORKSPACE_FAILOVER_BLOCKED'));
+  assert.equal(auditEvents.filter((event) => event.action === 'SELF_APPROVAL_BLOCKED').length, 2);
 }));
 
 test('Ca 6 · EC-M2-06 và G5 · năm tab, Usage riêng, Antigravity LIVE_MODELS_ONLY trung thực (usedPct: null) và nguồn offline', () => withHarness(async ({ request, login, baseUrl }) => {
@@ -400,7 +395,7 @@ test('Ca 6 · EC-M2-06 và G5 · năm tab, Usage riêng, Antigravity LIVE_MODELS
   assert.equal(live.antigravity.models.length, 4);
   assert.ok(live.antigravity.models.every((m) => m.usedPct === null));
   assert.equal(live.antigravity.models.find((model) => model.model.includes('Argon')).sunsetWatchdog, '2026-11-30T00:00:00+07:00');
-  assert.equal(live.antigravity.models.find((model) => model.model.includes('Carbon')).status, 'OWNER_LOCKED');
+  assert.equal(live.antigravity.models.find((model) => model.model.includes('Carbon')).status, 'AVAILABLE');
   const antigravityDown = await request('/api/usage?offline=antigravity');
   assert.equal(antigravityDown.antigravity.sourceStatus, 'SOURCE_OFFLINE');
   assert.equal(antigravityDown.antigravity.statusNote, 'Chưa có số liệu — xem /usage chính thức');
@@ -443,9 +438,9 @@ test('Ca 7 · EC-M2-07 · snapshot và token tồn tại sau khi đóng WAL', ()
     taskId, laneId, candidateRevision, fromActor: 'LEAD_UI', toActor: 'EXECUTOR', body: 'Persist F-01',
     dataPayload: { scoreZero: 0, scoreUnset: null },
   } });
-  await request('/api/agent/simulate-429', { body: { laneId } });
+  await expectError(request, '/api/agent/simulate-429', 429, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', { laneId });
   const { newRevision } = await request('/api/lanes/mutate-diff', { body: {
-    laneId, newDiffSummary: 'Diff lưu qua restart', actorSlotId: 'acc1-personal',
+    laneId, newDiffSummary: 'Diff lưu qua restart', actorSlotId: 'acc1-business',
   } });
   await request('/api/verdicts', { status: 201, body: {
     laneId, candidateRevision: newRevision, role: 'QA', decision: 'PASS', actorId: 'qa-durable',
@@ -458,7 +453,7 @@ test('Ca 7 · EC-M2-07 · snapshot và token tồn tại sau khi đóng WAL', ()
   const after = await request('/api/state');
   assert.deepEqual(after, before);
   assert.equal(after.lanes[0].candidateRevision, newRevision);
-  assert.deepEqual(after.lanes[0].authorLineage, ['acc1-business', 'acc1-personal']);
+  assert.deepEqual(after.lanes[0].authorLineage, ['acc1-business']);
   assert.deepEqual((await request('/api/audit')).auditEvents, before.auditEvents);
 }));
 
@@ -475,12 +470,12 @@ test('Ca 9 · F-M2-01 · LOCAL_CLI grant check với assignment_grant.mjs thật
   const app = createHarnessServer({ repoRoot: process.cwd(), dataDir, expectedPassword: credentials.password });
   try {
     const { token } = app.engine.login(credentials);
-    const res = app.engine.runWindowsGrantCheck(token, { mode: 'INVALID_SOL_RESEARCHER' });
+    const res = app.engine.runWindowsGrantCheck(token, { mode: 'FORBIDDEN_FLASH_MODEL' });
     assert.equal(res.ok, false);
     assert.equal(res.status, 403);
     assert.equal(res.source, 'LOCAL_CLI');
     assert.equal(res.decision, 'DENIED');
-    assert.equal(res.cliStderrCode, 'ERR_INVARIANT_RESEARCHER');
+    assert.equal(res.cliStderrCode, 'ERR_FORBIDDEN_MODEL');
   } finally {
     await app.close();
     fileSystem.rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
@@ -1214,9 +1209,9 @@ test('Ca 13 · EC-M2-12 & R-01 · Chặng M2.1 #3 Budget Circuit-Breaker & Auto-
   const researchSlot = { role: 'RESEARCHER', model: 'Gemini 4 Neon (High)', effort: 'high', workerCount: 1 };
   const leadSlot = { role: 'LEAD_UI', model: 'gpt-6.2-sol', effort: 'xhigh', workerCount: 1 };
   const testerSlot = { role: 'TESTER', model: 'gpt-6.2-sol', effort: 'high', workerCount: 1 };
-  // 1 Gemini (25%) + 3 Codex (75%) -> tuân thủ chặt quy tắc 70% Codex / 30% Gemini
+  // Phân bổ động theo năng lực & Live Usage (đã gỡ tỷ lệ cứng 70/30).
   const approvedGrant = await approve(request, taskId, [researchSlot, leadSlot, executor, testerSlot]);
-  assert.equal(approvedGrant.grant.allocationSummary.compliant7030, true);
+  assert.equal(approvedGrant.grant.allocationSummary.mode, 'live_usage_dynamic');
 
   await expectError(request, '/api/usage/circuit-breaker', 400, 'INVALID_CIRCUIT_BREAKER_THRESHOLD', {
     role: 'EXECUTOR', model: 'gpt-6.2-sol', effort: 'high', safeRemainingThresholdPct: 0,
@@ -1227,23 +1222,18 @@ test('Ca 13 · EC-M2-12 & R-01 · Chặng M2.1 #3 Budget Circuit-Breaker & Auto-
   });
   assert.equal(unknownQuota.circuitBreaker.action, 'SKIPPED_UNKNOWN_QUOTA');
 
-  const rotated = await request('/api/lanes/dispatch', {
-    status: 201,
-    body: {
-      taskId,
-      laneId: 'lane-cb-rotated',
-      role: 'EXECUTOR',
-      model: 'gpt-6.2-sol',
-      effort: 'high',
-      simulatedPrimaryUsedPct: 89,
-      simulatedSecondaryUsedPct: 40,
-      circuitBreakerPolicy: 'AUTO_ROTATE',
-      safeRemainingThresholdPct: 15,
-    },
+  // F-24: chặn tuyệt đối xoay chéo BUSINESS -> PERSONAL khi hết quota dưới ngưỡng.
+  await expectError(request, '/api/lanes/dispatch', 429, 'ERR_CIRCUIT_BREAKER_TRIPPED', {
+    taskId,
+    laneId: 'lane-cb-blocked-cross-workspace',
+    role: 'EXECUTOR',
+    model: 'gpt-6.2-sol',
+    effort: 'high',
+    simulatedPrimaryUsedPct: 89,
+    simulatedSecondaryUsedPct: 40,
+    circuitBreakerPolicy: 'AUTO_ROTATE',
+    safeRemainingThresholdPct: 15,
   });
-  assert.equal(rotated.circuitBreaker.action, 'AUTO_ROTATED');
-  assert.equal(rotated.lane.activeSlotId, 'acc1-personal');
-  assert.deepEqual(rotated.lane.authorLineage, ['acc1-business', 'acc1-personal']);
 
   const throttled = await request('/api/lanes/dispatch', {
     status: 201,
@@ -1502,29 +1492,15 @@ test('Ca 15 · EC-M2-14 & R-02 · Chặng M2.2 #1 Remote Control Bridge (agy rem
     userActive: true,
   }), 'utf8');
 
-  const status = await request(`/api/remote/status?keepAwakePath=${encodeURIComponent(fakeKeepAwakePath)}`);
+  // AUD3-07: từ chối tham số keepAwakePath do client gửi lên qua query string.
+  await expectError(request, `/api/remote/status?keepAwakePath=${encodeURIComponent(fakeKeepAwakePath)}`, 400, 'ERROR_KEEP_AWAKE_PATH_NOT_ALLOWED', undefined, 'GET');
+  const status = await request('/api/remote/status');
   assert.equal(status.cliVerified, true);
   assert.ok(['REGISTERED', 'NOT_REGISTERED'].includes(status.daemonStatus));
   assert.equal(status.powerPlanModified, false);
   assert.equal(status.keepAwake.mechanism, 'SetThreadExecutionState');
   assert.equal(status.keepAwake.workerScriptVerified, true);
   assert.equal(status.keepAwake.powerPlanModified, false);
-  assert.equal(status.keepAwake.status, 'ACTIVE');
-  assert.equal(status.keepAwake.pidAlive, true);
-  assert.deepEqual(status.keepAwake.busyNames, ['agy', 'codex']);
-
-  // Nếu PID trong keepawake_state.json không còn sống -> trả về INACTIVE và pidAlive: false
-  fileSystem.writeFileSync(fakeKeepAwakePath, JSON.stringify({
-    pid: 99999999,
-    mode: 'Auto',
-    idleSec: 3,
-    remSec: 597,
-    busyNames: ['agy'],
-    userActive: false,
-  }), 'utf8');
-  const deadStatus = await request(`/api/remote/status?keepAwakePath=${encodeURIComponent(fakeKeepAwakePath)}`);
-  assert.equal(deadStatus.keepAwake.pidAlive, false);
-  assert.equal(deadStatus.keepAwake.status, 'STALE_OR_INACTIVE');
 
   const { taskId } = await createTask(request, 'UI_ONLY', 'remote-approval-task');
   const pendingBefore = await request('/api/remote/pending-approvals');

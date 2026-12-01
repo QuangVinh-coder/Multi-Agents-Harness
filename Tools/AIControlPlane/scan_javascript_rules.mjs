@@ -1,10 +1,17 @@
-/** Tìm vi phạm JSCC trong cây mã Harness, kể cả khi nhánh ảo chỉ chứa phần ứng viên. */
+/** Tìm vi phạm JSCC và BR-026 (cấm viết tắt) trên toàn cây JavaScript Harness, kể cả nhánh ảo. */
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import filePath from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HARNESS_SRC = 'Tools/AgentHarness/src';
+const EXTRA_JAVASCRIPT_ROOTS = [
+  'Tools/AgentHarness/scripts',
+  'Tools/AgentHarness/test',
+  'Tools/AIControlPlane',
+  '.agents/skills',
+];
+const LEGACY_ABBREVIATION_BASELINE_RELATIVE_PATH = 'Tools/AIControlPlane/br026_legacy_baseline.json';
 const JAVASCRIPT_FILE = /\.(?:mjs|js)$/u;
 const BROWSER_ASSET = /\.(?:js|html|css)$/u;
 const REVIEW_LINE_COUNT = 800;
@@ -15,6 +22,15 @@ const BEFORE_EXPRESSION = new Set([
   'return', 'throw', 'typeof', 'void', 'yield',
 ]);
 const CLOSING_DELIMITER = { '(': ')', '[': ']', '{': '}' };
+const FORBIDDEN_ABBREVIATION_SEGMENTS = new Set([
+  'fs', 'os', 'http', 'https', 'cp', 'db', 'cfg', 'ctx', 'req', 'res', 'resp',
+  'msg', 'err', 'fn', 'cb', 'tmp', 'temp', 'dir', 'dirs', 'src', 'dst', 'dest',
+  'rel', 'abs', 'str', 'num', 'arr', 'obj', 'val', 'idx', 'len', 'cnt', 'buf',
+  'fd', 'env', 'arg', 'args', 'opt', 'opts', 'param', 'params', 'prop', 'props',
+  'elem', 'btn', 'prev', 'curr', 'cur', 'pct', 'sec', 'secs', 'ts', 'cred',
+  'creds', 'tok', 'jwt', 'auth', 'repo', 'rev', 'pkg', 'cmd', 'exe', 'ws',
+  'info', 'spec', 'init',
+]);
 
 /** Trả true nếu đường dẫn trỏ đến tệp hiện có, còn thư mục cha thiếu thì trả false. */
 function isFile(file) {
@@ -487,28 +503,273 @@ function checkStaticFiles(files, controller, tokens, addBlocker) {
   }
 }
 
+/** Thu thập mọi tệp JavaScript bổ sung trên toàn kho (scripts, test, AIControlPlane, .agents/skills). */
+function extraJavaScriptFiles(repositoryRootDirectory, baseline) {
+  const extraFiles = new Map();
+  /** Duyệt đệ quy từng gốc thư mục mã nguồn và bỏ qua node_modules. */
+  function visitDirectory(directoryPath, relativePrefix) {
+    if (!existsSync(directoryPath)) return;
+    for (const entry of readdirSync(directoryPath, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const relativeFile = relativePrefix + '/' + entry.name;
+      const absolutePath = filePath.join(directoryPath, entry.name);
+      if (entry.isDirectory()) {
+        visitDirectory(absolutePath, relativeFile);
+      } else if (entry.isFile() && JAVASCRIPT_FILE.test(entry.name)) {
+        extraFiles.set(relativeFile, absolutePath);
+      }
+    }
+  }
+
+  for (const relativeRoot of EXTRA_JAVASCRIPT_ROOTS) {
+    if (baseline !== repositoryRootDirectory) visitDirectory(filePath.join(baseline, relativeRoot), relativeRoot);
+    visitDirectory(filePath.join(repositoryRootDirectory, relativeRoot), relativeRoot);
+  }
+  return extraFiles;
+}
+
+/** Tách tên định danh theo ranh giới camelCase/PascalCase/snake_case và trả về phân đoạn viết tắt bị cấm đầu tiên nếu có. */
+export function findForbiddenAbbreviationSegment(identifier) {
+  if (typeof identifier !== 'string' || identifier.length < 2) return null;
+  const segments = identifier
+    .replace(/^_+/, '')
+    .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1_$2')
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean);
+  for (const segment of segments) {
+    if (FORBIDDEN_ABBREVIATION_SEGMENTS.has(segment)) return segment;
+  }
+  return null;
+}
+
+/** Thu thập các tên định danh tự khai báo trong một luồng token để kiểm tra BR-026 mà không báo nhầm thuộc tính ngoại lai. */
+function collectDeclaredIdentifiers(tokens) {
+  const declarations = [];
+  const pushDeclaration = (token) => {
+    if (token?.kind === 'word' && !token.member) {
+      declarations.push({ name: token.value, line: token.line });
+    }
+  };
+
+  /** Thu thập tên biến cục bộ bên trong mẫu destructuring hoặc danh sách tham số hàm. */
+  function collectPatternIdentifiers(startIndex, endIndex) {
+    let cursor = startIndex;
+    while (cursor < endIndex) {
+      const token = tokens[cursor];
+      if (!token) break;
+      if (isToken(token, 'punct', '...') || isToken(token, 'punct', ',')) {
+        cursor++;
+        continue;
+      }
+      if (isToken(token, 'punct', '=')) {
+        // Bỏ qua biểu thức giá trị mặc định cho đến dấu phẩy cùng cấp ngoặc.
+        cursor++;
+        while (cursor < endIndex && !isToken(tokens[cursor], 'punct', ',')) {
+          if (tokens[cursor]?.kind === 'punct' && tokens[cursor].close !== undefined) {
+            cursor = tokens[cursor].close + 1;
+          } else {
+            cursor++;
+          }
+        }
+        continue;
+      }
+      if (isToken(token, 'punct', '{') && token.close !== undefined) {
+        let inner = cursor + 1;
+        while (inner < token.close) {
+          const item = tokens[inner];
+          if (isToken(item, 'punct', '...') && tokens[inner + 1]?.kind === 'word') {
+            pushDeclaration(tokens[inner + 1]);
+            inner += 2;
+            continue;
+          }
+          if (item?.kind === 'word' && isToken(tokens[inner + 1], 'punct', ':')) {
+            // Cú pháp { externalProp: localAlias } chỉ kiểm tra localAlias, giữ nguyên tên hợp đồng ngoài.
+            const aliasToken = tokens[inner + 2];
+            if (aliasToken?.kind === 'word') {
+              pushDeclaration(aliasToken);
+              inner += 3;
+            } else if (aliasToken?.kind === 'punct' && aliasToken.close !== undefined) {
+              collectPatternIdentifiers(inner + 2, aliasToken.close + 1);
+              inner = aliasToken.close + 1;
+            } else {
+              inner += 2;
+            }
+          } else if (item?.kind === 'word' &&
+            (isToken(tokens[inner + 1], 'punct', ',') || isToken(tokens[inner + 1], 'punct', '=') || inner + 1 === token.close)) {
+            // Bỏ qua destructuring trùng tên khóa ngoài ({ db, authDir }) để không báo giả với hợp đồng ngoài.
+            inner++;
+          } else if (item?.kind === 'punct' && item.close !== undefined) {
+            inner = item.close + 1;
+          } else {
+            inner++;
+          }
+        }
+        cursor = token.close + 1;
+        continue;
+      }
+      if (isToken(token, 'punct', '[') && token.close !== undefined) {
+        collectPatternIdentifiers(cursor + 1, token.close);
+        cursor = token.close + 1;
+        continue;
+      }
+      if (token.kind === 'word' && !token.member) {
+        pushDeclaration(token);
+      }
+      cursor++;
+    }
+  }
+
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (isToken(token, 'punct', '(') && token.close !== undefined && isToken(tokens[token.close + 1], 'punct', '=>')) {
+      collectPatternIdentifiers(index + 1, token.close);
+      continue;
+    }
+    if (isToken(token, 'punct', '=>') && index > 0 && tokens[index - 1]?.kind === 'word' && !tokens[index - 1].member) {
+      pushDeclaration(tokens[index - 1]);
+      continue;
+    }
+    if (token.member || token.kind !== 'word') continue;
+
+    if (token.value === 'import') {
+      const next = tokens[index + 1];
+      if (next?.kind === 'word' && !next.member && next.value !== 'from') {
+        pushDeclaration(next);
+      }
+      let cursor = index + 1;
+      while (cursor < tokens.length && !isToken(tokens[cursor], 'word', 'from') && !isToken(tokens[cursor], 'punct', ';')) {
+        if (isToken(tokens[cursor], 'word', 'as') && tokens[cursor + 1]?.kind === 'word') {
+          pushDeclaration(tokens[cursor + 1]);
+          cursor += 2;
+          continue;
+        }
+        cursor++;
+      }
+      continue;
+    }
+
+    if (token.value === 'function') {
+      let cursor = index + 1;
+      if (isToken(tokens[cursor], 'punct', '*')) cursor++;
+      if (tokens[cursor]?.kind === 'word' && !tokens[cursor].member) {
+        pushDeclaration(tokens[cursor]);
+        cursor++;
+      }
+      if (isToken(tokens[cursor], 'punct', '(') && tokens[cursor].close !== undefined) {
+        collectPatternIdentifiers(cursor + 1, tokens[cursor].close);
+      }
+      continue;
+    }
+
+    if (token.value === 'class') {
+      if (tokens[index + 1]?.kind === 'word' && !tokens[index + 1].member) {
+        pushDeclaration(tokens[index + 1]);
+      }
+      continue;
+    }
+
+    if (token.value === 'catch' && isToken(tokens[index + 1], 'punct', '(') && tokens[index + 1].close !== undefined) {
+      collectPatternIdentifiers(index + 2, tokens[index + 1].close);
+      continue;
+    }
+
+    if (['const', 'let', 'var'].includes(token.value)) {
+      const next = tokens[index + 1];
+      if (next?.kind === 'word' && !next.member) {
+        pushDeclaration(next);
+      } else if (next?.kind === 'punct' && (next.value === '{' || next.value === '[') && next.close !== undefined) {
+        collectPatternIdentifiers(index + 1, next.close + 1);
+      }
+    }
+  }
+
+  return declarations;
+}
+
+/** Đọc tệp Legacy Baseline BR-026 nếu tồn tại để tách nợ cũ với vi phạm viết tắt mới. */
+function loadLegacyAbbreviationBaseline(repositoryRootDirectory, baseline) {
+  const candidates = [
+    filePath.join(repositoryRootDirectory, LEGACY_ABBREVIATION_BASELINE_RELATIVE_PATH),
+    ...(baseline !== repositoryRootDirectory ? [filePath.join(baseline, LEGACY_ABBREVIATION_BASELINE_RELATIVE_PATH)] : []),
+  ];
+  for (const candidatePath of candidates) {
+    if (!existsSync(candidatePath)) continue;
+    const parsed = JSON.parse(readFileSync(candidatePath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object') {
+      return { path: candidatePath, entries: parsed.entries };
+    }
+  }
+  return null;
+}
+
 /**
- * Quét mã Harness và tổng hợp tệp, blocker cùng góp ý.
- * @param {object} options Gốc `rootDir` và cờ `checkSyntax` (mặc định bật).
- * @returns {object} Báo cáo tệp quét, lỗi chặn, góp ý và cờ `ok` (true khi không có lỗi chặn).
+ * Quét mã Harness và tổng hợp tệp, blocker, nợ cũ BR-026 cùng góp ý.
+ * @param {object} options Gốc `rootDir`, cờ `checkSyntax`, `checkAbbreviations`, `includeAllRoots`.
+ * @returns {object} Báo cáo tệp quét, lỗi chặn, nợ BR-026, góp ý và cờ `ok`.
  */
-export function scanJsRules({ rootDir = process.cwd(), checkSyntax = true } = {}) {
+export function scanJsRules({
+  rootDir = process.cwd(),
+  checkSyntax = true,
+  checkAbbreviations = 'auto',
+  includeAllRoots = 'auto',
+} = {}) {
   rootDir = filePath.resolve(rootDir);
   const { files, baseline } = sourceFiles(rootDir);
+  const extraFiles = includeAllRoots === false ? new Map() : extraJavaScriptFiles(rootDir, baseline);
+  const loadedBaseline = loadLegacyAbbreviationBaseline(rootDir, baseline);
+  const enforceAbbreviations = checkAbbreviations === true || (checkAbbreviations === 'auto' && loadedBaseline !== null);
   const blockers = [];
   const advisories = [];
+  const legacyAbbreviationDebt = [];
+  const observedAbbreviationsByFile = {};
   const scannedFiles = [];
   // Một cây cũ được truyền qua --root có thể đặt danh sách tài nguyên tại controller HTTP hoặc ngay trong server.
   const controllerCandidates = ['controllers/hypertext_transfer_protocol_controller.mjs', 'controllers/http.mjs', 'server.mjs'];
   const controller = controllerCandidates.find((file) => files.has(file)) ?? 'server.mjs';
   let controllerTokens = [];
-  /** Lưu lỗi kèm đường dẫn đầy đủ tính từ thư mục mã Harness. */
+  /** Lưu lỗi kèm đường dẫn đầy đủ tính từ gốc repo. */
   const addBlocker = (file, line, rule, message) =>
     blockers.push({ file: HARNESS_SRC + '/' + file, line, rule, message });
 
+  /** Kiểm tra vi phạm viết tắt BR-026 trên một tệp, đối chiếu với Legacy Baseline nếu có. */
+  function inspectAbbreviationsForFile(repositoryRelativeFile, tokenStreams) {
+    const fileBaseline = loadedBaseline?.entries?.[repositoryRelativeFile] ?? {};
+    const seenCountByIdentifier = new Map();
+    for (const tokens of tokenStreams) {
+      for (const declaration of collectDeclaredIdentifiers(tokens)) {
+        const forbiddenSegment = findForbiddenAbbreviationSegment(declaration.name);
+        if (!forbiddenSegment) continue;
+        const nextCount = (seenCountByIdentifier.get(declaration.name) ?? 0) + 1;
+        seenCountByIdentifier.set(declaration.name, nextCount);
+        observedAbbreviationsByFile[repositoryRelativeFile] ??= {};
+        observedAbbreviationsByFile[repositoryRelativeFile][declaration.name] = nextCount;
+        if (!enforceAbbreviations) continue;
+        const allowedLegacyCount = Number(fileBaseline[declaration.name] ?? 0);
+        if (nextCount <= allowedLegacyCount) {
+          legacyAbbreviationDebt.push({
+            file: repositoryRelativeFile,
+            line: declaration.line,
+            identifier: declaration.name,
+            segment: forbiddenSegment,
+          });
+        } else {
+          blockers.push({
+            file: repositoryRelativeFile,
+            line: declaration.line,
+            rule: 'JSCC-NO-ABBREVIATION',
+            message: `Tên tự định nghĩa "${declaration.name}" chứa viết tắt bị cấm "${forbiddenSegment}" (BR-026).`,
+          });
+        }
+      }
+    }
+  }
+
   for (const file of [...files.keys()].filter(file => JAVASCRIPT_FILE.test(file)).sort()) {
     const absolute = files.get(file);
-    scannedFiles.push(HARNESS_SRC + '/' + file);
+    const fullRelativePath = HARNESS_SRC + '/' + file;
+    scannedFiles.push(fullRelativePath);
     if (checkSyntax) {
       const result = spawnSync(process.execPath, ['--check', absolute], { shell: false, encoding: 'utf8' });
       if (result.status !== 0) {
@@ -524,7 +785,7 @@ export function scanJsRules({ rootDir = process.cwd(), checkSyntax = true } = {}
     const tokenStreams = findTokens(source);
     const lineCount = source.split(/\r\n|[\r\n\u2028\u2029]/u).length - Number(/[\r\n\u2028\u2029]$/u.test(source));
     if (lineCount > REVIEW_LINE_COUNT) {
-      advisories.push({ file: HARNESS_SRC + '/' + file, line: 1, rule: 'JSCC-FILE-LENGTH',
+      advisories.push({ file: fullRelativePath, line: 1, rule: 'JSCC-FILE-LENGTH',
         message: 'Tệp có ' + lineCount + ' dòng, xem lại trách nhiệm của module.' });
     }
     /** Gắn tên tệp hiện tại vào lỗi do các bước kiểm tra báo ra. */
@@ -533,10 +794,74 @@ export function scanJsRules({ rootDir = process.cwd(), checkSyntax = true } = {}
       checkImports(tokens, file, rootDir, baseline, report);
       checkCode(tokens, file, report);
     }
+    inspectAbbreviationsForFile(fullRelativePath, tokenStreams);
     if (file === controller) controllerTokens = tokenStreams[0];
   }
   checkStaticFiles(files, controller, controllerTokens, addBlocker);
-  return { ok: blockers.length === 0, rootDir, scannedFiles, blockers, advisories };
+
+  // Quét cú pháp, shell: true và BR-026 trên toàn bộ thư mục JavaScript còn lại (test, scripts, AIControlPlane, skills).
+  for (const repositoryRelativeFile of [...extraFiles.keys()].sort()) {
+    const absolute = extraFiles.get(repositoryRelativeFile);
+    scannedFiles.push(repositoryRelativeFile);
+    if (checkSyntax) {
+      const result = spawnSync(process.execPath, ['--check', absolute], { shell: false, encoding: 'utf8' });
+      if (result.status !== 0) {
+        const lines = (result.stderr ?? '').split(/\r?\n/u);
+        const line = Number(lines[0]?.match(/:(\d+)$/u)?.[1] ?? 1);
+        const message = lines.find(text => text.startsWith('SyntaxError:')) ?? result.error?.message ??
+          'node --check không thành công (' + (result.signal ?? result.status) + ').';
+        blockers.push({ file: repositoryRelativeFile, line, rule: 'JSCC-SYNTAX', message });
+        continue;
+      }
+    }
+    const source = readFileSync(absolute, 'utf8');
+    const tokenStreams = findTokens(source);
+    const reportExtra = (line, rule, message) => blockers.push({ file: repositoryRelativeFile, line, rule, message });
+    if (!repositoryRelativeFile.startsWith('Tools/AgentHarness/test/')) {
+      for (const tokens of tokenStreams) {
+        checkCode(tokens, repositoryRelativeFile, reportExtra);
+      }
+    }
+    inspectAbbreviationsForFile(repositoryRelativeFile, tokenStreams);
+  }
+
+  return {
+    ok: blockers.length === 0,
+    rootDir,
+    scannedFiles,
+    blockers,
+    advisories,
+    legacyAbbreviationDebt,
+    observedAbbreviationsByFile,
+  };
+}
+
+/** Ghi tệp Legacy Baseline BR-026 để khóa nợ cũ (không tạo ngoại lệ vĩnh viễn; mục tiêu 0 trước cuối Phase 3). */
+export function writeLegacyAbbreviationBaseline(repositoryRootDirectory, observedAbbreviationsByFile) {
+  const baselineAbsolutePath = filePath.join(filePath.resolve(repositoryRootDirectory), LEGACY_ABBREVIATION_BASELINE_RELATIVE_PATH);
+  const sortedEntries = Object.fromEntries(
+    Object.entries(observedAbbreviationsByFile)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([file, counts]) => [
+        file,
+        Object.fromEntries(Object.entries(counts).sort(([left], [right]) => left.localeCompare(right))),
+      ]),
+  );
+  const totalLegacyOccurrences = Object.values(sortedEntries)
+    .flatMap((counts) => Object.values(counts))
+    .reduce((sum, count) => sum + count, 0);
+  const payload = {
+    schemaVersion: 1,
+    policyReference: 'BR-026 / Q4 (OL-2026-12-01-A01)',
+    permanentExemptionsAllowed: false,
+    targetZeroPhase: 'Phase 3',
+    generatedAt: new Date().toISOString(),
+    totalLegacyFiles: Object.keys(sortedEntries).length,
+    totalLegacyOccurrences,
+    entries: sortedEntries,
+  };
+  writeFileSync(baselineAbsolutePath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+  return payload;
 }
 
 /** Đọc tùy chọn CLI, in lỗi và góp ý rồi trả mã thoát theo kết quả quét.
@@ -544,14 +869,35 @@ export function scanJsRules({ rootDir = process.cwd(), checkSyntax = true } = {}
  * @returns {number} 0 khi quét xong và không có lỗi chặn. Trả 1 khi sai đối số hoặc có lỗi chặn.
  */
 function runCli(args) {
-  if (args.length && (args.length !== 2 || args[0] !== '--root' || !args[1])) {
-    console.error('Cách dùng: node Tools/AIControlPlane/scan_javascript_rules.mjs [--root <dir>]');
-    return 1;
+  let targetRoot;
+  let shouldWriteBaseline = false;
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--root' && args[index + 1]) {
+      targetRoot = args[++index];
+    } else if (args[index] === '--write-baseline') {
+      shouldWriteBaseline = true;
+    } else {
+      console.error('Cách dùng: node Tools/AIControlPlane/scan_javascript_rules.mjs [--root <dir>] [--write-baseline]');
+      return 1;
+    }
   }
-  const { ok, scannedFiles, blockers, advisories } = scanJsRules({ rootDir: args[1] });
+  const { ok, scannedFiles, blockers, advisories, legacyAbbreviationDebt, observedAbbreviationsByFile } = scanJsRules({
+    rootDir: targetRoot,
+    checkAbbreviations: shouldWriteBaseline ? false : 'auto',
+  });
+  if (shouldWriteBaseline) {
+    const baselineSummary = writeLegacyAbbreviationBaseline(targetRoot ?? process.cwd(), observedAbbreviationsByFile);
+    console.log(
+      `Đã ghi Legacy Baseline BR-026: ${baselineSummary.totalLegacyFiles} tệp · ${baselineSummary.totalLegacyOccurrences} mục nợ cũ (mục tiêu về 0 ở Phase 3).`,
+    );
+    return 0;
+  }
   for (const { file, line, rule, message } of blockers) console.error(file + ':' + line + ' | ' + rule + ' | ' + message);
   for (const { file, line, rule, message } of advisories) console.log(file + ':' + line + ' | ' + rule + ' | ' + message);
-  console.log('Đã quét ' + scannedFiles.length + ' tệp · ' + blockers.length + ' blocker · ' + advisories.length + ' advisory.');
+  console.log(
+    'Đã quét ' + scannedFiles.length + ' tệp · ' + blockers.length + ' blocker · ' +
+    advisories.length + ' advisory · ' + legacyAbbreviationDebt.length + ' nợ cũ BR-026.',
+  );
   return ok ? 0 : 1;
 }
 

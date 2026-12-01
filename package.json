@@ -3,7 +3,7 @@
   "version": "3.3.1",
   "private": true,
   "type": "module",
-  "description": "Standalone Multi-Agent Orchestration Harness (Node.js 24, zero external node_modules)",
+  "description": "Standalone Multi-Agent Orchestration Harness (Node.js 24 ESM runtime with 0 production dependencies; Playwright in devDependencies for dev/QA only)",
   "scripts": {
     "start": "node Tools/AgentHarness/src/server.mjs",
     "test:ux": "node --test Tools/AgentHarness/test/test_user_experience_endpoints.mjs",
@@ -11,11 +11,16 @@
     "test:stacks": "node --test Tools/AgentHarness/test/test_project_stacks.mjs",
     "test:m32": "node --test Tools/AgentHarness/test/test_orchestration.mjs",
     "test:e2e": "node --test Tools/AgentHarness/test/test_harness_end_to_end.mjs",
+    "test:phase1a": "node --test Tools/AgentHarness/test/test_phase1a_*.mjs",
     "test:clean-room": "node Tools/AgentHarness/scripts/clean_room_smoke_test.mjs",
     "test:all": "npm run test:ux && npm run test:cdp && npm run test:stacks && npm run test:m32 && npm run test:e2e && npm run test:clean-room",
-    "scan:secrets": "node Tools/AIControlPlane/scan_secrets.mjs"
+    "scan:secrets": "node Tools/AIControlPlane/scan_secrets.mjs",
+    "scan:js": "node Tools/AIControlPlane/scan_javascript_rules.mjs"
   },
   "engines": {
     "node": ">=24.0.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.65.1"
   }
 }

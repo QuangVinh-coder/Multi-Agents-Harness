@@ -11,8 +11,10 @@
 import fileSystem from "node:fs";
 import filePath from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
 const DEFAULT_INTERVAL_MS = 120_000; // Chu kỳ mặc định của hồ sơ build dài (TW-14).
+export const MAXIMUM_WATCHDOG_STALL_RESTARTS = 2;
 const WATCHDOG_PROFILES = Object.freeze({
   cli: { profile: "cli", intervalMs: 15_000, maxRetries: 0, autoRestartOnStall: false },
   llm: { profile: "llm", intervalMs: 360_000, maxRetries: 0, autoRestartOnStall: false },
@@ -101,9 +103,9 @@ function updateBranchWatchdogState(branchPath, patch) {
 /** Đọc profile watchdog, cờ giới hạn và lệnh con từ đối số CLI.
  * @param {string[]} argv Đối số sau tên script.
  * @returns {object} Cấu hình lần chạy, gồm profile và lệnh con.
- * @throws Khi tên profile không được hỗ trợ.
+ * @throws Khi tên profile, số lần thử lại hoặc đường dẫn nhánh không hợp lệ.
  */
-function parseOptions(argv) {
+export function parseWatchdogOptions(argv) {
   const sepIdx = argv.indexOf("--");
   const flagPart = sepIdx >= 0 ? argv.slice(0, sepIdx) : argv;
   const cmdPart = sepIdx >= 0 ? argv.slice(sepIdx + 1) : [];
@@ -139,10 +141,26 @@ function parseOptions(argv) {
     } else if (k === "--label" && next) opts.label = flagPart[++i];
     else if (k === "--interval-ms" && next) opts.intervalMs = Math.max(100, Number(flagPart[++i]) || DEFAULT_INTERVAL_MS);
     else if (k === "--wall-timeout-ms" && next) opts.wallTimeoutMs = Math.max(100, Number(flagPart[++i]) || 0);
-    else if (k === "--max-retries" && next) opts.maxRetries = Math.max(0, Number(flagPart[++i]) || 0);
+    else if (k === "--max-retries" && next) {
+      const parsedRetries = Number(flagPart[++i]);
+      if (!Number.isSafeInteger(parsedRetries) || parsedRetries < 0 || parsedRetries > MAXIMUM_WATCHDOG_STALL_RESTARTS) {
+        throw new Error(`ERROR_WATCHDOG_MAX_RETRIES_EXCEEDED: --max-retries phải là số nguyên từ 0 đến ${MAXIMUM_WATCHDOG_STALL_RESTARTS}.`);
+      }
+      opts.maxRetries = parsedRetries;
+    }
     else if (k === "--log-file" && next) opts.logFile = flagPart[++i];
     else if (k === "--done-regex" && next) opts.doneRegex = flagPart[++i];
-    else if (k === "--branch" && next) opts.branch = flagPart[++i];
+    else if (k === "--branch" && next) {
+      const normalizedBranch = String(flagPart[++i]).replaceAll("\\", "/").replace(/^\/+|\/+$/gu, "");
+      if (
+        filePath.isAbsolute(normalizedBranch) ||
+        normalizedBranch.includes("..") ||
+        !normalizedBranch.startsWith("agents/branches/")
+      ) {
+        throw new Error(`ERROR_WATCHDOG_BRANCH_PATH_INVALID: --branch phải nằm trong agents/branches/: ${normalizedBranch}`);
+      }
+      opts.branch = normalizedBranch;
+    }
   }
   if (legacyBuildProfile && opts.doneRegex === DEFAULT_DONE_REGEX) {
     opts.doneRegex += "|Exiting batchmode successfully now!";
@@ -307,69 +325,76 @@ async function runSingleAttempt(opts, attemptIndex) {
   });
 }
 
-const opts = parseOptions(process.argv.slice(2));
+/** Chạy điểm vào CLI của watchdog khi được gọi trực tiếp bằng Node.js. */
+async function runWatchdogCommandLine() {
+  const opts = parseWatchdogOptions(process.argv.slice(2));
 
-if (opts.mode === "describe-profile") {
-  console.log(JSON.stringify({
-    profile: opts.profile,
-    intervalMs: opts.intervalMs,
-    maxRetries: opts.maxRetries,
-    autoRestartOnStall: opts.autoRestartOnStall,
-  }));
-  process.exit(0);
-}
-
-if (opts.mode === "scan" || opts.mode === "sweep") {
-  const report = {
-    scannedAt: new Date().toISOString(),
-    watchdogIntervalSeconds: 120,
-    orchestratorStateExists: fileSystem.existsSync(filePath.join(process.cwd(), "agents/branches/ORCHESTRATOR_STATE.json")),
-  };
-  console.log(JSON.stringify(report, null, 2));
-  process.exit(0);
-}
-
-if (!opts.cmd) {
-  console.error("Cách gọi: watchdog_runner.mjs run --label <name> [options] -- <command> [args...]");
-  process.exit(2);
-}
-
-let finalOutcome = null;
-const restartedFromStall = [];
-
-for (let attempt = 1; attempt <= opts.maxRetries + 1; attempt++) {
-  updateBranchWatchdogState(opts.branch, {
-    watchdogLabel: opts.label,
-    watchdogAttempt: attempt,
-    watchdogLastCheckAt: new Date().toISOString(),
-  });
-  const outcome = await runSingleAttempt(opts, attempt);
-  finalOutcome = outcome;
-
-  if (outcome.status === "STALLED_MID_TASK" && attempt <= opts.maxRetries) {
-    restartedFromStall.push({
-      attempt,
-      pid: outcome.pid,
-      note: outcome.note,
-    });
-    console.error(`[WATCHDOG] ${outcome.note} -> Đang tự động khởi động lại (lần ${attempt + 1}/${opts.maxRetries + 1})...`);
-    continue;
+  if (opts.mode === "describe-profile") {
+    console.log(JSON.stringify({
+      profile: opts.profile,
+      intervalMs: opts.intervalMs,
+      maxRetries: opts.maxRetries,
+      autoRestartOnStall: opts.autoRestartOnStall,
+    }));
+    process.exit(0);
   }
-  break;
+
+  if (opts.mode === "scan" || opts.mode === "sweep") {
+    const report = {
+      scannedAt: new Date().toISOString(),
+      watchdogIntervalSeconds: 120,
+      orchestratorStateExists: fileSystem.existsSync(filePath.join(process.cwd(), "agents/branches/ORCHESTRATOR_STATE.json")),
+    };
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(0);
+  }
+
+  if (!opts.cmd) {
+    console.error("Cách gọi: watchdog_runner.mjs run --label <name> [options] -- <command> [args...]");
+    process.exit(2);
+  }
+
+  let finalOutcome = null;
+  const restartedFromStall = [];
+
+  for (let attempt = 1; attempt <= opts.maxRetries + 1; attempt++) {
+    updateBranchWatchdogState(opts.branch, {
+      watchdogLabel: opts.label,
+      watchdogAttempt: attempt,
+      watchdogLastCheckAt: new Date().toISOString(),
+    });
+    const outcome = await runSingleAttempt(opts, attempt);
+    finalOutcome = outcome;
+
+    if (outcome.status === "STALLED_MID_TASK" && opts.autoRestartOnStall && attempt <= opts.maxRetries) {
+      restartedFromStall.push({
+        attempt,
+        pid: outcome.pid,
+        note: outcome.note,
+      });
+      console.error(`[WATCHDOG] ${outcome.note} -> Đang tự động khởi động lại (lần ${attempt + 1}/${opts.maxRetries + 1})...`);
+      continue;
+    }
+    break;
+  }
+
+  const summary = {
+    label: opts.label,
+    finalStatus: finalOutcome.status,
+    exitCode: finalOutcome.exitCode,
+    attemptsUsed: finalOutcome.attempt,
+    restartedFromStall,
+    note: finalOutcome.note || null,
+  };
+
+  updateBranchWatchdogState(opts.branch, {
+    watchdogSummary: summary,
+  });
+
+  console.log(`[WATCHDOG_SUMMARY] ${JSON.stringify(summary)}`);
+  process.exit(finalOutcome.exitCode ?? 1);
 }
 
-const summary = {
-  label: opts.label,
-  finalStatus: finalOutcome.status,
-  exitCode: finalOutcome.exitCode,
-  attemptsUsed: finalOutcome.attempt,
-  restartedFromStall,
-  note: finalOutcome.note || null,
-};
-
-updateBranchWatchdogState(opts.branch, {
-  watchdogSummary: summary,
-});
-
-console.log(`[WATCHDOG_SUMMARY] ${JSON.stringify(summary)}`);
-process.exit(finalOutcome.exitCode ?? 1);
+if (process.argv[1] && pathToFileURL(filePath.resolve(process.argv[1])).href === import.meta.url) {
+  await runWatchdogCommandLine();
+}

@@ -4,7 +4,7 @@
  */
 import { MODES, normalizeProject, options, projectKey, taskId } from '../../views/workspace_view.js';
 
-export const ROLES = ['Orchestrator', 'Researcher', 'Lead', 'Executor', 'Tester', 'CTO', 'Commenter'];
+export const ROLES = ['Orchestrator', 'Planner', 'Researcher', 'Maintainer', 'Lead', 'Executor', 'Tester', 'CTO', 'Commenter'];
 export const LIVE_STATES = new Set(['RESERVED', 'RUNNING', 'START_UNKNOWN']);
 export const DONE_STATES = new Set(['EXITED', 'COMMITTED', 'FAILED_TO_START']);
 const SSE_RETRY_MIN_MS = 300;
@@ -42,27 +42,27 @@ const FALLBACK_POLICY = {
   defaultPreset: DEFAULT_PRESET,
   providers: {
     antigravity: { models: {
-      'gemini-4-neon': { label: 'Gemini 4 Neon', roles: ['ORCHESTRATOR', 'RESEARCHER', 'CTO'] },
-      'gemini-4-argon': { label: 'Gemini 4 Argon', roles: ['ORCHESTRATOR', 'CTO'] },
+      'gemini-4-neon': { label: 'Gemini 4 Neon', roles: ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'CTO'] },
+      'gemini-4-argon': { label: 'Gemini 4 Argon', roles: ['ORCHESTRATOR', 'PLANNER', 'CTO'], sunsetAt: '2026-11-30T00:00:00+07:00' },
       'gemini-4-hydrogen': { label: 'Gemini 4 Hydrogen', roles: ['COMMENTER'] },
-      'gemini-4-carbon': { label: 'Gemini 4 Carbon', ownerLocked: true },
+      'gemini-4-carbon': { label: 'Gemini 4 Carbon', roles: ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'CTO'] },
     } },
     codex: { models: {
-      'gpt-6.2-sol': { label: 'GPT-6.2 Sol', roles: ['ORCHESTRATOR', 'LEAD', 'EXECUTOR', 'TESTER'] },
-      'gpt-6.2-astra': { label: 'GPT-6.2 Astra', roles: ['ORCHESTRATOR', 'LEAD', 'CTO', 'TESTER'] },
+      'gpt-6.2-sol': { label: 'GPT-6.2 Sol', roles: ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'LEAD', 'EXECUTOR', 'TESTER'] },
+      'gpt-6.2-astra': { label: 'GPT-6.2 Astra', roles: ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'LEAD', 'CTO', 'TESTER'] },
     } },
     claude: { models: {
-      'claude-opus-5.5': { label: 'Claude Opus 5.5', roles: ['ORCHESTRATOR', 'CTO'] },
-      'claude-sonnet-5.5': { label: 'Claude Sonnet 5.5', roles: ['LEAD', 'EXECUTOR', 'TESTER'] },
+      'claude-opus-5.5': { label: 'Claude Opus 5.5', roles: ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'CTO'] },
+      'claude-sonnet-5.5': { label: 'Claude Sonnet 5.5', roles: ['PLANNER', 'RESEARCHER', 'MAINTAINER', 'LEAD', 'EXECUTOR', 'TESTER'] },
     } },
   },
   presets: {
-    [DEFAULT_PRESET]: preset('Harness Default (Gemini + Codex)', neon, neon, lead, sol, sol, astra, hydrogen),
-    'claude-codex-hybrid': preset('Claude Code + Codex Hybrid', opus, { ...opus, effort: 'medium' },
-      lead, sol, sol, { ...opus, effort: 'medium' }),
-    'all-codex': preset('All-Codex Team', astra, astra, lead, sol, sol, astra),
-    'all-claude': preset('All-Claude Code Team', opus, { ...opus, effort: 'medium' },
-      { ...opus, effort: 'medium' }, sonnet, sonnet, { ...opus, effort: 'medium' }),
+    [DEFAULT_PRESET]: preset('Harness Default (Gemini + Codex)', neon, neon, neon, neon, lead, sol, sol, astra, hydrogen),
+    'claude-codex-hybrid': preset('Claude Code + Codex Hybrid', opus, opus, { ...opus, effort: 'medium' },
+      { ...opus, effort: 'medium' }, lead, sol, sol, { ...opus, effort: 'medium' }),
+    'all-codex': preset('All-Codex Team', astra, astra, astra, astra, lead, sol, sol, astra),
+    'all-claude': preset('All-Claude Code Team', opus, opus, { ...opus, effort: 'medium' },
+      { ...opus, effort: 'medium' }, { ...opus, effort: 'medium' }, sonnet, sonnet, { ...opus, effort: 'medium' }),
   },
 };
 
@@ -428,10 +428,14 @@ export function createWorkspaceController(view) {
    */
   function modelsFor(role, providerId = null, currentModel = '') {
     const presetModels = new Set(Object.values(policy.presets).map(preset => preset.roles?.[role]?.model));
+    const currentTimeMilliseconds = Date.now();
     return options(policy.providers).flatMap(([provider, info]) =>
-      options(info.models).filter(([id, model]) =>
-        (!providerId || providerId === provider) &&
-        (model.ownerLocked || model.roles?.includes(role) || presetModels.has(id) || id === currentModel))
+      options(info.models).filter(([id, model]) => {
+        if (providerId && providerId !== provider) return false;
+        const isModelSunset = Boolean(model.sunsetAt) && currentTimeMilliseconds >= Date.parse(model.sunsetAt);
+        if (isModelSunset && id !== currentModel) return false;
+        return Boolean(model.ownerLocked || model.roles?.includes(role) || presetModels.has(id) || id === currentModel);
+      })
         .map(([id, model]) => ({ id, provider, ...model })));
   }
 

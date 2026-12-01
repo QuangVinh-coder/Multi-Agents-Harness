@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 import filePath from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { captureWorkspaceFingerprint } from "./workspace_fingerprint.mjs";
 import {
   consumeAssignmentGrantSlot,
@@ -52,117 +53,144 @@ function fail(msg, code = 2) {
   process.exit(code);
 }
 
-const argv = process.argv.slice(2);
-const opts = {
-  model: "",
-  promptFile: "",
-  out: "",
-  externalDocs: [],
-  timeout: 600,
-  reuseIfVerified: false,
-  autoFallbackSunset: false,
-  freeformMarkdown: false,
-  grantTask: process.env.COMPANY_GRANT_TASK || "",
-  grantSlot: process.env.COMPANY_GRANT_SLOT || "",
-};
-for (let i = 0; i < argv.length; i++) {
-  const a = argv[i];
-  if (a === "--model") opts.model = argv[++i] || "";
-  else if (a === "--prompt-file") opts.promptFile = argv[++i] || "";
-  else if (a === "--out") opts.out = argv[++i] || "";
-  else if (a === "--external-doc") opts.externalDocs.push(argv[++i] || "");
-  else if (a === "--timeout") opts.timeout = Number(argv[++i] || "600");
-  else if (a === "--reuse-if-verified") opts.reuseIfVerified = true;
-  else if (a === "--auto-fallback-sunset") opts.autoFallbackSunset = true;
-  else if (a === "--freeform-markdown") opts.freeformMarkdown = true;
-  else if (a === "--grant-task") opts.grantTask = argv[++i] || "";
-  else if (a === "--grant-slot") opts.grantSlot = argv[++i] || "";
-  else fail(`Tham số không hợp lệ: ${a}`);
+/** Tính mã băm SHA-256 của tệp Plan để khóa phiên bản báo cáo Research (N08). */
+export function computePlanSha256(planFilePath) {
+  if (!planFilePath || !fileSystem.existsSync(planFilePath) || !fileSystem.statSync(planFilePath).isFile()) {
+    throw new Error(`ERROR_RESEARCH_PLAN_FILE_MISSING: Không tìm thấy --plan-file: ${planFilePath}`);
+  }
+  return createHash("sha256").update(fileSystem.readFileSync(planFilePath)).digest("hex");
 }
 
-if (!opts.model || !opts.promptFile || !opts.out) {
-  fail(
-    "Cách gọi: run_research.mjs --model <label> --prompt-file <file> --out docs/research/<slug>/<file>.md [--external-doc <file>] [--reuse-if-verified] [--auto-fallback-sunset]"
-  );
-}
-
-try {
-  const resolved = resolveArgonModel(opts.model, "high", opts.autoFallbackSunset);
-  opts.model = resolved.model;
-} catch (err) {
-  fail(err.message, 2);
-}
-
-if (!ALLOWED_MODELS.has(opts.model)) {
-  fail(
-    `Model "${opts.model}" không được phép theo CPG-02 (chỉ cho phép: ${[...ALLOWED_MODELS].join(", ")}).`
-  );
-}
-if (!fileSystem.existsSync(opts.promptFile)) {
-  fail(`Không tìm thấy --prompt-file: ${opts.promptFile}`);
-}
-
-const researchRoot = filePath.join(ROOT, "docs", "research");
-const outAbs = filePath.resolve(ROOT, opts.out);
-const relative = filePath.relative(researchRoot, outAbs).replaceAll("\\", "/");
-if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.md$/.test(relative))
-  fail("Đường dẫn báo cáo phải có dạng docs/research/<plan>/<tên>.md.");
-if (!Number.isInteger(opts.timeout) || opts.timeout < 1 || opts.timeout > 3600)
-  fail("Timeout phải từ 1 đến 3600 giây.");
-
-/** Kiểm tra tệp đã có dấu xác minh và finding R-01 để có thể dùng lại. */
-function isVerifiedReportOnDisk(fileAbs) {
-  if (!fileSystem.existsSync(fileAbs)) return false;
+/** Kiểm tra báo cáo trên đĩa có dấu xác minh, có R-01 và khớp đúng planSha256 khi có khóa Plan. */
+export function isVerifiedResearchReportForPlan(fileAbsolutePath, expectedPlanSha256 = null) {
+  if (!fileSystem.existsSync(fileAbsolutePath)) return false;
   try {
-    const content = fileSystem.readFileSync(fileAbs, "utf8");
-    return (
-      /^<!--\s*model:\s*[^;]+;\s*conversation:\s*[\da-f-]{36};\s*read_only_verified:\s*true\s*-->/i.test(
-        content.trim()
-      ) && /### R-01\b/.test(content)
-    );
+    const content = fileSystem.readFileSync(fileAbsolutePath, "utf8");
+    const headerMatch = /^<!--\s*([^>]+?)\s*-->/u.exec(content.trim());
+    if (!headerMatch) return false;
+    const headerText = headerMatch[1];
+    const hasCoreFields =
+      /\bmodel:\s*[^;]+/i.test(headerText) &&
+      /\bconversation:\s*[\da-f-]{36}\b/i.test(headerText) &&
+      /\bread_only_verified:\s*true\b/i.test(headerText);
+    if (!hasCoreFields || !/### R-01\b/.test(content)) return false;
+    if (expectedPlanSha256) {
+      const planHashMatch = /\bplan_sha256:\s*([a-f0-9]{64})\b/i.exec(headerText);
+      if (!planHashMatch || planHashMatch[1].toLowerCase() !== String(expectedPlanSha256).toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
   } catch {
     return false;
   }
 }
 
-if (opts.reuseIfVerified && isVerifiedReportOnDisk(outAbs)) {
-  console.log(`ALREADY_COMPLETED_ON_DISK: ${opts.out}`);
-  process.exit(0);
-}
-
-if (opts.grantTask || opts.grantSlot) {
-  if (!opts.grantTask || !opts.grantSlot) {
-    fail("Phải truyền đủ cả --grant-task và --grant-slot.", 2);
+/** Chạy toàn bộ quy trình nghiên cứu độc lập từ CLI khi được gọi trực tiếp. */
+async function runResearchCommandLine() {
+  const argv = process.argv.slice(2);
+  const opts = {
+    model: "",
+    promptFile: "",
+    planFile: "",
+    out: "",
+    externalDocs: [],
+    timeout: 600,
+    reuseIfVerified: false,
+    autoFallbackSunset: false,
+    freeformMarkdown: false,
+    grantTask: process.env.COMPANY_GRANT_TASK || "",
+    grantSlot: process.env.COMPANY_GRANT_SLOT || "",
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--model") opts.model = argv[++i] || "";
+    else if (a === "--prompt-file") opts.promptFile = argv[++i] || "";
+    else if (a === "--plan-file") opts.planFile = argv[++i] || "";
+    else if (a === "--out") opts.out = argv[++i] || "";
+    else if (a === "--external-doc") opts.externalDocs.push(argv[++i] || "");
+    else if (a === "--timeout") opts.timeout = Number(argv[++i] || "600");
+    else if (a === "--reuse-if-verified") opts.reuseIfVerified = true;
+    else if (a === "--auto-fallback-sunset") opts.autoFallbackSunset = true;
+    else if (a === "--freeform-markdown") opts.freeformMarkdown = true;
+    else if (a === "--grant-task") opts.grantTask = argv[++i] || "";
+    else if (a === "--grant-slot") opts.grantSlot = argv[++i] || "";
+    else fail(`Tham số không hợp lệ: ${a}`);
   }
-  const effortMatch = opts.model.match(/\((Medium|High|XHigh)\)/i);
+
+  if (!opts.model || !opts.promptFile || !opts.out) {
+    fail(
+      "Cách gọi: run_research.mjs --model <label> --prompt-file <file> --out docs/research/<slug>/<file>.md [--plan-file <plan.md>] [--external-doc <file>] [--reuse-if-verified] [--auto-fallback-sunset]"
+    );
+  }
+
   try {
-    consumeAssignmentGrantSlot(ROOT, opts.grantTask, opts.grantSlot, {
-      provider: "gemini",
-      model: opts.model,
-      effort: effortMatch ? effortMatch[1].toLowerCase() : "high",
-      autoFallbackSunset: opts.autoFallbackSunset,
-    });
+    const resolved = resolveArgonModel(opts.model, "high", opts.autoFallbackSunset);
+    opts.model = resolved.model;
   } catch (err) {
     fail(err.message, 2);
   }
-}
 
-/** Từ chối đường dẫn báo cáo có liên kết hoặc tên tệp đã tồn tại. */
-function checkOutput() {
-  for (const dir of [
-    filePath.join(ROOT, "docs"),
-    researchRoot,
-    filePath.dirname(outAbs),
-  ]) {
-    if (
-      fileSystem.existsSync(dir) &&
-      (fileSystem.lstatSync(dir).isSymbolicLink() ||
-        filePath.relative(dir, fileSystem.realpathSync.native(dir)) !== "")
-    )
-      fail("Đường dẫn báo cáo chứa liên kết.");
+  if (!ALLOWED_MODELS.has(opts.model)) {
+    fail(
+      `Model "${opts.model}" không được phép theo CPG-02 (chỉ cho phép: ${[...ALLOWED_MODELS].join(", ")}).`
+    );
   }
-  if (fileSystem.existsSync(outAbs)) fail("Báo cáo đã tồn tại, chọn tên phiên mới.");
-}
+  if (!fileSystem.existsSync(opts.promptFile)) {
+    fail(`Không tìm thấy --prompt-file: ${opts.promptFile}`);
+  }
+
+  const expectedPlanSha256 = opts.planFile ? computePlanSha256(filePath.resolve(ROOT, opts.planFile)) : null;
+
+  const researchRoot = filePath.join(ROOT, "docs", "research");
+  const outAbs = filePath.resolve(ROOT, opts.out);
+  const relative = filePath.relative(researchRoot, outAbs).replaceAll("\\", "/");
+  if (!/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+\.md$/.test(relative))
+    fail("Đường dẫn báo cáo phải có dạng docs/research/<plan>/<tên>.md.");
+  if (!Number.isInteger(opts.timeout) || opts.timeout < 1 || opts.timeout > 3600)
+    fail("Timeout phải từ 1 đến 3600 giây.");
+
+  if (opts.reuseIfVerified && isVerifiedResearchReportForPlan(outAbs, expectedPlanSha256)) {
+    console.log(`ALREADY_COMPLETED_ON_DISK: ${opts.out}`);
+    process.exit(0);
+  }
+
+  // Kiểm tra đường dẫn đầu ra trước khi tiêu lượt Assignment Grant để tránh đốt lượt khi tệp đích đã tồn tại (ADV-02).
+  checkOutput();
+
+  if (opts.grantTask || opts.grantSlot) {
+    if (!opts.grantTask || !opts.grantSlot) {
+      fail("Phải truyền đủ cả --grant-task và --grant-slot.", 2);
+    }
+    const effortMatch = opts.model.match(/\((Medium|High|XHigh)\)/i);
+    try {
+      consumeAssignmentGrantSlot(ROOT, opts.grantTask, opts.grantSlot, {
+        provider: "gemini",
+        model: opts.model,
+        effort: effortMatch ? effortMatch[1].toLowerCase() : "high",
+        autoFallbackSunset: opts.autoFallbackSunset,
+      });
+    } catch (err) {
+      fail(err.message, 2);
+    }
+  }
+
+  /** Từ chối đường dẫn báo cáo có liên kết hoặc tên tệp đã tồn tại. */
+  function checkOutput() {
+    for (const dir of [
+      filePath.join(ROOT, "docs"),
+      researchRoot,
+      filePath.dirname(outAbs),
+    ]) {
+      if (
+        fileSystem.existsSync(dir) &&
+        (fileSystem.lstatSync(dir).isSymbolicLink() ||
+          filePath.relative(dir, fileSystem.realpathSync.native(dir)) !== "")
+      )
+        fail("Đường dẫn báo cáo chứa liên kết.");
+    }
+    if (fileSystem.existsSync(outAbs)) fail("Báo cáo đã tồn tại, chọn tên phiên mới.");
+  }
 
 const secretLike =
   /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:AKIA[A-Z0-9]{16}|AIza[\w-]{35}|gh[pousr]_[a-zA-Z0-9]{30,}|xox[baprs]-[\w-]{10,}|sk-(?:proj-)?[\w-]{20,}|eyJ[\w-]{10,}\.eyJ[\w-]+[.][\w-]+)\b|\bBearer\s+[\w./+~-]{10,}|:\/\/[^/\s:@]+:[^/\s@]+@|(?:token|secret|api[_-]?key|password)["']?\s*[:=]\s*["']?[^\s"']{6,}/i;
@@ -380,22 +408,22 @@ async function run() {
   if (before !== await captureWorkspaceFingerprint(ROOT))
     fail("Working tree đã thay đổi trong lượt Research.");
   const result = providerResult(res);
+  const planHashFragment = expectedPlanSha256 ? "; plan_sha256: " + expectedPlanSha256 : "";
+  const verifiedCommentLine =
+    "<!-- model: " +
+    opts.model +
+    "; conversation: " +
+    result.conversationId +
+    planHashFragment +
+    "; read_only_verified: true -->";
   const report = opts.freeformMarkdown
     ? [
-        "<!-- model: " +
-          opts.model +
-          "; conversation: " +
-          result.conversationId +
-          "; read_only_verified: true -->",
+        verifiedCommentLine,
         ...detections.map((d) => "[PROMPT_INJECTION_BLOCKED] " + d),
         result.markdown,
       ].join("\n\n")
     : [
-        "<!-- model: " +
-          opts.model +
-          "; conversation: " +
-          result.conversationId +
-          "; read_only_verified: true -->",
+        verifiedCommentLine,
         "# Báo cáo rà soát độc lập",
         "Đối chiếu Plastic và hash file pending trước/sau lượt chạy đạt. Provider chỉ nhận gói dữ liệu qua stdin.",
         ...detections.map((d) => "[PROMPT_INJECTION_BLOCKED] " + d),
@@ -422,16 +450,21 @@ async function run() {
   console.log(
     "Đã lưu " + opts.out + " (conversation " + result.conversationId + ").",
   );
+  }
+
+  await run();
 }
 
-try {
-  await run();
-} catch (error) {
-  console.error(
-    "[run_research] " +
-      (error.exitCode
-        ? error.message
-        : "Không thể hoàn tất kiểm tra hoặc ghi báo cáo."),
-  );
-  process.exitCode = error.exitCode || 1;
+if (process.argv[1] && pathToFileURL(filePath.resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    await runResearchCommandLine();
+  } catch (error) {
+    console.error(
+      "[run_research] " +
+        (error.exitCode
+          ? error.message
+          : "Không thể hoàn tất kiểm tra hoặc ghi báo cáo."),
+    );
+    process.exitCode = error.exitCode || 1;
+  }
 }

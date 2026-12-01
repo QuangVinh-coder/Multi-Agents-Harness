@@ -2465,9 +2465,12 @@ export function createOrchestration({
       throw createFileSystemError('ERR_CHAT_LANE_REQUIRED');
     }
     const scope = taskId && m32.taskScopes?.[taskId] ? m32.taskScopes[taskId] : null;
-    // Lượt chat thông thường giữ vai PLANNER/EXECUTOR theo provider; chỉ consumer nội bộ được dùng vai ORCHESTRATOR.
-    const selectedRole = coordinatorHandoffInputs.has(input)
-      ? 'ORCHESTRATOR' : profile.provider === 'antigravity' ? 'PLANNER' : 'EXECUTOR';
+    // Chọn vai trò theo chế độ chat thực tế thay vì ép mọi lượt không phải Antigravity vào EXECUTOR.
+    const selectedRole = coordinatorHandoffInputs.has(input) || input.mode === 'auto_orchestrate'
+      ? 'ORCHESTRATOR'
+      : input.mode === 'plan_only'
+        ? 'PLANNER'
+        : 'EXECUTOR';
     const validatedSlot = validateSlotWithPolicy({ policy, presetId: policy.defaultPreset,
       slot: { role: selectedRole,
         provider: profile.provider, model: input.model, effort: input.effort, workerCount: 1 },

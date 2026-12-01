@@ -50,10 +50,10 @@ export const BUNDLED_DEFAULT_POLICY = {
       "models": {
         "gemini-pro-orchestrator-neon": { "label": "Orchestrator (Neon)", "roles": ["ORCHESTRATOR"] },
         "gemini-pro-orchestrator-argon": { "label": "Orchestrator (Argon)", "roles": ["ORCHESTRATOR"], "sunsetAt": "2026-11-30T00:00:00+07:00", "fallbackModel": "gemini-pro-orchestrator-neon" },
-        "gemini-4-neon": { "label": "Gemini 4 Neon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "CTO"] },
+        "gemini-4-neon": { "label": "Gemini 4 Neon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO"] },
         "gemini-4-argon": { "label": "Gemini 4 Argon", "roles": ["ORCHESTRATOR", "PLANNER", "CTO"], "sunsetAt": "2026-11-30T00:00:00+07:00", "fallbackModel": "gemini-4-neon", "fallbackEffort": "xhigh" },
         "gemini-4-hydrogen": { "label": "Gemini 4 Hydrogen", "roles": ["COMMENTER"], "minEffort": "high" },
-        "gemini-4-carbon": { "label": "Gemini 4 Carbon", "ownerLocked": true }
+        "gemini-4-carbon": { "label": "Gemini 4 Carbon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO"] }
       }
     },
     "codex": {
@@ -64,8 +64,8 @@ export const BUNDLED_DEFAULT_POLICY = {
       "supportsFastMode": true,
       "efforts": ["low", "medium", "high", "xhigh"],
       "models": {
-        "gpt-6.2-sol": { "label": "GPT-6.2 Sol", "roles": ["ORCHESTRATOR", "LEAD", "EXECUTOR", "TESTER"] },
-        "gpt-6.2-astra": { "label": "GPT-6.2 Astra", "roles": ["ORCHESTRATOR", "PLANNER", "LEAD", "CTO", "TESTER"] }
+        "gpt-6.2-sol": { "label": "GPT-6.2 Sol", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "EXECUTOR", "TESTER"] },
+        "gpt-6.2-astra": { "label": "GPT-6.2 Astra", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "CTO", "TESTER", "REVIEWER"] }
       }
     },
     "claude": {
@@ -74,8 +74,8 @@ export const BUNDLED_DEFAULT_POLICY = {
       "profileEnv": "CLAUDE_CONFIG_DIR",
       "efforts": ["low", "medium", "high", "xhigh"],
       "models": {
-        "claude-opus-5.5": { "label": "Claude Opus 5.5", "roles": ["ORCHESTRATOR", "PLANNER", "CTO", "REVIEWER"] },
-        "claude-sonnet-5.5": { "label": "Claude Sonnet 5.5", "roles": ["EXECUTOR", "TESTER", "LEAD"] }
+        "claude-opus-5.5": { "label": "Claude Opus 5.5", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO", "REVIEWER"] },
+        "claude-sonnet-5.5": { "label": "Claude Sonnet 5.5", "roles": ["PLANNER", "RESEARCHER", "MAINTAINER", "EXECUTOR", "TESTER", "LEAD"] }
       }
     }
   },
@@ -88,14 +88,11 @@ export const BUNDLED_DEFAULT_POLICY = {
     "harness-default": {
       "label": "Harness Default (Gemini + Codex)",
       "description": "Gemini điều phối và khảo sát. Codex thực thi và kiểm định. Harness định tuyến theo hạn mức còn lại.",
-      "hardPins": {
-        "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "RESEARCHER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" }
-      },
       "roles": {
         "ORCHESTRATOR": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high", "userSelectableEffort": true },
         "PLANNER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
         "RESEARCHER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
+        "MAINTAINER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
         "LEAD": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh" },
         "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
         "TESTER": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
@@ -110,6 +107,7 @@ export const BUNDLED_DEFAULT_POLICY = {
         "ORCHESTRATOR": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high", "userSelectableEffort": true },
         "PLANNER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high" },
         "RESEARCHER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
+        "MAINTAINER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
         "LEAD": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh" },
         "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
         "TESTER": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
@@ -123,6 +121,7 @@ export const BUNDLED_DEFAULT_POLICY = {
         "ORCHESTRATOR": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium", "userSelectableEffort": true },
         "PLANNER": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
         "RESEARCHER": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
+        "MAINTAINER": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
         "LEAD": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh" },
         "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
         "TESTER": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
@@ -136,6 +135,7 @@ export const BUNDLED_DEFAULT_POLICY = {
         "ORCHESTRATOR": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high", "userSelectableEffort": true },
         "PLANNER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high" },
         "RESEARCHER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
+        "MAINTAINER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
         "LEAD": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
         "EXECUTOR": { "provider": "claude", "model": "claude-sonnet-5.5", "effort": "high" },
         "TESTER": { "provider": "claude", "model": "claude-sonnet-5.5", "effort": "high" },
@@ -150,7 +150,7 @@ const presets = ['harness-default', 'claude-codex-hybrid', 'all-codex', 'all-cla
 // Dữ liệu cũ có thể chứa tên preset và phạm vi từ trước khi Harness tách thành dự án dùng chung.
 const legacyPresetId = 'do-an-3-default';
 const legacyCommentScope = 'unity-csharp-only';
-const roles = ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'LEAD', 'EXECUTOR', 'TESTER', 'CTO', 'COMMENTER', 'REVIEWER'];
+const roles = ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'LEAD', 'EXECUTOR', 'TESTER', 'CTO', 'COMMENTER', 'REVIEWER'];
 const modes = ['auto_promo', 'always_on', 'off'];
 const workspaces = ['BUSINESS', 'PERSONAL', 'UNKNOWN'];
 const cutoff = '2026-12-31T17:00:00Z';
