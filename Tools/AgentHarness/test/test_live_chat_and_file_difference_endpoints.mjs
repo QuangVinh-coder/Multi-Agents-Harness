@@ -81,12 +81,12 @@ async function createChatHttpFixture(testContext, { chatExecutor, m32Options = {
   return { ...fixture, app, token, url, requestJson };
 }
 
-// Mô phỏng v24 không có bảng chat mới, rồi xác nhận migration, reopen và từ chối v26 trước khi ghi.
-test('M4.1 SQLite · v24 upgrades to v25 and v26 stays byte-identical', (t) => {
+// Mô phỏng v24 không có bảng chat mới, rồi xác nhận migration lên v26, reopen và từ chối v27 trước khi ghi.
+test('M4.1 SQLite · v24 upgrades to v26 and v27 stays byte-identical', (t) => {
   const dataDirectory = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'harness-m4-v25-'));
   t.after(() => fileSystem.rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 5 }));
   const initialDatabase = openHarnessDatabase({ dataDir: dataDirectory });
-  assert.equal(initialDatabase.db.prepare('PRAGMA user_version').get().user_version, 25);
+  assert.equal(initialDatabase.db.prepare('PRAGMA user_version').get().user_version, 26);
   initialDatabase.close();
 
   const databasePath = filePath.join(dataDirectory, 'harness_state.db');
@@ -101,7 +101,7 @@ test('M4.1 SQLite · v24 upgrades to v25 and v26 stays byte-identical', (t) => {
   version24Database.close();
 
   const migratedDatabase = openHarnessDatabase({ dataDir: dataDirectory });
-  assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 25);
+  assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 26);
   assert.equal(migratedDatabase.db.prepare('SELECT COUNT(*) AS count FROM account_pool').get().count, 2);
   assert.ok(migratedDatabase.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'").get());
   for (const tableName of ['chat_conversations', 'chat_message_retirements', 'chat_rewind_previews', 'chat_rewind_commits']) {
@@ -146,9 +146,9 @@ test('M4.1 SQLite · v24 upgrades to v25 and v26 stays byte-identical', (t) => {
   }
   normalizedDatabase.close();
 
-  const version26Database = new DatabaseSync(databasePath);
-  version26Database.exec('PRAGMA user_version = 26');
-  version26Database.close();
+  const version27Database = new DatabaseSync(databasePath);
+  version27Database.exec('PRAGMA user_version = 27');
+  version27Database.close();
   const beforeRejectedOpen = fileSystem.readFileSync(databasePath);
   assert.throws(() => openHarnessDatabase({ dataDir: dataDirectory }), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
   assert.deepEqual(fileSystem.readFileSync(databasePath), beforeRejectedOpen);

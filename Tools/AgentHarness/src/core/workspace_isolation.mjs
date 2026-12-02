@@ -32,9 +32,12 @@ import {
   prepareLaneStackEnvironment,
 } from './stack_adapter.mjs';
 
-// Các tên này luôn bị lọc khỏi bản chụp vì thường chứa khóa, thông tin đăng nhập hoặc chứng thư.
+// Các tên này luôn bị lọc khỏi bản chụp vì thường chứa khóa, thông tin đăng nhập, chứng thư hoặc cơ sở dữ liệu nội bộ.
 const SECRET_FILE_NAME_PATTERN =
-  /^(?:\.env.*|.*\.(?:pem|key|p12|pfx|jks)|\.npmrc|\.pypirc|id_rsa.*|id_ed25519.*|.*(?:secret|credentials).*|photonappsettings\.asset)$/;
+  /^(?:\.env.*|.*\.(?:pem|key|p12|pfx|jks|dpapi|db|db-wal|db-shm|sqlite|sqlite3)|\.npmrc|\.pypirc|id_rsa.*|id_ed25519.*|.*(?:secret|credentials).*|photonappsettings\.asset)$/;
+
+export const SCOPED_PROJECT_TRACKING_MODE = 'SCOPED_PROJECT_ROOT';
+const SCOPED_PROJECT_EXTRA_EXCLUDED_DIRECTORY_NAMES = new Set(['dist']);
 
 /**
  * So sánh hai tên theo thứ tự mã ký tự để giữ cách sắp xếp danh mục đã lưu.
@@ -83,6 +86,53 @@ export function validateAllowlist(allowedRelativePaths) {
   }
 
   return new Set(allowedRelativePaths);
+}
+
+/**
+ * Chuẩn hóa cấu hình theo dõi tệp dự án giữa danh sách ngoại lệ tường minh và chính sách theo gốc dự án.
+ * @param workspaceAllowlistInput Mảng đường dẫn ngoại lệ hoặc đối tượng chế độ SCOPED_PROJECT_ROOT.
+ * @returns Chế độ theo dõi và tập đường dẫn ngoại lệ đã xác thực.
+ * @throws ERR_INVALID_ARG_VALUE nếu cấu hình chứa đường dẫn hoặc chế độ không hợp lệ.
+ */
+export function normalizeWorkspaceTrackingPolicy(workspaceAllowlistInput) {
+  if (workspaceAllowlistInput === SCOPED_PROJECT_TRACKING_MODE) {
+    return { mode: SCOPED_PROJECT_TRACKING_MODE, allowlist: new Set() };
+  }
+  if (workspaceAllowlistInput && typeof workspaceAllowlistInput === 'object' && !Array.isArray(workspaceAllowlistInput)) {
+    if (workspaceAllowlistInput.mode !== SCOPED_PROJECT_TRACKING_MODE) {
+      throw createFileSystemError('ERR_INVALID_ARG_VALUE');
+    }
+    return {
+      mode: SCOPED_PROJECT_TRACKING_MODE,
+      allowlist: validateAllowlist(workspaceAllowlistInput.allowlist ?? []),
+    };
+  }
+  const validatedAllowlist = validateAllowlist(workspaceAllowlistInput);
+  return {
+    mode: validatedAllowlist.size > 0 ? 'EXPLICIT_ALLOWLIST' : 'DISABLED',
+    allowlist: validatedAllowlist,
+  };
+}
+
+/**
+ * Kiểm tra đường dẫn có rơi vào thư mục sinh tự động bị loại cứng trong Scoped Project Tracking Policy hay không.
+ * @param projectRelativePath Đường dẫn tương đối dùng dấu gạch chéo xuôi.
+ * @param projectStack Stack đã phát hiện của dự án hoặc null.
+ * @param entryType Loại mục directory hoặc file.
+ * @returns true nếu đường dẫn phải bị loại khỏi phạm vi theo dõi.
+ */
+export function isScopedProjectFileExcluded(projectRelativePath, projectStack = null, entryType = 'file') {
+  if (isStackExcludedPath(projectRelativePath, projectStack, entryType)) {
+    return true;
+  }
+  const lowercasePathParts = projectRelativePath.toLowerCase().split('/');
+  const directoryParts = entryType === 'file' ? lowercasePathParts.slice(0, -1) : lowercasePathParts;
+  for (const directoryPart of directoryParts) {
+    if (SCOPED_PROJECT_EXTRA_EXCLUDED_DIRECTORY_NAMES.has(directoryPart)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

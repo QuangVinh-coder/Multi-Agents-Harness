@@ -664,25 +664,29 @@ test('M4.1 X28 · sequential probe PIDs rotate after exit and quarantine retains
   } finally { ownerBroker.close(); replacementBroker.close(); }
 });
 
-test('M4.1 · populated v23 migrates to v25 twice and refuses v26 unchanged', (t) => {
+test('M4.1 · populated v23 migrates to v26 twice and refuses v27 unchanged', (t) => {
   const dataDir = fixtureRoot(t);
   const first = openHarnessDatabase({ dataDir });
-  first.db.prepare("INSERT INTO sessions(token,username,role,active_workspace,created_at) VALUES (?, 'owner','OWNER','BUSINESS',?)")
-    .run(randomUUID(), '2026-01-01T00:00:00.000Z');
-  const tables = ['janitor_archives', 'steering_events', 'worker_runs', 'orchestrator_checkpoints', 'usage_probe_snapshots', 'account_profiles'];
-  first.db.exec('DROP INDEX m32_session_id');
-  for (const table of tables) first.db.exec('DROP TABLE ' + table);
-  for (const col of ['dispatched_generation','merkle_revision','physical_receipt_path','physical_receipt_sha256']) {
-    first.db.exec('ALTER TABLE lanes DROP COLUMN ' + col);
+  try {
+    first.db.prepare("INSERT INTO sessions(token,username,role,active_workspace,created_at) VALUES (?, 'owner','OWNER','BUSINESS',?)")
+      .run(randomUUID(), '2026-01-01T00:00:00.000Z');
+    const tables = ['janitor_archives', 'steering_events', 'worker_runs', 'orchestrator_checkpoints', 'usage_probe_snapshots', 'account_profiles'];
+    first.db.exec('DROP TRIGGER IF EXISTS trg_tasks_before_delete_cascade');
+    first.db.exec('DROP INDEX m32_session_id');
+    for (const table of tables) first.db.exec('DROP TABLE ' + table);
+    for (const col of ['dispatched_generation','merkle_revision','physical_receipt_path','physical_receipt_sha256']) {
+      first.db.exec('ALTER TABLE lanes DROP COLUMN ' + col);
+    }
+    for (const col of ['session_id','orchestrator_generation','supervisor_state','active_profile_id',
+      'hibernate_until_utc','subagent_spawn_locked','orchestrator_project_id']) first.db.exec('ALTER TABLE sessions DROP COLUMN ' + col);
+    first.db.exec('PRAGMA user_version=23');
+  } finally {
+    first.close();
   }
-  for (const col of ['session_id','orchestrator_generation','supervisor_state','active_profile_id',
-    'hibernate_until_utc','subagent_spawn_locked','orchestrator_project_id']) first.db.exec('ALTER TABLE sessions DROP COLUMN ' + col);
-  first.db.exec('PRAGMA user_version=23');
-  first.close();
-  // Mở lại v23 hai lần để xác nhận migration sang v25 chỉ áp dụng ở lần đầu.
+  // Mở lại v23 hai lần để xác nhận migration sang v26 chỉ áp dụng ở lần đầu.
   for (let i = 0; i < 2; i++) {
     const migratedDatabase = openHarnessDatabase({ dataDir });
-    assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 25);
+    assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 26);
     assert.equal(migratedDatabase.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     assert.equal(migratedDatabase.db.prepare('SELECT supervisor_state FROM sessions').get().supervisor_state, 'IDLE');
     assert.ok(migratedDatabase.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'").get());
@@ -690,7 +694,7 @@ test('M4.1 · populated v23 migrates to v25 twice and refuses v26 unchanged', (t
   }
   const file = filePath.join(dataDir, 'harness_state.db');
   const newerDatabase = new DatabaseSync(file);
-  newerDatabase.exec('PRAGMA user_version=26');
+  newerDatabase.exec('PRAGMA user_version=27');
   newerDatabase.close();
   const before = sha256(fileSystem.readFileSync(file));
   assert.throws(() => openHarnessDatabase({ dataDir }), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
@@ -947,6 +951,11 @@ test('F-05 · native detached workers keep two PIDs through runtime quota failov
   const readStatus = () => route('/api/orchestration/status?projectId=' + projectId).then((item) => item.body);
   const firstPoll = await eventually(readStatus, (status) => status.workers.find((run) => run.runId === a.runId).state === 'EXITED');
   assert.deepEqual(firstPoll.readySteering.map((item) => item.steeringId), [ca.steeringId]);
+  // GET /api/orchestration/status là chỉ đọc: không được nuốt steering READY trước khi POST /api/steering/consume.
+  assert.deepEqual((await readStatus()).readySteering.map((item) => item.steeringId), [ca.steeringId]);
+  const consumed = await route('/api/steering/consume', { orchestratorGeneration: 1, steeringId: ca.steeringId });
+  assert.equal(consumed.status, 200);
+  assert.equal(consumed.body.steering.state, 'CONSUMED');
   assert.deepEqual((await readStatus()).readySteering, []);
   assert.equal((await readStatus()).steering.find((item) => item.steeringId === nextStep.steeringId).state, 'PENDING');
   assert.equal((await route('/api/auth/logout', {})).status, 200);
@@ -1911,7 +1920,12 @@ test('F-05 · facade consumes a trusted RPC quota notification and delivers read
     const resume = await poll();
     assert.deepEqual(resume.readySteering.map(({ steeringId, body }) => ({ steeringId, body })),
       [{ steeringId: conflict.steeringId, body: 'Next task' }]);
-    assert.equal(resume.steering.find((item) => item.steeringId === conflict.steeringId).state, 'CONSUMED');
+    // GET /api/orchestration/status giữ nguyên trạng thái READY cho tới khi được tiêu thụ tường minh qua POST.
+    assert.equal(resume.steering.find((item) => item.steeringId === conflict.steeringId).state, 'READY');
+    assert.deepEqual((await poll()).readySteering.map(({ steeringId }) => steeringId), [conflict.steeringId]);
+    const consumedResume = await f.route('/api/steering/consume', { orchestratorGeneration: 1, steeringId: conflict.steeringId });
+    assert.equal(consumedResume.status, 200);
+    assert.equal(consumedResume.body.steering.state, 'CONSUMED');
     assert.deepEqual((await poll()).readySteering, []);
     assert.equal((await poll()).workers.find((worker) => worker.runId === 'run-1').pid, pids[1]);
     assert.equal((await f.route('/api/orchestration/simulate-429', {})).status, 404);
@@ -2237,7 +2251,7 @@ test('M4.1 Chat history · legacy IDs, v25 seed dedupe, task binding and Owner-o
     assert.equal(firstFrame.done, false);
     assert.match(Buffer.from(firstFrame.value).toString('utf8'), /event: cursor/);
 
-    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 25);
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 26);
     assert.ok(database.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_chat_runs_one_active_per_session'").get());
   } finally {
     database.close();

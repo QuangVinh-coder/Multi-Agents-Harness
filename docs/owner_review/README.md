@@ -6,7 +6,8 @@ Góc đọc dễ hiểu dành riêng cho Owner (tuân `TW-09` & `ai-skill-techni
 
 | File | Đọc khi bạn muốn biết |
 |---|---|
-| [Hướng dẫn nghiệm thu Phase 1A (Step-by-Step)](2026-12-02-huong-dan-nghiem-thu-phase-1a.md) | **Phase 1A (`Reform the Factory`, viết 02/12/2026 01:05 AM, `QA_PASS` + `CTO_APPROVE`):** Hướng dẫn từng bước (bấm nút nào / chạy lệnh nào) kèm tiêu chí PASS đo được để Owner nghiệm thu trước khi chốt commit Phase 1A và mở Phase 1B. |
+| [Hướng dẫn nghiệm thu Phase 1B (Step-by-Step)](2026-12-02-huong-dan-nghiem-thu-phase-1b.md) | **Phase 1B (`Runtime Reliability`, viết 02/12/2026 07:37 AM, `QA_PASS` R2 `229/229` + `CTO_APPROVE` `G1–G10`):** Hướng dẫn từng bước (bấm nút nào / chạy lệnh nào) kèm tiêu chí PASS đo được để Owner nghiệm thu (bao gồm bấm thật hộp thoại chọn thư mục Windows `RK-036` đang `UAT_PENDING`) trước khi chốt commit Phase 1B và mở Phase 2. |
+| [Hướng dẫn nghiệm thu Phase 1A (Step-by-Step)](2026-12-02-huong-dan-nghiem-thu-phase-1a.md) | **Phase 1A (`Reform the Factory`, đã chốt commit cục bộ `07e53f9b`, `QA_PASS` delta R2 + `CTO_APPROVE`):** Hướng dẫn từng bước đã nghiệm thu; giữ Bước `3.1` nếu Owner muốn kiểm nhanh lại UI sau gói delta. |
 | [Trình duyệt làn đầu X29-A](2026-12-01-x29-a-duyet-quyen-researcher-codex.md) | Quyền Researcher Codex theo preset đã qua Gate 7. Chờ duyệt phạm vi và bảng phân công. |
 | [Trình duyệt hai phần sửa Harness theo X25](2026-12-01-trinh-duyet-hai-lan-phan-vai-harness.md) | Hồ sơ phạm vi hai phần đã qua Gate 7 theo X25. X28 mở rộng thành đợt đồng bộ cơ chế agent. |
 | [Đợt chuẩn hóa toàn Harness bằng Codex](2026-11-28-codex-readable-harness.md) | Đã tích hợp Pha 2 theo X04. Orchestrator trực tiếp sửa luật; các agent Codex sửa và kiểm mã nguồn. |

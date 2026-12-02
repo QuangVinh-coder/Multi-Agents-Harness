@@ -2,6 +2,7 @@
  * Điểm khởi chạy Agent Harness từ CLI. Mỗi thư mục dữ liệu có một tiến trình giữ khóa.
  * Nạp chính sách model và dựng máy chủ HTTP khi chưa có phiên Harness đang chạy.
  */
+import { createHash } from 'node:crypto';
 import fileSystem from 'node:fs';
 import os from 'node:os';
 import filePath from 'node:path';
@@ -46,28 +47,58 @@ function readStoredAntigravityWindowsSubsystemProfiles(dataDirectory) {
     throw createFileSystemError('ERR_MODEL_POLICY_INVALID', {}, error);
   }
 }
-// Xác định cấu hình điều phối: dùng model-policy.json của dự án, hoặc ghi bản mặc định bằng flag 'wx'
-// để hai tiến trình khởi chạy sát nhau không ghi đè nhau.
+/** Quản lý tệp default-model-policy.json có kiểm SHA-256 để tự nâng cấp khi chưa bị Owner chỉnh tay, tách khỏi tệp override riêng. */
+function resolveUpgradeableDefaultPolicyPath(dataDirectory) {
+  fileSystem.mkdirSync(dataDirectory, { recursive: true });
+  const ownerOverridePolicyPath = filePath.join(dataDirectory, 'owner-model-policy-override.json');
+  if (fileSystem.existsSync(ownerOverridePolicyPath)) {
+    return ownerOverridePolicyPath;
+  }
+  const fallbackPolicyPath = filePath.join(dataDirectory, 'default-model-policy.json');
+  const bundledHashMarkerPath = filePath.join(dataDirectory, 'default-model-policy.sha256');
+  const bundledContent = JSON.stringify(BUNDLED_DEFAULT_POLICY, null, 2) + '\n';
+  const bundledSha256 = createHash('sha256').update(bundledContent, 'utf8').digest('hex');
+
+  if (!fileSystem.existsSync(fallbackPolicyPath)) {
+    try {
+      fileSystem.writeFileSync(fallbackPolicyPath, bundledContent, { encoding: 'utf8', flag: 'wx' });
+      fileSystem.writeFileSync(bundledHashMarkerPath, `${bundledSha256}\n`, 'utf8');
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    return fallbackPolicyPath;
+  }
+
+  const existingContent = fileSystem.readFileSync(fallbackPolicyPath, 'utf8');
+  const existingSha256 = createHash('sha256').update(existingContent, 'utf8').digest('hex');
+  const recordedBundledSha256 = fileSystem.existsSync(bundledHashMarkerPath)
+    ? fileSystem.readFileSync(bundledHashMarkerPath, 'utf8').trim()
+    : '';
+  // Tự nâng cấp khi bản hiện tại khớp hash bản mặc định cũ (chưa chỉnh tay) nhưng bản gói mới đã thay đổi.
+  if (existingSha256 !== bundledSha256 && (!recordedBundledSha256 || existingSha256 === recordedBundledSha256)) {
+    const temporaryPolicyPath = `${fallbackPolicyPath}.${process.pid}.tmp`;
+    fileSystem.writeFileSync(temporaryPolicyPath, bundledContent, 'utf8');
+    fileSystem.renameSync(temporaryPolicyPath, fallbackPolicyPath);
+    fileSystem.writeFileSync(bundledHashMarkerPath, `${bundledSha256}\n`, 'utf8');
+  } else if (!recordedBundledSha256 && existingSha256 === bundledSha256) {
+    fileSystem.writeFileSync(bundledHashMarkerPath, `${bundledSha256}\n`, 'utf8');
+  }
+  return fallbackPolicyPath;
+}
+
+// Xác định cấu hình điều phối: dùng model-policy.json của dự án, hoặc default-model-policy có tự nâng cấp / override của Owner.
 function productionOrchestration(projectPath, dataDir) {
   const configured = process.env.HARNESS_M32_CONFIG;
   const policyPath = filePath.join(projectPath, '.agents', 'config', 'model-policy.json');
   if (!configured) {
-    let resolvedPolicyPath = policyPath;
-    if (!fileSystem.existsSync(policyPath)) {
-      fileSystem.mkdirSync(dataDir, { recursive: true });
-      const fallbackPolicyPath = filePath.join(dataDir, 'default-model-policy.json');
-      try {
-        fileSystem.writeFileSync(fallbackPolicyPath, JSON.stringify(BUNDLED_DEFAULT_POLICY, null, 2) + '\n',
-          { encoding: 'utf8', flag: 'wx' });
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-      resolvedPolicyPath = fallbackPolicyPath;
-    }
+    const resolvedPolicyPath = fileSystem.existsSync(policyPath)
+      ? policyPath
+      : resolveUpgradeableDefaultPolicyPath(dataDir);
     const defaultProfilesDir = filePath.join(dataDir, 'profiles');
     fileSystem.mkdirSync(defaultProfilesDir, { recursive: true });
     return {
       policyPath: resolvedPolicyPath, brokerDir: filePath.join(dataDir, 'broker'), authRoots: [defaultProfilesDir],
+      workspaceAllowlist: { mode: 'SCOPED_PROJECT_ROOT', allowlist: [] },
       antigravityWindowsSubsystemProfiles: readStoredAntigravityWindowsSubsystemProfiles(dataDir),
     };
   }
@@ -79,7 +110,8 @@ function productionOrchestration(projectPath, dataDir) {
     return {
       policyPath: settings.policyPath ?? policyPath, brokerDir: settings.brokerDir ?? filePath.join(dataDir, 'broker'),
       authRoots: settings.authRoots, executables: settings.executables, customProviders: settings.customProviders,
-      customAllowlist: settings.customAllowlist, workspaceAllowlist: settings.workspaceAllowlist,
+      customAllowlist: settings.customAllowlist,
+      workspaceAllowlist: settings.workspaceAllowlist ?? { mode: 'SCOPED_PROJECT_ROOT', allowlist: [] },
       candidateAllowlist: settings.candidateAllowlist, companyBindings: settings.companyBindings, taskScopes: settings.taskScopes,
       antigravityWindowsSubsystemProfiles: settings.antigravityWindowsSubsystemProfiles,
     };

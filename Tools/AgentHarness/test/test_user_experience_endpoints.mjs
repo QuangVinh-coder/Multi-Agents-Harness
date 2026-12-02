@@ -1001,7 +1001,7 @@ test('Session deletion removes dependent records and preserves integrated or act
       assert.equal(blocked.body.error, 'ERR_TASK_IN_USE');
       assert.ok(db.prepare('SELECT 1 FROM tasks WHERE task_id=?').get(ids[name]));
     }
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 25);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 26);
   } finally { db.close(); }
 });
 

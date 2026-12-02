@@ -14,7 +14,7 @@ const ACTIVE_CHAT_RUN_STATES = new Set(['PENDING', 'WAITING_USAGE', 'RUNNING', '
 // Các lệnh của ô chat chỉ thao tác với phiên hoặc gọi chế độ chỉ đọc đã có.
 const CHAT_SLASH_COMMANDS = new Map([
   ['/plan', 'Chỉ lập kế hoạch'], ['/review', 'Rà soát công việc'], ['/status', 'Xem trạng thái phiên'],
-  ['/rewind', 'Quay lại mốc'], ['/compact', 'Chưa khả dụng'],
+  ['/rewind', 'Quay lại mốc'], ['/compact', 'Gọn ngữ cảnh phiên'],
 ]);
 
 /** Tạo khóa riêng theo dự án để khôi phục đúng phiên chat sau khi đóng tab hoặc F5.
@@ -396,8 +396,10 @@ export function createChatController(controller, view) {
     if (!available.some(model => model.id === selected.model && !model.ownerLocked)) {
       selected.model = suggested?.model ?? available.find(model => !model.ownerLocked)?.id ?? '';
     }
+    const currentTaskIdentifier = taskId(session.task);
+    const availableLanes = (controller.state.lanes ?? []).filter((lane) => !currentTaskIdentifier || lane.taskId === currentTaskIdentifier);
     renderComposer(ui.composer, {
-      selected, available,
+      selected, available, availableLanes,
       onDraftInput: (input, suggestions) => {
         if (/^\/[a-z]*$/u.test(input.value)) {
           const matches = [...CHAT_SLASH_COMMANDS].filter(([command]) => command.startsWith(input.value));
@@ -501,12 +503,16 @@ export function createChatController(controller, view) {
         ...(editing ? { replacementText: decision.replacementText, replacementOptions } : {}) }, signal);
       if (!signal.aborted && target.session === session) {
         session.skippedRewindFiles = (result.fileResults ?? []).filter((fileResult) =>
-          fileResult.status === 'SKIPPED_OWNER_MODIFIED').map((fileResult) => fileResult.file);
+          fileResult.status === 'SKIPPED_OWNER_MODIFIED').map((fileResult) => fileResult.file ?? fileResult.relativePath);
         loadSessionHistory(target, session);
       }
     } catch (error) {
       if (!signal.aborted && target.session === session) {
-        session.messages.push({ speaker: 'Orchestrator', text: 'Không thể quay lại mốc chat: ' + error.message });
+        const errorText = String(error.message ?? '');
+        const guidance = errorText.includes('ERR_CHAT_FILE_RESTORE_UNCERTAIN') || errorText.includes('ERR_CHAT_REWIND_INTENT_ACTIVE')
+          ? 'Trạng thái khôi phục tệp đang cần đối soát an toàn (UNCERTAIN). Khởi động lại hoặc kiểm tra tệp trước khi thử lại.'
+          : 'Không thể quay lại mốc chat: ' + errorText;
+        session.messages.push({ speaker: 'Orchestrator', text: guidance });
       }
     } finally {
       session.rewinding = false;
@@ -742,12 +748,47 @@ export function createChatController(controller, view) {
       drawComposer();
       return;
     }
-    if ((command === '/status' || command === '/compact') && !commandText) {
+    if (command === '/status' && !commandText) {
       session.draft = '';
       const status = session.activeRunId ? 'Phiên có một lượt đang xử lý.' : 'Phiên không có lượt đang chạy.';
-      session.messages.push({ speaker: 'Hệ thống', text: command === '/status' ? status : 'Lệnh /compact chưa khả dụng.' });
+      session.messages.push({ speaker: 'Hệ thống', text: status });
       drawChat();
       drawComposer();
+      return;
+    }
+    if (command === '/compact' && !commandText) {
+      session.draft = '';
+      const currentTaskIdentifier = taskId(session.task);
+      if (!target.projectId || !currentTaskIdentifier) {
+        session.messages.push({ speaker: 'Hệ thống', text: 'Chưa có phiên hội thoại đã lưu để nén ngữ cảnh.' });
+        drawChat();
+        drawComposer();
+        return;
+      }
+      try {
+        const compactResult = await request('/api/chat/compact', {
+          projectId: target.projectId,
+          taskId: currentTaskIdentifier,
+        }, controller.signal);
+        if (controller.signal.aborted || target.session !== session) return;
+        if (compactResult.compacted === true) {
+          await loadChatHistory(target, session, controller.signal);
+          session.messages.push({
+            speaker: 'Hệ thống',
+            text: `Đã nén ${compactResult.retiredCount} tin nhắn cũ, giữ ${compactResult.remainingCount} tin gần nhất.`,
+          });
+        } else {
+          session.messages.push({ speaker: 'Hệ thống', text: 'Hội thoại còn ngắn, chưa cần nén ngữ cảnh.' });
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && target.session === session) {
+          session.messages.push({ speaker: 'Hệ thống', text: 'Không thể nén ngữ cảnh phiên: ' + error.message });
+        }
+      }
+      if (!controller.signal.aborted && target.session === session) {
+        drawChat();
+        drawComposer();
+      }
       return;
     }
     if (command === '/plan' || command === '/review') {
@@ -974,20 +1015,32 @@ export function createChatController(controller, view) {
     const workers = [...target.workers.values()];
     const runningWorkers = workers.filter(run => LIVE_STATES.has(run.state));
     const completedWorkers = workers.filter(run => DONE_STATES.has(run.state));
+    const projectTaskIdentifiers = new Set(tasksForProject(controller.state.tasks).map((task) => taskId(task)).filter(Boolean));
+    const persistedLaneIdentifiers = (controller.state.lanes ?? [])
+      .filter((lane) => lane?.laneId && lane.status !== 'DISCARDED' &&
+        (projectTaskIdentifiers.size === 0 || projectTaskIdentifiers.has(lane.taskId)))
+      .map((lane) => lane.laneId);
+    const diffLaneIdentifiers = [...new Set([
+      ...workers.map((worker) => worker.laneId).filter(Boolean),
+      ...persistedLaneIdentifiers,
+    ])];
     let strip = null;
-    if (runningWorkers.length || completedWorkers.length) {
+    if (runningWorkers.length || completedWorkers.length || diffLaneIdentifiers.length) {
       let summary;
       if (runningWorkers.length) {
         const badges = runningWorkers.map(run => createHtmlElement('span', { class: 'worker' }, run.laneId + ' · ' + run.state));
         summary = row(createHtmlElement('strong', {}, 'Lanes Realtime'), badges);
-      } else {
+      } else if (completedWorkers.length) {
         const status = completedWorkers.at(-1).state;
         summary = createHtmlElement('p', { class: 'lanes-summary', ...testId('lanes-realtime-summary') },
           'Lanes Realtime · ' + completedWorkers.length + ' worker đã kết thúc · ' + status);
+      } else {
+        summary = createHtmlElement('p', { class: 'lanes-summary', ...testId('lanes-realtime-summary') },
+          'Lanes · ' + diffLaneIdentifiers.length + ' làn có thể xem thay đổi');
       }
       strip = createHtmlElement('section', {
         class: 'lanes-strip', 'aria-label': 'Lanes Realtime', ...testId('lanes-realtime-strip'),
-      }, summary, row([...new Set(workers.map((worker) => worker.laneId).filter(Boolean))].map((laneId) =>
+      }, summary, row(diffLaneIdentifiers.map((laneId) =>
         button('Xem thay đổi · ' + laneId, () => openLaneChangeViewer(target, laneId),
           { 'data-lane-id': laneId, ...testId('open-lane-diff') }))));
     }

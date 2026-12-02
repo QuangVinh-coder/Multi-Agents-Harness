@@ -12,23 +12,68 @@ import { createHarnessEngine, probeCodexAppServerLive, probeAgyModelsLive } from
 import { createRemoteAccessController, isAllowedRemoteHostHeader, isLoopbackHostHeader } from './remote_access.mjs';
 
 const srcDir = fileURLToPath(new URL('../', import.meta.url));
+const DEFAULT_FOLDER_PICKER_TITLE = 'Chọn thư mục dự án — Agent Harness';
+const MAXIMUM_FOLDER_PICKER_TITLE_LENGTH = 120;
 const STATIC_PICK_FOLDER_PS = `
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.Application]::EnableVisualStyles()
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
-# Hiển thị hộp thoại Explorer có thanh địa chỉ và tìm kiếm, ở chế độ chọn thư mục.
+# Hiển thị hộp thoại Explorer thật ở chế độ chọn thư mục, có taskbar và tự đưa lên tiền cảnh.
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
 
 public static class HarnessFolderPicker
 {
     private static readonly Guid FileOpenDialogClass = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
+    private static readonly IntPtr TopMostWindowHandle = new IntPtr(-1);
+    private static readonly IntPtr NonTopMostWindowHandle = new IntPtr(-2);
     private const uint PickFolders = 0x20;
     private const uint ForceFileSystem = 0x40;
+    private const uint PathMustExist = 0x800;
     private const uint FileSystemPath = 0x80058000;
     private const int Cancelled = unchecked((int)0x800704C7);
+    private const int ShowNormalWindow = 1;
+    private const uint KeepSizeAndPositionShow = 0x0001 | 0x0002 | 0x0040;
+
+    private delegate bool EnumThreadWindowCallback(IntPtr windowHandle, IntPtr parameter);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumThreadWindows(uint threadIdentifier, EnumThreadWindowCallback callback, IntPtr parameter);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr windowHandle, StringBuilder classNameBuffer, int maximumCount);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr windowHandle, int commandShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr windowHandle, IntPtr insertAfterHandle, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr windowHandle, out uint processIdentifier);
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint attachThreadIdentifier, uint attachToThreadIdentifier, bool attach);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr windowHandle);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr windowHandle);
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processIdentifier);
 
     // Các phương thức COM phải giữ đúng thứ tự IFileDialog, kể cả phần không gọi.
     [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -62,16 +107,83 @@ public static class HarnessFolderPicker
         void GetDisplayName(uint format, out IntPtr name);
     }
 
-    public static string SelectFolder(IntPtr owner, string title)
+    private static IntPtr FindDialogWindowForThread(uint userInterfaceThreadIdentifier)
+    {
+        IntPtr matchedWindowHandle = IntPtr.Zero;
+        EnumThreadWindows(userInterfaceThreadIdentifier, (windowHandle, parameter) =>
+        {
+            var classNameBuilder = new StringBuilder(64);
+            if (GetClassName(windowHandle, classNameBuilder, classNameBuilder.Capacity) > 0
+                && classNameBuilder.ToString() == "#32770")
+            {
+                matchedWindowHandle = windowHandle;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return matchedWindowHandle;
+    }
+
+    private static void PromoteDialogWindowToForeground(IntPtr dialogHandle)
+    {
+        AllowSetForegroundWindow(-1);
+        ShowWindow(dialogHandle, ShowNormalWindow);
+        SetWindowPos(dialogHandle, TopMostWindowHandle, 0, 0, 0, 0, KeepSizeAndPositionShow);
+
+        IntPtr foregroundWindow = GetForegroundWindow();
+        uint unusedProcessIdentifier;
+        uint foregroundThreadIdentifier = foregroundWindow != IntPtr.Zero
+            ? GetWindowThreadProcessId(foregroundWindow, out unusedProcessIdentifier)
+            : 0;
+        uint currentThreadIdentifier = GetCurrentThreadId();
+        bool attached = false;
+        try
+        {
+            if (foregroundThreadIdentifier != 0 && foregroundThreadIdentifier != currentThreadIdentifier)
+            {
+                attached = AttachThreadInput(currentThreadIdentifier, foregroundThreadIdentifier, true);
+            }
+            BringWindowToTop(dialogHandle);
+            SetForegroundWindow(dialogHandle);
+        }
+        finally
+        {
+            if (attached)
+            {
+                AttachThreadInput(currentThreadIdentifier, foregroundThreadIdentifier, false);
+            }
+            SetWindowPos(dialogHandle, NonTopMostWindowHandle, 0, 0, 0, 0, KeepSizeAndPositionShow);
+        }
+    }
+
+    public static string SelectFolder(string title)
     {
         var dialog = (IFileDialog)Activator.CreateInstance(Type.GetTypeFromCLSID(FileOpenDialogClass, true));
+        uint userInterfaceThreadIdentifier = GetCurrentThreadId();
+        bool dialogCompleted = false;
+        var promoterThread = new Thread(() =>
+        {
+            for (int attempt = 0; attempt < 60 && !Volatile.Read(ref dialogCompleted); attempt++)
+            {
+                IntPtr dialogHandle = FindDialogWindowForThread(userInterfaceThreadIdentifier);
+                if (dialogHandle != IntPtr.Zero)
+                {
+                    PromoteDialogWindowToForeground(dialogHandle);
+                    return;
+                }
+                Thread.Sleep(40);
+            }
+        });
+        promoterThread.IsBackground = true;
         try
         {
             uint options;
             dialog.GetOptions(out options);
-            dialog.SetOptions(options | PickFolders | ForceFileSystem);
+            dialog.SetOptions(options | PickFolders | ForceFileSystem | PathMustExist);
             dialog.SetTitle(title);
-            int result = dialog.Show(owner);
+            promoterThread.Start();
+            int result = dialog.Show(IntPtr.Zero);
+            Volatile.Write(ref dialogCompleted, true);
             if (result == Cancelled) return null;
             Marshal.ThrowExceptionForHR(result);
 
@@ -86,26 +198,22 @@ public static class HarnessFolderPicker
             }
             finally { Marshal.ReleaseComObject(item); }
         }
-        finally { Marshal.ReleaseComObject(dialog); }
+        finally
+        {
+            Volatile.Write(ref dialogCompleted, true);
+            Marshal.ReleaseComObject(dialog);
+        }
     }
 }
 "@
 
-# Cửa sổ chủ trong suốt giữ hộp thoại bên trên khi PowerShell chạy nền.
-$dialogOwner = New-Object System.Windows.Forms.Form
-try {
-  $dialogOwner.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-  $dialogOwner.ShowInTaskbar = $false
-  $dialogOwner.Opacity = 0
-  $dialogOwner.TopMost = $true
-  $dialogOwner.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-  $dialogOwner.Show()
-  $selectedPath = [HarnessFolderPicker]::SelectFolder($dialogOwner.Handle, 'Chọn thư mục')
-  if ($selectedPath) {
-    [Console]::WriteLine($selectedPath)
-  }
-} finally {
-  $dialogOwner.Dispose()
+$pickerTitle = $env:HARNESS_FOLDER_PICKER_TITLE
+if ([string]::IsNullOrWhiteSpace($pickerTitle)) {
+  $pickerTitle = 'Chọn thư mục dự án — Agent Harness'
+}
+$selectedPath = [HarnessFolderPicker]::SelectFolder($pickerTitle)
+if ($selectedPath) {
+  [Console]::WriteLine($selectedPath)
 }
 `;
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -170,6 +278,7 @@ const orchestrationRoutes = new Map([
   ['POST /api/workers/commit', ['commit', ['orchestratorGeneration', 'runId']]],
   ['POST /api/steering', ['steer', ['orchestratorGeneration', 'requestId', 'taskId', 'body'], ['kind', 'laneIds']]],
   ['POST /api/steering/resolve', ['resolveSteering', ['orchestratorGeneration', 'steeringId', 'decision']]],
+  ['POST /api/steering/consume', ['consumeSteering', ['orchestratorGeneration', 'steeringId']]],
   ['GET /api/events/stream', ['stream', ['projectId']]],
   ['POST /api/storage/janitor', ['janitor', []]],
   ['POST /api/integration/candidate', ['candidate', ['laneId', 'orchestratorGeneration']]],
@@ -294,6 +403,35 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ? engineOptions.loginRateLimitWindowMilliseconds
     : DEFAULT_LOGIN_RATE_LIMIT_WINDOW_MILLISECONDS;
   const failedLoginAttemptsByPeer = new Map();
+  const activeFolderPickerProcesses = new Set();
+
+  /** Làm sạch tiêu đề hộp thoại chọn thư mục trước khi truyền qua biến môi trường. */
+  function sanitizeFolderPickerTitle(rawTitle) {
+    if (typeof rawTitle !== 'string') return DEFAULT_FOLDER_PICKER_TITLE;
+    const normalizedTitle = rawTitle.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+    if (!normalizedTitle) return DEFAULT_FOLDER_PICKER_TITLE;
+    return normalizedTitle.slice(0, MAXIMUM_FOLDER_PICKER_TITLE_LENGTH);
+  }
+
+  /** Dừng sạch tiến trình hộp thoại Windows khi hết giờ, client ngắt kết nối hoặc máy chủ đóng. */
+  function terminateFolderPickerProcess(childProcess) {
+    if (!childProcess || childProcess.exitCode !== null) return;
+    try {
+      if (process.platform === 'win32' && Number.isInteger(childProcess.pid) && childProcess.pid > 0) {
+        const killer = spawn('taskkill.exe', ['/PID', String(childProcess.pid), '/T', '/F'], {
+          shell: false, windowsHide: true, stdio: 'ignore',
+        });
+        killer.once('error', () => {
+          try { childProcess.kill(); } catch { /* Tiến trình có thể đã kết thúc. */ }
+        });
+        killer.unref();
+        return;
+      }
+      childProcess.kill();
+    } catch {
+      // Tiến trình có thể đã thoát trước khi lệnh dừng hoàn tất.
+    }
+  }
 
   /** Đọc danh sách mốc đăng nhập thất bại còn hiệu lực trong cửa sổ thời gian của địa chỉ khách. */
   function readActiveFailedLoginTimestamps(peerAddress, currentMilliseconds) {
@@ -331,7 +469,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
    * @returns {Promise<object>} Đường dẫn được chọn, trạng thái hủy hoặc mã lỗi.
    * @throws {Error} Khi bộ chọn thư mục được cung cấp bởi hệ thống phát sinh lỗi.
    */
-  async function pickFolder(token, { title }) {
+  async function pickFolder(token, { title }, response, request) {
     const auth = engine.requireOwner(token);
     if (!auth.ok) return auth;
     if (title !== undefined && typeof title !== 'string') {
@@ -343,29 +481,48 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
       selected = typeof picked === 'string' ? picked : picked?.path;
     } else {
       if (process.platform !== 'win32') return { ok: false, status: 501, error: 'ERR_PICK_FOLDER_WINDOWS_REQUIRED' };
+      const sanitizedTitle = sanitizeFolderPickerTitle(title);
       const result = await new Promise((resolve) => {
-        // Lệnh mở hộp thoại là script cố định. Tiêu đề từ request chỉ được truyền cho system.pickFolder.
+        let settled = false;
+        const finish = (outcome) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          activeFolderPickerProcesses.delete(child);
+          request?.off('aborted', onClientAbort);
+          response?.off('close', onResponseClose);
+          resolve(outcome);
+        };
+        // Lệnh mở hộp thoại là script cố định; tiêu đề chỉ đi qua biến môi trường đã làm sạch.
         const child = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', STATIC_PICK_FOLDER_PS], {
-          shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+          shell: false,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...process.env, HARNESS_FOLDER_PICKER_TITLE: sanitizedTitle },
         });
+        activeFolderPickerProcesses.add(child);
         let stdout = '';
         child.stdout.setEncoding('utf8');
         child.stdout.on('data', (chunk) => { stdout += chunk; });
         child.stderr.resume();
-        const timer = setTimeout(() => {
-          resolve({ status: 504 });
-          try { child.kill(); } catch {
-            // Tiến trình có thể đã thoát khi hết hạn. Kết quả timeout đã được trả về.
+        const onClientAbort = () => {
+          terminateFolderPickerProcess(child);
+          finish({ status: 499 });
+        };
+        const onResponseClose = () => {
+          if (response && !response.writableEnded) {
+            terminateFolderPickerProcess(child);
+            finish({ status: 499 });
           }
+        };
+        request?.once('aborted', onClientAbort);
+        response?.once('close', onResponseClose);
+        const timer = setTimeout(() => {
+          terminateFolderPickerProcess(child);
+          finish({ status: 504 });
         }, PICK_FOLDER_TIMEOUT_MS);
-        child.once('error', () => {
-          clearTimeout(timer);
-          resolve({ status: 503 });
-        });
-        child.once('close', (code) => {
-          clearTimeout(timer);
-          resolve(code === 0 ? { status: 200, stdout } : { status: 503 });
-        });
+        child.once('error', () => finish({ status: 503 }));
+        child.once('close', (code) => finish(code === 0 ? { status: 200, stdout } : { status: 503 }));
       });
       if (result.status !== 200) {
         return { ok: false, status: result.status, error: 'ERR_PICK_FOLDER_FAILED' };
@@ -444,6 +601,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/chat/stop', engine.stopChatRun],
     ['/api/chat/rewind/preview', engine.previewChatRewind],
     ['/api/chat/rewind', engine.rewindChatConversation],
+    ['/api/chat/compact', engine.compactChatConversation],
     ['/api/chat/attachments', engine.createChatAttachment],
     ['/api/system/pick-folder', pickFolder],
     ['/api/project/rules-and-skills/inheritance', (token, { projectPath, inheritGlobalCore }) => typeof inheritGlobalCore === 'boolean'
@@ -666,7 +824,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     }
     const payload = await readBody(request);
     if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
-    return sendJson(response, await route(token, payload.body, response));
+    return sendJson(response, await route(token, payload.body, response, request));
   }
 
   /** Chạy handler HTTP và chuyển lỗi thành JSON, hoặc đóng response nếu header đã gửi.
@@ -693,6 +851,10 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
   function close() {
     closing ??= (async () => {
       try {
+        for (const folderPickerProcess of activeFolderPickerProcesses) {
+          terminateFolderPickerProcess(folderPickerProcess);
+        }
+        activeFolderPickerProcesses.clear();
         // Báo engine dừng nhận việc và ngắt SSE trước khi chờ hai listener đóng song song.
         engine.beginClose();
         const closePrimary = server.listening

@@ -503,8 +503,9 @@ export function createWorkspaceController(view) {
         notifyTab('SCOPE_CONFLICT', data.steeringId);
       }
       view.drawRealtime();
-      if ((data.state === 'READY' || data.state === 'PENDING') &&
-        ![...target.workers.values()].some(run => run.taskId === data.taskId && LIVE_STATES.has(run.state))) {
+      // Khôi phục đúng ưu tiên ngoặc (RK-033): READY luôn làm mới ngay, PENDING chỉ chờ khi còn worker chạy.
+      if (data.state === 'READY' || (data.state === 'PENDING' &&
+        ![...target.workers.values()].some(run => run.taskId === data.taskId && LIVE_STATES.has(run.state)))) {
         await refreshStatus(target, network);
       }
     } else if (type === 'orchestrator-state') {

@@ -1212,65 +1212,30 @@ try {
 `;
 
 /**
- * Tìm đường dẫn Windows chuyển hướng qua Symlink hoặc Junction.
- * Symlink trỏ tới một mục khác; Junction là lối tắt thư mục do Windows tạo.
- * @param pathsToInspect Các đường dẫn đã kiểm tra bằng node:fs.
- * @returns Set chứa những đường dẫn PowerShell xác nhận là reparse point.
- * @throws ERR_WORKSPACE_REPARSE_CHECK_FAILED nếu PowerShell lỗi hoặc trả số dòng không khớp đầu vào.
+ * Tìm đường dẫn Windows chuyển hướng qua Symlink, Junction hoặc điểm gắn bằng API Node.js gốc (không gọi spawnSync powershell.exe).
+ * @param pathsToInspect Các đường dẫn cần kiểm tra.
+ * @returns Set chứa những đường dẫn là liên kết hoặc có đích vật lý khác đường dẫn đã nhập.
  */
 function findWindowsReparsePoints(pathsToInspect) {
-  // Hệ điều hành khác không có reparse point; danh sách rỗng cũng không cần mở PowerShell.
   if (!isWindows || pathsToInspect.length === 0) return new Set();
-
-  const systemDriveRoot = filePath.parse(process.execPath).root;
-  const windowsSystemDirectory = process.env.SystemRoot ||
-    filePath.join(systemDriveRoot, 'Windows');
-  const powerShellExecutablePath = filePath.join(
-    windowsSystemDirectory,
-    'System32',
-    'WindowsPowerShell',
-    'v1.0',
-    'powershell.exe',
-  );
-  // SystemRoot và đường dẫn WindowsPowerShell là vị trí do Windows quy định; shell:false giữ nguyên từng đối số.
-  const powerShellResult = spawnSync(
-    powerShellExecutablePath,
-    ['-NoProfile', '-NonInteractive', '-Command', windowsReparsePointCheckScript],
-    {
-      // Workspace vật lý dài 269 ký tự: File.GetAttributes(path thường) ném DirectoryNotFoundException, còn namespace trả Archive.
-      input: JSON.stringify(pathsToInspect.map((absolutePath) => filePath.toNamespacedPath(absolutePath))),
-      encoding: 'utf8',
-      shell: false,
-      windowsHide: true,
-      timeout: REPARSE_POINT_CHECK_TIMEOUT_MILLISECONDS,
-      maxBuffer: Math.max(
-        MINIMUM_REPARSE_POINT_CHECK_OUTPUT_BYTES,
-        pathsToInspect.length * 4,
-      ),
-    },
-  );
-  // PowerShell in một dòng 1/0 cho từng mục; đầu ra khác số dòng hoặc ký tự báo kiểm tra không tin cậy.
-  const reparsePointCheckResults = powerShellResult.stdout?.trim().split(/\r?\n/) ?? [];
-  // Chỉ nhận kết quả 0/1; một dòng lỗi hoặc thiếu dòng có thể khiến đường dẫn Windows bị lọt qua.
-  const hasValidReparsePointCheckResults = !powerShellResult.error &&
-    powerShellResult.status === 0 &&
-    reparsePointCheckResults.length === pathsToInspect.length &&
-    reparsePointCheckResults.every((checkResult) => /^[01]$/.test(checkResult));
-  // Từ chối toàn bộ kết quả nếu PowerShell lỗi, thiếu dòng hoặc trả giá trị ngoài 0/1.
-  if (!hasValidReparsePointCheckResults) {
-    throw createFileSystemError(
-      'ERR_WORKSPACE_REPARSE_CHECK_FAILED',
-      {},
-      powerShellResult.error,
-    );
-  }
-
   const pathsWithReparsePoints = new Set();
-  // Ghép từng dòng kết quả với đúng đường dẫn cùng vị trí trong đầu vào, rồi chỉ giữ các mục Windows chuyển hướng.
-  for (let pathIndex = 0; pathIndex < pathsToInspect.length; pathIndex++) {
-    // Chỉ dòng 1 cho biết Windows tìm thấy Symlink hoặc Junction tại vị trí này.
-    if (reparsePointCheckResults[pathIndex] === '1') {
-      pathsWithReparsePoints.add(pathsToInspect[pathIndex]);
+  for (const absolutePath of pathsToInspect) {
+    try {
+      const normalizedInputPath = filePath.resolve(absolutePath);
+      const entryStatus = fileSystem.lstatSync(normalizedInputPath, { bigint: true });
+      if (entryStatus.isSymbolicLink()) {
+        pathsWithReparsePoints.add(absolutePath);
+        continue;
+      }
+      const physicalTargetPath = fileSystem.realpathSync.native(normalizedInputPath);
+      if (normalizePathForComparison(physicalTargetPath) !== normalizePathForComparison(normalizedInputPath)) {
+        pathsWithReparsePoints.add(absolutePath);
+      }
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+        continue;
+      }
+      throw createFileSystemError('ERR_WORKSPACE_REPARSE_CHECK_FAILED', { path: absolutePath }, error);
     }
   }
   return pathsWithReparsePoints;

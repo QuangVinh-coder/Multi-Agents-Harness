@@ -4,7 +4,7 @@
  */
 import fileSystem from 'node:fs';
 import filePath from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fenceOrchestrator, withImmediateTransaction } from '../models/harness_database.mjs';
 import { createFileSystemError, isPathWithin, isSafeId, pathKey, sha256 } from './safe_file_system_operation.mjs';
@@ -405,8 +405,34 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     return result;
   }
 
+  /** Dừng sạch cây tiến trình Worker sau khi đối chiếu đúng PID và thời điểm khởi chạy. */
+  function terminateWorkerProcessTree({ pid, processStartMs }) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+    const processIdentity = broker.inspectProcess(pid);
+    if (processIdentity?.status === 'DEAD') return true;
+    if (processIdentity?.status !== 'ALIVE' || (processStartMs && processIdentity.startTimeMs !== processStartMs)) {
+      return false;
+    }
+    try {
+      if (process.platform === 'win32') {
+        const result = spawnSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+          shell: false, windowsHide: true, encoding: 'utf8', timeout: 5_000,
+        });
+        return !result.error;
+      }
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        process.kill(pid, 'SIGTERM');
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * Gửi yêu cầu dừng nhẹ nếu adapter hỗ trợ, hoặc báo rằng Worker sẽ chạy đến khi tự thoát.
+   * Gửi yêu cầu dừng Worker: ưu tiên hook adapter nếu có, nếu không dừng trực tiếp cây tiến trình đã xác minh PID.
    * @param runId ID lượt Worker cần dừng.
    * @returns Trạng thái ALREADY_EXITED, STOP_REQUESTED hoặc DRAIN_AT_EXIT.
    * @throws ERR_WORKER_NOT_FOUND nếu lượt không tồn tại.
@@ -414,16 +440,111 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
   function requestSoftStop({ runId }) {
     const row = read.get(runId);
     if (!row) throw createFileSystemError('ERR_WORKER_NOT_FOUND');
-    if (!live.includes(row.state)) return { state: 'ALREADY_EXITED' };
+    if (!live.includes(row.state) && row.state !== 'STOP_UNVERIFIED') return { state: 'ALREADY_EXITED' };
     const worker = children.get(runId);
-    if (!worker?.spec.requestSoftStop) return { state: 'DRAIN_AT_EXIT' };
-    try {
-      const stopAccepted = worker.spec.requestSoftStop({ pid: row.pid, processStartMs: row.process_start_ms });
-      if (stopAccepted === true) return { state: 'STOP_REQUESTED' };
-      return { state: 'DRAIN_AT_EXIT' };
-    } catch {
-      return { state: 'DRAIN_AT_EXIT' };
+    if (worker?.spec.requestSoftStop) {
+      try {
+        const stopAccepted = worker.spec.requestSoftStop({ pid: row.pid, processStartMs: row.process_start_ms });
+        if (stopAccepted === true) return { state: 'STOP_REQUESTED' };
+        return { state: 'DRAIN_AT_EXIT' };
+      } catch {
+        return { state: 'DRAIN_AT_EXIT' };
+      }
     }
+    if (row.pid && terminateWorkerProcessTree({ pid: row.pid, processStartMs: row.process_start_ms })) {
+      return { state: 'STOP_REQUESTED', pid: row.pid };
+    }
+    return { state: 'DRAIN_AT_EXIT' };
+  }
+
+  /** Dừng cây tiến trình Worker và xác minh đã thoát thật; chuyển STOP_UNVERIFIED nếu không xác nhận được. */
+  async function verifyWorkerStopped({ runId, timeoutMs = 3_000 } = {}) {
+    const row = read.get(runId);
+    if (!row) throw createFileSystemError('ERR_WORKER_NOT_FOUND');
+    if (!live.includes(row.state) && row.state !== 'STOP_UNVERIFIED') {
+      return { verified: true, state: row.state };
+    }
+    requestSoftStop({ runId });
+    const deadline = Date.now() + Math.max(200, timeoutMs);
+    while (Date.now() <= deadline) {
+      const currentRow = read.get(runId);
+      if (!currentRow || (!live.includes(currentRow.state) && currentRow.state !== 'STOP_UNVERIFIED')) {
+        return { verified: true, state: currentRow?.state ?? 'EXITED' };
+      }
+      if (!currentRow.pid) {
+        db.prepare("UPDATE worker_runs SET state='FAILED_TO_START',updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','START_UNKNOWN','STOP_UNVERIFIED')")
+          .run(iso(), runId);
+        return { verified: true, state: 'FAILED_TO_START' };
+      }
+      const processIdentity = broker.inspectProcess(currentRow.pid);
+      if (processIdentity?.status === 'DEAD' ||
+        (processIdentity?.status === 'ALIVE' && currentRow.process_start_ms && processIdentity.startTimeMs !== currentRow.process_start_ms)) {
+        const updated = observeRecovered(currentRow);
+        if (updated?.state === 'STOP_UNVERIFIED') {
+          db.prepare("UPDATE worker_runs SET state='EXITED',updated_at_utc=? WHERE run_id=?").run(iso(), runId);
+        }
+        notify(runId, 'worker-exited');
+        return { verified: true, state: 'EXITED' };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    db.prepare("UPDATE worker_runs SET state='STOP_UNVERIFIED',updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')")
+      .run(iso(), runId);
+    notify(runId, 'worker-stop-unverified');
+    return { verified: false, state: 'STOP_UNVERIFIED' };
+  }
+
+  /** Đối soát toàn bộ worker_runs còn mở sau khởi động lại và thu hồi claim của tiến trình đã chết. */
+  function reconcileWorkers() {
+    const openRows = db.prepare(
+      "SELECT * FROM worker_runs WHERE state IN ('RESERVED','RUNNING','START_UNKNOWN','STOP_UNVERIFIED') ORDER BY rowid",
+    ).all();
+    let failedToStartCount = 0;
+    let exitedCount = 0;
+    let aliveCount = 0;
+    let stopUnverifiedCount = 0;
+    for (const row of openRows) {
+      if (children.has(row.run_id)) {
+        aliveCount += 1;
+        continue;
+      }
+      if (!row.pid) {
+        db.prepare("UPDATE worker_runs SET state='FAILED_TO_START',updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','START_UNKNOWN')")
+          .run(iso(), row.run_id);
+        failedToStartCount += 1;
+        continue;
+      }
+      const processIdentity = broker.inspectProcess(row.pid);
+      if (processIdentity?.status === 'DEAD' ||
+        (processIdentity?.status === 'ALIVE' && row.process_start_ms && processIdentity.startTimeMs !== row.process_start_ms)) {
+        db.prepare("UPDATE worker_runs SET state='EXITED',updated_at_utc=? WHERE run_id=?").run(iso(), row.run_id);
+        const key = getProfile.get(row.profile_id)?.physical_dir_key;
+        const lease = broker.listLeases().find((item) => item.physicalDirKey === key &&
+          item.ownerProjectId === row.project_id && item.claims.some((claim) => claim.claimId === row.run_id));
+        if (lease) {
+          release({
+            physicalDirKey: key,
+            projectId: row.project_id,
+            leaseVersion: lease.leaseVersion,
+            ownerPid: lease.ownerPid,
+            ownerProcessStartMs: lease.ownerProcessStartMs,
+            claimId: row.run_id,
+          });
+        }
+        exitedCount += 1;
+      } else if (row.state === 'STOP_UNVERIFIED') {
+        stopUnverifiedCount += 1;
+      } else {
+        aliveCount += 1;
+      }
+    }
+    return {
+      inspected: openRows.length,
+      failedToStart: failedToStartCount,
+      exited: exitedCount,
+      alive: aliveCount,
+      stopUnverified: stopUnverifiedCount,
+    };
   }
 
   /** Ngừng nhận lượt mới, chờ các lần mở CLI xong rồi tháo listener và bỏ theo dõi tiến trình. */
@@ -445,5 +566,5 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     children.clear();
   }
 
-  return { dispatchWorker, listWorkers, commitWorkerResult, requestSoftStop, close };
+  return { dispatchWorker, listWorkers, commitWorkerResult, requestSoftStop, verifyWorkerStopped, reconcileWorkers, close };
 }

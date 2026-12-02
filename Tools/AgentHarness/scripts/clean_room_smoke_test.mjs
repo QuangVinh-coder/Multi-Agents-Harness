@@ -49,7 +49,7 @@ function verifyManifest(directory) {
   assert.equal(manifest.fileCount, files.length);
   assert.deepEqual(manifest.files, files);
   assert.equal(manifest.packageSha256, packageSha256);
-  for (const file of ['Start-AgentHarness.cmd', 'Launch-AgentHarness-GUI.vbs', 'src/server.mjs',
+  for (const file of ['.portable', 'Start-AgentHarness.cmd', 'Launch-AgentHarness-GUI.vbs', 'src/server.mjs',
     'scripts/windows_m4_guard.c', 'scripts/windows_m4_guard.exe']) {
     assert.ok(files.some((entry) => entry.path === file), `Missing ${file}`);
   }

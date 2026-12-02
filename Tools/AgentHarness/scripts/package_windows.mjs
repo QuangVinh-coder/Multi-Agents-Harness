@@ -202,6 +202,7 @@ export function packageWindowsPortable({
     copyPackageTree(filePath.join(source, directory), filePath.join(output, directory));
   }
   compileWindowsGuard(filePath.join(output, 'scripts'));
+  fileSystem.writeFileSync(filePath.join(output, '.portable'), JSON.stringify({ portable: true, version: '2.0.0' }) + '\n', 'utf8');
   fileSystem.writeFileSync(filePath.join(output, 'Start-AgentHarness.cmd'), START_LAUNCHER, 'utf8');
   fileSystem.writeFileSync(filePath.join(output, 'Launch-AgentHarness-GUI.vbs'), GUI_LAUNCHER, 'utf8');
   const files = packageFiles(output);

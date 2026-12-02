@@ -18,11 +18,18 @@ const processTimeOk = (value) => Number.isSafeInteger(value) && value > 0;
 /** Nhận diện SQLite đang khóa DB để gọi bên ngoài có thể thử lại. */
 const busy = (error) => error?.errcode === 5 || error?.errcode === 6 || /\b(?:busy|locked)\b/i.test(error?.message ?? '');
 
+const SELF_PROCESS_START_MILLISECONDS = Math.max(1, Math.floor(Date.now() - process.uptime() * 1000));
+
 /** Kiểm tra PID còn sống hay đã thoát và lấy startTimeMs để chống nhầm PID bị hệ điều hành tái sử dụng. */
 export function inspectProcessIdentity(pid) {
   if (!pidOk(pid)) return { status: 'UNKNOWN' };
+  if (pid === process.pid) {
+    return { status: 'ALIVE', startTimeMs: SELF_PROCESS_START_MILLISECONDS };
+  }
   try { process.kill(pid, 0); }
-  catch (error) { return { status: error.code === 'ESRCH' ? 'DEAD' : 'UNKNOWN' }; }
+  catch (error) {
+    return { status: error.code === 'ESRCH' ? 'DEAD' : 'UNKNOWN' };
+  }
   if (windows) {
     const program = filePath.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const script = '$p = Get-Process -Id ' + pid + ' -ErrorAction Stop; ' +
@@ -394,7 +401,77 @@ export function openProfileBroker({ brokerDir, authRoots = [], now = Date.now, i
   }, HEARTBEAT_INTERVAL_MS);
   heartbeat.unref();
 
-  return { acquireLease, renewLease, releaseLease, describeAuthDir, inspectProcess,
+  /** Đối soát mọi lease đang tồn đọng lúc khởi động và thu hồi các lease có chủ cùng toàn bộ tiến trình con đã chết. */
+  function reconcileLeases() {
+    if (closed) return { inspected: 0, reclaimed: 0, preserved: 0 };
+    return transaction(() => {
+      const leaseRows = db.prepare('SELECT * FROM profile_leases').all();
+      let reclaimed = 0;
+      let preserved = 0;
+      for (const leaseRow of leaseRows) {
+        if (!leaseRow.owner_project_id) continue;
+        const claims = Object.assign(Object.create(null), JSON.parse(leaseRow.claims_json || '{}'));
+        const ownerState = status(leaseRow.owner_pid, leaseRow.owner_process_start_ms);
+        let claimsChanged = false;
+        let hasLiveOrUnknownClaim = false;
+        for (const [claimKey, claim] of Object.entries(claims)) {
+          if (claim.phase === 'QUARANTINED') {
+            const members = Array.isArray(claim.members) ? claim.members : [];
+            if (members.length > 0 && members.every(({ pid, startTimeMs }) => status(pid, startTimeMs) === 'DEAD')) {
+              delete claims[claimKey];
+              claimsChanged = true;
+            } else {
+              hasLiveOrUnknownClaim = true;
+            }
+            continue;
+          }
+          if (claim.phase === 'IDLE') {
+            if (ownerState === 'DEAD') {
+              delete claims[claimKey];
+              claimsChanged = true;
+            }
+            continue;
+          }
+          if (claim.phase === 'STARTING') {
+            if (ownerState === 'DEAD' && !pidOk(claim.pid)) {
+              delete claims[claimKey];
+              claimsChanged = true;
+            } else {
+              hasLiveOrUnknownClaim = true;
+            }
+            continue;
+          }
+          if (pidOk(claim.pid) && processTimeOk(claim.startTimeMs) && status(claim.pid, claim.startTimeMs) === 'DEAD') {
+            if (claim.phase !== 'PROBING' || ownerState === 'DEAD') {
+              delete claims[claimKey];
+              claimsChanged = true;
+              continue;
+            }
+          }
+          hasLiveOrUnknownClaim = true;
+        }
+        if (ownerState === 'DEAD' && !hasLiveOrUnknownClaim && Object.keys(claims).length === 0) {
+          db.prepare(`
+            UPDATE profile_leases
+            SET lease_version = lease_version + 1, owner_project_id = NULL, owner_pid = NULL,
+                owner_process_start_ms = NULL, heartbeat_at_utc = NULL, expires_at_utc = NULL, claims_json = '{}'
+            WHERE physical_dir_key = ? AND lease_version = ?
+          `).run(leaseRow.physical_dir_key, leaseRow.lease_version);
+          tracked.delete(leaseRow.physical_dir_key);
+          reclaimed += 1;
+        } else if (claimsChanged) {
+          db.prepare('UPDATE profile_leases SET claims_json = ? WHERE physical_dir_key = ? AND lease_version = ?')
+            .run(JSON.stringify(claims), leaseRow.physical_dir_key, leaseRow.lease_version);
+          preserved += 1;
+        } else {
+          preserved += 1;
+        }
+      }
+      return { inspected: leaseRows.length, reclaimed, preserved };
+    });
+  }
+
+  return { acquireLease, renewLease, releaseLease, describeAuthDir, inspectProcess, reconcileLeases,
     /** Đọc các lease theo khóa thư mục để kiểm tra trạng thái broker. */
     listLeases: () => db.prepare('SELECT * FROM profile_leases ORDER BY physical_dir_key').all().map(view),
     /** Dừng heartbeat, bỏ các lease đang theo dõi và đóng kết nối SQLite. */

@@ -32,7 +32,14 @@ import { createHarnessSupervisor } from '../../core/harness_supervisor.mjs';
 import { openStorageJanitor } from '../../core/storage_janitor.mjs';
 import { createIntegrationReceiptBridge, readPhysicalManifest, withProjectWriterLock } from '../../core/integration_receipt_bridge.mjs';
 import { readIntegrationJournal, rollbackIntegrationRun } from '../../core/rollback_journal.mjs';
-import { createIsolatedLaneWorkspace, hashProjectRoot, isProjectFileAllowed, validateAllowlist } from '../../core/workspace_isolation.mjs';
+import {
+  SCOPED_PROJECT_TRACKING_MODE,
+  createIsolatedLaneWorkspace,
+  hashProjectRoot,
+  isProjectFileAllowed,
+  isScopedProjectFileExcluded,
+  normalizeWorkspaceTrackingPolicy,
+} from '../../core/workspace_isolation.mjs';
 import { createChatStreamRunner, createWindowsChatProcessRunner, discoverAntigravityChatCapabilities } from './chat_stream_runner.mjs';
 import { buildAppliedDiffView, buildCandidateDiffView, DIFF_SOURCE_MAX_BYTES } from '../workspace/diff_rollback_service.mjs';
 
@@ -295,7 +302,9 @@ export function createOrchestration({
     SELECT COUNT(*) AS count FROM worker_runs
     WHERE project_id = ? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')
   `);
-  const allowlist = validateAllowlist(m32.workspaceAllowlist ?? []);
+  const workspaceTrackingPolicy = normalizeWorkspaceTrackingPolicy(m32.workspaceAllowlist ?? []);
+  const workspaceTrackingMode = workspaceTrackingPolicy.mode;
+  const allowlist = workspaceTrackingPolicy.allowlist;
   // Chính sách POL-04: mặc định chặn xoay tài khoản tự động cùng nhà cung cấp trong production.
   const allowSameProviderAutomaticRotation = m32.allowSameProviderAutomaticRotation === true;
   const probePromises = new Map();
@@ -406,10 +415,32 @@ export function createOrchestration({
     throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
   }
 
-  /** Đọc một snapshot giới hạn từ workspace sau khi loại đường dẫn ngoài allowlist và reparse point. */
+  /** Xác định stack dự án cho gốc workspace hiện tại, trả null nếu chưa nhận diện được. */
+  function resolveWorkspaceTrackingStack(physicalWorkspaceRoot) {
+    try {
+      const detection = detectProjectStack(physicalWorkspaceRoot);
+      return detection.stack === 'UNKNOWN' ? null : detection.stack;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Kiểm tra đường dẫn tệp có được phép theo dõi trong chế độ lịch sử tệp chat hay không. */
+  function isChatFileHistoryPathAllowed(relativePath, projectStack = null) {
+    if (workspaceTrackingMode === SCOPED_PROJECT_TRACKING_MODE
+      && isScopedProjectFileExcluded(relativePath, projectStack, 'file')) {
+      return false;
+    }
+    return isProjectFileAllowed(relativePath, allowlist, projectStack);
+  }
+
+  /** Đọc một snapshot giới hạn từ workspace sau khi loại đường dẫn ngoài phạm vi theo dõi và reparse point. */
   function readChatFileHistorySnapshot(workspaceRoot) {
-    if (allowlist.size === 0) throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
+    if (workspaceTrackingMode === 'DISABLED') throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
     const physicalWorkspaceRoot = requirePhysicalDirectory(workspaceRoot);
+    const projectStack = workspaceTrackingMode === SCOPED_PROJECT_TRACKING_MODE
+      ? resolveWorkspaceTrackingStack(physicalWorkspaceRoot)
+      : null;
     const rootStat = fileSystem.lstatSync(physicalWorkspaceRoot, { bigint: true });
     const directoryQueue = [{ relativePath: '', absolutePath: physicalWorkspaceRoot, depth: 0, stat: rootStat }];
     const directories = [{ absolutePath: physicalWorkspaceRoot, stat: rootStat }];
@@ -417,7 +448,7 @@ export function createOrchestration({
     const pathsToCheck = [physicalWorkspaceRoot];
     let inspectedEntryCount = 0;
 
-    // Chỉ đi sâu vào thư mục có thể chứa allowlist; số mục và độ sâu có trần để snapshot không quét vô hạn.
+    // Chỉ đi sâu vào thư mục thuộc phạm vi dự án hợp lệ; bỏ qua VCS, thư mục sinh tự động và tệp nhạy cảm.
     while (directoryQueue.length > 0) {
       const directory = directoryQueue.pop();
       const entryNames = fileSystem.readdirSync(directory.absolutePath).sort();
@@ -428,12 +459,19 @@ export function createOrchestration({
         }
         const relativePath = directory.relativePath ? directory.relativePath + '/' + entryName : entryName;
         if (!isSafeRelativePath(relativePath)) throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
-        const allowed = isProjectFileAllowed(relativePath, allowlist);
-        const mayContainAllowedFile = mayContainAllowedChatFileHistoryPath(relativePath);
-        if (!allowed && !mayContainAllowedFile) continue;
 
         const absolutePath = filePath.join(directory.absolutePath, entryName);
         const stat = fileSystem.lstatSync(absolutePath, { bigint: true });
+        if (stat.isDirectory() && workspaceTrackingMode === SCOPED_PROJECT_TRACKING_MODE
+          && isScopedProjectFileExcluded(relativePath, projectStack, 'directory')) {
+          continue;
+        }
+        const allowed = isChatFileHistoryPathAllowed(relativePath, projectStack);
+        const mayContainAllowedFile = workspaceTrackingMode === SCOPED_PROJECT_TRACKING_MODE
+          ? stat.isDirectory()
+          : mayContainAllowedChatFileHistoryPath(relativePath);
+        if (!allowed && !mayContainAllowedFile) continue;
+
         const physicalPath = fileSystem.realpathSync.native(absolutePath);
         if (stat.isSymbolicLink() || pathKey(physicalPath) !== pathKey(absolutePath) ||
           !isPathWithin(pathKey(physicalWorkspaceRoot), pathKey(physicalPath))) {
@@ -449,8 +487,16 @@ export function createOrchestration({
           continue;
         }
         if (!allowed) continue;
-        if (!stat.isFile() || stat.size > BigInt(CHAT_FILE_HISTORY_MAX_FILE_BYTES) ||
-          files.length >= CHAT_FILE_HISTORY_MAX_FILES) {
+        if (!stat.isFile()) {
+          throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
+        }
+        if (stat.size > BigInt(CHAT_FILE_HISTORY_MAX_FILE_BYTES)) {
+          if (workspaceTrackingMode === SCOPED_PROJECT_TRACKING_MODE) {
+            continue;
+          }
+          throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
+        }
+        if (files.length >= CHAT_FILE_HISTORY_MAX_FILES) {
           throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
         }
         files.push({ relativePath, absolutePath, stat });
@@ -725,10 +771,13 @@ export function createOrchestration({
     const preparedByPath = new Map();
     const seenPaths = new Set();
     let preparedBytes = 0;
-    // Mỗi preimage phải thuộc allowlist; đọc blob tại đây để chỉ tin byte đã lưu trước lúc CLI chạy.
+    const projectStack = workspaceTrackingMode === SCOPED_PROJECT_TRACKING_MODE
+      ? resolveWorkspaceTrackingStack(workspaceRoot)
+      : null;
+    // Mỗi preimage phải thuộc phạm vi theo dõi hợp lệ; đọc blob tại đây để chỉ tin byte đã lưu trước lúc CLI chạy.
     for (const file of prepared.files) {
       if (!hasValidChatFileHistoryIdentity(file) || !isSafeRelativePath(file.relativePath) ||
-        file.relativePath.includes('\\') || !isProjectFileAllowed(file.relativePath, allowlist) ||
+        file.relativePath.includes('\\') || !isChatFileHistoryPathAllowed(file.relativePath, projectStack) ||
         !/^\d{6}\.bin$/.test(file.blobName) || seenPaths.has(pathKey(file.relativePath))) {
         throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
       }
@@ -747,7 +796,7 @@ export function createOrchestration({
     for (const change of completed.changes) {
       if (!isRecord(change) || !isRecord(change.after) ||
         !isSafeRelativePath(change.relativePath) || change.relativePath.includes('\\') ||
-        !isProjectFileAllowed(change.relativePath, allowlist) ||
+        !isChatFileHistoryPathAllowed(change.relativePath, projectStack) ||
         changePaths.has(pathKey(change.relativePath)) || !hasValidChatFileHistoryIdentity(change.after)) {
         throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
       }
@@ -2596,19 +2645,27 @@ export function createOrchestration({
     const lease = broker.acquireLease({ ...owner, authDir: profile.auth_dir });
     const leaseClaim = { ...owner, physicalDirKey: lease.physicalDirKey, leaseVersion: lease.leaseVersion };
     const leaseRecord = { leaseClaim, owner, projectId: input.projectId, profileId: input.profileId,
-      confirmedActivity: false, quarantined: false, released: false };
+      confirmedActivity: false, quarantined: false, released: false, childMembers: [] };
     activeChatLeases.set(input.runId, leaseRecord);
     const releaseLease = () => {
       if (leaseRecord.quarantined || leaseRecord.released) return;
       broker.releaseLease({ ...leaseClaim, cleanupVerified: true });
       leaseRecord.released = true;
     };
-    const quarantineLease = (members = [{ pid: owner.ownerPid, startTimeMs: owner.ownerProcessStartMs }]) => {
+    const quarantineLease = (members = leaseRecord.childMembers) => {
       if (leaseRecord.quarantined || leaseRecord.released) return;
+      const verifiableChildMembers = Array.isArray(members)
+        ? members.filter((member) => member?.pid && member.pid !== owner.ownerPid)
+        : [];
+      if (verifiableChildMembers.length === 0) {
+        // Không bao giờ cách ly bằng PID máy chủ Harness (AUD3-03) để tránh làm kẹt vĩnh viễn hồ sơ.
+        releaseLease();
+        return;
+      }
       leaseRecord.quarantined = true;
       try {
         broker.renewLease({ ...leaseClaim, claim: { claimId: input.runId, phase: 'QUARANTINED',
-          members } });
+          members: verifiableChildMembers } });
       } catch {
         // Giữ lease hiện tại nếu broker không xác nhận được trạng thái cách ly.
       }
@@ -3777,7 +3834,7 @@ export function createOrchestration({
       const activeRun = db.prepare(`
         SELECT run_id FROM chat_runs
         WHERE project_id = ? AND task_id = ? AND session_id = ?
-          AND status IN ('PENDING', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
+          AND status IN ('PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
         LIMIT 1
       `).get(projectId, taskId, taskId);
       if (activeRun) return { ok: false, status: 409, error: 'ERR_CHAT_RUN_ACTIVE' };
@@ -3877,7 +3934,7 @@ export function createOrchestration({
         const activeRun = db.prepare(`
           SELECT run_id FROM chat_runs
           WHERE project_id = ? AND task_id = ? AND session_id = ?
-            AND status IN ('PENDING', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
+            AND status IN ('PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
           LIMIT 1
         `).get(projectId, taskId, taskId);
         if (activeRun) return { response: { ok: false, status: 409, error: 'ERR_CHAT_RUN_ACTIVE' } };
@@ -4176,7 +4233,7 @@ export function createOrchestration({
         const activeRun = db.prepare(`
           SELECT run_id FROM chat_runs
           WHERE project_id = ? AND task_id = ? AND session_id = ?
-            AND status IN ('PENDING', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
+            AND status IN ('PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
           LIMIT 1
         `).get(projectId, taskId, taskId);
         if (activeRun) return { response: { ok: false, status: 409, error: 'ERR_CHAT_RUN_ACTIVE' } };
@@ -4449,8 +4506,119 @@ export function createOrchestration({
       `).all(projectId, taskId, taskId).map((row) => ({ runId: row.run_id, requestId: row.request_id,
         bodyDigest: row.body_digest, status: row.status, profileReference: row.profile_reference,
         createdAt: row.created_at, updatedAt: row.updated_at, startedAt: row.started_at, finishedAt: row.finished_at }));
-      return success({ projectId, taskId, messages, runs, revision: conversation.revision, snapshotWatermark });
+      const activeUncertainIntent = db.prepare(`
+        SELECT intent_id, status FROM chat_rewind_file_intents
+        WHERE project_id = ? AND task_id = ? AND session_id = ? AND status IN ('APPLYING', 'UNCERTAIN')
+        LIMIT 1
+      `).get(projectId, taskId, taskId);
+      return success({
+        projectId,
+        taskId,
+        messages,
+        runs,
+        revision: conversation.revision,
+        snapshotWatermark,
+        hasUncertainRewindIntent: activeUncertainIntent?.status === 'UNCERTAIN',
+        activeRewindIntentStatus: activeUncertainIntent?.status ?? null,
+      });
     });
+  }
+
+  /** Nén các tin nhắn cũ trong hội thoại thành một bản tóm tắt có xác nhận máy chủ và tăng revision. */
+  async function compactChatConversation(token, input) {
+    await startupRecovery;
+    if (!isRecord(input) || !isSafeId(input.projectId) || !isSafeId(input.taskId)) {
+      return { ok: false, status: 400, error: 'ERROR_INVALID_CHAT_COMPACT_REQUEST' };
+    }
+    const { projectId, taskId } = input;
+    const outcome = withTransaction(() => {
+      const { task } = requireChatProjectTask(token, projectId, taskId);
+      const activeRun = db.prepare(`
+        SELECT run_id FROM chat_runs
+        WHERE project_id = ? AND task_id = ? AND session_id = ?
+          AND status IN ('PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED')
+        LIMIT 1
+      `).get(projectId, taskId, taskId);
+      if (activeRun) return { response: { ok: false, status: 409, error: 'ERR_CHAT_RUN_ACTIVE' } };
+      const activeIntent = db.prepare(`
+        SELECT intent_id FROM chat_rewind_file_intents
+        WHERE project_id = ? AND task_id = ? AND session_id = ? AND status IN ('APPLYING', 'UNCERTAIN')
+        LIMIT 1
+      `).get(projectId, taskId, taskId);
+      if (activeIntent) return { response: { ok: false, status: 409, error: 'ERR_CHAT_REWIND_INTENT_ACTIVE' } };
+
+      const conversation = ensureChatConversation(projectId, taskId);
+      const retiredRows = db.prepare(`
+        SELECT message_id FROM chat_message_retirements
+        WHERE project_id = ? AND task_id = ? AND session_id = ?
+      `).all(projectId, taskId, taskId);
+      const retiredMessageIds = new Set(retiredRows.map((row) => row.message_id));
+      const visibleMessages = readChatConversationMessages(projectId, taskId, task)
+        .filter((message) => !retiredMessageIds.has(message.messageId));
+      const preservedTailCount = 2;
+      if (visibleMessages.length < 4) {
+        return {
+          response: success({
+            projectId,
+            taskId,
+            compacted: false,
+            reason: 'NOTHING_TO_COMPACT',
+            visibleMessageCount: visibleMessages.length,
+            revision: conversation.revision,
+          }),
+        };
+      }
+      const messagesToRetire = visibleMessages.slice(0, visibleMessages.length - preservedTailCount);
+      const compactIdentifier = randomUUID();
+      const timestamp = iso();
+      const insertRetirement = db.prepare(`
+        INSERT OR IGNORE INTO chat_message_retirements (message_id, project_id, task_id, session_id, request_id, retired_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `);
+      const summaryLines = [];
+      for (const message of messagesToRetire) {
+        insertRetirement.run(message.messageId, projectId, taskId, taskId, `compact-${compactIdentifier}`, timestamp);
+        const excerpt = String(message.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 140);
+        if (excerpt) summaryLines.push(`- ${message.role}: ${excerpt}`);
+      }
+      const nextSequenceRow = db.prepare(`
+        SELECT COALESCE(MAX(sequence_number), -1) + 1 AS nextSequence
+        FROM chat_messages
+        WHERE project_id = ? AND task_id = ? AND session_id = ?
+      `).get(projectId, taskId, taskId);
+      const summaryMessageIdentifier = randomUUID();
+      const summaryBody = `[COMPACT_SUMMARY] Đã nén ${messagesToRetire.length} tin nhắn cũ:\n${summaryLines.slice(0, 12).join('\n')}`;
+      db.prepare(`
+        INSERT INTO chat_messages (message_id, project_id, task_id, session_id, run_id, sequence_number, role, body_text, created_at)
+        VALUES (?, ?, ?, ?, NULL, ?, 'ASSISTANT', ?, ?)
+      `).run(summaryMessageIdentifier, projectId, taskId, taskId, nextSequenceRow.nextSequence, summaryBody, timestamp);
+      const nextRevision = conversation.revision + 1;
+      db.prepare(`
+        UPDATE chat_conversations SET revision = ?, updated_at = ?
+        WHERE project_id = ? AND task_id = ? AND session_id = ?
+      `).run(nextRevision, timestamp, projectId, taskId, taskId);
+      return {
+        publishEvent: true,
+        response: success({
+          projectId,
+          taskId,
+          compacted: true,
+          compactId: compactIdentifier,
+          summaryMessageId: summaryMessageIdentifier,
+          retiredCount: messagesToRetire.length,
+          remainingCount: preservedTailCount + 1,
+          revision: nextRevision,
+        }),
+      };
+    });
+    if (outcome.publishEvent) {
+      publish({
+        projectId,
+        type: 'chat-rewind',
+        data: { taskId, compactId: outcome.response.compactId, revision: outcome.response.revision },
+      });
+    }
+    return outcome.response;
   }
 
   /** Gắn SSE đã xác thực vào đúng project/task, không dùng ownerSession nên không rebinding project. */
@@ -4979,10 +5147,12 @@ export function createOrchestration({
       case 'orchestrationStatus': {
         const status = supervisor.status({ sessionId });
         const readySteering = status.supervisorState === 'ACTIVE'
-          ? steering.takeReady({ sessionId, orchestratorGeneration: status.orchestratorGeneration, projectId }) : [];
+          ? steering.peekReady({ sessionId, orchestratorGeneration: status.orchestratorGeneration, projectId }) : [];
         return success({ ...status, workers: workers.listWorkers({ projectId }),
           steering: steering.listSteering({ projectId }), readySteering });
       }
+      case 'consumeSteering':
+        return success({ steering: steering.consumeReady(args) });
       case 'start':
         return success(await supervisor.start({ ...args, projectId }));
       case 'resume':
@@ -5024,7 +5194,85 @@ export function createOrchestration({
     }
   }
 
-  startupRecovery = recoverChatRewindFileIntents().catch(() => {}).then(recoverChatUsageWaits);
+  let lastStartupReconciliationReport = null;
+
+  /** Đối soát hợp nhất lúc khởi động cho chat_runs, worker_runs, broker leases, rewind intents và rollback journal. */
+  async function runStartupReconciler() {
+    const startedAt = iso();
+    const interruptedChatRuns = withTransaction(() => {
+      const orphanedRuns = db.prepare(`
+        SELECT run_id FROM chat_runs
+        WHERE status IN ('PENDING', 'RUNNING', 'STOPPING')
+      `).all();
+      const finishedAt = iso();
+      for (const orphanedRun of orphanedRuns) {
+        db.prepare(`
+          UPDATE chat_runs SET status = 'INTERRUPTED', updated_at = ?, finished_at = COALESCE(finished_at, ?)
+          WHERE run_id = ? AND status IN ('PENDING', 'RUNNING', 'STOPPING')
+        `).run(finishedAt, finishedAt, orphanedRun.run_id);
+      }
+      return orphanedRuns.map((row) => row.run_id);
+    });
+
+    const workerReport = workers.reconcileWorkers();
+    const brokerReport = broker.reconcileLeases();
+
+    let rewindIntentError = null;
+    try {
+      await recoverChatRewindFileIntents();
+    } catch (error) {
+      rewindIntentError = error?.code ?? error?.message ?? 'ERR_CHAT_REWIND_RECOVERY';
+    }
+
+    const remainingUncertainIntents = db.prepare(`
+      SELECT COUNT(*) AS count FROM chat_rewind_file_intents WHERE status IN ('APPLYING', 'UNCERTAIN')
+    `).get().count;
+
+    const incompleteIntegrationJournals = [];
+    const projectsDataRoot = filePath.join(physicalDataDirectory, 'projects');
+    if (fileSystem.existsSync(projectsDataRoot)) {
+      for (const projectEntry of fileSystem.readdirSync(projectsDataRoot, { withFileTypes: true })) {
+        if (!projectEntry.isDirectory()) continue;
+        const integrationsDirectory = filePath.join(projectsDataRoot, projectEntry.name, 'integrations');
+        if (!fileSystem.existsSync(integrationsDirectory)) continue;
+        for (const runEntry of fileSystem.readdirSync(integrationsDirectory, { withFileTypes: true })) {
+          if (!runEntry.isDirectory()) continue;
+          try {
+            const journal = readIntegrationJournal({
+              dataDir: physicalDataDirectory,
+              projectHash: projectEntry.name,
+              runId: runEntry.name,
+            });
+            if (journal && !['COMMITTED', 'ROLLED_BACK', 'ABORTED'].includes(journal.status)) {
+              incompleteIntegrationJournals.push({
+                projectId: projectEntry.name,
+                runId: runEntry.name,
+                status: journal.status,
+              });
+            }
+          } catch {
+            // Bỏ qua thư mục journal không đọc được thay vì chặn khởi động runtime.
+          }
+        }
+      }
+    }
+
+    await recoverChatUsageWaits();
+
+    lastStartupReconciliationReport = {
+      startedAt,
+      completedAt: iso(),
+      interruptedChatRuns,
+      workers: workerReport,
+      broker: brokerReport,
+      remainingUncertainIntents,
+      rewindIntentError,
+      incompleteIntegrationJournals,
+    };
+    return lastStartupReconciliationReport;
+  }
+
+  startupRecovery = runStartupReconciler().catch(() => {});
 
   return {
     listRegisteredProfiles,
@@ -5035,6 +5283,7 @@ export function createOrchestration({
     getChatAttachment,
     previewChatRewind,
     rewindChatConversation,
+    compactChatConversation,
     getChatHistory,
     getLaneDiff,
     rollbackLane,
@@ -5043,6 +5292,8 @@ export function createOrchestration({
     resumeChatMessage,
     stopChatRun,
     syncSessionProject,
+    /** Trả báo cáo đối soát gần nhất sau khi Startup Reconciler hoàn tất. */
+    getStartupReconciliationReport: () => lastStartupReconciliationReport,
     /** Chuyển yêu cầu đọc danh mục lưu trữ của task cho janitor. */
     archiveCatalog: (taskId) => janitor.archiveCatalog(taskId, db),
     /** Chuyển task và danh mục lưu trữ cần đọc cho janitor. */
@@ -5079,12 +5330,24 @@ export function createOrchestration({
       await chatStreamRunner.close();
       for (const [runId, leaseRecord] of activeChatLeases) {
         if (leaseRecord.released || leaseRecord.quarantined) continue;
-        leaseRecord.quarantined = true;
-        try {
-          broker.renewLease({ ...leaseRecord.leaseClaim, claim: { claimId: runId, phase: 'QUARANTINED',
-            members: [{ pid: leaseRecord.owner.ownerPid, startTimeMs: leaseRecord.owner.ownerProcessStartMs }] } });
-        } catch {
-          // Giữ lease hiện tại nếu broker không xác nhận được trạng thái cách ly.
+        const verifiableChildMembers = (leaseRecord.childMembers ?? []).filter(
+          (member) => member?.pid && member.pid !== leaseRecord.owner.ownerPid,
+        );
+        if (verifiableChildMembers.length > 0) {
+          leaseRecord.quarantined = true;
+          try {
+            broker.renewLease({ ...leaseRecord.leaseClaim, claim: { claimId: runId, phase: 'QUARANTINED',
+              members: verifiableChildMembers } });
+          } catch {
+            // Giữ lease hiện tại nếu broker không xác nhận được trạng thái cách ly.
+          }
+        } else {
+          leaseRecord.released = true;
+          try {
+            broker.releaseLease({ ...leaseRecord.leaseClaim, cleanupVerified: true });
+          } catch {
+            // Bỏ qua nếu lease đã được thu hồi trước khi đóng.
+          }
         }
       }
       // Đợi worker, supervisor và janitor trước khi broker đóng; supervisor còn có thể tạo probe khi thoát.

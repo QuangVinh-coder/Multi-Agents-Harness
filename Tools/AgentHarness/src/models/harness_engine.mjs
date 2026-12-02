@@ -1145,8 +1145,12 @@ export function createHarnessEngine({
    */
   function resolveTargetProjectScan(requestedProjectPath, { activateProject = true } = {}) {
     if (!hasText(requestedProjectPath)) return { ok: true, project: getActiveProjectScan() };
-    const resolved = filePath.resolve(requestedProjectPath.trim());
-    const existingRow = db.prepare('SELECT * FROM projects WHERE LOWER(project_path) = LOWER(?) LIMIT 1').get(resolved);
+    // RK-034: luôn chuẩn hóa qua đường dẫn vật lý thật để chặn symlink/junction.
+    const physicalProjectRoot = capturePhysicalProjectRoot(filePath.resolve(requestedProjectPath.trim()));
+    if (!physicalProjectRoot) {
+      return { ok: false, error: activateProject ? 'INVALID_PROJECT_PATH' : 'ERR_PROJECT_MISMATCH', status: activateProject ? 400 : 403 };
+    }
+    const existingRow = db.prepare('SELECT * FROM projects WHERE LOWER(project_path) = LOWER(?) LIMIT 1').get(physicalProjectRoot);
     if (existingRow) {
       if (activateProject) {
         db.prepare('UPDATE projects SET is_active = CASE WHEN project_path = ? THEN 1 ELSE 0 END').run(existingRow.project_path);
@@ -1154,7 +1158,7 @@ export function createHarnessEngine({
       return { ok: true, project: projectView(db.prepare('SELECT * FROM projects WHERE project_path = ?').get(existingRow.project_path)) };
     }
     if (!activateProject) return { ok: false, error: 'ERR_PROJECT_MISMATCH', status: 403 };
-    const scan = scanProjectRulesAndSkillsSync(resolved);
+    const scan = scanProjectRulesAndSkillsSync(physicalProjectRoot);
     if (!scan) return { ok: false, error: 'INVALID_PROJECT_PATH', status: 400 };
     db.prepare('UPDATE projects SET is_active = 0').run();
     db.prepare(`
@@ -3265,6 +3269,12 @@ export function createHarnessEngine({
     return orchestration.rewindChatConversation(token, input);
   }
 
+  /** Nén các tin nhắn cũ trong phiên hội thoại và trả xác nhận revision từ máy chủ. */
+  function compactChatConversation(token, input) {
+    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
+    return orchestration.compactChatConversation(token, input);
+  }
+
   /** Mở SSE chat theo project/task mà không đổi binding project của phiên Owner. */
   function streamChatEvents(token, input, response) {
     if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
@@ -3445,7 +3455,7 @@ export function createHarnessEngine({
      getMergedRulesAndSkills, openProject, close, orchestrationRequest, getChatHistory, getLaneDiff, rollbackLane, streamChatEvents,
     listProjectFiles,
     authorizeChatAttachmentUpload, createChatAttachment, getChatAttachment,
-    previewChatRewind, rewindChatConversation, sendChatMessage, resumeChatMessage, stopChatRun, discoverLocalCliAccounts,
+    previewChatRewind, rewindChatConversation, compactChatConversation, sendChatMessage, resumeChatMessage, stopChatRun, discoverLocalCliAccounts,
     /** Ngừng nhận việc mới từ runtime nếu engine đang được bật. */
     beginClose: () => orchestration?.beginClose(), orchestrationSignals: orchestration?.signals,
   };

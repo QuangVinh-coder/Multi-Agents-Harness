@@ -525,7 +525,7 @@ export function modelChoices(models) {
  * @param composer Vùng DOM chứa ô soạn tin.
  * @param options Lựa chọn hiện tại, model khả dụng, hàm gửi và hàm đổi kích thước.
  */
-export function renderComposer(composer, { selected, available, onSend, resize, onDraftInput }) {
+export function renderComposer(composer, { selected, available, availableLanes = [], onSend, resize, onDraftInput }) {
   const session = selected.session;
   const suggestions = createHtmlElement('div', { class: 'row wrap', ...testId('chat-file-suggestions') });
   const attachmentChips = createHtmlElement('div', { class: 'row wrap', ...testId('chat-attachment-chips') });
@@ -605,14 +605,48 @@ export function renderComposer(composer, { selected, available, onSend, resize, 
     fast.setAttribute('aria-pressed', String(codex && selected.fast));
   }
   syncFast();
+  const laneSelect = createHtmlElement('select', { 'aria-label': 'Làn sửa tệp', ...testId('composer-lane') });
+  const laneField = field('Làn sửa tệp', laneSelect);
+  /** Đồng bộ danh sách làn EXECUTOR khả dụng khi người dùng chọn chế độ Workspace Write. */
+  function syncWorkspaceWriteLane() {
+    const isWorkspaceWrite = selected.mode === 'workspace_write';
+    laneField.hidden = !isWorkspaceWrite;
+    if (!isWorkspaceWrite) return;
+    const matchingLanes = availableLanes.filter((lane) => lane.role === 'EXECUTOR' &&
+      lane.model === selected.model && lane.effort === selected.effort && lane.status !== 'INTEGRATED');
+    const currentLaneId = selected.selectedLaneId ?? selected.laneId ?? '';
+    const resolvedLaneId = matchingLanes.some((lane) => lane.laneId === currentLaneId)
+      ? currentLaneId
+      : (matchingLanes.length === 1 ? matchingLanes[0].laneId : '');
+    const laneChoices = matchingLanes.length > 0
+      ? [
+        ...(!resolvedLaneId && matchingLanes.length > 1 ? [['', 'Chọn làn sửa tệp…', true]] : []),
+        ...matchingLanes.map((lane) => [lane.laneId, `${lane.laneId} (${lane.status || 'OPEN'})`, false]),
+      ]
+      : [['', 'Chưa có làn được duyệt', true]];
+    selected.selectedLaneId = resolvedLaneId || null;
+    laneSelect.replaceChildren(...laneChoices.map(([identifier, label, disabled]) =>
+      createHtmlElement('option', { value: identifier, disabled }, label)));
+    laneSelect.value = resolvedLaneId;
+    laneSelect.disabled = matchingLanes.length === 0;
+  }
+  laneSelect.onchange = (event) => {
+    selected.selectedLaneId = event.target.value || null;
+  };
   const model = select('Orchestrator Model', modelChoices(available), selected.model, event => {
     selected.model = event.target.value;
     syncFast();
+    syncWorkspaceWriteLane();
   }, testId('composer-model'));
-  const effort = select('Effort', EFFORTS, selected.effort,
-    event => { selected.effort = event.target.value; }, testId('composer-effort'));
-  const mode = select('Mode', MODES, selected.mode,
-    event => { selected.mode = event.target.value; }, testId('composer-mode'));
+  const effort = select('Effort', EFFORTS, selected.effort, event => {
+    selected.effort = event.target.value;
+    syncWorkspaceWriteLane();
+  }, testId('composer-effort'));
+  const mode = select('Mode', MODES, selected.mode, event => {
+    selected.mode = event.target.value;
+    syncWorkspaceWriteLane();
+  }, testId('composer-mode'));
+  syncWorkspaceWriteLane();
   const send = createHtmlElement('button', {
     type: 'submit', class: 'primary send', disabled: Boolean(session.sending), ...testId('btn-send-chat'),
   }, 'Gửi', createHtmlElement('span', { 'aria-hidden': 'true' }, ' ↑'));
@@ -626,7 +660,7 @@ export function renderComposer(composer, { selected, available, onSend, resize, 
     session.sending = send.disabled = true;
     onSend(text, send);
   } }, handle, prompt, attachmentChips, attachmentFeedback, suggestions, createHtmlElement('div', { class: 'composer-controls' },
-    field('Mode', mode), createHtmlElement('div', { class: 'composer-models' },
+    field('Mode', mode), laneField, createHtmlElement('div', { class: 'composer-models' },
       field('Orchestrator Model', model), field('Effort', effort), fast, send)));
   composer.replaceChildren(form, createHtmlElement('p', { class: 'composer-footnote' }, 'Enter để gửi. Shift+Enter hoặc Ctrl+Enter để xuống dòng.'));
   const grow = resize(prompt, handle, session);
@@ -651,7 +685,7 @@ export function confirmChatRewind({ preview, originalText, signal }) {
     : muted('Phiên này chỉ hỗ trợ quay lại lịch sử chat. Các tệp trên đĩa sẽ được giữ.');
   const fileList = createHtmlElement('ul', { ...testId('rewind-file-list') },
     (preview.fileResults ?? []).map((file) => createHtmlElement('li', {},
-      file.relativePath + (file.status === 'SKIPPED_OWNER_MODIFIED' ? ' · Giữ bản bạn đã sửa' : ''))));
+      (file.file ?? file.relativePath ?? '') + (file.status === 'SKIPPED_OWNER_MODIFIED' ? ' · Giữ bản bạn đã sửa' : ''))));
   fileList.hidden = (preview.fileResults?.length ?? 0) === 0;
   const dialog = createHtmlElement('dialog', { 'aria-label': editing ? 'Sửa tin nhắn' : 'Quay lại mốc',
     ...testId('rewind-dialog') });
@@ -667,6 +701,10 @@ export function confirmChatRewind({ preview, originalText, signal }) {
     function dismiss() { settle(null); }
     const form = createHtmlElement('form', { class: 'stack', onsubmit(event) {
       event.preventDefault();
+      if (editing && !replacement.value.trim()) {
+        replacement.focus();
+        return;
+      }
       settle({ restoreFiles: preview.filesRestoreAvailable && restoreFiles.checked,
         ...(editing ? { replacementText: replacement.value.trim() } : {}) });
     } }, createHtmlElement('h2', {}, editing ? 'Sửa tin nhắn và gửi lại' : 'Quay lại mốc chat'),

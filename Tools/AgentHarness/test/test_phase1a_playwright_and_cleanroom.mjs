@@ -210,7 +210,7 @@ test('Q2 / N03 (FIX_VERIFIED) & N04 (INFRA_READY + RED_VERIFIED) · Playwright t
     await page.getByRole('button', { name: 'Đóng' }).click();
 
     // Ghi nhận trung thực khoảng trống Phase 2 (AUD3-16 / ACC-05): hiện tại khi chưa có profile nào, composer vẫn bật sẵn danh sách model cứng.
-    const modelSelectOptionsCount = await page.locator('select').nth(1).locator('option').count();
+    const modelSelectOptionsCount = await page.getByTestId('composer-model').locator('option').count();
     assert.ok(modelSelectOptionsCount > 0, 'N04 RED_VERIFIED: current pre-Phase-2 UI still exposes hardcoded models with 0 profiles');
 
     await browserContext.close();
@@ -300,17 +300,17 @@ test('Q2 / N16 (INFRA_READY + RED_VERIFIED) · Khởi chạy thật server.mjs C
     );
     assert.equal(orchestrationProfilesResponse.status, 200, 'm32 orchestration endpoints must be live under runCli()');
 
-    // 2. Xác minh RED_VERIFIED cho lỗi Phase 1B (AUD3-04): productionOrchestration mặc định chưa cấu hình workspaceAllowlist.
+    // 2. Xác minh FIX_VERIFIED cho AUD3-04 (Phase 1B): productionOrchestration mặc định đã cấu hình SCOPED_PROJECT_ROOT.
     const serverSource = fileSystem.readFileSync(serverEntrypointPath, 'utf8');
     const productionOrchestrationSegment = serverSource.slice(
       serverSource.indexOf('function productionOrchestration'),
       serverSource.indexOf('function preferredPorts'),
     );
-    const defaultBranchSegment = productionOrchestrationSegment.slice(0, productionOrchestrationSegment.indexOf('try {'));
+    const defaultBranchSegment = productionOrchestrationSegment.slice(0, productionOrchestrationSegment.indexOf('\n  try {'));
     assert.equal(
-      defaultBranchSegment.includes('workspaceAllowlist'),
-      false,
-      'N16 RED_VERIFIED: default productionOrchestration() omits workspaceAllowlist (scheduled for Phase 1B AUD3-04)',
+      defaultBranchSegment.includes('workspaceAllowlist') && defaultBranchSegment.includes('SCOPED_PROJECT_ROOT'),
+      true,
+      'N16 FIX_VERIFIED: default productionOrchestration() configures SCOPED_PROJECT_ROOT workspaceAllowlist',
     );
   } finally {
     if (childProcess.exitCode === null) {

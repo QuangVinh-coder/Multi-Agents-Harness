@@ -211,6 +211,27 @@ export function createSteeringRouter({ db, workers, now = Date.now, publish = ()
   }
 
   /**
+   * Đọc các chỉ đạo đang ở trạng thái READY của phiên Owner hiện hành mà không đổi trạng thái sang CONSUMED.
+   * @param sessionId Phiên Owner đang xem trạng thái.
+   * @param orchestratorGeneration Đời Orchestrator hiện hành.
+   * @param projectId Dự án gắn với phiên.
+   * @returns Danh sách chỉ đạo READY kèm nội dung.
+   */
+  function peekReady({ sessionId, orchestratorGeneration, projectId }) {
+    const session = db.prepare("SELECT 1 FROM sessions WHERE session_id=? AND orchestrator_generation=? AND orchestrator_project_id=? AND role='OWNER' AND supervisor_state='ACTIVE'")
+      .get(sessionId, orchestratorGeneration, projectId);
+    if (!session) return [];
+    return listSteering({ projectId })
+      .filter(({ steeringId, state, generation }) =>
+        state === 'READY' && generation <= orchestratorGeneration && read.get(steeringId)?.session_id === sessionId)
+      .map(({ steeringId }) => {
+        const storedRow = read.get(steeringId);
+        return storedRow ? { ...view(storedRow), body: storedRow.body } : null;
+      })
+      .filter(Boolean);
+  }
+
+  /**
    * Lấy và đánh dấu đã nhận các chỉ đạo READY của phiên Owner hiện hành.
    * @param sessionId Phiên Owner đang nhận chỉ đạo.
    * @param orchestratorGeneration Đời Orchestrator hiện hành.
@@ -226,5 +247,5 @@ export function createSteeringRouter({ db, workers, now = Date.now, publish = ()
       .map(({ steeringId }) => consumeReady({ sessionId, orchestratorGeneration, steeringId })).filter(Boolean);
   }
 
-  return { routeSteering, resolveSteering, listSteering, consumeReady, takeReady };
+  return { routeSteering, resolveSteering, listSteering, consumeReady, peekReady, takeReady };
 }

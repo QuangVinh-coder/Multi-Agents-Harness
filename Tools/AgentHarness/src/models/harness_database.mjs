@@ -2,11 +2,13 @@
  * Mở SQLite, nâng cấp bộ bảng và cấp giao dịch ghi đồng bộ cho engine.
  * Kiểm số thế hệ phiên điều phối trong giao dịch để từ chối lệnh từ phiên cũ.
  */
+import { createHash } from 'node:crypto';
 import fileSystem from 'node:fs';
 import filePath from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 25;
+const SCHEMA_VERSION = 26;
+const PREVIOUS_SCHEMA_VERSION = 25;
 const LEGACY_SCHEMA_VERSION = 23;
 const PRE_CHAT_SCHEMA_VERSION = 24;
 const SQLITE_BUSY_TIMEOUT_MS = 5000;
@@ -435,7 +437,7 @@ const M32_SCHEMA = `
     grant_id TEXT NOT NULL REFERENCES assignment_grants(grant_id),
     profile_id TEXT NOT NULL REFERENCES account_profiles(profile_id),
     launch_generation INTEGER NOT NULL, request_id TEXT NOT NULL, request_sha256 TEXT NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('RESERVED','RUNNING','EXITED','FAILED_TO_START','START_UNKNOWN','COMMITTED')),
+    state TEXT NOT NULL CHECK(state IN ('RESERVED','RUNNING','EXITED','FAILED_TO_START','START_UNKNOWN','STOP_UNVERIFIED','COMMITTED')),
     pid INTEGER, process_start_ms INTEGER, exit_code INTEGER, exit_signal TEXT,
     effective_fast_mode INTEGER NOT NULL CHECK(effective_fast_mode IN (0,1)),
     evaluated_at_utc TEXT NOT NULL, result_json TEXT, updated_at_utc TEXT NOT NULL,
@@ -461,7 +463,7 @@ const M32_SCHEMA = `
   CREATE UNIQUE INDEX IF NOT EXISTS m32_session_id ON sessions(session_id);
   CREATE INDEX IF NOT EXISTS m32_usage_profile ON usage_probe_snapshots(profile_id, snapshot_id DESC);
   CREATE UNIQUE INDEX IF NOT EXISTS m32_worker_live_lane ON worker_runs(lane_id)
-    WHERE state IN ('RESERVED','RUNNING','START_UNKNOWN');
+    WHERE state IN ('RESERVED','RUNNING','START_UNKNOWN','STOP_UNVERIFIED');
   CREATE INDEX IF NOT EXISTS m32_workers_project ON worker_runs(project_id, state);
   CREATE INDEX IF NOT EXISTS m32_steering_task ON steering_events(task_id, state, created_at_utc);
   CREATE INDEX IF NOT EXISTS m32_archives_task ON janitor_archives(task_id, state);
@@ -543,7 +545,90 @@ export function withImmediateTransaction(db, fn) {
 }
 
 /**
- * Mở harness_state.db, nâng lên phiên bản 25 và thêm hai tài khoản mặc định nếu bảng tài khoản trống.
+ * Tạo bản sao lưu SQLite đơn tệp nhất quán xử lý đúng WAL bằng VACUUM INTO, tính SHA-256 và kiểm PRAGMA integrity_check.
+ * @param database Kết nối SQLite đang mở.
+ * @param backupFilePath Đường dẫn tệp sao lưu đích (chưa tồn tại).
+ * @returns Thông tin bản sao lưu gồm đường dẫn, SHA-256, dung lượng byte và trạng thái toàn vẹn.
+ */
+export function createConsistentDatabaseBackup(database, backupFilePath) {
+  const resolvedBackupPath = filePath.resolve(backupFilePath);
+  fileSystem.mkdirSync(filePath.dirname(resolvedBackupPath), { recursive: true });
+  if (fileSystem.existsSync(resolvedBackupPath)) {
+    fileSystem.rmSync(resolvedBackupPath, { force: true });
+  }
+  const escapedLiteralPath = resolvedBackupPath.replaceAll("'", "''");
+  database.exec(`VACUUM INTO '${escapedLiteralPath}'`);
+  const backupBytes = fileSystem.readFileSync(resolvedBackupPath);
+  const backupSha256 = createHash('sha256').update(backupBytes).digest('hex');
+  const verificationDatabase = new DatabaseSync(resolvedBackupPath, { readOnly: true });
+  try {
+    const integrityRow = verificationDatabase.prepare('PRAGMA integrity_check').get();
+    if (integrityRow?.integrity_check !== 'ok') {
+      throw Object.assign(new Error('ERROR_DATABASE_BACKUP_INTEGRITY_FAILED'), {
+        code: 'ERROR_DATABASE_BACKUP_INTEGRITY_FAILED',
+      });
+    }
+  } finally {
+    verificationDatabase.close();
+  }
+  return {
+    backupPath: resolvedBackupPath,
+    sha256: backupSha256,
+    byteLength: backupBytes.length,
+    integrityOk: true,
+  };
+}
+
+/** Nâng cấp bảng worker_runs lên v26 (thêm trạng thái STOP_UNVERIFIED) và gắn trigger dọn cascade khi xóa task. */
+function migrateToVersion26(database) {
+  const tableDefinition = database.prepare(
+    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'worker_runs'",
+  ).get()?.sql ?? '';
+  if (tableDefinition && !tableDefinition.includes("'STOP_UNVERIFIED'")) {
+    database.exec(`
+      DROP TRIGGER IF EXISTS trg_tasks_before_delete_cascade;
+      CREATE TABLE worker_runs_version_26 (
+        run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL,
+        task_id TEXT NOT NULL REFERENCES tasks(task_id), lane_id TEXT NOT NULL REFERENCES lanes(lane_id),
+        grant_id TEXT NOT NULL REFERENCES assignment_grants(grant_id),
+        profile_id TEXT NOT NULL REFERENCES account_profiles(profile_id),
+        launch_generation INTEGER NOT NULL, request_id TEXT NOT NULL, request_sha256 TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('RESERVED','RUNNING','EXITED','FAILED_TO_START','START_UNKNOWN','STOP_UNVERIFIED','COMMITTED')),
+        pid INTEGER, process_start_ms INTEGER, exit_code INTEGER, exit_signal TEXT,
+        effective_fast_mode INTEGER NOT NULL CHECK(effective_fast_mode IN (0,1)),
+        evaluated_at_utc TEXT NOT NULL, result_json TEXT, updated_at_utc TEXT NOT NULL,
+        UNIQUE(session_id, request_id)
+      );
+      INSERT INTO worker_runs_version_26 SELECT * FROM worker_runs;
+      DROP TABLE worker_runs;
+      ALTER TABLE worker_runs_version_26 RENAME TO worker_runs;
+      CREATE UNIQUE INDEX IF NOT EXISTS m32_worker_live_lane ON worker_runs(lane_id)
+        WHERE state IN ('RESERVED','RUNNING','START_UNKNOWN','STOP_UNVERIFIED');
+      CREATE INDEX IF NOT EXISTS m32_workers_project ON worker_runs(project_id, state);
+    `);
+  }
+  database.exec(`
+    CREATE TRIGGER IF NOT EXISTS trg_tasks_before_delete_cascade
+    BEFORE DELETE ON tasks
+    BEGIN
+      DELETE FROM worker_runs WHERE task_id = OLD.task_id;
+      DELETE FROM steering_events WHERE task_id = OLD.task_id;
+      DELETE FROM janitor_archives WHERE task_id = OLD.task_id;
+      DELETE FROM chat_attachments WHERE task_id = OLD.task_id;
+      DELETE FROM chat_messages WHERE task_id = OLD.task_id;
+      DELETE FROM chat_runs WHERE task_id = OLD.task_id;
+      DELETE FROM verdicts WHERE task_id = OLD.task_id;
+      DELETE FROM messages WHERE task_id = OLD.task_id;
+      DELETE FROM timeline_events WHERE task_id = OLD.task_id;
+      DELETE FROM shadow_diffs WHERE task_id = OLD.task_id;
+      DELETE FROM lanes WHERE task_id = OLD.task_id;
+      DELETE FROM assignment_grants WHERE task_id = OLD.task_id;
+    END;
+  `);
+}
+
+/**
+ * Mở harness_state.db, nâng lên phiên bản 26 (có sao lưu VACUUM INTO trước migration) và thêm hai tài khoản mặc định nếu bảng tài khoản trống.
  * @param options.dataDir Thư mục chứa tệp SQLite. Tạo thư mục nếu cần.
  * @returns Kết nối SQLite, hàm chạy giao dịch đồng bộ và hàm đóng gọi lại được.
  * @throws ERR_HARNESS_SCHEMA_TOO_NEW khi tệp do phiên bản Harness mới hơn ghi.
@@ -584,21 +669,31 @@ export function openHarnessDatabase({ dataDir }) {
    */
   const checkVersion = () => {
     const { user_version: version } = db.prepare('PRAGMA user_version').get();
-    // Từ chối DB mới hơn v25 trước khi đổi journal mode hoặc ghi dữ liệu.
+    // Từ chối DB mới hơn v26 trước khi đổi journal mode hoặc ghi dữ liệu.
     if (version > SCHEMA_VERSION) {
       throw Object.assign(new Error('ERR_HARNESS_SCHEMA_TOO_NEW'), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
     }
     return version;
   };
 
+  let migrationBackup = null;
   try {
-    checkVersion();
+    // Luôn đặt busy_timeout trước để tránh SQLITE_BUSY khi nhiều tiến trình cùng chạm DB.
+    db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
+    const initialVersion = checkVersion();
     db.exec(`
-      PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       PRAGMA foreign_keys = ON;
     `);
+    // Trước mọi migration trên DB đã tồn tại, tạo bản sao lưu đơn tệp nhất quán bằng VACUUM INTO.
+    if (initialVersion > 0 && initialVersion < SCHEMA_VERSION) {
+      const backupFileName = `harness_state.v${initialVersion}-${Date.now()}.bak.db`;
+      migrationBackup = createConsistentDatabaseBackup(
+        db,
+        filePath.join(dataDir, 'backups', backupFileName),
+      );
+    }
     withTransaction(() => {
       const version = checkVersion();
       if (version < PRE_CHAT_SCHEMA_VERSION) {
@@ -607,19 +702,18 @@ export function openHarnessDatabase({ dataDir }) {
         addColumns(db, M32_COLUMNS);
         db.exec(M32_SCHEMA);
       }
-      // Giữ nâng cấp cũ đến v24; tạo schema hội thoại và chốt v25 cùng giao dịch.
-      if (version < SCHEMA_VERSION) {
+      if (version < PREVIOUS_SCHEMA_VERSION) {
         db.exec(CHAT_SCHEMA);
+      }
+      // Bổ sung dữ liệu phụ cho Rewind và lịch chờ quota trước khi chốt v26.
+      db.exec(CHAT_REWIND_SCHEMA);
+      db.exec(CHAT_USAGE_WAIT_SCHEMA);
+      addColumns(db, [['chat_rewind_file_intents', 'request_json', 'TEXT']]);
+      ensureChatRunActiveIndex(db);
+      if (version < SCHEMA_VERSION) {
+        migrateToVersion26(db);
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       }
-      // Bổ sung dữ liệu phụ cho Rewind trong cùng giao dịch, kể cả DB đã ở v25.
-      db.exec(CHAT_REWIND_SCHEMA);
-      // Thêm lịch chờ quota vào v25 mà không nâng version hoặc thay dữ liệu hội thoại đã có.
-      db.exec(CHAT_USAGE_WAIT_SCHEMA);
-      // Lưu yêu cầu Edit kèm hoàn tác để khi khởi động lại, Harness ghi một tin thay thế ở trạng thái INTERRUPTED.
-      addColumns(db, [['chat_rewind_file_intents', 'request_json', 'TEXT']]);
-      // Nâng index v25 đã tồn tại sang các trạng thái đầy đủ mà không đổi version dữ liệu.
-      ensureChatRunActiveIndex(db);
       if (db.prepare('SELECT 1 FROM account_pool LIMIT 1').get()) return;
       const insert = db.prepare(`
         INSERT INTO account_pool
@@ -637,5 +731,5 @@ export function openHarnessDatabase({ dataDir }) {
     throw error;
   }
 
-  return { db, withTransaction, close };
+  return { db, withTransaction, close, migrationBackup };
 }
