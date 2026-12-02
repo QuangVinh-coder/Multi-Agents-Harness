@@ -11,6 +11,11 @@ import { createFileSystemError, isPathWithin, isSafeId, pathKey, sha256 } from '
 import { isModelId, nativeExecutable, resolveDispatchFastMode, validateSlotWithPolicy } from './model_policy.mjs';
 import { isWorkspaceCompatibleForQuota, latestPhysicalUsage } from './usage_probes.mjs';
 import { hashProjectRoot } from './workspace_isolation.mjs';
+import { assertNoAntigravityWindowsFallback } from './antigravity_windows_subsystem_transport.mjs';
+import { evaluateComplianceOperation } from './provider_compliance_gate.mjs';
+
+const GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL = 'global-account-pool';
+const BLOCKED_COMPLIANCE_STATES = new Set(['PROHIBITED', 'POLICY_BLOCKED', 'EXPIRED', 'UNKNOWN']);
 
 const routingMode = 'live_usage_dynamic';
 const live = ['RESERVED', 'RUNNING', 'START_UNKNOWN'];
@@ -30,7 +35,16 @@ const view = (row) => ({
  * @param options.resolveLaunchSpec Hàm lấy tệp chạy, đối số, thư mục làm việc và dữ liệu đầu vào.
  * @returns Bộ hàm quản lý Worker. `close` ngừng nhận việc và bỏ theo dõi tiến trình còn chạy.
  */
-export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, now = Date.now, ownerIdentity, publish = () => {} }) {
+export function openWorkerSupervisor({
+  db,
+  broker,
+  policy,
+  resolveLaunchSpec,
+  now = Date.now,
+  ownerIdentity,
+  publish = () => {},
+  antigravityWslProfiles = null,
+}) {
   let closing = false;
   const children = new Map();
   const pending = new Set();
@@ -40,6 +54,34 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
   const getTask = db.prepare('SELECT * FROM tasks WHERE task_id = ?');
   /** Lấy thời điểm theo đồng hồ được inject và đổi sang chuỗi UTC cho DB. */
   const iso = () => new Date(now()).toISOString();
+
+  /** Kiểm tra hồ sơ trước khi cấp quyền Worker theo cột compliance_status và danh sách thu hồi trong SQLite (POL-05 / POL-08). */
+  function assertWorkerProfileCompliance(profile) {
+    if (profile.compliance_status && BLOCKED_COMPLIANCE_STATES.has(String(profile.compliance_status).toUpperCase())) {
+      throw createFileSystemError('ERROR_COMPLIANCE_PROHIBITED');
+    }
+    let revocations = [];
+    try {
+      revocations = db.prepare('SELECT policy_key AS policyKey, status, reason FROM compliance_policy_revocations').all();
+    } catch {
+      revocations = [];
+    }
+    const isCustomProvider = Boolean(policy?.providers?.[profile.provider]?.custom);
+    const transportKind = profile.provider === 'antigravity' && antigravityWslProfiles?.size > 0
+      ? 'wsl_isolated'
+      : 'official_cli';
+    const decision = evaluateComplianceOperation({
+      provider: profile.provider,
+      transport: transportKind,
+      planScope: profile.workspace_type === 'BUSINESS' ? 'BUSINESS' : 'PERSONAL',
+      operation: 'interactive_chat',
+      nowMilliseconds: now(),
+      revocations,
+    });
+    if (!decision.allowed && (!isCustomProvider || decision.errorCode !== 'ERROR_COMPLIANCE_UNKNOWN_POLICY')) {
+      throw createFileSystemError(decision.errorCode ?? 'ERROR_COMPLIANCE_PROHIBITED');
+    }
+  }
 
   /** Xác minh thời điểm khởi chạy của tiến trình Orchestrator giữ lease. */
   function identity() {
@@ -124,9 +166,11 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
       const projectId = session.orchestrator_project_id;
       if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw createFileSystemError('ERR_ORCHESTRATOR_HIBERNATED');
       assertProfileRouting(session, profile);
-      if (!projectId || current.projectId !== projectId || profile.project_id !== projectId) {
+      if (!projectId || current.projectId !== projectId ||
+        (profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL && profile.project_id !== projectId)) {
         throw createFileSystemError('ERR_PROJECT_MISMATCH');
       }
+      assertWorkerProfileCompliance(profile);
       const lane = getLane.get(laneId);
       if (lane && (lane.task_id !== taskId || lane.dispatched_generation === null || lane.status === 'INTEGRATED' ||
         lane.role !== slot.role || lane.model !== slot.model || lane.effort !== slot.effort)) {
@@ -201,7 +245,11 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
     try { projectRoot = fileSystem.realpathSync.native(JSON.parse(task.project_context_json).projectPath); }
     catch { throw createFileSystemError('ERR_PROJECT_MISMATCH'); }
     const projectId = hashProjectRoot(projectRoot);
-    if (session.orchestrator_project_id !== projectId || profile.project_id !== projectId) throw createFileSystemError('ERR_PROJECT_MISMATCH');
+    if (session.orchestrator_project_id !== projectId ||
+      (profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL && profile.project_id !== projectId)) {
+      throw createFileSystemError('ERR_PROJECT_MISMATCH');
+    }
+    assertWorkerProfileCompliance(profile);
     return { session, task, profile, slot, projectId, projectRoot, requestHash, lane: getLane.get(laneId) };
   }
 
@@ -329,6 +377,11 @@ export function openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec, no
         }
         const executable = executableFor(adapter, spec.executable);
         if (!executable) throw createFileSystemError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
+        assertNoAntigravityWindowsFallback(antigravityWslProfiles, {
+          provider: profile.provider,
+          executablePath: executable,
+          profileDirectory: profile.auth_dir,
+        });
         // Truyền đối số thẳng cho CLI để dữ liệu trong đối số không đi qua trình thông dịch lệnh.
         child = spawn(executable, spec.args, { cwd, env: spec.env, shell: false, windowsHide: true, detached: true,
           stdio: ['pipe', 'ignore', 'ignore'] });

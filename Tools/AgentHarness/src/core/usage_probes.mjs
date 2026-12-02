@@ -22,12 +22,50 @@ const iso = (ms) => Number.isFinite(ms) && Number.isFinite(new Date(ms).getTime(
 /** Chỉ nhận số phần trăm quota trong khoảng từ 0 đến 100. */
 const isValidPercentageValue = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
 
-/** Đổi tên gói Codex được hỗ trợ sang BUSINESS, PERSONAL hoặc null nếu không nhận diện được. */
+const CODEX_PERSONAL_PLAN_TYPES = new Set([
+  'free', 'go', 'plus', 'pro', 'prolite', 'promax', 'personal',
+]);
+const CODEX_BUSINESS_PLAN_TYPES = new Set([
+  'team', 'self_serve_business_prolite', 'self_serve_business_usage_based', 'business',
+  'ent26', 'enterprise_cbp_automation', 'enterprise_cbp_usage_based', 'enterprise',
+  'edu', 'edu_plus', 'edu_pro', 'sci', 'sci_plus',
+]);
+
+/** Đổi đủ 20 gói PlanType Codex 0.170 sang BUSINESS, PERSONAL hoặc null nếu chưa rõ. */
 export function mapCodexPlanToWorkspaceType(planType) {
-  const plan = String(planType ?? '').trim().toLowerCase();
-  if (/^(team|business|enterprise|edu)$/.test(plan)) return 'BUSINESS';
-  if (/^(plus|pro|personal|free)$/.test(plan)) return 'PERSONAL';
+  const normalizedPlan = String(planType ?? '').trim().toLowerCase();
+  if (CODEX_BUSINESS_PLAN_TYPES.has(normalizedPlan)) return 'BUSINESS';
+  if (CODEX_PERSONAL_PLAN_TYPES.has(normalizedPlan)) return 'PERSONAL';
   return null;
+}
+
+/** Phân loại lỗi đo quota theo ACC-08 và POL-04 từ mã thoát cùng nội dung stderr. */
+export function classifyUsageProbeFailure(rawReason, stderrText = '') {
+  const normalizedStderr = String(stderrText ?? '').toLowerCase();
+  if (rawReason === 'TIMEOUT') return { reason: 'TIMEOUT', errorCategory: 'TIMEOUT' };
+  if (rawReason === 'OUTPUT_LIMIT') return { reason: 'OUTPUT_LIMIT', errorCategory: 'OUTPUT_LIMIT' };
+  if (rawReason === 'SPAWN_FAILED') return { reason: 'SPAWN_FAILED', errorCategory: 'SPAWN_FAILED' };
+  if (/\b(?:account\s+suspended|suspended|banned|policy_violation|policy\s+violation|account\s+disabled)\b/u.test(normalizedStderr)) {
+    return { reason: 'POLICY_SUSPENDED', errorCategory: 'POLICY_SUSPENDED' };
+  }
+  if (/\b(?:out\s+of\s+credits|insufficient\s+credits|credit\s+balance\s+exhausted)\b/u.test(normalizedStderr)) {
+    return { reason: 'OUT_OF_CREDITS', errorCategory: 'OUT_OF_CREDITS' };
+  }
+  if (/\b(?:usage_limit_exceeded|usage\s+limit\s+exceeded)\b/u.test(normalizedStderr)) {
+    return { reason: 'USAGE_LIMIT_EXCEEDED', errorCategory: 'USAGE_LIMIT_EXCEEDED' };
+  }
+  if (/\b(?:429|too\s+many\s+requests|rate[\s_-]?limit)\b/u.test(normalizedStderr)) {
+    return { reason: 'RATE_LIMITED_429', errorCategory: 'RATE_LIMITED_429' };
+  }
+  if (/\b(?:auth_required|unauthorized|401|login\s+required|not\s+logged\s+in|token\s+expired|sign\s+in\s+required)\b/u.test(normalizedStderr)) {
+    return { reason: 'AUTH_REQUIRED', errorCategory: 'AUTH_REQUIRED' };
+  }
+  if (/\b(?:enotfound|econnrefused|econnreset|etimedout|network\s+error|offline|dns\s+lookup\s+failed)\b/u.test(normalizedStderr)) {
+    return { reason: 'OFFLINE', errorCategory: 'OFFLINE' };
+  }
+  if (rawReason === 'SCHEMA_UNSUPPORTED') return { reason: 'SCHEMA_UNSUPPORTED', errorCategory: 'SCHEMA_UNSUPPORTED' };
+  if (rawReason === 'EXIT_NONZERO') return { reason: 'EXIT_NONZERO', errorCategory: 'EXIT_NONZERO' };
+  return { reason: rawReason ?? 'INVALID_RESPONSE', errorCategory: rawReason ?? 'INVALID_RESPONSE' };
 }
 
 /**
@@ -172,7 +210,7 @@ export async function runBoundedCli({ executable, args, cwd, env, timeoutMs, max
         return;
       }
       if (!stdout) {
-        if (!protocol) stderrChunks.push(chunk);
+        stderrChunks.push(chunk);
         return;
       }
       if (!protocol) {
@@ -204,18 +242,19 @@ export async function runBoundedCli({ executable, args, cwd, env, timeoutMs, max
     const onExit = () => { exited = true; };
     /** Chọn kết quả theo mã thoát, rồi phân tích protocol hoặc trả hai luồng đầu ra. */
     const onClose = (code) => {
+      const stderrBuffer = Buffer.concat(stderrChunks);
       if (code !== 0) {
-        void finish({ reason: 'EXIT_NONZERO' });
+        void finish({ reason: 'EXIT_NONZERO', stderr: stderrBuffer });
         return;
       }
       if (protocol) {
         try {
           const value = protocol.result();
-          void finish(value ? { value } : { reason: 'INVALID_RESPONSE' });
-        } catch {
-          void finish({ reason: 'INVALID_RESPONSE' });
+          void finish(value ? { value, stderr: stderrBuffer } : { reason: 'INVALID_RESPONSE', stderr: stderrBuffer });
+        } catch (protocolError) {
+          void finish({ reason: protocolError?.code === 'SCHEMA_UNSUPPORTED' ? 'SCHEMA_UNSUPPORTED' : 'INVALID_RESPONSE', stderr: stderrBuffer });
         }
-      } else void finish({ value: Buffer.concat(chunks), stderr: Buffer.concat(stderrChunks) });
+      } else void finish({ value: Buffer.concat(chunks), stderr: stderrBuffer });
     };
     const timer = setTimeout(() => void finish({ reason: 'TIMEOUT' }, true), timeoutMs);
     timer.unref();
@@ -237,16 +276,22 @@ export function unknownUsage(
   staleSnapshot = null,
   workspaceType = 'UNKNOWN',
   workspaceVerification = null,
+  errorCategory = null,
 ) {
   return {
     provider,
     probeStatus: 'UNKNOWN',
+    quotaState: staleSnapshot?.probeStatus === 'LIVE' ? 'STALE' : 'UNKNOWN',
     observedAtUtc: iso(nowMs),
     validUntilUtc: null,
     workspaceType,
     workspaceVerification,
     windows: { '5h': null, '7d': null },
+    buckets: [],
+    ordinaryUsageAllowed: null,
+    spendControlReached: false,
     reason,
+    errorCategory: errorCategory ?? reason,
     staleSnapshot,
   };
 }
@@ -285,70 +330,230 @@ function verifySnapshotWorkspaceMatch(snapshot, expectedWorkspaceType) {
   return 'WORKSPACE_MISMATCH';
 }
 
-/** Lấy phần trăm quota thấp hơn giữa 5 giờ và 7 ngày, hoặc `null` nếu số đo hết hạn hay lệch tài khoản. */
+/** Lấy phần trăm quota thấp nhất trên toàn bộ cửa sổ động (1/2/N bucket) hoặc `null` nếu hết hạn hay lệch tài khoản. */
 export function quotaFloor(snapshot, nowMs, profile) {
   if (snapshot?.probeStatus !== 'LIVE' || !Number.isFinite(Date.parse(snapshot.validUntilUtc)) ||
     Date.parse(snapshot.validUntilUtc) <= nowMs ||
     !isWorkspaceCompatibleForQuota(snapshot, profile)) return null;
+  if (snapshot.ordinaryUsageAllowed === false || snapshot.spendControlReached === true) {
+    return 0;
+  }
+  if (Array.isArray(snapshot.buckets) && snapshot.buckets.length > 0) {
+    const validBucketValues = [];
+    for (const bucketItem of snapshot.buckets) {
+      if (!isValidPercentageValue(bucketItem?.remainingPct) ||
+        !Number.isFinite(Date.parse(bucketItem.resetAtUtc)) ||
+        Date.parse(bucketItem.resetAtUtc) <= nowMs) {
+        return null;
+      }
+      validBucketValues.push(bucketItem.remainingPct);
+    }
+    return Math.min(...validBucketValues);
+  }
   const windows = ['5h', '7d'].map((key) => snapshot.windows?.[key]);
   if (windows.some((item) => !isValidPercentageValue(item?.remainingPct) || !Number.isFinite(Date.parse(item.resetAtUtc)) ||
     Date.parse(item.resetAtUtc) <= nowMs)) return null;
   return Math.min(...windows.map((item) => item.remainingPct));
 }
 
-/** Đọc snapshot gần nhất cho đúng dự án, provider và thư mục xác thực vật lý của profile. */
+/** Đọc snapshot gần nhất theo provider và thư mục xác thực vật lý trong Global Account Pool. */
 export function latestPhysicalUsage(db, profile) {
-  const row = db.prepare('SELECT u.payload_json FROM usage_probe_snapshots u JOIN account_profiles p ON p.profile_id=u.profile_id WHERE p.project_id=? AND p.provider=? AND p.physical_dir_key=? ORDER BY u.snapshot_id DESC LIMIT 1')
-    .get(profile.project_id, profile.provider, profile.physical_dir_key);
+  const row = db.prepare('SELECT u.payload_json FROM usage_probe_snapshots u JOIN account_profiles p ON p.profile_id=u.profile_id WHERE p.provider=? AND p.physical_dir_key=? ORDER BY u.snapshot_id DESC LIMIT 1')
+    .get(profile.provider, profile.physical_dir_key);
   return JSON.parse(row?.payload_json ?? 'null');
 }
 
-/**
- * Tìm hai cửa sổ quota Antigravity trong JSON lồng nhau và đổi số còn lại sang phần trăm.
- * @param payload Nội dung JSON CLI trả về.
- * @returns Workspace type UNKNOWN cùng dữ liệu 5h/7d, hoặc null nếu thiếu cửa sổ.
- * @throws INVALID_RESPONSE nếu quota trùng, sai đơn vị hoặc có thời điểm reset không hợp lệ.
- */
+/** Chuẩn hóa danh sách cửa sổ động (1/2/N bucket) của Antigravity và giữ tương thích trường windows 5h/7d. */
 function agyWindows(payload) {
-  const found = new Map();
-  const ids = new Map([['gemini-5h', '5h'], ['gemini-weekly', '7d']]);
-  /** Ghi một cửa sổ quota đã biết sau khi kiểm tra phần còn lại và thời điểm reset. */
-  function record(id, value) {
-    if (!ids.has(id)) return;
+  const knownAliases = new Map([
+    ['gemini-5h', '5h'],
+    ['gemini-weekly', '7d'],
+    ['claude-5h', 'claude-5h'],
+    ['claude-weekly', 'claude-7d'],
+  ]);
+  const foundByKey = new Map();
+  /** Ghi một bucket hạn mức hợp lệ sau khi kiểm tra tỷ lệ còn lại và mốc reset UTC. */
+  function record(rawIdentifier, value) {
+    if (!rawIdentifier || typeof rawIdentifier !== 'string') return;
+    const mappedKey = knownAliases.get(rawIdentifier) ?? rawIdentifier;
     const { remaining_fraction: remaining, reset_time: reset } = value ?? {};
+    const hasQuotaFields = remaining !== undefined || reset !== undefined;
+    if (!knownAliases.has(rawIdentifier) && !hasQuotaFields) return;
     const resetAtUtc = typeof reset === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(reset) ? iso(Date.parse(reset)) : null;
-    if (found.has(id) || !Number.isFinite(remaining) || remaining < 0 || remaining > 1 || !resetAtUtc) {
+    if (foundByKey.has(mappedKey) || !Number.isFinite(remaining) || remaining < 0 || remaining > 1 || !resetAtUtc) {
       throw createFileSystemError('INVALID_RESPONSE');
     }
-    found.set(id, { remainingPct: remaining * 100, resetAtUtc });
+    foundByKey.set(mappedKey, {
+      limitId: rawIdentifier,
+      windowKey: mappedKey,
+      remainingPct: remaining * 100,
+      resetAtUtc,
+    });
   }
-  /**
-   * Duyệt payload lồng nhau, giữ mã quota từ tên trường và giới hạn độ sâu 64 cấp.
-   * @param value Mảng hoặc object đang xét.
-   * @param depth Độ sâu hiện tại trong payload.
-   * @param fromKey Mã quota lấy từ khóa cha, nếu có.
-   * @throws INVALID_RESPONSE nếu payload vượt độ sâu hoặc mã trường mâu thuẫn.
-   */
+  /** Duyệt payload lồng nhau, giữ mã bucket từ tên trường và giới hạn độ sâu 64 cấp. */
   function walk(value, depth = 0, fromKey) {
     if (!value || typeof value !== 'object') return;
     if (depth > 64) throw createFileSystemError('INVALID_RESPONSE');
     if (Array.isArray(value)) {
-      // Xét từng phần tử sâu thêm một cấp; phản hồi lồng quá 64 cấp bị từ chối ở guard phía trên.
       for (const item of value) walk(item, depth + 1);
     } else {
-      const id = value.id ?? value.bucket_id ?? value.quota_id ?? value.bucket;
-      if (fromKey && id && ids.has(id) && id !== fromKey) throw createFileSystemError('INVALID_RESPONSE');
-      record(fromKey ?? id, value);
-      // Duyệt từng trường JSON; giữ tên trường làm mã quota khi nó khớp một mã đã biết.
-      for (const [key, item] of Object.entries(value)) walk(item, depth + 1, ids.has(key) ? key : undefined);
+      const identifier = value.id ?? value.bucket_id ?? value.quota_id ?? value.bucket;
+      if (fromKey && identifier && knownAliases.has(identifier) && identifier !== fromKey) {
+        throw createFileSystemError('INVALID_RESPONSE');
+      }
+      record(fromKey ?? identifier, value);
+      for (const [key, item] of Object.entries(value)) {
+        walk(item, depth + 1, knownAliases.has(key) ? key : undefined);
+      }
     }
   }
   walk(payload);
-  if (found.size !== 2) return null;
+  if (foundByKey.size === 0) return null;
+  const buckets = [...foundByKey.values()];
+  const windows = {
+    '5h': foundByKey.has('5h')
+      ? { remainingPct: foundByKey.get('5h').remainingPct, resetAtUtc: foundByKey.get('5h').resetAtUtc }
+      : null,
+    '7d': foundByKey.has('7d')
+      ? { remainingPct: foundByKey.get('7d').remainingPct, resetAtUtc: foundByKey.get('7d').resetAtUtc }
+      : null,
+  };
+  const minimumRemaining = Math.min(...buckets.map((bucketItem) => bucketItem.remainingPct));
   return {
     workspaceType: 'UNKNOWN',
     workspaceVerification: 'UNREPORTED_BY_PROBE',
-    windows: Object.fromEntries([...found].map(([id, quota]) => [ids.get(id), quota])),
+    windows,
+    buckets,
+    ordinaryUsageAllowed: minimumRemaining > 0,
+    spendControlReached: false,
+    quotaState: minimumRemaining <= 0 ? 'EXHAUSTED' : 'OK',
+  };
+}
+
+/** Chuyển một đối tượng RateLimitWindow của Codex thành bucket chuẩn hóa. */
+function normalizeCodexWindowBucket(windowItem, limitIdentifier) {
+  if (!windowItem || typeof windowItem !== 'object') return null;
+  const durationMinutes = Number(windowItem.windowDurationMins);
+  if (!Number.isSafeInteger(durationMinutes) || durationMinutes <= 0) {
+    throw createFileSystemError('INVALID_RESPONSE');
+  }
+  let windowKey = `${durationMinutes}m`;
+  if (durationMinutes === 300) windowKey = '5h';
+  else if (durationMinutes === 10_080) windowKey = '7d';
+  const resetAtUtc = Number.isSafeInteger(windowItem.resetsAt) ? iso(windowItem.resetsAt * 1000) : null;
+  if (!isValidPercentageValue(windowItem.usedPercent) || !resetAtUtc) {
+    throw createFileSystemError('INVALID_RESPONSE');
+  }
+  return {
+    limitId: limitIdentifier,
+    windowKey,
+    windowDurationMinutes: durationMinutes,
+    remainingPct: 100 - windowItem.usedPercent,
+    resetAtUtc,
+  };
+}
+
+/** Chuẩn hóa phản hồi account/read và account/rateLimits/read của Codex hỗ trợ 1/2/N bucket và rateLimitsByLimitId. */
+export function parseCodexRateLimitsPayload(accountReply, rateLimitsReply) {
+  const account = accountReply?.account ?? null;
+  const primaryLimits = rateLimitsReply?.rateLimits ?? null;
+  if (!primaryLimits || typeof primaryLimits !== 'object') {
+    throw createFileSystemError('SCHEMA_UNSUPPORTED');
+  }
+  const planType = account?.planType ?? primaryLimits?.planType ?? null;
+  const workspaceType = mapCodexPlanToWorkspaceType(planType) ?? 'UNKNOWN';
+  const primaryLimitIdentifier = typeof primaryLimits.limitId === 'string' && primaryLimits.limitId.trim()
+    ? primaryLimits.limitId.trim()
+    : 'primary';
+
+  const windows = { '5h': null, '7d': null };
+  const primarySeenKeys = new Set();
+  const allBuckets = [];
+  for (const windowCandidate of [primaryLimits.primary, primaryLimits.secondary]) {
+    if (!windowCandidate) continue;
+    const normalizedBucket = normalizeCodexWindowBucket(windowCandidate, primaryLimitIdentifier);
+    if (!normalizedBucket) continue;
+    if (primarySeenKeys.has(normalizedBucket.windowKey)) {
+      throw createFileSystemError('INVALID_RESPONSE');
+    }
+    primarySeenKeys.add(normalizedBucket.windowKey);
+    allBuckets.push(normalizedBucket);
+    if (normalizedBucket.windowKey === '5h' || normalizedBucket.windowKey === '7d') {
+      windows[normalizedBucket.windowKey] = {
+        remainingPct: normalizedBucket.remainingPct,
+        resetAtUtc: normalizedBucket.resetAtUtc,
+      };
+    }
+  }
+
+  const normalizedByLimitIdentifier = {};
+  const rawLimitMap = rateLimitsReply?.rateLimitsByLimitId;
+  if (rawLimitMap && typeof rawLimitMap === 'object' && !Array.isArray(rawLimitMap)) {
+    for (const [limitKey, limitEntry] of Object.entries(rawLimitMap)) {
+      if (!limitEntry || typeof limitEntry !== 'object') continue;
+      const entryBuckets = [];
+      for (const windowCandidate of [limitEntry.primary, limitEntry.secondary]) {
+        if (!windowCandidate) continue;
+        const normalizedBucket = normalizeCodexWindowBucket(windowCandidate, limitEntry.limitId ?? limitKey);
+        if (normalizedBucket) entryBuckets.push(normalizedBucket);
+      }
+      normalizedByLimitIdentifier[limitKey] = {
+        limitId: limitEntry.limitId ?? limitKey,
+        limitName: limitEntry.limitName ?? null,
+        planType: limitEntry.planType ?? planType,
+        spendControlReached: Boolean(limitEntry.spendControlReached),
+        rateLimitReachedType: limitEntry.rateLimitReachedType ?? null,
+        buckets: entryBuckets,
+      };
+      if (allBuckets.length === 0) {
+        for (const extraBucket of entryBuckets) allBuckets.push(extraBucket);
+      }
+    }
+  }
+
+  if (allBuckets.length === 0) {
+    throw createFileSystemError('INVALID_RESPONSE');
+  }
+
+  const ordinaryUsageAllowed = typeof rateLimitsReply?.ordinaryUsageAllowed === 'boolean'
+    ? rateLimitsReply.ordinaryUsageAllowed
+    : null;
+  const spendControlReached = Boolean(primaryLimits.spendControlReached);
+  const rateLimitReachedType = typeof primaryLimits.rateLimitReachedType === 'string'
+    ? primaryLimits.rateLimitReachedType
+    : null;
+  const creditsSnapshot = primaryLimits.credits && typeof primaryLimits.credits === 'object'
+    ? {
+      hasCredits: Boolean(primaryLimits.credits.hasCredits),
+      unlimited: Boolean(primaryLimits.credits.unlimited),
+      balance: primaryLimits.credits.balance ?? null,
+    }
+    : null;
+  const minimumRemaining = Math.min(...allBuckets.map((bucketItem) => bucketItem.remainingPct));
+  let quotaState = 'OK';
+  if (spendControlReached) quotaState = 'SPEND_CONTROL_REACHED';
+  else if (creditsSnapshot && creditsSnapshot.hasCredits === false && ordinaryUsageAllowed === false) quotaState = 'CREDITS_EXHAUSTED';
+  else if (ordinaryUsageAllowed === false || minimumRemaining <= 0 || Boolean(rateLimitReachedType)) quotaState = 'EXHAUSTED';
+
+  const normalizedEmail = typeof account?.email === 'string' && account.email.trim()
+    ? account.email.trim().toLowerCase()
+    : null;
+
+  return {
+    workspaceType,
+    workspaceVerification: workspaceType === 'UNKNOWN' ? 'UNVERIFIED' : 'VERIFIED',
+    planType,
+    accountId: typeof rateLimitsReply?.accountId === 'string' ? rateLimitsReply.accountId : null,
+    workspaceName: typeof account?.workspaceName === 'string' ? account.workspaceName : null,
+    emailHash: normalizedEmail ? sha256(normalizedEmail) : null,
+    ordinaryUsageAllowed,
+    spendControlReached,
+    rateLimitReachedType,
+    credits: creditsSnapshot,
+    quotaState,
+    windows,
+    buckets: allBuckets,
+    rateLimitsByLimitId: normalizedByLimitIdentifier,
   };
 }
 
@@ -365,12 +570,7 @@ function codexProtocol(onQuota429) {
   let quotaSignaled = false;
   /** Gửi một yêu cầu JSON-RPC trên stdin của CLI. */
   const send = (stream, method, id, params = {}) => stream.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
-  /**
-   * Đọc một dòng phản hồi. Sau khi khởi tạo, câu trả lời 2 và 3 có thể đến theo thứ tự bất kỳ.
-   * @param line Một dòng JSON-RPC hoàn chỉnh từ stdout.
-   * @param stream stdin của CLI để gửi yêu cầu tiếp theo hoặc đóng trao đổi.
-   * @throws SyntaxError nếu dòng không phải JSON. INVALID_RESPONSE nếu phản hồi đến trước khởi tạo, trùng hoặc sai cấu trúc.
-   */
+  /** Đọc một dòng phản hồi. Sau khi khởi tạo, câu trả lời 2 và 3 có thể đến theo thứ tự bất kỳ. */
   const accept = (line, stream) => {
     if (!line.trim()) return;
     const message = JSON.parse(line);
@@ -392,25 +592,7 @@ function codexProtocol(onQuota429) {
       send(stream, 'account/read', 2);
       send(stream, 'account/rateLimits/read', 3);
     } else if (replies.has(2) && replies.has(3)) {
-      const account = replies.get(2).account;
-      const limits = replies.get(3).rateLimits;
-      const workspaceType = mapCodexPlanToWorkspaceType(account?.planType ?? limits?.planType) ?? 'UNKNOWN';
-      const windows = Object.create(null);
-      // Ánh xạ `primary` và `secondary` vào quota 5h/7d.
-      // Thiếu cửa sổ, trùng khóa hoặc sai số đo thì từ chối phản hồi.
-      for (const item of [limits?.primary, limits?.secondary]) {
-        let key = null;
-        if (item?.windowDurationMins === 300) key = '5h';
-        else if (item?.windowDurationMins === 10_080) key = '7d';
-        const resetAtUtc = Number.isSafeInteger(item?.resetsAt) ? iso(item.resetsAt * 1000) : null;
-        if (!key || windows[key] || !isValidPercentageValue(item.usedPercent) || !resetAtUtc) throw createFileSystemError('INVALID_RESPONSE');
-        windows[key] = { remainingPct: 100 - item.usedPercent, resetAtUtc };
-      }
-      value = {
-        workspaceType,
-        workspaceVerification: workspaceType === 'UNKNOWN' ? 'UNVERIFIED' : 'VERIFIED',
-        windows: { ...windows },
-      };
+      value = parseCodexRateLimitsPayload(replies.get(2), replies.get(3));
       stream.end();
     }
   };
@@ -422,7 +604,6 @@ function codexProtocol(onQuota429) {
       pending += decoder.write(chunk);
       const lines = pending.split(/\r?\n/);
       pending = lines.pop();
-      // Gửi từng dòng hoàn chỉnh cho `accept`; giữ dòng cuối chưa có newline để ghép với chunk sau.
       for (const line of lines) accept(line, stream);
     },
     /** Trả quota đã nhận; từ chối nếu stdout còn một dòng JSON chưa hoàn chỉnh. */
@@ -492,13 +673,32 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
       // Phản hồi đọc lỗi dùng nhánh UNKNOWN bên dưới. Số đo thành công gần nhất vẫn được giữ.
       value = null;
     }
-    if (value && ['5h', '7d'].every((window) => Date.parse(value.windows[window]?.resetAtUtc) > completedAt)) {
+    const stderrText = execution.stderr ? Buffer.from(execution.stderr).toString('utf8') : '';
+    const hasFutureBuckets = Boolean(
+      value &&
+      Array.isArray(value.buckets) &&
+      value.buckets.length > 0 &&
+      value.buckets.every((bucketItem) => Date.parse(bucketItem.resetAtUtc) > completedAt),
+    );
+    if (hasFutureBuckets) {
       entry.result = { provider, probeStatus: 'LIVE', observedAtUtc: iso(completedAt),
-        validUntilUtc: iso(completedAt + ttlMs), ...value, reason: null, staleSnapshot: null };
+        validUntilUtc: iso(completedAt + ttlMs), ...value, reason: null, errorCategory: null, staleSnapshot: null };
       entry.last = entry.result;
       entry.retryAt = completedAt + ttlMs;
     } else {
-      entry.result = unknownUsage(provider, completedAt, execution.reason ?? 'INVALID_RESPONSE', entry.last);
+      const classifiedFailure = classifyUsageProbeFailure(execution.reason ?? 'INVALID_RESPONSE', stderrText);
+      if (classifiedFailure.errorCategory === 'RATE_LIMITED_429') {
+        onQuota429?.(provider + ':usage:stderr');
+      }
+      entry.result = unknownUsage(
+        provider,
+        completedAt,
+        classifiedFailure.reason,
+        entry.last,
+        'UNKNOWN',
+        null,
+        classifiedFailure.errorCategory,
+      );
       entry.retryAt = completedAt + MIN_RETRY_DELAY_MS + Math.floor(Math.random() * RETRY_JITTER_MS);
     }
     return entry.result;

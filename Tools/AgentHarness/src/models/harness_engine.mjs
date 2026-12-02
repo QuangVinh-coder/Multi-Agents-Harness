@@ -17,6 +17,10 @@ import { runStartupDoctor } from '../core/startup_doctor.mjs';
 import { detectProjectStack } from '../core/stack_adapter.mjs';
 import { detectProjectVersionControl } from '../core/version_control_adapter.mjs';
 import { mergeRulesAndSkills } from '../core/rules_and_skills_catalog.mjs';
+import {
+  MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES,
+  createRemediationAttemptLedger,
+} from '../core/remediation_attempt_ledger.mjs';
 
 export { mapCodexPlanToWorkspaceType };
 
@@ -28,7 +32,7 @@ const TIMELINE_INGEST_MAX_ATTEMPTS = 5;
 const OFFLINE_NOTE = 'Chưa có số liệu — xem /usage chính thức';
 const LIVE_MODELS_NOTE = 'CLI agy.exe trả danh sách model thật; phần trăm quota gói xem tại /usage chính thức';
 const COOLDOWN = 'COOLDOWN_429';
-const HARD_PIN_ROLES = new Set(['EXECUTOR', 'RESEARCHER', 'COMMENTER']);
+const PROTECTED_EFFORT_ROLES = new Set(['EXECUTOR', 'RESEARCHER', 'COMMENTER']);
 const ALLOWED_GRANT_ROLES = new Set([
   'ORCHESTRATOR',
   'PLANNER',
@@ -678,8 +682,8 @@ export function normalizeVietnameseVoiceToTicketDraft(transcriptText, taskType =
   const scope = scopeMatch ? scopeMatch[0].replace(/\s+/g, '/') : 'Tools/AgentHarness/**';
   const hasAssetsConstraint = /kh[oô]ng\s+(?:ch[aạ]m|đ[uụ]ng|[dđ]ung).*?Assets/i.test(raw);
   const constraints = hasAssetsConstraint
-    ? 'Không chạm Assets/** của Unity; tuân thủ 3 Hard Pins M1.5 và luật phân vai 70% Codex / 30% Gemini.'
-    : 'Tuân thủ 3 Hard Pins M1.5, không lộ secret/token và giữ ngân sách always-on.';
+    ? 'Không chạm Assets/** của Unity; giữ chính sách phân bổ động live_usage_dynamic và không tự hạ effort vai trò được bảo vệ.'
+    : 'Tuân thủ chính sách phân bổ động live_usage_dynamic, không lộ secret/token và giữ ngân sách always-on.';
   const hasE2e = /e2e|smoke|node\s+test|ki[eể]m\s+th[uử]|kiem\s+tra/i.test(raw);
   const verification = hasE2e
     ? 'Chạy node --test Tools/AgentHarness/test/test_harness_end_to_end.mjs và clean_room_smoke_test.mjs đạt 100% PASS.'
@@ -830,22 +834,24 @@ export function createHarnessEngine({
     });
   }
 
-  /** Ghi workspace và slot đang hoạt động vào các phiên trong SQLite. */
-  function updateSessionWorkspace(slot) {
-    db.prepare('UPDATE sessions SET active_workspace = ?, active_slot_id = ?')
-      .run(slot?.workspace_type ?? 'NONE', slot?.slot_id ?? null);
+  /** Ghi workspace và slot đang hoạt động vào đúng phiên hiện tại trong SQLite (khóa theo WHERE token = ?). */
+  function updateSessionWorkspace(slot, sessionToken = null) {
+    if (!hasText(sessionToken)) return;
+    db.prepare('UPDATE sessions SET active_workspace = ?, active_slot_id = ? WHERE token = ?')
+      .run(slot?.workspace_type ?? 'NONE', slot?.slot_id ?? null, sessionToken);
   }
 
-  /** Đặt slot thành ACTIVE, hạ slot đang hoạt động về STANDBY rồi cập nhật phiên.
+  /** Đặt slot thành ACTIVE, hạ slot đang hoạt động về STANDBY rồi chỉ cập nhật đúng phiên yêu cầu.
    * @param slot Slot cần kích hoạt.
+   * @param [sessionToken=null] Token phiên cần cập nhật active_workspace; bỏ qua nếu phiên đang khởi tạo riêng.
    */
-  function activateSlot(slot) {
+  function activateSlot(slot, sessionToken = null) {
     const current = db.prepare("SELECT slot_id FROM account_pool WHERE status = 'ACTIVE'").get();
     if (current?.slot_id !== slot.slot_id) {
       db.prepare("UPDATE account_pool SET status = 'STANDBY' WHERE status = 'ACTIVE'").run();
       db.prepare("UPDATE account_pool SET status = 'ACTIVE' WHERE slot_id = ?").run(slot.slot_id);
     }
-    updateSessionWorkspace(slot);
+    updateSessionWorkspace(slot, sessionToken);
   }
 
   /** Chuyển các lane còn mở sang slot mới và thêm slot đó vào authorLineage khi cần. */
@@ -1650,7 +1656,7 @@ export function createHarnessEngine({
    * @returns Quyết định circuit breaker cùng slot và effort được chọn, hoặc mã lỗi.
    */
   function checkCircuitBreakerInternal({
-    session, taskId = null, role, model, effort, currentSlot, usedPctOverride,
+    session, sessionToken = null, taskId = null, role, model, effort, currentSlot, usedPctOverride,
     simulatedPrimaryUsedPct, simulatedSecondaryUsedPct, useLiveCodexProbe = false,
     safeRemainingThresholdPct = 15, policy = 'AUTO_ROTATE_OR_THROTTLE',
   }) {
@@ -1740,7 +1746,7 @@ export function createHarnessEngine({
       );
       if (backup) {
         const fromSlotId = currentSlot?.slot_id ?? null;
-        activateSlot(backup);
+        activateSlot(backup, sessionToken);
         const initialLineage = addAuthor(fromSlotId ? [fromSlotId] : [], backup.slot_id);
         const circuitBreaker = {
           action: 'AUTO_ROTATED',
@@ -1775,8 +1781,8 @@ export function createHarnessEngine({
       }
     }
 
-    // Xét hạ effort (THROTTLE_EFFORT) nhưng bảo vệ tuyệt đối 3 Hard Pins của M1.5
-    if (HARD_PIN_ROLES.has(role)) {
+    // Bảo vệ các vai trò không được tự hạ effort khi chạm ngưỡng (Q6).
+    if (PROTECTED_EFFORT_ROLES.has(role)) {
       audit('CIRCUIT_BREAKER_TRIPPED', session.username, taskId, {
         role, model, effort, effectiveRemainingPct, safeRemainingThresholdPct, hardPinProtected: true,
       }, 'CIRCUIT_BREAKER_TRIPPED');
@@ -1817,7 +1823,7 @@ export function createHarnessEngine({
       const current = session.activeSlotId === null ? null : getSlot.get(session.activeSlotId);
       const selected = available(current) ? current : active;
       return checkCircuitBreakerInternal({
-        session, taskId, role, model, effort, currentSlot: selected,
+        session, sessionToken: token, taskId, role, model, effort, currentSlot: selected,
         usedPctOverride: usedPct, simulatedPrimaryUsedPct, simulatedSecondaryUsedPct,
         safeRemainingThresholdPct, policy,
       });
@@ -1857,7 +1863,7 @@ export function createHarnessEngine({
       if (getLane.get(laneId)) return failure(409, 'ERR_LANE_ALREADY_EXISTS');
 
       const cbResult = checkCircuitBreakerInternal({
-        session, taskId, role, model, effort, currentSlot: selected,
+        session, sessionToken: token, taskId, role, model, effort, currentSlot: selected,
         simulatedPrimaryUsedPct, simulatedSecondaryUsedPct, useLiveCodexProbe,
         safeRemainingThresholdPct, policy: circuitBreakerPolicy,
       });
@@ -2077,6 +2083,142 @@ export function createHarnessEngine({
       db.prepare("UPDATE tasks SET status = 'INTEGRATED' WHERE task_id = ?").run(lane.task_id);
       audit('LANE_INTEGRATED', session.username, laneId, { ...integratedReceipt, integratedReceipt });
       return success({ integratedReceipt, lane: laneView(getLane.get(laneId)), task: taskView(getTask.get(lane.task_id)) });
+    });
+  }
+
+  /**
+   * Ghi nhận phương pháp khắc phục vào sổ chống lặp 5 chiến lược của Hệ thống B trong SQLite + tệp ledger nguyên tử (ADV-01 / BR-024).
+   * Dùng giao dịch SQLite BEGIN IMMEDIATE để khóa liên tiến trình và không đặt lại lịch sử thất bại khi đổi model, agent, grant hoặc phiên.
+   */
+  function recordRemediationAttempt(token, {
+    projectId = 'global-account-pool',
+    taskId,
+    laneId,
+    finding,
+    strategy,
+    candidateHash = null,
+    model = null,
+    agent = null,
+    grantId = null,
+    outcome = 'QA_FAIL',
+    rootCauseAnalysisSummary = null,
+  } = {}) {
+    return authenticatedWrite(token, (session) => {
+      if (!isSafeId(taskId) || !isSafeId(laneId) || !finding || !strategy) {
+        return failure(400, 'ERROR_REMEDIATION_ATTEMPT_INVALID_PAYLOAD');
+      }
+      const ledgerDirectory = filePath.join(dataDir, 'remediation-ledgers');
+      fileSystem.mkdirSync(ledgerDirectory, { recursive: true });
+      const ledgerFilePath = filePath.join(ledgerDirectory, `${taskId}-${laneId}.json`);
+      const ledger = createRemediationAttemptLedger({
+        ledgerFilePath,
+        taskIdentifier: `${taskId}:${laneId}`,
+      });
+
+      try {
+        if (hasText(rootCauseAnalysisSummary) && hasText(finding.findingId)) {
+          ledger.recordRootCauseAnalysisCheckpoint({
+            findingId: finding.findingId,
+            rootCauseSummary: rootCauseAnalysisSummary,
+            evidenceReference: `system-b:${taskId}:${laneId}:${session.username}`,
+          });
+        }
+        const registered = ledger.registerRemediationAttempt({
+          finding,
+          strategy,
+          candidateHash,
+          actorContext: { model, agent, grantId, sessionUser: session.username },
+        });
+        if (hasText(outcome)) {
+          ledger.recordAttemptOutcome({
+            findingId: registered.findingId,
+            attemptIdentifier: registered.attemptIdentifier,
+            outcome,
+            candidateHash,
+          });
+        }
+        const recordIdentifier = randomUUID();
+        const createdAtUtc = timestamp();
+        const strategyDescription = `${strategy.targetLayerOrComponent} | ${strategy.changeMechanism}`;
+        db.prepare(`
+          INSERT INTO remediation_attempt_records
+            (record_id, project_id, task_id, lane_id, finding_id, canonical_fingerprint, strategy_fingerprint,
+             strategy_description, model, agent, grant_id, outcome, created_at_utc)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          recordIdentifier,
+          projectId,
+          taskId,
+          laneId,
+          registered.findingId,
+          registered.canonicalFingerprint,
+          registered.attemptIdentifier,
+          strategyDescription,
+          model,
+          agent,
+          grantId,
+          outcome,
+          createdAtUtc,
+        );
+        audit('REMEDIATION_ATTEMPT_RECORDED', session.username, laneId, {
+          recordId: recordIdentifier,
+          taskId,
+          findingId: registered.findingId,
+          distinctStrategyCount: registered.distinctStrategyCount,
+          maximumStrategies: MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES,
+        });
+        return success({
+          recordId: recordIdentifier,
+          findingId: registered.findingId,
+          canonicalFingerprint: registered.canonicalFingerprint,
+          attemptIdentifier: registered.attemptIdentifier,
+          distinctStrategyCount: registered.distinctStrategyCount,
+          remainingStrategySlots: registered.remainingStrategySlots,
+          maximumStrategies: MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES,
+        }, 201);
+      } catch (ledgerError) {
+        const errorCode = ledgerError?.code ?? 'ERROR_REMEDIATION_LEDGER_BLOCKED';
+        audit('REMEDIATION_ATTEMPT_BLOCKED', session.username, laneId, {
+          taskId,
+          findingId: finding?.findingId ?? null,
+          errorCode,
+        }, errorCode);
+        return failure(409, errorCode, {
+          findingId: finding?.findingId ?? null,
+          maximumStrategies: MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES,
+          message: ledgerError?.message ?? errorCode,
+        });
+      }
+    });
+  }
+
+  /** Đọc lịch sử các chiến lược khắc phục đã thử trên Hệ thống B cho task/lane. */
+  function getRemediationLedger(token, { taskId, laneId = null } = {}) {
+    const authentication = requireAuth(token);
+    if (!authentication.ok) return authentication;
+    if (!hasText(taskId)) return failure(400, 'ERROR_REMEDIATION_TASK_REQUIRED');
+    const rows = hasText(laneId)
+      ? db.prepare('SELECT * FROM remediation_attempt_records WHERE task_id = ? AND lane_id = ? ORDER BY created_at_utc ASC, rowid ASC').all(taskId, laneId)
+      : db.prepare('SELECT * FROM remediation_attempt_records WHERE task_id = ? ORDER BY created_at_utc ASC, rowid ASC').all(taskId);
+    return success({
+      taskId,
+      laneId,
+      maximumStrategies: MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES,
+      attempts: rows.map((row) => ({
+        recordId: row.record_id,
+        projectId: row.project_id,
+        taskId: row.task_id,
+        laneId: row.lane_id,
+        findingId: row.finding_id,
+        canonicalFingerprint: row.canonical_fingerprint,
+        strategyFingerprint: row.strategy_fingerprint,
+        strategyDescription: row.strategy_description,
+        model: row.model,
+        agent: row.agent,
+        grantId: row.grant_id,
+        outcome: row.outcome,
+        createdAtUtc: row.created_at_utc,
+      })),
     });
   }
 
@@ -2871,7 +3013,7 @@ export function createHarnessEngine({
       if (!['BUSINESS', 'PERSONAL'].includes(targetWorkspace)) return failure(400, 'INVALID_WORKSPACE_TYPE');
       const target = getWorkspace.get(targetWorkspace);
       if (!available(target)) return failure(409, 'SLOT_IN_COOLDOWN_429');
-      activateSlot(target);
+      activateSlot(target, token);
       reassignOpenLanes(target.slot_id);
       audit('WORKSPACE_SWITCHED', session.username, target.slot_id,
         { fromSlotId: session.activeSlotId, toSlotId: target.slot_id });
@@ -2898,7 +3040,7 @@ export function createHarnessEngine({
           .run(fromSlotId);
       }
       if (fromWorkspaceType === 'PERSONAL') {
-        updateSessionWorkspace(null);
+        updateSessionWorkspace(null, token);
         reassignOpenLanes(null);
         audit('POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, {
           fromSlotId,
@@ -2918,7 +3060,7 @@ export function createHarnessEngine({
           .get(fromWorkspaceType)
         : null;
       if (!next) {
-        updateSessionWorkspace(null);
+        updateSessionWorkspace(null, token);
         reassignOpenLanes(null);
         const alternateWorkspaceSlot = fromWorkspaceType
           ? db.prepare("SELECT slot_id, workspace_type FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type <> ? ORDER BY rowid LIMIT 1")
@@ -2945,7 +3087,7 @@ export function createHarnessEngine({
         return failure(429, 'ALL_SLOTS_EXHAUSTED', { activeWorkspace: 'NONE', activeSlotId: null });
       }
       if (allowSameProviderAutomaticRotation !== true) {
-        updateSessionWorkspace(null);
+        updateSessionWorkspace(null, token);
         reassignOpenLanes(null);
         audit('POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, {
           fromSlotId,
@@ -2961,7 +3103,7 @@ export function createHarnessEngine({
           activeSlotId: null,
         });
       }
-      activateSlot(next);
+      activateSlot(next, token);
       const toSlotId = next.slot_id;
       const update = db.prepare(`
         UPDATE lanes SET active_slot_id = ?, author_lineage_json = ?, continuation_bundle_json = ?, updated_at = ?
@@ -3009,7 +3151,7 @@ export function createHarnessEngine({
         }
       }
       const business = getWorkspace.get('BUSINESS');
-      activateSlot(business);
+      activateSlot(business, token);
       reassignOpenLanes(business.slot_id);
       audit('WORKSPACE_COOLDOWN_RESET', session.username, business.slot_id, { workspaceType });
       return success({ activeWorkspace: 'BUSINESS', activeSlotId: business.slot_id });
@@ -3446,7 +3588,7 @@ export function createHarnessEngine({
     login, prepareRemoteLogin, logout, revokeRemoteSessions, requireAuth, requireOwner, createTask, deleteSessionTask,
     createVoiceTicketDraft, confirmVoiceTicketDraft, discardVoiceTicketDraft,
     approveGrant, evaluateCircuitBreaker, dispatchLane, sendMessage, mutateLaneDiff,
-    recordVerdict, integrateLane, ingestTimeline, getTaskTimeline,
+    recordVerdict, integrateLane, recordRemediationAttempt, getRemediationLedger, ingestTimeline, getTaskTimeline,
     createShadowDiff, getShadowDiffs, adjudicateShadowDiff,
     getRemoteControlStatus, controlRemoteDaemon, controlKeepAwake, getPendingRemoteApprovals, submitRemoteApproval,
     switchWorkspace, simulateQuota429Failover, resetWorkspaceCooldown,

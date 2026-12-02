@@ -683,10 +683,10 @@ test('M4.1 · populated v23 migrates to v26 twice and refuses v27 unchanged', (t
   } finally {
     first.close();
   }
-  // Mở lại v23 hai lần để xác nhận migration sang v26 chỉ áp dụng ở lần đầu.
+  // Mở lại v23 hai lần để xác nhận migration sang v27 chỉ áp dụng ở lần đầu.
   for (let i = 0; i < 2; i++) {
     const migratedDatabase = openHarnessDatabase({ dataDir });
-    assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 26);
+    assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 27);
     assert.equal(migratedDatabase.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     assert.equal(migratedDatabase.db.prepare('SELECT supervisor_state FROM sessions').get().supervisor_state, 'IDLE');
     assert.ok(migratedDatabase.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'").get());
@@ -694,7 +694,7 @@ test('M4.1 · populated v23 migrates to v26 twice and refuses v27 unchanged', (t
   }
   const file = filePath.join(dataDir, 'harness_state.db');
   const newerDatabase = new DatabaseSync(file);
-  newerDatabase.exec('PRAGMA user_version=27');
+  newerDatabase.exec('PRAGMA user_version=28');
   newerDatabase.close();
   const before = sha256(fileSystem.readFileSync(file));
   assert.throws(() => openHarnessDatabase({ dataDir }), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
@@ -2251,7 +2251,7 @@ test('M4.1 Chat history · legacy IDs, v25 seed dedupe, task binding and Owner-o
     assert.equal(firstFrame.done, false);
     assert.match(Buffer.from(firstFrame.value).toString('utf8'), /event: cursor/);
 
-    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 26);
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 27);
     assert.ok(database.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_chat_runs_one_active_per_session'").get());
   } finally {
     database.close();

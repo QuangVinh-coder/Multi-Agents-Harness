@@ -30,3 +30,6 @@ description: An toàn workspace và ranh giới thực thi cho mọi agent làm 
 ## IDE-07 — Không tự điều khiển GUI trên máy Owner
 - Cấm tự ý điều khiển chuột/bàn phím trên desktop của Owner khi chưa có yêu cầu tường minh.
 - Ngoại lệ hẹp (`R-V2-07`): cho phép chạy Headless Edge/Chrome CDP kiểm DOM trên loopback `127.0.0.1` của chính task đang kiểm thử.
+
+## IDE-08 — Tự học & cải thiện tự động sau mỗi sai lầm (`OL-2026-12-02-A06`)
+- Ngay khi phát sinh lỗi đã chứng minh, finding QA/CTO, lệnh hướng dẫn chạy sai hoặc phản hồi sửa sai từ Owner, mọi agent **tự động thực hiện đủ 5 bước** của [Vòng tự học & cải thiện tự động](error-ledger.md#vòng-tự-học--cải-thiện-tự-động-sau-mỗi-sai-lầm-ol-2026-12-02-a06) (tìm nguyên nhân gốc, khóa test/validator hồi quy, ghi Sổ lỗi `error-ledger.md`, đồng bộ `CONTEXT_CONTINUITY.md`/hướng dẫn nếu có tính hệ thống, và nêu rõ trong báo cáo) **trước khi báo xong — không chờ Owner nhắc hay gọi `/learn`**.

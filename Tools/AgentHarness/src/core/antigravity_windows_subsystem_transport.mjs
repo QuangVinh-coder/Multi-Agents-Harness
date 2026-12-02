@@ -17,6 +17,10 @@ const CHAT_RUNTIME_LIMIT = '30m';
 const CHAT_STOP_TIMEOUT_MILLISECONDS = 5_000;
 const CHAT_HELP_TIMEOUT_MILLISECONDS = 4_000;
 const CHAT_HELP_OUTPUT_BYTES = 32 * 1024;
+export const REPOSITORY_WSL_HELPER_SCRIPTS = Object.freeze({
+  launcherRelativePath: 'Tools/AgentHarness/scripts/wsl/harness_wsl_run_in_profile.sh',
+  identityProbeRelativePath: 'Tools/AgentHarness/scripts/wsl/harness_wsl_identity_probe.py',
+});
 const CHAT_REQUIRED_OPTIONS = Object.freeze([
   '--mode', '--sandbox', '--disable-slash-commands', '--model', '--effort', '--input-format', '--print',
 ]);
@@ -256,14 +260,47 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
       [launcher, 'agy', '--print', '/usage', '--output-format', 'json']);
   }
 
+  /** Đọc danh sách model thật trong đúng hồ sơ WSL sau khi xác minh accountDigest (ACC-05 / POL-03). */
+  async function listModels(runningOptions) {
+    const startedAtMilliseconds = performance.now();
+    const identityResult = await verifyIdentity(runningOptions);
+    if (!identityResult.verified) return { reason: identityResult.reason };
+    const remainingMilliseconds = Math.floor(runningOptions.timeoutMs - (performance.now() - startedAtMilliseconds));
+    if (remainingMilliseconds <= 250) return { reason: 'TIMEOUT' };
+    return runBoundedLinuxCommand({ ...runningOptions, timeoutMs: remainingMilliseconds },
+      [launcher, 'agy', 'models']);
+  }
+
   return {
     // Cùng một thư mục có thể được cấu hình lại cho tài khoản khác khi mở máy chủ mới.
     cacheScope: [registration.distributionName.toLowerCase(), registration.linuxUser, registration.accountDigest].join('|'),
     collect: collectVerifiedAntigravityQuota,
+    listModels,
     verifyIdentity,
     discoverChatCapabilities,
     resolveLinuxWorkingDirectory,
     stopChatUnit,
     registration,
   };
+}
+
+/**
+ * Xác nhận khi máy đã bật chế độ hồ sơ WSL thì mọi lệnh chạy Antigravity tuyệt đối không được fallback sang agy.exe Windows (POL-03).
+ * @param {Map} registeredProfiles Bảng cấu hình hồ sơ WSL của máy chủ.
+ * @param {string} provider Nhà cung cấp sắp khởi chạy.
+ * @param {string} executablePath Đường dẫn tệp thực thi sắp được spawn.
+ * @param {string} profileDirectory Thư mục hồ sơ tài khoản đang dùng.
+ */
+export function assertNoAntigravityWindowsFallback(registeredProfiles, { provider, executablePath, profileDirectory }) {
+  if (provider !== 'antigravity' || !registeredProfiles || registeredProfiles.size === 0) return;
+  const registration = typeof profileDirectory === 'string'
+    ? registeredProfiles.get(normalizeProfileDirectory(profileDirectory))
+    : null;
+  if (!registration) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
+  }
+  const executableBaseName = filePath.basename(String(executablePath ?? '')).toLowerCase();
+  if (executableBaseName !== 'wsl.exe') {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WSL_WINDOWS_FALLBACK_BLOCKED');
+  }
 }

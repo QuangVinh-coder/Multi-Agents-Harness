@@ -204,14 +204,14 @@ test('Q2 / N03 (FIX_VERIFIED) & N04 (INFRA_READY + RED_VERIFIED) · Playwright t
     assert.equal(await page.getByTestId('routing-model-PLANNER').inputValue(), 'gpt-6.2-astra');
     await page.getByRole('button', { name: 'Đóng' }).click();
 
-    // N04 (INFRA_READY + RED_VERIFIED): trên bể tài khoản rỗng (0 profile), mở Accounts & Usage và kiểm tra bộ chọn model hiện hành.
+    // N04 (FIX_VERIFIED — Phase 2 ACC-05): trên bể tài khoản rỗng (0 profile), mở Accounts & Usage xác nhận hiển thị Claude/Custom CLI và Composer khóa gửi rõ ràng + nút Thêm tài khoản.
     await page.getByTestId('nav-accounts-usage').click();
     await page.getByText('Tạm gác đăng nhập Claude Code.').waitFor({ state: 'visible', timeout: 5_000 });
     await page.getByRole('button', { name: 'Đóng' }).click();
 
-    // Ghi nhận trung thực khoảng trống Phase 2 (AUD3-16 / ACC-05): hiện tại khi chưa có profile nào, composer vẫn bật sẵn danh sách model cứng.
-    const modelSelectOptionsCount = await page.getByTestId('composer-model').locator('option').count();
-    assert.ok(modelSelectOptionsCount > 0, 'N04 RED_VERIFIED: current pre-Phase-2 UI still exposes hardcoded models with 0 profiles');
+    assert.equal(await page.getByTestId('composer-model').isDisabled(), true, 'N04 FIX_VERIFIED: composer model select must be locked when 0 profiles exist');
+    assert.equal(await page.getByTestId('btn-send-chat').isDisabled(), true, 'N04 FIX_VERIFIED: send button must be locked when 0 profiles exist');
+    await page.getByTestId('composer-add-account-cta').waitFor({ state: 'visible', timeout: 5_000 });
 
     await browserContext.close();
   } finally {

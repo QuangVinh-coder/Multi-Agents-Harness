@@ -28,13 +28,14 @@ test('1B-4 · SQLite v26 creates WAL-safe VACUUM INTO backup before migration, s
   const dataDirectory = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-1b4-v26-'));
   try {
     const initialDatabase = openHarnessDatabase({ dataDir: dataDirectory });
-    assert.equal(initialDatabase.db.prepare('PRAGMA user_version').get().user_version, 26);
+    assert.equal(initialDatabase.db.prepare('PRAGMA user_version').get().user_version, 27);
     initialDatabase.close();
 
-    // Hạ giả về v25 với bảng worker_runs cũ để kiểm migration tự sao lưu VACUUM INTO trước khi nâng lên v26.
+    // Hạ giả về v25 với bảng worker_runs cũ để kiểm migration tự sao lưu VACUUM INTO trước khi nâng lên v27.
     const databasePath = filePath.join(dataDirectory, 'harness_state.db');
     const simulatedVersion25 = new DatabaseSync(databasePath);
     simulatedVersion25.exec(`
+      DROP TRIGGER IF EXISTS trg_tasks_before_delete_cascade;
       DROP TABLE worker_runs;
       CREATE TABLE worker_runs (
         run_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL,
@@ -54,7 +55,7 @@ test('1B-4 · SQLite v26 creates WAL-safe VACUUM INTO backup before migration, s
 
     const upgradedDatabase = openHarnessDatabase({ dataDir: dataDirectory });
     try {
-      assert.equal(upgradedDatabase.db.prepare('PRAGMA user_version').get().user_version, 26);
+      assert.equal(upgradedDatabase.db.prepare('PRAGMA user_version').get().user_version, 27);
       assert.ok(upgradedDatabase.migrationBackup, 'Migration from v25 to v26 must create a VACUUM INTO backup');
       assert.equal(upgradedDatabase.migrationBackup.integrityOk, true);
       assert.equal(fileSystem.existsSync(upgradedDatabase.migrationBackup.backupPath), true);

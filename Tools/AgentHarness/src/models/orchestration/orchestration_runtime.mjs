@@ -19,9 +19,16 @@ import {
   mapCodexPlanToWorkspaceType,
   probeAgyUsageLive,
   probeCodexUsageLive,
+  quotaFloor,
   runBoundedCli,
   unknownUsage,
 } from '../../core/usage_probes.mjs';
+import { createSessionAuthorityManager } from '../../core/session_authority_manager.mjs';
+import { evaluateComplianceOperation } from '../../core/provider_compliance_gate.mjs';
+import {
+  GLOBAL_ACCOUNT_POOL_PROJECT_ID,
+  createGlobalAccountPoolService,
+} from './global_account_pool_service.mjs';
 import { findAntigravityWindowsSubsystemBinding, listAntigravityWindowsSubsystemBindings,
   buildAntigravityWindowsSubsystemChatLaunch, registerAntigravityWindowsSubsystemProfiles,
   selectAntigravityWindowsSubsystemUsage } from '../../core/antigravity_windows_subsystem_transport.mjs';
@@ -216,18 +223,44 @@ const CHAT_ATTACHMENT_EXTENSIONS = Object.freeze({ 'image/png': 'png', 'image/jp
 const isChatAttachmentUuid = (value) => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 
-/** Kiểm snapshot usage mới nhất của một hồ sơ theo hai cửa sổ Codex còn hiệu lực. */
+/** Kiểm snapshot usage mới nhất của một hồ sơ hỗ trợ 1/2/N bucket động và tuân thủ ordinaryUsageAllowed. */
 export function readVerifiedChatUsage(profile, usage, currentTimeMilliseconds) {
-  const fiveHours = usage?.windows?.['5h'];
-  const sevenDays = usage?.windows?.['7d'];
   const observedAtMilliseconds = Date.parse(usage?.observedAtUtc);
   if (usage?.probeStatus !== 'LIVE' || !isWorkspaceCompatibleForQuota(usage, profile) ||
     !(observedAtMilliseconds <= currentTimeMilliseconds) ||
-    !(Date.parse(usage.validUntilUtc) > currentTimeMilliseconds) ||
-    ![fiveHours, sevenDays].every((window) => Number.isFinite(window?.remainingPct) &&
-      window.remainingPct >= 0 && window.remainingPct <= 100 &&
-      Date.parse(window.resetAtUtc) > currentTimeMilliseconds)) return null;
-  return { profile, fiveHours, sevenDays };
+    !(Date.parse(usage.validUntilUtc) > currentTimeMilliseconds)) return null;
+  if (usage.ordinaryUsageAllowed === false || usage.spendControlReached === true) {
+    const earliestReset = Array.isArray(usage.buckets) && usage.buckets.length > 0
+      ? usage.buckets[0].resetAtUtc
+      : usage.windows?.['5h']?.resetAtUtc ?? usage.windows?.['7d']?.resetAtUtc ?? new Date(currentTimeMilliseconds + 60_000).toISOString();
+    return {
+      profile,
+      fiveHours: { remainingPct: 0, resetAtUtc: earliestReset },
+      sevenDays: { remainingPct: 0, resetAtUtc: earliestReset },
+      ordinaryUsageAllowed: false,
+    };
+  }
+  const fiveHours = usage?.windows?.['5h'];
+  const sevenDays = usage?.windows?.['7d'];
+  const hasBothLegacyWindows = [fiveHours, sevenDays].every((window) => Number.isFinite(window?.remainingPct) &&
+    window.remainingPct >= 0 && window.remainingPct <= 100 &&
+    Date.parse(window.resetAtUtc) > currentTimeMilliseconds);
+  if (hasBothLegacyWindows) return { profile, fiveHours, sevenDays };
+  if (Array.isArray(usage.buckets) && usage.buckets.length > 0) {
+    const allBucketsValid = usage.buckets.every((bucketItem) =>
+      Number.isFinite(bucketItem?.remainingPct) && bucketItem.remainingPct >= 0 && bucketItem.remainingPct <= 100 &&
+      Date.parse(bucketItem.resetAtUtc) > currentTimeMilliseconds);
+    if (!allBucketsValid) return null;
+    const minimumFloor = quotaFloor(usage, currentTimeMilliseconds, profile);
+    if (minimumFloor === null) return null;
+    const primaryBucket = usage.buckets[0];
+    return {
+      profile,
+      fiveHours: fiveHours ?? { remainingPct: minimumFloor, resetAtUtc: primaryBucket.resetAtUtc },
+      sevenDays: sevenDays ?? { remainingPct: minimumFloor, resetAtUtc: primaryBucket.resetAtUtc },
+    };
+  }
+  return null;
 }
 
 /** Chọn theo thứ tự đã lưu và bỏ hồ sơ Codex chưa xác nhận còn quota ở cả hai cửa sổ. */
@@ -293,7 +326,12 @@ export function createOrchestration({
   /** Trả giờ hiện tại theo ISO 8601 bằng đồng hồ runtime đã cấu hình. */
   const iso = () => new Date(now()).toISOString();
   const folder = m32.brokerDir ?? filePath.join(filePath.resolve(dataDir), 'broker');
-  const getProfile = db.prepare('SELECT * FROM account_profiles WHERE profile_id=? AND project_id=?');
+  const getProfile = db.prepare(`
+    SELECT * FROM account_profiles
+    WHERE profile_id=?
+    ORDER BY CASE WHEN project_id=? THEN 0 WHEN project_id='${GLOBAL_ACCOUNT_POOL_PROJECT_ID}' THEN 1 ELSE 2 END
+    LIMIT 1
+  `);
   const projectPaths = db.prepare('SELECT project_path FROM projects');
   const getLaneForDiff = db.prepare('SELECT * FROM lanes WHERE lane_id = ?');
   const getCurrentAssignmentGrant = db.prepare(
@@ -1792,7 +1830,16 @@ export function createOrchestration({
     broker = openProfileBroker({ brokerDir: folder, authRoots: m32.authRoots, now, inspectProcess: m32.inspectProcess });
     janitor = openStorageJanitor({ dbPath: filePath.join(filePath.resolve(dataDir), 'harness_state.db'),
       archiveDir: filePath.join(filePath.resolve(dataDir), 'timeline-archives'), now });
-    workers = openWorkerSupervisor({ db, broker, policy, resolveLaunchSpec: launchSpec, ownerIdentity, now, publish });
+    workers = openWorkerSupervisor({
+      db,
+      broker,
+      policy,
+      resolveLaunchSpec: launchSpec,
+      ownerIdentity,
+      now,
+      publish,
+      antigravityWslProfiles: antigravityWindowsSubsystemProfiles,
+    });
     steering = createSteeringRouter({ db, workers, now, publish });
     supervisor = createHarnessSupervisor({ db, broker,
       /** Cấp snapshot usage của hồ sơ cho supervisor khi nó cần chọn bước tiếp theo. */
@@ -1811,6 +1858,39 @@ export function createOrchestration({
     });
     broker?.close();
     throw error;
+  }
+
+  const sessionAuthority = createSessionAuthorityManager({
+    database: db,
+    now,
+    inspectProcess: m32.inspectProcess ?? broker.inspectProcess,
+  });
+  const globalAccountPool = createGlobalAccountPoolService({
+    database: db,
+    policy,
+    now,
+    resolveToolExecutable: tool,
+    probeProfileUsage: (profileRow, options) => probeProfile(profileRow, options),
+    antigravityWslProfiles: antigravityWindowsSubsystemProfiles,
+    selectAntigravityWslUsage: selectAntigravityWindowsSubsystemUsage,
+    audit,
+    publish,
+  });
+
+  /** Xác thực phiên Owner không yêu cầu phải đang mở dự án (hỗ trợ Global Account Pool ở Standby — ACC-01). */
+  function requireOwnerSessionOnly(token) {
+    const existing = typeof token === 'string' ? getSession.get(token) : null;
+    if (!existing || existing.role !== 'OWNER') throw createFileSystemError('ERR_OWNER_REQUIRED');
+    if (existing.session_id) return existing;
+    return withTransaction(() => {
+      const current = getSession.get(token);
+      if (!current || current.role !== 'OWNER') throw createFileSystemError('ERR_OWNER_REQUIRED');
+      if (!current.session_id) {
+        const assignedSessionId = randomUUID();
+        db.prepare('UPDATE sessions SET session_id = ? WHERE token = ?').run(assignedSessionId, token);
+      }
+      return getSession.get(token);
+    });
   }
 
   /** Trả thư mục dự án đang mở cùng hash dùng làm ID dự án. */
@@ -2361,14 +2441,19 @@ export function createOrchestration({
         return null;
       }
     };
+    const orchestratorQuotaFloorPercentage = Number.isFinite(policy?.routingPolicy?.orchestratorQuotaFloorPct)
+      ? policy.routingPolicy.orchestratorQuotaFloorPct
+      : 20;
     const requestedQuota = readRemainingQuota(requestedProfile);
     // Không chọn hồ sơ dự phòng bằng cách đoán khi hồ sơ Owner chọn thiếu số đo tin cậy.
     if (!requestedQuota) return { profile: requestedProfile };
-    if (requestedQuota.fiveHours > 10 && requestedQuota.sevenDays > 0) return { profile: requestedProfile };
+    if (requestedQuota.fiveHours > orchestratorQuotaFloorPercentage && requestedQuota.sevenDays > 0) {
+      return { profile: requestedProfile };
+    }
     const eligibleAlternateProfiles = allowSameProviderAutomaticRotation
       ? db.prepare(`
           SELECT * FROM account_profiles
-          WHERE project_id = ? AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
+          WHERE (project_id = ? OR project_id = '${GLOBAL_ACCOUNT_POOL_PROJECT_ID}') AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
             AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
           ORDER BY priority DESC, profile_id
         `).all(requestedProfile.project_id, requestedProfile.provider, requestedProfile.workspace_type,
@@ -2382,11 +2467,11 @@ export function createOrchestration({
     const hasPositiveQuotaInBothWindows = (quotaRemaining) => Boolean(quotaRemaining &&
       quotaRemaining.fiveHours > 0 && quotaRemaining.sevenDays > 0);
     let positiveReserveProfile = null;
-    // Đọc từng hồ sơ dự phòng một lần, ưu tiên hồ sơ vượt ngưỡng 5 giờ.
+    // Đọc từng hồ sơ dự phòng một lần, ưu tiên hồ sơ vượt ngưỡng sàn Orchestrator.
     for (const alternativeProfile of eligibleAlternateProfiles) {
       const alternativeQuota = readRemainingQuota(alternativeProfile);
       if (hasPositiveQuotaInBothWindows(alternativeQuota)) {
-        if (alternativeQuota.fiveHours > 10) return { profile: alternativeProfile };
+        if (alternativeQuota.fiveHours > orchestratorQuotaFloorPercentage) return { profile: alternativeProfile };
         positiveReserveProfile ??= alternativeProfile;
       }
     }
@@ -2470,6 +2555,28 @@ export function createOrchestration({
     }
     let profile = getProfile.get(input.profileId, context.projectId);
     if (!profile || profile.status !== 'ACTIVE') throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
+    // Chặn cứng lượt chat chạy trên hồ sơ PROHIBITED / POLICY_BLOCKED hoặc đường chạy đã bị thu hồi (POL-05 / POL-08 / ACC-09).
+    const assertChatProfileCompliance = (candidateProfile) => {
+      const staticComplianceState = String(candidateProfile.compliance_status ?? 'ALLOWED').toUpperCase();
+      if (['PROHIBITED', 'POLICY_BLOCKED', 'EXPIRED', 'UNKNOWN'].includes(staticComplianceState)) {
+        throw createFileSystemError('ERROR_COMPLIANCE_PROHIBITED');
+      }
+      const transportKind = candidateProfile.provider === 'antigravity' && antigravityWindowsSubsystemProfiles.size > 0
+        ? 'wsl_isolated'
+        : 'official_cli';
+      const complianceDecision = evaluateComplianceOperation({
+        provider: candidateProfile.provider,
+        transport: transportKind,
+        planScope: candidateProfile.workspace_type === 'BUSINESS' ? 'BUSINESS' : 'PERSONAL',
+        operation: 'interactive_chat',
+        nowMilliseconds: now(),
+        revocations: globalAccountPool.listComplianceRevocations(),
+      });
+      if (!complianceDecision.allowed) {
+        throw createFileSystemError(complianceDecision.errorCode ?? 'ERROR_COMPLIANCE_PROHIBITED');
+      }
+    };
+    assertChatProfileCompliance(profile);
     let quotaWait = null;
     if (discoverProviderCapabilities) {
       // Coordinator phải giữ nguyên hồ sơ đang chọn; chỉ chat thông thường mới được dò hồ sơ thay thế.
@@ -2479,6 +2586,7 @@ export function createOrchestration({
       const selection = selectChatProfileForQuota(profile,
         { allowedProfileIds: selectedProfileIds, waitWhenExhausted: true });
       profile = selection.profile;
+      assertChatProfileCompliance(profile);
       quotaWait = selection.quotaWait ?? null;
       if (isCoordinatorHandoff && quotaWait) {
         throw createFileSystemError('ERR_CHAT_HANDOFF_COORDINATOR_UNAVAILABLE');
@@ -3000,9 +3108,12 @@ export function createOrchestration({
       reading.fiveHours.remainingPct > 0 && reading.sevenDays.remainingPct > 0);
 
     if (availableUsage.length) {
+      const orchestratorQuotaFloorPercentage = Number.isFinite(policy?.routingPolicy?.orchestratorQuotaFloorPct)
+        ? policy.routingPolicy.orchestratorQuotaFloorPct
+        : 20;
       const requestedUsage = availableUsage.find((reading) => reading.profile.profile_id === savedInput.profileId);
-      const strongestUsage = availableUsage.find((reading) => reading.fiveHours.remainingPct > 10);
-      const selectedUsage = requestedUsage?.fiveHours.remainingPct > 10 ? requestedUsage
+      const strongestUsage = availableUsage.find((reading) => reading.fiveHours.remainingPct > orchestratorQuotaFloorPercentage);
+      const selectedUsage = requestedUsage?.fiveHours.remainingPct > orchestratorQuotaFloorPercentage ? requestedUsage
         : strongestUsage ?? requestedUsage ?? availableUsage[0];
       const input = { ...savedInput, taskId: waitingRun.task_id, profileId: selectedUsage.profile.profile_id };
       if (input.laneId === null) delete input.laneId;
@@ -4694,6 +4805,9 @@ export function createOrchestration({
   /** Tạo thư mục chưa đăng ký để dashboard chỉ hiện tài khoản đã xác minh xong. */
   function prepareCodexAccountDirectory(profileId) {
     const profileRootPath = filePath.join(physicalDataDirectory, 'profiles');
+    if (!fileSystem.lstatSync(profileRootPath, { throwIfNoEntry: false })) {
+      fileSystem.mkdirSync(profileRootPath, { mode: 0o700 });
+    }
     const profileRoot = physicalAuthDirectory(profileRootPath);
     broker.describeAuthDir(profileRoot);
     const requestedDirectory = filePath.join(profileRoot, 'codex-' + profileId);
@@ -4748,13 +4862,18 @@ export function createOrchestration({
         },
       });
       const currentSession = getSession.get(token);
+      const projectBindingStillValid = attempt.projectId === GLOBAL_ACCOUNT_POOL_PROJECT_ID ||
+        currentSession?.orchestrator_project_id === attempt.projectId;
       if (!result.value?.workspaceType || !cleanupVerified || closing || attempt.cancelController.signal.aborted ||
-        currentSession?.session_id !== session.session_id || currentSession.orchestrator_project_id !== attempt.projectId) {
+        currentSession?.session_id !== session.session_id || !projectBindingStillValid) {
         attempt.state = attempt.cancelController.signal.aborted ? 'CANCELLED' : 'FAILED';
         return;
       }
-      const registration = registerProfile({ profileId: attempt.profileId, provider: 'codex',
-        authDir: accountDirectory, workspaceType: result.value.workspaceType }, session);
+      const registration = registerProfile(
+        { profileId: attempt.profileId, provider: 'codex', authDir: accountDirectory, workspaceType: result.value.workspaceType },
+        { ...session, orchestrator_project_id: attempt.projectId },
+        token,
+      );
       attempt.profile = registration.profile;
       attempt.state = 'COMPLETED';
     } catch {
@@ -4965,11 +5084,23 @@ export function createOrchestration({
    * @returns Phản hồi hồ sơ mới hoặc hồ sơ trùng cấu hình.
    * @throws ERR_IDEMPOTENCY_PAYLOAD_MISMATCH hoặc ERR_PROFILE_ALREADY_EXISTS khi dữ liệu xung đột.
    */
-  function persistAccountProfile(input, session) {
-    const { profileId, provider, authDir, autoCreateAuthDir,
-      workspaceType, fastMode = policy.fastModePolicy.defaultProfileMode,
-      priority = 0 } = input;
-    const { username, orchestrator_project_id: projectId } = session;
+  function persistAccountProfile(input, session, explicitTargetProjectId = null) {
+    const {
+      profileId,
+      provider,
+      authDir,
+      workspaceType,
+      fastMode = policy.fastModePolicy.defaultProfileMode,
+      priority = 0,
+      canonicalUserId = null,
+      workspaceId = null,
+      workspaceName = null,
+      displayLabel = null,
+      planType = null,
+      complianceStatus = 'ALLOWED',
+    } = input;
+    const { username } = session;
+    const projectId = explicitTargetProjectId ?? session.orchestrator_project_id ?? GLOBAL_ACCOUNT_POOL_PROJECT_ID;
     const automatic = authDir === undefined || authDir === '';
     const explicitAuth = automatic ? null : broker.describeAuthDir(authDir);
     const result = withTransaction(() => {
@@ -5013,16 +5144,36 @@ export function createOrchestration({
           if (existing.project_id !== projectId || existing.provider !== provider ||
             existing.physical_dir_key !== auth.physicalDirKey || existing.workspace_type !== workspaceType ||
             existing.fast_mode !== fastMode || existing.priority !== priority) throw createFileSystemError('ERR_IDEMPOTENCY_PAYLOAD_MISMATCH');
-          return { profile: profileView(existing), deduplicated: true };
+          return { profile: globalAccountPool.formatGlobalProfileView(existing), deduplicated: true };
+        }
+        if (canonicalUserId && workspaceId) {
+          const duplicateCanonical = db.prepare(`
+            SELECT profile_id FROM account_profiles
+            WHERE provider = ? AND canonical_user_id = ? AND workspace_id = ?
+          `).get(provider, canonicalUserId, workspaceId);
+          if (duplicateCanonical) {
+            throw createFileSystemError('ERROR_CANONICAL_ACCOUNT_WORKSPACE_CONFLICT', {
+              existingProfileId: duplicateCanonical.profile_id,
+            });
+          }
         }
         if (db.prepare('SELECT 1 FROM account_profiles WHERE project_id=? AND physical_dir_key=? AND workspace_type=?')
           .get(projectId, auth.physicalDirKey, workspaceType)) throw createFileSystemError('ERR_PROFILE_ALREADY_EXISTS');
+        const createdAtUtc = iso();
         db.prepare(`
-          INSERT INTO account_profiles (profile_id,project_id,provider,auth_dir,physical_dir_key,workspace_type,fast_mode,priority,created_at_utc)
-          VALUES (?,?,?,?,?,?,?,?,?)
-        `).run(profileId, projectId, provider, auth.canonicalDir, auth.physicalDirKey, workspaceType, fastMode, priority, iso());
-        audit('ACCOUNT_PROFILE_REGISTERED', username, profileId, { projectId, provider, workspaceType, fastMode, priority });
-        return { profile: profileView(getProfile.get(profileId, projectId)), deduplicated: false };
+          INSERT INTO account_profiles
+            (profile_id,project_id,provider,auth_dir,physical_dir_key,workspace_type,fast_mode,priority,created_at_utc,
+             canonical_user_id,workspace_id,workspace_name,display_label,plan_type,compliance_status,auth_state,updated_at_utc)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'AUTHENTICATED',?)
+        `).run(
+          profileId, projectId, provider, auth.canonicalDir, auth.physicalDirKey, workspaceType, fastMode, priority, createdAtUtc,
+          canonicalUserId, workspaceId, workspaceName, displayLabel, planType, complianceStatus, createdAtUtc,
+        );
+        audit('ACCOUNT_PROFILE_REGISTERED', username, profileId, {
+          projectId, provider, workspaceType, fastMode, priority, canonicalUserId, workspaceId,
+        });
+        const insertedRow = db.prepare('SELECT * FROM account_profiles WHERE profile_id=?').get(profileId);
+        return { profile: globalAccountPool.formatGlobalProfileView(insertedRow), deduplicated: false };
       } catch (error) {
         // Nếu đăng ký lỗi, dọn thư mục vừa tạo theo thứ tự con trước cha; chỉ xóa thư mục rỗng đã xác minh.
         for (const directory of createdDirectories.reverse()) {
@@ -5033,7 +5184,13 @@ export function createOrchestration({
         throw error;
       }
     });
-    if (!result.deduplicated) publish({ projectId, type: 'profile-registered', data: result.profile });
+    if (!result.deduplicated) {
+      publish({
+        projectId,
+        type: 'profile-registered',
+        data: { ...result.profile, capabilities: globalAccountPool.getPoolCapabilities(projectId) },
+      });
+    }
     return success(result, result.deduplicated ? 200 : 201);
   }
 
@@ -5074,28 +5231,162 @@ export function createOrchestration({
   const providerView = Object.fromEntries(Object.entries(policy.providers).filter(([, provider]) => !provider.custom)
     .map(([id, provider]) => [id, { displayName: provider.displayName, efforts: provider.efforts, models: provider.models }]));
 
-  /** Trả danh sách hồ sơ của dự án đã xác thực, theo thứ tự ưu tiên đang lưu. */
-  function listProjectProfiles(projectId) {
-    return success({ profiles: db.prepare('SELECT * FROM account_profiles WHERE project_id=? ORDER BY priority DESC, profile_id')
-      .all(projectId).map(profileView),
-    antigravityBindings: listAntigravityWindowsSubsystemBindings(antigravityWindowsSubsystemProfiles) });
+  /** Trả danh sách hồ sơ Global Account Pool (hoặc gộp với hồ sơ gắn projectId), kèm năng lực sống. */
+  function listProjectProfiles(projectId = null) {
+    return success({
+      profiles: globalAccountPool.listGlobalProfiles(projectId),
+      capabilities: globalAccountPool.getPoolCapabilities(projectId),
+      antigravityBindings: listAntigravityWindowsSubsystemBindings(antigravityWindowsSubsystemProfiles),
+    });
   }
+
   /**
-   * Xác thực phiên và chuyển operation tới thành phần điều phối phù hợp với dự án.
-   * @param operation Tên thao tác API.
-   * @param token Token phiên Owner.
-   * @param input Dữ liệu của thao tác, gồm projectId nếu giao diện đã chọn dự án.
-   * @param response Phản hồi HTTP dùng riêng cho thao tác mở SSE.
-   * @returns Promise chứa kết quả API, hoặc null khi SSE giữ phản hồi mở.
-   * @throws ERR_M32_NOT_CONFIGURED, ERR_OWNER_REQUIRED hoặc ERR_INVALID_ORCHESTRATION_OPERATION khi runtime/phiên/thao tác không hợp lệ.
+   * Xác thực phiên và chuyển operation tới thành phần điều phối phù hợp với dự án hoặc Global Account Pool.
    */
   async function request(operation, token, input, response) {
     if (closing) throw createFileSystemError('ERR_M32_NOT_CONFIGURED');
     await startupRecovery;
     const requestedId = Object.hasOwn(input, 'projectId') ? input.projectId : undefined;
+
+    // Nhóm thao tác Global Account Pool, Compliance, Cross-Provider Approval và Multi-Session Authority hoạt động cả khi Standby (0 dự án mở — ACC-01).
+    const globalStandbyOperations = new Set([
+      'profiles',
+      'registerProfile',
+      'updateProfile',
+      'deleteProfile',
+      'reorderProfiles',
+      'refreshProfileUsage',
+      'refreshProfileCapabilities',
+      'poolCapabilities',
+      'discoverWorkspaces',
+      'startAccountLogin',
+      'readAccountLogin',
+      'cancelAccountLogin',
+      'listCrossProviderApprovals',
+      'requestCrossProviderApproval',
+      'decideCrossProviderApproval',
+      'consumeCrossProviderApproval',
+      'listComplianceRevocations',
+      'revokeCompliancePolicy',
+      'acquireSessionAuthority',
+      'releaseSessionAuthority',
+      'acquireTaskOwnership',
+      'transferTaskOwnership',
+      'getSessionAuthority',
+      'getTaskOwnership',
+    ]);
+
+    if (globalStandbyOperations.has(operation) && (requestedId === undefined || requestedId === null || requestedId === '' || requestedId === GLOBAL_ACCOUNT_POOL_PROJECT_ID || !['profiles', 'registerProfile', 'startAccountLogin', 'readAccountLogin', 'cancelAccountLogin'].includes(operation))) {
+      const ownerOnlySession = requireOwnerSessionOnly(token);
+      const effectiveProjectId = isSafeId(requestedId) ? requestedId : GLOBAL_ACCOUNT_POOL_PROJECT_ID;
+      switch (operation) {
+        case 'profiles':
+          return listProjectProfiles(effectiveProjectId === GLOBAL_ACCOUNT_POOL_PROJECT_ID ? null : effectiveProjectId);
+        case 'registerProfile': {
+          const targetProjectId = isSafeId(requestedId) ? requestedId : GLOBAL_ACCOUNT_POOL_PROJECT_ID;
+          const syntheticSession = { ...ownerOnlySession, orchestrator_project_id: targetProjectId };
+          return registerProfile(input, syntheticSession, token);
+        }
+        case 'updateProfile':
+          return success({ profile: globalAccountPool.updateProfile(input.profileId, input, ownerOnlySession.username) });
+        case 'deleteProfile':
+          return success(globalAccountPool.deleteProfile(input.profileId, ownerOnlySession.username));
+        case 'reorderProfiles':
+          return success({ profiles: globalAccountPool.reorderProfiles(input.orderedProfileIds, ownerOnlySession.username) });
+        case 'refreshProfileUsage': {
+          const watchdogResult = await globalAccountPool.watchdog.triggerManualRefresh(input.profileId, {
+            force: Boolean(input.force),
+          });
+          return success({
+            profileId: input.profileId,
+            ...watchdogResult.snapshot,
+            watchdogSchedule: watchdogResult.schedule,
+            coalesced: watchdogResult.coalesced,
+          });
+        }
+        case 'refreshProfileCapabilities':
+          return success(await globalAccountPool.refreshProfileCapabilities(input.profileId, {
+            executableOverride: input.executableOverride ?? null,
+            executableArgs: Array.isArray(input.executableArgs) ? input.executableArgs : [],
+          }));
+        case 'poolCapabilities':
+          return success(globalAccountPool.getPoolCapabilities(effectiveProjectId === GLOBAL_ACCOUNT_POOL_PROJECT_ID ? null : effectiveProjectId));
+        case 'discoverWorkspaces':
+          return success(await globalAccountPool.discoverWorkspacesForProfile(input.profileId, {
+            executableOverride: input.executableOverride ?? null,
+            executableArgs: Array.isArray(input.executableArgs) ? input.executableArgs : [],
+          }));
+        case 'startAccountLogin':
+          return startAccountLogin(input, ownerOnlySession, token, GLOBAL_ACCOUNT_POOL_PROJECT_ID);
+        case 'readAccountLogin':
+          return readAccountLogin(input, ownerOnlySession, GLOBAL_ACCOUNT_POOL_PROJECT_ID);
+        case 'cancelAccountLogin':
+          return readAccountLogin(input, ownerOnlySession, GLOBAL_ACCOUNT_POOL_PROJECT_ID, true);
+        case 'listCrossProviderApprovals':
+          return success({ approvals: globalAccountPool.listCrossProviderApprovals({ status: input.status ?? null }) });
+        case 'requestCrossProviderApproval':
+          return success({
+            approval: globalAccountPool.requestCrossProviderApproval({
+              ...input,
+              projectId: effectiveProjectId,
+              sessionId: input.sessionId ?? ownerOnlySession.session_id,
+              actor: ownerOnlySession.username,
+            }),
+          }, 201);
+        case 'decideCrossProviderApproval':
+          return success({
+            approval: globalAccountPool.decideCrossProviderApproval({
+              ...input,
+              actor: ownerOnlySession.username,
+            }),
+          });
+        case 'consumeCrossProviderApproval':
+          return success(globalAccountPool.consumeCrossProviderApproval(input));
+        case 'listComplianceRevocations':
+          return success({ revocations: globalAccountPool.listComplianceRevocations() });
+        case 'revokeCompliancePolicy':
+          return success({
+            revocation: globalAccountPool.revokeCompliancePolicy({ ...input, actor: ownerOnlySession.username }),
+          }, 201);
+        case 'acquireSessionAuthority':
+          return success({
+            authority: sessionAuthority.acquireSessionAuthority({
+              ...input,
+              sessionId: input.sessionId ?? ownerOnlySession.session_id,
+              projectId: effectiveProjectId,
+            }),
+          });
+        case 'releaseSessionAuthority':
+          return success(sessionAuthority.releaseSessionAuthority({
+            ...input,
+            sessionId: input.sessionId ?? ownerOnlySession.session_id,
+          }));
+        case 'getSessionAuthority':
+          return success({ authority: sessionAuthority.getSessionAuthority(input.sessionId ?? ownerOnlySession.session_id) });
+        case 'acquireTaskOwnership':
+          return success({
+            ownership: sessionAuthority.acquireTaskOwnership({
+              ...input,
+              sessionId: input.sessionId ?? ownerOnlySession.session_id,
+              projectId: effectiveProjectId,
+            }),
+          });
+        case 'transferTaskOwnership':
+          return success({
+            ownership: sessionAuthority.transferTaskOwnership({
+              ...input,
+              projectId: effectiveProjectId,
+            }),
+          });
+        case 'getTaskOwnership':
+          return success({ ownership: sessionAuthority.getTaskOwnership(input.taskId) });
+        default:
+          break;
+      }
+    }
+
     if (operation === 'profiles' && requestedId !== undefined) {
-      // Đọc hồ sơ đúng dự án để chat ở B vẫn khởi chạy được khi phiên Company đang giữ A.
-      // Đây là thao tác đọc. Quyền giữ worker và các thao tác ghi hồ sơ vẫn thuộc binding hiện tại.
+      // Đọc hồ sơ đúng dự án kèm hồ sơ Global Account Pool để chat ở B vẫn khởi chạy được khi phiên Company đang giữ A.
       requireChatOwnerProject(token, requestedId);
       return listProjectProfiles(requestedId);
     }
@@ -5313,6 +5604,7 @@ export function createOrchestration({
     beginClose() {
       closing = true;
       cancelAccountLogins();
+      globalAccountPool.close();
       clearAllChatUsageWaitTimers();
       chatStreamRunner.beginClose();
       events.close();
@@ -5325,6 +5617,7 @@ export function createOrchestration({
     async close() {
       closing = true;
       cancelAccountLogins();
+      globalAccountPool.close();
       clearAllChatUsageWaitTimers();
       chatStreamRunner.beginClose();
       await chatStreamRunner.close();

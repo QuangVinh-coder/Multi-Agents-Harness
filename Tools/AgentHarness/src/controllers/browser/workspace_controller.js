@@ -383,9 +383,7 @@ export function createWorkspaceController(view) {
     disconnectProject();
     view.closePanel();
     if (binding !== policy.projectId) policy = { ...policy, projectId: binding };
-    // Lưu lựa chọn Fast theo binding trong phiên. Tab Standby vẫn dùng Account Pool do máy chủ giữ.
-    if (!accountPools.has(binding)) accountPools.set(binding, newAccountPool());
-    accountPool = accountPools.get(binding);
+    // Global Account Pool dùng chung cho mọi dự án và cả trạng thái Standby (ACC-01 / ACC-07).
     project = next;
     const key = projectKey(next);
     if (!workspaces.has(key)) workspaces.set(key, newWorkspace());
@@ -521,8 +519,12 @@ export function createWorkspaceController(view) {
         view.drawAccounts();
       }
     } else if (type === 'profile-registered') {
-      cacheProfile(data);
+      const { capabilities: updatedCapabilities, ...registeredProfile } = data ?? {};
+      cacheProfile(registeredProfile);
+      if (updatedCapabilities) accountPool.capabilities = updatedCapabilities;
       view.drawAccounts();
+      view.drawComposer?.();
+      void refreshProfiles().catch(reportRefreshError);
     } else if (type === 'resync-required') {
       await Promise.all([refreshProfiles().catch(reportRefreshError), refreshStatus(target, network)]);
     }
@@ -653,64 +655,65 @@ export function createWorkspaceController(view) {
     accountPool.profiles = [...accountPool.profiles.filter(item => item.profileId !== profile.profileId), profile];
   }
 
-  /** Đọc lại hồ sơ của dự án để lấy trạng thái đang sử dụng mới nhất.
-   * @returns {Promise<void>} Hoàn tất sau khi bộ nhớ đệm và danh sách hồ sơ được cập nhật.
-   * @throws {Error} Khi yêu cầu thất bại hoặc dự án bị hủy trong lúc tải.
-   */
+  /** Đọc lại danh sách hồ sơ Global Account Pool (hoạt động cả khi Standby không mở dự án — ACC-01). */
   async function refreshProfiles() {
     const target = accountPool;
-    const projectId = policy.projectId;
+    const activeProjectIdentifier = workspace.projectId ?? null;
     const signal = projectLifetime.signal;
-    if (!projectId) return;
-    const data = await request(endpoint('/api/account-profiles', { projectId }));
+    const profilesEndpoint = activeProjectIdentifier
+      ? endpoint('/api/account-profiles', { projectId: activeProjectIdentifier })
+      : '/api/account-profiles';
+    const data = await request(profilesEndpoint);
     if (signal.aborted || target !== accountPool) return;
-    target.profiles = data.profiles;
+    target.profiles = Array.isArray(data.profiles) ? data.profiles : [];
+    target.capabilities = data.capabilities ?? null;
     target.antigravityBindings = data.antigravityBindings ?? [];
+    for (const profileItem of target.profiles) {
+      if (profileItem.usageSnapshot) {
+        target.usage.set(profileItem.profileId, profileItem.usageSnapshot);
+      }
+    }
     view.drawAccounts();
+    view.drawComposer?.();
   }
 
-  /** Cập nhật mức dùng cho từng hồ sơ, hoặc dùng API cũ khi chưa có hồ sơ.
-   * @returns {Promise<void>} Hoàn tất sau khi dữ liệu sử dụng và view được cập nhật.
-   * @throws {Error} Khi yêu cầu tổng hợp lỗi hoặc dự án bị hủy. Lỗi lấy từng hồ sơ được lưu thành `null`.
-   */
+  /** Cập nhật mức dùng cho từng hồ sơ (hỗ trợ abort khi đổi dự án và Adaptive Watchdog ở Standby). */
   async function refreshUsage() {
     const target = accountPool;
     const { profiles } = target;
     const projectId = policy.projectId;
     const signal = projectLifetime.signal;
-    if (projectId && profiles.length) {
-      const updates = await Promise.allSettled(profiles.map(profile => request(endpoint('/api/account-profiles/usage',
-        { projectId, profileId: profile.profileId }))));
+    if (profiles.length) {
+      const updates = await Promise.allSettled(profiles.map(profile => (
+        projectId
+          ? request(endpoint('/api/account-profiles/usage', { projectId, profileId: profile.profileId }), undefined, signal)
+          : request('/api/account-profiles/refresh', { profileId: profile.profileId, force: true }, signal)
+      )));
       signal.throwIfAborted();
-      // Ghép kết quả với profile cùng vị trí; request lỗi thành null để các profile khác vẫn có số liệu.
       updates.forEach((update, index) => target.usage.set(profiles[index].profileId,
         update.status === 'fulfilled' ? update.value : null));
-    } else {
-      try {
-        const usage = await request('/api/usage');
-        signal.throwIfAborted();
-        target.legacyUsage = usage;
-      } catch (error) {
-        if (!signal.aborted) target.legacyUsage = null;
-        throw error;
-      }
+      view.drawAccounts();
+      return;
+    }
+    try {
+      const usage = await request('/api/usage');
+      signal.throwIfAborted();
+      target.legacyUsage = usage;
+    } catch (error) {
+      if (!signal.aborted) target.legacyUsage = null;
+      throw error;
     }
     view.drawAccounts();
   }
 
-  /** Gửi yêu cầu tạo hồ sơ từ thư mục đã chọn hoặc để máy chủ tạo. Chỉ cập nhật danh sách trên giao diện nếu yêu cầu chưa bị hủy và vẫn ở đúng dự án.
-   * @param {object} fields Thông tin hồ sơ do panel cung cấp.
-   * @param {AbortSignal} signal Tín hiệu hủy riêng của panel, nếu có.
-   * @returns {Promise<void>} Hoàn tất sau phản hồi của máy chủ và cập nhật giao diện nếu dự án vẫn đang mở.
-   * @throws {Error} Khi máy chủ từ chối hoặc không xử lý được yêu cầu.
-   */
+  /** Gửi yêu cầu tạo hồ sơ vào Global Account Pool (không gửi nhầm projectId của Project A khi đang Standby). */
   async function registerProfile(fields, signal) {
     const target = accountPool;
-    const projectId = policy.projectId;
     const projectSignal = projectLifetime.signal;
     const directory = fields.authDir?.trim();
     const result = await request('/api/account-profiles', {
-      projectId, profileId: fields.profileId.trim(), provider: fields.provider,
+      profileId: fields.profileId.trim(),
+      provider: fields.provider,
       ...(fields.bindingId ? { bindingId: fields.bindingId }
         : directory ? { authDir: directory } : { autoCreateAuthDir: true }),
       workspaceType: fields.workspaceType,
@@ -718,17 +721,43 @@ export function createWorkspaceController(view) {
     }, signal);
     if (projectSignal.aborted || signal?.aborted || accountPool !== target) return;
     cacheProfile(result.profile);
-    view.drawAccounts();
+    await refreshProfiles();
   }
 
-  /** Chỉ lưu lựa chọn Fast riêng khi nó khác giá trị đã lưu trong hồ sơ.
-   * @param {string} profileId Mã hồ sơ cần cập nhật.
-   * @param {boolean|string} value Lựa chọn Fast mới.
-   * @param {boolean|string} saved Giá trị Fast vốn có trong hồ sơ.
-   */
+  /** Cập nhật cấu hình hồ sơ (bật/tắt, fastMode, ưu tiên) bền vững vào SQLite (ACC-06). */
+  async function updateProfile(profileId, patch, signal) {
+    const result = await request('/api/account-profiles/update', { profileId, ...patch }, signal);
+    if (result?.profile) cacheProfile(result.profile);
+    await refreshProfiles();
+    return result?.profile ?? null;
+  }
+
+  /** Xóa hồ sơ khỏi Global Account Pool (máy chủ tự chặn nếu đang có tác vụ chạy — ACC-06). */
+  async function deleteProfile(profileId, signal) {
+    const result = await request('/api/account-profiles/delete', { profileId }, signal);
+    await refreshProfiles();
+    return result;
+  }
+
+  /** Lưu thứ tự ưu tiên tài khoản do Owner sắp xếp (ACC-06). */
+  async function reorderProfiles(orderedProfileIds, signal) {
+    await request('/api/account-profiles/reorder', { orderedProfileIds }, signal);
+    await refreshProfiles();
+  }
+
+  /** Làm mới mức dùng của một hồ sơ đơn lẻ qua Adaptive Watchdog (ACC-06 / ACC-08). */
+  async function refreshSingleProfileUsage(profileId, signal) {
+    const result = await request('/api/account-profiles/refresh', { profileId, force: true }, signal);
+    accountPool.usage.set(profileId, result);
+    await refreshProfiles();
+    return result;
+  }
+
+  /** Lưu lựa chọn Fast bền vững vào SQLite cho hồ sơ (ACC-05 / ACC-06). */
   function setProfileFast(profileId, value, saved) {
     if (value === saved) accountPool.profileFast.delete(profileId);
     else accountPool.profileFast.set(profileId, value);
+    void updateProfile(profileId, { fastMode: value }).catch(error => reportRefreshError(error));
   }
 
   const panelActions = {
@@ -736,6 +765,14 @@ export function createWorkspaceController(view) {
     pickFolder: (title, signal) => request('/api/system/pick-folder', { title }, signal),
     /** Liệt kê tài khoản CLI đã phát hiện, có thể yêu cầu máy chủ quét lại. */
     discoverAccounts: (refresh, signal) => request('/api/accounts/discovered' + (refresh ? '?refresh=1' : ''), undefined, signal),
+    /** Đọc danh sách phê duyệt chuyển khác hãng đang chờ Owner xác nhận (POL-06). */
+    loadCrossProviderApprovals: (signal) => request('/api/approvals/cross-provider?status=PENDING', undefined, signal),
+    /** Gửi quyết định phê duyệt hoặc từ chối chuyển khác hãng (POL-06). */
+    decideCrossProviderApproval: (approvalId, decision, signal) => request('/api/approvals/cross-provider/decide', {
+      approvalId, decision, decisionChannel: 'desktop',
+    }, signal),
+    /** Khám phá đa workspace cho hồ sơ Codex (Phương án A có fallback Phương án B — ACC-02). */
+    discoverCodexWorkspaces: (profileId, signal) => request('/api/account-profiles/discover-workspaces', { profileId }, signal),
     /** Tải Rules và Skills đã gộp cho đường dẫn dự án. */
     loadRules: (projectPath, signal) => request(endpoint('/api/project/rules-and-skills/merged', { projectPath }), undefined, signal),
     /** Lưu lựa chọn có kế thừa Rules và Skills lõi cho dự án hay không. */
@@ -767,11 +804,11 @@ export function createWorkspaceController(view) {
     get workspace() { return workspace; },
     /** Chính sách model đang áp dụng cho binding hiện tại. */
     get policy() { return policy; },
-    /** Bộ nhớ đệm hồ sơ và mức dùng của tài khoản thuộc mã liên kết hiện tại. */
+    /** Bộ nhớ đệm Global Account Pool và mức dùng hiện tại. */
     get accountPool() { return accountPool; },
     /** Tín hiệu hủy mọi yêu cầu và luồng khi chuyển khỏi dự án hiện tại. */
     get signal() { return projectLifetime.signal; },
     login, logout, request, requestEventStream, requestChatAttachment, openProject, cacheTask, modelsFor, applySteering, refreshUsage, refreshProfiles,
-    registerProfile, setProfileFast,
+    registerProfile, updateProfile, deleteProfile, reorderProfiles, refreshSingleProfileUsage, setProfileFast,
   };
 }

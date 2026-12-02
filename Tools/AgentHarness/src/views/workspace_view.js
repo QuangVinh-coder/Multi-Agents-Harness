@@ -514,18 +514,19 @@ export function renderHistory(historyList, { tasks, query, activeTaskId, isDelet
     query ? 'Không tìm thấy đoạn chat.' : 'Chưa có đoạn chat trong dự án.'));
 }
 
-/** Tạo lựa chọn cho ô model và khóa lựa chọn chỉ Owner được phép dùng. */
+/** Tạo lựa chọn cho ô model từ năng lực tài khoản thực, bảo đảm không bao giờ hiển thị undefined. */
 export function modelChoices(models) {
-  return models.map(model => [
-    model.id, model.label + (model.ownerLocked ? ' · OWNER-LOCKED' : ''), model.ownerLocked,
-  ]);
+  return models.map((model) => {
+    const resolvedLabel = model.label || model.displayName || model.name || model.id;
+    return [model.id, resolvedLabel, Boolean(model.disabled)];
+  });
 }
 
 /** Vẽ ô soạn tin và giữ trạng thái model, effort cùng bản nháp của phiên.
  * @param composer Vùng DOM chứa ô soạn tin.
  * @param options Lựa chọn hiện tại, model khả dụng, hàm gửi và hàm đổi kích thước.
  */
-export function renderComposer(composer, { selected, available, availableLanes = [], onSend, resize, onDraftInput }) {
+export function renderComposer(composer, { selected, available, availableLanes = [], openAccountsPanel = null, onSend, resize, onDraftInput }) {
   const session = selected.session;
   const suggestions = createHtmlElement('div', { class: 'row wrap', ...testId('chat-file-suggestions') });
   const attachmentChips = createHtmlElement('div', { class: 'row wrap', ...testId('chat-attachment-chips') });
@@ -597,14 +598,45 @@ export function renderComposer(composer, { selected, available, availableLanes =
     selected.fast = !selected.fast;
     syncFast();
   }, { class: 'fast-toggle', ...testId('composer-fast-toggle') });
-  /** Chỉ bật công tắc Fast cho model Codex và đồng bộ trạng thái aria. */
+  const hasCallableAccount = available.length > 0;
+  const effortLabelById = new Map([
+    ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'XHigh'], ['max', 'Max'],
+  ]);
+  /** Chỉ bật công tắc Fast khi model/profile thực sự hỗ trợ chế độ Fast 1.5x (ACC-05). */
   function syncFast() {
-    const codex = available.find(model => model.id === selected.model)?.provider === 'codex';
-    fast.hidden = !codex;
-    fast.disabled = !codex;
-    fast.setAttribute('aria-pressed', String(codex && selected.fast));
+    const activeModel = available.find(model => model.id === selected.model);
+    const fastCapable = Boolean(activeModel && activeModel.fastSupported === true);
+    fast.hidden = !fastCapable;
+    fast.disabled = !fastCapable;
+    fast.setAttribute('aria-pressed', String(fastCapable && selected.fast));
   }
+  const effort = createHtmlElement('select', { 'aria-label': 'Effort', ...testId('composer-effort') });
+  /** Đồng bộ danh sách mức Effort theo năng lực thật của model đang chọn (ACC-05). */
+  function syncEffortOptions() {
+    const activeModel = available.find(model => model.id === selected.model);
+    const supportedEfforts = activeModel?.supportedEfforts?.length
+      ? activeModel.supportedEfforts
+      : [];
+    if (supportedEfforts.length === 0) {
+      effort.replaceChildren(createHtmlElement('option', { value: '', disabled: true }, 'Chưa có mức effort'));
+      effort.value = '';
+      effort.disabled = true;
+      return;
+    }
+    if (!supportedEfforts.includes(selected.effort)) {
+      selected.effort = activeModel.defaultEffort ?? supportedEfforts[0];
+    }
+    effort.replaceChildren(...supportedEfforts.map((effortId) =>
+      createHtmlElement('option', { value: effortId }, effortLabelById.get(effortId) ?? effortId)));
+    effort.value = selected.effort;
+    effort.disabled = false;
+  }
+  effort.onchange = (event) => {
+    selected.effort = event.target.value;
+    syncWorkspaceWriteLane();
+  };
   syncFast();
+  syncEffortOptions();
   const laneSelect = createHtmlElement('select', { 'aria-label': 'Làn sửa tệp', ...testId('composer-lane') });
   const laneField = field('Làn sửa tệp', laneSelect);
   /** Đồng bộ danh sách làn EXECUTOR khả dụng khi người dùng chọn chế độ Workspace Write. */
@@ -633,33 +665,50 @@ export function renderComposer(composer, { selected, available, availableLanes =
   laneSelect.onchange = (event) => {
     selected.selectedLaneId = event.target.value || null;
   };
-  const model = select('Orchestrator Model', modelChoices(available), selected.model, event => {
+  const model = createHtmlElement('select', { 'aria-label': 'Orchestrator Model', ...testId('composer-model') });
+  if (hasCallableAccount) {
+    model.replaceChildren(...modelChoices(available).map(([identifier, label, disabled]) =>
+      createHtmlElement('option', { value: identifier, disabled }, label)));
+    model.value = selected.model;
+    model.disabled = false;
+  } else {
+    model.replaceChildren(createHtmlElement('option', { value: '', disabled: true }, 'Chưa có tài khoản khả dụng'));
+    model.value = '';
+    model.disabled = true;
+  }
+  model.onchange = (event) => {
     selected.model = event.target.value;
+    syncEffortOptions();
     syncFast();
     syncWorkspaceWriteLane();
-  }, testId('composer-model'));
-  const effort = select('Effort', EFFORTS, selected.effort, event => {
-    selected.effort = event.target.value;
-    syncWorkspaceWriteLane();
-  }, testId('composer-effort'));
+  };
   const mode = select('Mode', MODES, selected.mode, event => {
     selected.mode = event.target.value;
     syncWorkspaceWriteLane();
   }, testId('composer-mode'));
   syncWorkspaceWriteLane();
+  const sendLocked = Boolean(session.sending) || !hasCallableAccount || !selected.model;
   const send = createHtmlElement('button', {
-    type: 'submit', class: 'primary send', disabled: Boolean(session.sending), ...testId('btn-send-chat'),
+    type: 'submit', class: 'primary send', disabled: sendLocked, ...testId('btn-send-chat'),
   }, 'Gửi', createHtmlElement('span', { 'aria-hidden': 'true' }, ' ↑'));
+  const emptyPoolBanner = !hasCallableAccount
+    ? createHtmlElement('div', { class: 'notice', role: 'status', ...testId('composer-empty-pool-notice') },
+      createHtmlElement('span', {}, 'Chưa có tài khoản khả dụng trong Global Account Pool. Thêm tài khoản để mở khóa gửi chat.'),
+      openAccountsPanel
+        ? button('Thêm tài khoản', () => openAccountsPanel(), { class: 'quiet', ...testId('composer-add-account-cta') })
+        : null)
+    : null;
   const form = createHtmlElement('form', { class: 'composer', ...testId('chat-composer'),
-    /** Bỏ qua tin rỗng hoặc khi đang gửi. Giữ bản nháp đến khi máy chủ đã nhận tin. */
+    /** Bỏ qua tin rỗng, khi đang gửi hoặc tin chat thường khi bể tài khoản chưa có model khả dụng (vẫn cho phép lệnh /status cục bộ). */
     onsubmit: event => {
     event.preventDefault();
     const text = prompt.value.trim() || (session.draftImages?.length ? 'Ảnh đính kèm' : '');
-    if (!text || session.sending) return;
+    const isLocalSlashCommand = /^\/[a-z]+\b/u.test(text);
+    if (!text || session.sending || (!isLocalSlashCommand && (!hasCallableAccount || !selected.model))) return;
     session.draft = prompt.value;
     session.sending = send.disabled = true;
     onSend(text, send);
-  } }, handle, prompt, attachmentChips, attachmentFeedback, suggestions, createHtmlElement('div', { class: 'composer-controls' },
+  } }, handle, emptyPoolBanner, prompt, attachmentChips, attachmentFeedback, suggestions, createHtmlElement('div', { class: 'composer-controls' },
     field('Mode', mode), laneField, createHtmlElement('div', { class: 'composer-models' },
       field('Orchestrator Model', model), field('Effort', effort), fast, send)));
   composer.replaceChildren(form, createHtmlElement('p', { class: 'composer-footnote' }, 'Enter để gửi. Shift+Enter hoặc Ctrl+Enter để xuống dòng.'));

@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "domains": [
+    {
+      "id": "global_account_pool",
+      "title": "Global Account Pool & Dynamic Capability Discovery (ACC-01..10)",
+      "modules": [
+        "Tools/AgentHarness/src/models/orchestration/global_account_pool_service.mjs",
+        "Tools/AgentHarness/src/core/provider_capability_discovery.mjs",
+        "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs"
+      ]
+    },
+    {
+      "id": "usage_and_watchdog",
+      "title": "Dynamic Usage Parser (1/2/N buckets, 20 PlanTypes) & Adaptive Watchdog (Q5)",
+      "modules": [
+        "Tools/AgentHarness/src/core/usage_probes.mjs",
+        "Tools/AgentHarness/src/core/adaptive_usage_watchdog.mjs"
+      ]
+    },
+    {
+      "id": "provider_compliance_and_wsl",
+      "title": "Provider Compliance Gate (POL-01..10) & Antigravity WSL Isolation",
+      "modules": [
+        "Tools/AgentHarness/src/core/provider_compliance_gate.mjs",
+        "Tools/AgentHarness/src/core/antigravity_windows_subsystem_transport.mjs",
+        "Tools/AgentHarness/src/core/worker_supervisor.mjs"
+      ]
+    },
+    {
+      "id": "multi_session_continuity",
+      "title": "Multi-Session Authority, Task Ownership & Anti-Loop Ledger",
+      "modules": [
+        "Tools/AgentHarness/src/core/session_authority_manager.mjs",
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
+        "Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs",
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/models/harness_engine.mjs"
+      ]
+    },
+    {
+      "id": "browser_interface_and_http",
+      "title": "HTTP Controller & Browser MVC Workspace",
+      "modules": [
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs",
+        "Tools/AgentHarness/src/controllers/browser/workspace_controller.js",
+        "Tools/AgentHarness/src/controllers/browser/chat_controller.js",
+        "Tools/AgentHarness/src/views/workspace_view.js",
+        "Tools/AgentHarness/src/views/panels.js",
+        "Tools/AgentHarness/src/views/harness_application.js"
+      ]
+    }
+  ]
+}

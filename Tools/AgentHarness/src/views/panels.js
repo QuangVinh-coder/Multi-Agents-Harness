@@ -6,7 +6,12 @@ import { EFFORTS, badge, button, field, createHtmlElement, modelChoices, muted, 
   qrGraphic, quotaWindow, row, select, submit, table, taskId, testId, toggleSwitch } from './workspace_view.js';
 
 const FAST_MODES = [['auto_promo', 'Auto (Free Promo)'], ['always_on', 'Always ON'], ['off', 'OFF']];
-const PROVIDERS = [['codex', 'Codex'], ['antigravity', 'Antigravity'], ['claude', 'Claude Code']];
+const PROVIDERS = [
+  ['codex', 'Codex'],
+  ['antigravity', 'Antigravity'],
+  ['claude', 'Claude Code'],
+  ['custom_cli', 'Custom CLI'],
+];
 
 /** Dựng panel từ dữ liệu và callback. Mỗi lần đóng panel sẽ hủy các thao tác gắn với panel đó. */
 export function createPanels({ getUi, getProject, getPolicy, getRouting, getAccountPool, roleNames, actions }) {
@@ -33,17 +38,21 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
       }, attrs)), preference];
   }
 
-  /** Gắn nút thêm tài khoản vào đúng nhóm để người dùng không phải chọn lại hãng khi mở form. */
-  function accountProviderGroup(provider, label, cards, fromUsage, projectId) {
+  /** Gắn nút thêm tài khoản vào đúng nhóm (hoạt động cả khi Standby không mở dự án — ACC-01 / ACC-10). */
+  function accountProviderGroup(provider, label, cards, fromUsage) {
+    const isDeferredProvider = provider === 'claude' || provider === 'custom_cli';
     const addAccount = button('+ Add Account', (event) => {
       selectedAccountProvider = provider;
       openPanel('account', event.currentTarget);
-    }, { disabled: !projectId || provider === 'claude', 'data-provider': provider,
+    }, { disabled: isDeferredProvider, 'data-provider': provider,
       ...testId(fromUsage ? 'btn-usage-add-account' : 'btn-add-account') });
+    let providerNote = null;
+    if (provider === 'claude') providerNote = muted('Tạm gác đăng nhập Claude Code.');
+    else if (provider === 'custom_cli') providerNote = muted('Mở rộng tương lai — Custom CLI chưa hỗ trợ chạy trực tiếp.');
     return createHtmlElement('section', { class: 'panel-card stack', 'data-provider': provider },
       row(createHtmlElement('h3', {}, label), addAccount),
       createHtmlElement('div', { class: 'usage-grid' }, cards),
-      provider === 'claude' ? muted('Tạm gác đăng nhập Claude Code.') : null);
+      providerNote);
   }
 
   /** Chỉ đánh dấu khi máy chủ xác nhận hồ sơ đang được dùng trong lượt chat. */
@@ -51,11 +60,106 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
     return account.inUse === true ? badge('Đang sử dụng') : null;
   }
 
-  /** Vẽ danh sách profile, quota và nút làm mới cho tài khoản đang mở. */
+  /** Dựng 4 nhãn trạng thái tách bạch theo ACC-09: AUTHENTICATED, CAPABLE, QUOTA_STATE và POLICY_STATUS. */
+  function profileStatusBadges(profile) {
+    const authenticationLabel = profile.authState ?? (profile.authenticated === false ? 'AUTH_REQUIRED' : 'AUTHENTICATED');
+    const capableLabel = profile.capable === false ? 'NOT_CAPABLE' : 'CAPABLE';
+    const quotaLabel = profile.quotaState ?? 'UNKNOWN';
+    const policyLabel = profile.policyStatus ?? profile.complianceStatus ?? 'ALLOWED';
+    return row(
+      createHtmlElement('span', { class: 'badge', 'data-status-kind': 'auth' }, authenticationLabel),
+      createHtmlElement('span', { class: 'badge', 'data-status-kind': 'capable' }, capableLabel),
+      createHtmlElement('span', { class: 'badge', 'data-status-kind': 'quota' }, 'QUOTA:' + quotaLabel),
+      createHtmlElement('span', { class: 'badge', 'data-status-kind': 'policy' }, 'POLICY:' + policyLabel),
+    );
+  }
+
+  /** Dựng các cửa sổ quota động (1/2/N bucket) kèm cảnh báo ordinaryUsageAllowed nếu bị khóa (ACC-04). */
+  function renderProfileQuotaBuckets(sample, profile) {
+    const buckets = Array.isArray(sample?.buckets) && sample.buckets.length > 0
+      ? sample.buckets
+      : Array.isArray(profile?.buckets) && profile.buckets.length > 0
+        ? profile.buckets
+        : null;
+    const windowsNode = buckets
+      ? buckets.map((bucketItem) => quotaWindow(bucketItem.windowKey ?? bucketItem.limitId ?? 'window', bucketItem))
+      : [quotaWindow('5h', sample?.windows?.['5h'] ?? profile?.windows?.['5h']),
+        quotaWindow('7d', sample?.windows?.['7d'] ?? profile?.windows?.['7d'])];
+    const ordinaryBlocked = sample?.ordinaryUsageAllowed === false || profile?.ordinaryUsageAllowed === false;
+    return [
+      ...windowsNode,
+      ordinaryBlocked ? muted('Hết hạn mức thông thường (ordinaryUsageAllowed = false). Chờ hồi quota.') : null,
+    ];
+  }
+
+  /** Dựng bộ nút quản trị hồ sơ theo ACC-06: Làm mới, Lên/Xuống thứ tự ưu tiên, Tạm tắt/Kích hoạt và Xóa. */
+  function profileManagementControls(profile, allProfiles, feedbackElement, onMutated = null) {
+    const profileIndex = allProfiles.findIndex((item) => item.profileId === profile.profileId);
+    const refreshSingleButton = button('Làm mới', async () => {
+      refreshSingleButton.disabled = true;
+      try {
+        await actions.refreshSingleProfileUsage(profile.profileId);
+        await onMutated?.();
+      } catch (error) {
+        if (feedbackElement && error.name !== 'AbortError') feedbackElement.textContent = error.message;
+      } finally {
+        refreshSingleButton.disabled = false;
+      }
+    }, { class: 'quiet', ...testId('profile-refresh-' + profile.profileId) });
+    const moveUpButton = button('↑', async () => {
+      if (profileIndex <= 0) return;
+      const reorderedIds = allProfiles.map((item) => item.profileId);
+      [reorderedIds[profileIndex - 1], reorderedIds[profileIndex]] = [reorderedIds[profileIndex], reorderedIds[profileIndex - 1]];
+      try {
+        await actions.reorderProfiles(reorderedIds);
+        await onMutated?.();
+      } catch (error) {
+        if (feedbackElement && error.name !== 'AbortError') feedbackElement.textContent = error.message;
+      }
+    }, { class: 'quiet', disabled: profileIndex <= 0, 'aria-label': 'Tăng ưu tiên ' + profile.profileId,
+      ...testId('profile-move-up-' + profile.profileId) });
+    const moveDownButton = button('↓', async () => {
+      if (profileIndex === -1 || profileIndex >= allProfiles.length - 1) return;
+      const reorderedIds = allProfiles.map((item) => item.profileId);
+      [reorderedIds[profileIndex], reorderedIds[profileIndex + 1]] = [reorderedIds[profileIndex + 1], reorderedIds[profileIndex]];
+      try {
+        await actions.reorderProfiles(reorderedIds);
+        await onMutated?.();
+      } catch (error) {
+        if (feedbackElement && error.name !== 'AbortError') feedbackElement.textContent = error.message;
+      }
+    }, { class: 'quiet', disabled: profileIndex === -1 || profileIndex >= allProfiles.length - 1,
+      'aria-label': 'Giảm ưu tiên ' + profile.profileId, ...testId('profile-move-down-' + profile.profileId) });
+    const isActive = profile.status !== 'DISABLED';
+    const toggleStatusButton = button(isActive ? 'Tạm tắt' : 'Kích hoạt', async () => {
+      toggleStatusButton.disabled = true;
+      try {
+        await actions.updateProfile(profile.profileId, { status: isActive ? 'DISABLED' : 'ACTIVE' });
+        await onMutated?.();
+      } catch (error) {
+        if (feedbackElement && error.name !== 'AbortError') feedbackElement.textContent = error.message;
+      } finally {
+        toggleStatusButton.disabled = false;
+      }
+    }, { class: 'quiet', ...testId('profile-toggle-' + profile.profileId) });
+    const deleteButton = button('Xóa', async () => {
+      deleteButton.disabled = true;
+      try {
+        await actions.deleteProfile(profile.profileId);
+        await onMutated?.();
+      } catch (error) {
+        if (feedbackElement && error.name !== 'AbortError') feedbackElement.textContent = error.message;
+      } finally {
+        deleteButton.disabled = false;
+      }
+    }, { class: 'quiet', ...testId('profile-delete-' + profile.profileId) });
+    return row(refreshSingleButton, moveUpButton, moveDownButton, toggleStatusButton, deleteButton);
+  }
+
+  /** Vẽ danh sách profile Global Account Pool, quota, trạng thái ACC-09 và điều khiển ACC-06. */
   function drawAccounts() {
     const target = getAccountPool();
     const ui = getUi();
-    const projectId = getPolicy().projectId;
     const profiles = target.profiles;
     const refresh = button('Làm mới', async () => {
       refresh.disabled = true;
@@ -69,18 +173,34 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
       }
     });
     const feedback = createHtmlElement('p', { class: 'muted', role: 'status', ...testId('account-feedback') });
-    /** Dựng mức 5 giờ và 7 ngày của đúng hồ sơ trong danh sách máy chủ. */
+    /** Dựng thẻ đầy đủ cho từng hồ sơ trong Global Account Pool. */
     function drawProfile(profile) {
       const sample = target.usage.get(profile.profileId);
-      return createHtmlElement('article', { class: 'account-card' },
-        row(createHtmlElement('strong', {}, profile.profileId), currentAccountMarker(profile)),
-        muted(profile.workspaceType),
-        quotaWindow('5h', sample?.windows?.['5h']), quotaWindow('7d', sample?.windows?.['7d']),
-        profile.provider === 'codex' ? profileFastSelector(profile, testId('profile-fast-mode')) : null);
+      const priorityRank = profiles.findIndex((item) => item.profileId === profile.profileId) + 1;
+      const isPolicyBlocked = profile.policyStatus === 'POLICY_BLOCKED' ||
+        profile.policyStatus === 'PROHIBITED' ||
+        profile.policyStatus === 'EXPIRED' ||
+        profile.policyStatus === 'UNKNOWN';
+      const fastAllowed = profile.provider === 'codex' && !isPolicyBlocked && profile.status !== 'DISABLED';
+      return createHtmlElement('article', {
+        class: 'account-card',
+        'data-profile-id': profile.profileId,
+        'data-policy-status': profile.policyStatus ?? 'ALLOWED',
+      },
+        row(
+          createHtmlElement('strong', {}, profile.displayLabel || profile.profileId),
+          priorityRank > 0 ? createHtmlElement('span', { class: 'badge', ...testId('profile-priority-rank-' + profile.profileId) }, 'Ưu tiên #' + priorityRank) : null,
+          currentAccountMarker(profile),
+        ),
+        muted([profile.workspaceType, profile.planType].filter(Boolean).join(' · ')),
+        profileStatusBadges(profile),
+        ...renderProfileQuotaBuckets(sample, profile),
+        fastAllowed ? profileFastSelector(profile, testId('profile-fast-mode')) : null,
+        profileManagementControls(profile, profiles, feedback));
     }
     ui.accounts.replaceChildren(refresh, feedback, ...PROVIDERS.map(([provider, label]) =>
       accountProviderGroup(provider, label, profiles.filter((profile) => profile.provider === provider)
-        .map(drawProfile), false, projectId)));
+        .map(drawProfile), false)));
   }
 
 
@@ -90,49 +210,109 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
     if (feedback) feedback.textContent = message;
   }
 
-  /** Dựng panel đọc tài khoản đã phát hiện và số liệu sử dụng của chúng.
-   * @param body Nơi chứa nội dung panel.
-   */
+  /** Dựng panel Global Account Pool, phê duyệt chuyển khác hãng (POL-06) và số liệu sử dụng (ACC-01..10). */
   function drawAccountsUsage(body) {
+    const approvalsContainer = createHtmlElement('section', {
+      class: 'panel-card stack',
+      hidden: true,
+      ...testId('cross-provider-approvals-section'),
+    });
     const groups = createHtmlElement('div', { class: 'stack', ...testId('discovered-accounts') });
     const feedback = createHtmlElement('p', { class: 'muted', role: 'status' });
     const signal = panelLifetime.signal;
     const refresh = button('Làm mới tất cả', () => load(true), testId('refresh-discovered-accounts'));
-    body.append(refresh, feedback, groups);
+    body.append(refresh, feedback, approvalsContainer, groups);
 
-    /** Dựng thẻ có nguồn, trạng thái và quota của một tài khoản. */
-    function card(account) {
+    /** Dựng danh sách yêu cầu chuyển khác hãng đang chờ xác nhận Owner (POL-06). */
+    async function loadPendingCrossProviderApprovals() {
+      try {
+        const result = await actions.loadCrossProviderApprovals(signal);
+        const approvals = Array.isArray(result?.approvals) ? result.approvals : [];
+        approvalsContainer.hidden = approvals.length === 0;
+        if (approvals.length === 0) {
+          approvalsContainer.replaceChildren();
+          return;
+        }
+        approvalsContainer.replaceChildren(
+          createHtmlElement('h3', {}, 'Phê duyệt chuyển khác hãng (POL-06)'),
+          ...approvals.map((approval) => createHtmlElement('article', {
+            class: 'account-card',
+            ...testId('cross-provider-approval-' + approval.approvalId),
+          },
+            row(
+              createHtmlElement('strong', {}, `${approval.fromProvider} → ${approval.toProvider}`),
+              badge(approval.role),
+              badge(approval.dataClassification),
+            ),
+            muted(`Model đích: ${approval.targetModel} (${approval.targetEffort}) · Lý do: ${approval.reason}`),
+            row(
+              button('Phê duyệt chuyển hãng', async () => {
+                await actions.decideCrossProviderApproval(approval.approvalId, 'APPROVED', signal);
+                await loadPendingCrossProviderApprovals();
+              }, { class: 'primary', ...testId('approve-cross-provider-' + approval.approvalId) }),
+              button('Từ chối', async () => {
+                await actions.decideCrossProviderApproval(approval.approvalId, 'REJECTED', signal);
+                await loadPendingCrossProviderApprovals();
+              }, { class: 'quiet', ...testId('reject-cross-provider-' + approval.approvalId) }),
+            ))),
+        );
+      } catch {
+        // Khi m32 chưa bật ở chế độ thuần legacy, giữ ẩn khu vực phê duyệt chuyển khác hãng.
+        approvalsContainer.hidden = true;
+      }
+    }
+
+    /** Dựng thẻ có nguồn, trạng thái ACC-09, quota động và nút quản trị ACC-06 của một tài khoản. */
+    function card(account, allProfiles) {
+      const priorityRank = account.profileId
+        ? allProfiles.findIndex((item) => item.profileId === account.profileId) + 1
+        : 0;
+      const isPolicyBlocked = account.policyStatus === 'POLICY_BLOCKED' ||
+        account.policyStatus === 'PROHIBITED' ||
+        account.policyStatus === 'EXPIRED' ||
+        account.policyStatus === 'UNKNOWN';
       let fast = null;
-      if (account.supportsFastMode) {
+      if (account.supportsFastMode && !isPolicyBlocked && account.status !== 'DISABLED') {
         fast = account.profileId ? profileFastSelector(account) : badge('⚡ Fast 1.5x');
       }
-      return createHtmlElement('article', { class: 'account-card' },
-        row(createHtmlElement('strong', {}, account.profileId ?? account.workspaceName ?? account.agentName),
-          currentAccountMarker(account)),
+      return createHtmlElement('article', { class: 'account-card', 'data-profile-id': account.profileId ?? '' },
+        row(
+          createHtmlElement('strong', {}, account.displayLabel ?? account.profileId ?? account.workspaceName ?? account.agentName),
+          priorityRank > 0 ? createHtmlElement('span', { class: 'badge', ...testId('profile-priority-rank-' + account.profileId) }, 'Ưu tiên #' + priorityRank) : null,
+          currentAccountMarker(account),
+        ),
         account.emailMasked ? muted(account.emailMasked) : null,
-        row(createHtmlElement('span', { class: 'badge account-source' }, account.source),
+        row(createHtmlElement('span', { class: 'badge account-source' }, account.source ?? 'REGISTERED_PROFILE'),
           badge(account.workspaceType === 'BUSINESS' || account.workspaceType === 'PERSONAL'
             ? account.workspaceType : 'Chưa rõ workspace'),
           account.status ? badge(account.status) : null),
-        quotaWindow('5h', account.windows?.['5h']), quotaWindow('7d', account.windows?.['7d']), fast);
+        profileStatusBadges(account),
+        ...renderProfileQuotaBuckets(account.usageSnapshot, account),
+        fast,
+        account.profileId ? profileManagementControls(account, allProfiles, feedback, () => load(false)) : null);
     }
 
-    /** Đọc lại danh sách tài khoản và cập nhật trạng thái tải.
-     * @param forceRefresh true để làm mới dữ liệu; mặc định là false.
-     * @returns Promise hoàn tất sau khi giao diện nhận kết quả.
-     */
+    /** Đọc lại danh sách Global Account Pool và cập nhật trạng thái tải. */
     async function load(forceRefresh = false) {
       refresh.disabled = true;
       feedback.textContent = 'Đang đọc tài khoản và số liệu sử dụng…';
       try {
+        await actions.refreshAccountProfiles();
         const data = await actions.discoverAccounts(forceRefresh, signal);
-        const activeProfiles = getAccountPool().profiles;
+        const globalProfiles = getAccountPool().profiles ?? [];
         groups.replaceChildren(...PROVIDERS.map(([provider, label]) => {
-          const registeredProfiles = data.agents.find((agent) => agent.provider === provider)?.registeredProfiles ?? [];
-          return accountProviderGroup(provider, label, registeredProfiles.map((profile) =>
-            card({ ...profile, inUse: activeProfiles.some((activeProfile) =>
-              activeProfile.profileId === profile.profileId && activeProfile.inUse) })), true, getPolicy().projectId);
+          const poolProfilesForProvider = globalProfiles.filter((profile) => profile.provider === provider);
+          const discoveredProfiles = data.agents?.find((agent) => agent.provider === provider)?.registeredProfiles ?? [];
+          const mergedProfiles = poolProfilesForProvider.length > 0
+            ? poolProfilesForProvider.map((poolProfile) => {
+              const matchedDiscovered = discoveredProfiles.find((item) => item.profileId === poolProfile.profileId);
+              return { ...matchedDiscovered, ...poolProfile, supportsFastMode: poolProfile.provider === 'codex' };
+            })
+            : discoveredProfiles;
+          return accountProviderGroup(provider, label, mergedProfiles.map((profile) =>
+            card(profile, globalProfiles)), true);
         }));
+        await loadPendingCrossProviderApprovals();
         feedback.textContent = '';
       } catch (error) {
         if (!signal.aborted) feedback.textContent = error.message;
@@ -668,24 +848,33 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
       if (!signal.aborted) feedback.textContent = error.message;
     });
   }
-  /** Mở liên kết đăng nhập hãng trong một tab riêng và theo dõi cho đến khi hồ sơ được xác nhận. */
+  /** Mở liên kết đăng nhập hãng vào Global Account Pool (không cần mở Project — ACC-01) và tự hủy sạch khi đóng panel. */
   function drawAddAccount(body) {
-    const projectId = getPolicy().projectId;
     const signal = panelLifetime.signal;
     const provider = selectedAccountProvider;
     const label = PROVIDERS.find(([identifier]) => identifier === provider)?.[1];
     const fromUsage = panelOpener?.dataset.testid === 'btn-usage-add-account';
-    if (!projectId || !label) return;
+    if (!label) return;
     if (provider === 'antigravity') {
-      drawAntigravityProfileEnrollment(body, projectId, signal, fromUsage);
+      drawAntigravityProfileEnrollment(body, null, signal, fromUsage);
       return;
     }
     const feedback = createHtmlElement('p', { role: 'status' });
     const link = createHtmlElement('a', { hidden: true, target: '_blank', rel: 'noopener noreferrer' }, 'Mở trang đăng nhập Codex');
-    let loginId;
+    let loginId = null;
+    let signInSettled = false;
 
-    /** Khi máy chủ xác minh tài khoản, tải lại danh sách cùng dự án rồi trở về panel Usage. */
+    // Đóng panel giữa chừng phải gửi cancel tới máy chủ để dọn tiến trình OAuth, tránh 409 BUSY (ACC-01).
+    signal.addEventListener('abort', () => {
+      if (loginId && !signInSettled) {
+        signInSettled = true;
+        void actions.cancelAccountSignIn(null, loginId).catch(() => {});
+      }
+    }, { once: true });
+
+    /** Khi máy chủ xác minh tài khoản, tải lại Global Account Pool rồi trở về panel Usage. */
     async function finishSignIn() {
+      signInSettled = true;
       await actions.refreshAccountProfiles();
       if (!signal.aborted) {
         if (fromUsage) openPanel('usage', getUi().accountsNav);
@@ -696,19 +885,20 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
     /** Bắt đầu luồng OpenAI, rồi kiểm định kỳ cho đến lúc xác nhận, hủy hoặc báo lỗi. */
     async function beginSignIn() {
       start.disabled = true;
+      signInSettled = false;
       feedback.textContent = 'Đang lấy liên kết đăng nhập Codex…';
       try {
-        const attempt = await actions.startAccountSignIn(projectId, provider, signal);
+        const attempt = await actions.startAccountSignIn(null, provider, signal);
         loginId = attempt.loginId;
         cancel.disabled = false;
-        // Cứ nửa giây kiểm hồ sơ một lần. Rời panel thì ngừng kiểm ở trình duyệt.
         while (!signal.aborted) {
-          const status = await actions.readAccountSignIn(projectId, loginId, signal);
+          const status = await actions.readAccountSignIn(null, loginId, signal);
           if (status.state === 'COMPLETED') {
             await finishSignIn();
             return;
           }
           if (status.state === 'FAILED' || status.state === 'CANCELLED') {
+            signInSettled = true;
             feedback.textContent = status.state === 'FAILED' ? 'Đăng nhập Codex chưa thành công.' : 'Đã hủy đăng nhập.';
             return;
           }
@@ -731,8 +921,9 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
     /** Hủy đúng lần đăng nhập đang hiển thị mà không đăng xuất tài khoản đã có. */
     async function cancelSignIn() {
       cancel.disabled = true;
+      signInSettled = true;
       try {
-        await actions.cancelAccountSignIn(projectId, loginId, signal);
+        await actions.cancelAccountSignIn(null, loginId, signal);
       } catch (error) {
         if (!signal.aborted) feedback.textContent = error.message;
       }

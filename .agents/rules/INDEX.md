@@ -9,7 +9,7 @@ Thứ tự ưu tiên khi mâu thuẫn: **Chỉ thị trực tiếp của Owner (
 
 | Tệp luật | Phạm vi áp dụng |
 |---|---|
-| `executor-ide-safety.md` | An toàn workspace `D:\Multi-Agents-Harness`, chống prompt injection, cấm tự điều khiển GUI (IDE-07) |
+| `executor-ide-safety.md` | An toàn workspace `D:\Multi-Agents-Harness`, chống prompt injection, cấm tự điều khiển GUI (IDE-07) và kích hoạt vòng tự học sau sai lầm (IDE-08) |
 | `company-workflow.md` | Quy trình Company Mode đa-agent, vai trò, khóa ghi, QA độc lập, CTO duyệt tích hợp và rà xung đột khi Owner đổi yêu cầu |
 | `control-plane-governance.md` | Bảng model/effort, `model-policy.json`, [chốt hạn mức khi điều phối](control-plane-governance.md#chốt-hạn-mức-khi-điều-phối) và quyền gọi subagent |
 | `control-plane-security.md` | An toàn hook, skill và dữ liệu bên ngoài (`UNTRUSTED THIRD-PARTY INPUT`) |
@@ -22,6 +22,6 @@ Thứ tự ưu tiên khi mâu thuẫn: **Chỉ thị trực tiếp của Owner (
 | `evidence-and-claims.md` | Kỷ luật bằng chứng runtime vs đọc tĩnh |
 | `secure-coding.md` | Chuẩn lập trình an toàn (input, `shell: false`, chống traversal/XSS, che secret) |
 | `risk-register.md` | Sổ rủi ro sống `docs/RISK_REGISTER.md` |
-| `error-ledger.md` | Sổ lỗi và cổng kiểm trước khi báo xong |
+| `error-ledger.md` | Cổng trước khi báo xong, vòng tự học cải thiện tự động sau mỗi sai lầm (`OL-2026-12-02-A06`) và sổ lỗi đã gặp |
 | `owner-dialogue-log.md` | Sổ ghi nguyên văn lời Owner `docs/owner-log/` |
 | [`documentation-cleanup.md`](documentation-cleanup.md) | Phạm vi Maintainer, phòng lỗi tái diễn và đồng bộ hướng dẫn khi cập nhật, đổi tên hoặc bỏ luật, skill hay tài liệu |

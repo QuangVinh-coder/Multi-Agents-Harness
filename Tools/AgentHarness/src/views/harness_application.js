@@ -37,6 +37,8 @@ function mount(root) {
     setLive,
     /** Vẽ lại bảng tài khoản khi controller yêu cầu. */
     drawAccounts: () => panels.drawAccounts(),
+    /** Vẽ lại ô nhập chat khi danh sách tài khoản hoặc năng lực model thay đổi (ACC-05). */
+    drawComposer: () => chat.drawComposer(),
     /** Chuyển lỗi nhận từ controller sang panel tài khoản. */
     showAccountError: message => panels.showAccountError(message),
     /** Gọi chat controller để vẽ lại hội thoại. */
@@ -47,6 +49,8 @@ function mount(root) {
   const chat = createChatController(controller, {
     getUi,
     closeMobile,
+    /** Mở panel Accounts & Usage khi bể tài khoản rỗng cần thêm tài khoản (ACC-05). */
+    openAccountsPanel: () => panels.openPanel('usage', getUi()?.accountsNav),
     /** Làm mới hàng đợi thoại khi controller chat yêu cầu. */
     refreshVoiceQueue: () => panels.refreshVoiceQueue(),
   });
@@ -67,15 +71,28 @@ function mount(root) {
       modelsFor: controller.modelsFor,
       refreshUsage: controller.refreshUsage,
       registerProfile: controller.registerProfile,
-      /** Mở phiên đăng nhập chính thức của hãng cho dự án đang xem. */
+      updateProfile: controller.updateProfile,
+      deleteProfile: controller.deleteProfile,
+      reorderProfiles: controller.reorderProfiles,
+      refreshSingleProfileUsage: controller.refreshSingleProfileUsage,
+      /** Mở phiên đăng nhập chính thức của hãng vào Global Account Pool (không buộc phải mở dự án — ACC-01). */
       startAccountSignIn: (projectId, provider, signal) => controller.request(
-        '/api/account-profiles/sign-in', { projectId, provider }, signal),
-      /** Đọc kết quả phiên đăng nhập mà Owner đã mở trong dự án này. */
+        '/api/account-profiles/sign-in',
+        projectId ? { projectId, provider } : { provider },
+        signal,
+      ),
+      /** Đọc kết quả phiên đăng nhập mà Owner đã mở. */
       readAccountSignIn: (projectId, loginId, signal) => controller.request(
-        '/api/account-profiles/sign-in?' + new URLSearchParams({ projectId, loginId }), undefined, signal),
+        '/api/account-profiles/sign-in?' + new URLSearchParams(projectId ? { projectId, loginId } : { loginId }),
+        undefined,
+        signal,
+      ),
       /** Chỉ hủy yêu cầu đăng nhập đang chờ, giữ nguyên các hồ sơ đã xác nhận. */
       cancelAccountSignIn: (projectId, loginId, signal) => controller.request(
-        '/api/account-profiles/sign-in/cancel', { projectId, loginId }, signal),
+        '/api/account-profiles/sign-in/cancel',
+        projectId ? { projectId, loginId } : { loginId },
+        signal,
+      ),
       refreshAccountProfiles: controller.refreshProfiles,
       setProfileFast: controller.setProfileFast,
       applyRouting: chat.applyRouting,

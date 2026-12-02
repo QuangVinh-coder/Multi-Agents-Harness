@@ -263,13 +263,41 @@ const staticFiles = new Map([
 ]);
 const orchestrationRoutes = new Map([
   ['GET /api/model-policy', ['modelPolicy', []]],
-  ['GET /api/account-profiles', ['profiles', ['projectId']]],
-  ['POST /api/account-profiles', ['registerProfile', ['projectId', 'profileId', 'provider', 'workspaceType'],
-    ['authDir', 'autoCreateAuthDir', 'bindingId', 'fastMode', 'priority']]],
+  ['GET /api/account-profiles', ['profiles', [], ['projectId']]],
+  ['POST /api/account-profiles', ['registerProfile', ['profileId', 'provider', 'workspaceType'],
+    ['projectId', 'authDir', 'autoCreateAuthDir', 'bindingId', 'fastMode', 'priority',
+      'canonicalUserId', 'workspaceId', 'workspaceName', 'displayLabel', 'planType', 'complianceStatus']]],
   ['GET /api/account-profiles/usage', ['profileUsage', ['projectId', 'profileId']]],
-  ['POST /api/account-profiles/sign-in', ['startAccountLogin', ['projectId', 'provider']]],
-  ['GET /api/account-profiles/sign-in', ['readAccountLogin', ['projectId', 'loginId']]],
-  ['POST /api/account-profiles/sign-in/cancel', ['cancelAccountLogin', ['projectId', 'loginId']]],
+  ['GET /api/account-profiles/capabilities', ['poolCapabilities', [], ['projectId']]],
+  ['POST /api/account-profiles/update', ['updateProfile', ['profileId'],
+    ['status', 'fastMode', 'priority', 'displayLabel', 'complianceStatus']]],
+  ['POST /api/account-profiles/delete', ['deleteProfile', ['profileId']]],
+  ['POST /api/account-profiles/reorder', ['reorderProfiles', ['orderedProfileIds']]],
+  ['POST /api/account-profiles/refresh', ['refreshProfileUsage', ['profileId'], ['force']]],
+  ['POST /api/account-profiles/capabilities/refresh', ['refreshProfileCapabilities', ['profileId']]],
+  ['POST /api/account-profiles/discover-workspaces', ['discoverWorkspaces', ['profileId']]],
+  ['POST /api/account-profiles/sign-in', ['startAccountLogin', ['provider'], ['projectId']]],
+  ['GET /api/account-profiles/sign-in', ['readAccountLogin', ['loginId'], ['projectId']]],
+  ['POST /api/account-profiles/sign-in/cancel', ['cancelAccountLogin', ['loginId'], ['projectId']]],
+  ['GET /api/approvals/cross-provider', ['listCrossProviderApprovals', [], ['status']]],
+  ['POST /api/approvals/cross-provider', ['requestCrossProviderApproval', ['fromProvider', 'toProvider', 'targetModel', 'reason'],
+    ['projectId', 'sessionId', 'taskId', 'fromProfileId', 'toProfileId', 'fromWorkspaceType',
+      'toWorkspaceType', 'dataClassification', 'role', 'targetEffort', 'capabilitySummary']]],
+  ['POST /api/approvals/cross-provider/decide', ['decideCrossProviderApproval', ['approvalId', 'decision'], ['decisionChannel']]],
+  ['POST /api/approvals/cross-provider/consume', ['consumeCrossProviderApproval', ['sourceProfile', 'targetProfile'],
+    ['approvalId', 'expectedProjectId', 'expectedSessionId', 'dataClassification']]],
+  ['GET /api/compliance/revocations', ['listComplianceRevocations', []]],
+  ['POST /api/compliance/revocations', ['revokeCompliancePolicy', ['policyKey', 'reason'], ['minHarnessVersion']]],
+  ['POST /api/sessions/authority/acquire', ['acquireSessionAuthority', ['orchestratorId'],
+    ['sessionId', 'projectId', 'ownerPid', 'ownerProcessStartMs']]],
+  ['POST /api/sessions/authority/release', ['releaseSessionAuthority', ['orchestratorId'],
+    ['sessionId', 'authorityGeneration']]],
+  ['GET /api/sessions/authority', ['getSessionAuthority', [], ['sessionId']]],
+  ['POST /api/tasks/ownership/acquire', ['acquireTaskOwnership', ['taskId'],
+    ['sessionId', 'projectId', 'writerLaneId', 'writerPid', 'writerProcessStartMs']]],
+  ['POST /api/tasks/ownership/transfer', ['transferTaskOwnership', ['taskId', 'fromSessionId', 'toSessionId'],
+    ['projectId', 'expectedLeaseVersion', 'targetWriterLaneId']]],
+  ['GET /api/tasks/ownership', ['getTaskOwnership', ['taskId']]],
   ['POST /api/orchestration/grants', ['grant', ['taskId', 'ownerApprovalOlId', 'slots'], ['presetId', 'autoFallbackSunset']]],
   ['GET /api/orchestration/status', ['orchestrationStatus', ['projectId']]],
   ['POST /api/orchestration/start', ['start', ['projectId', 'profileId', 'orchestratorGeneration']]],
@@ -301,10 +329,25 @@ function errorResponse(error) {
     'ERR_DOCTOR_PROJECT_UNAVAILABLE'].includes(code)) return fail(503);
   if (code === 'ERR_SUBAGENT_SPAWN_LOCKED') return fail(429);
   if (['ERR_PROFILE_WORKSPACE_MISMATCH', 'ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED'].includes(code)) return fail(409);
-  if (['ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED', 'ERR_ANTIGRAVITY_BINDING_REQUIRED'].includes(code)) return fail(403);
+  if (['ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED', 'ERR_ANTIGRAVITY_BINDING_REQUIRED',
+    'ERROR_COMPLIANCE_PROHIBITED', 'ERROR_COMPLIANCE_REVOKED', 'ERROR_COMPLIANCE_UNKNOWN_POLICY',
+    'ERROR_COMPLIANCE_METADATA_EXPIRED', 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED',
+    'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED',
+    'ERROR_ANTIGRAVITY_WSL_WINDOWS_FALLBACK_BLOCKED', 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED'].includes(code)) {
+    return fail(403);
+  }
   if (/^ERR_(?:POLICY_|FANOUT_|PROJECT_MISMATCH$|AUTH_DIR_NOT_ALLOWED$|OWNER_REQUIRED$|GRANT_NOT_APPROVED$|GRANT_SLOT_MISMATCH$|PROVIDER_MODEL_MISMATCH$|CUSTOM_PROVIDER_NOT_ALLOWED$)/.test(code)) return fail(403);
-  if (/^ERR_[A-Z_]+_NOT_FOUND$/.test(code)) return fail(404);
-  if (/^ERR_INVALID_/.test(code) || code === 'ERR_MERKLE_MANIFEST_INVALID') return fail(400);
+  if (/^(?:ERR|ERROR)_[A-Z_]+_NOT_FOUND$/.test(code)) return fail(404);
+  if (/^(?:ERR|ERROR)_INVALID_/.test(code) || /_INVALID(?:_INPUT|_PAYLOAD)?$/.test(code) || code === 'ERR_MERKLE_MANIFEST_INVALID') return fail(400);
+  if (['ERROR_PROFILE_IN_USE_BY_ACTIVE_TASK', 'ERROR_DUPLICATE_ORCHESTRATOR_AUTHORITY_BLOCKED',
+    'ERROR_TASK_WRITER_STILL_ACTIVE', 'ERROR_PHYSICAL_WRITER_STOP_REQUIRED_BEFORE_HANDOFF',
+    'ERROR_CANONICAL_ACCOUNT_WORKSPACE_CONFLICT', 'ERROR_SESSION_AUTHORITY_STALE',
+    'ERROR_TASK_OWNERSHIP_NOT_HELD_BY_SOURCE_SESSION', 'ERROR_TASK_OWNERSHIP_VERSION_STALE',
+    'ERROR_TASK_HANDOFF_SAME_SESSION', 'ERROR_OWNER_APPROVAL_REQUIRED',
+    'ERROR_CROSS_PROVIDER_APPROVAL_REQUIRED', 'ERROR_CROSS_PROVIDER_APPROVAL_EXPIRED',
+    'ERROR_CROSS_PROVIDER_APPROVAL_ALREADY_DECIDED', 'ERROR_CROSS_PROVIDER_APPROVAL_SCOPE_MISMATCH'].includes(code)) {
+    return fail(409);
+  }
   if (/^ERR_(?:ROLLBACK_|GUARDED_ROLLBACK_|COMPANY_WRITER_LOCK_)/.test(code)) return fail(409);
   if (/^ERR_(?:STALE_|IDEMPOTENCY_|PROFILE_LEASE_|PROFILE_ALREADY_|LANE_|ORCHESTRATOR_|SCOPE_CONFLICT_|STEERING_ALREADY_|COMPANY_RECEIPT_|PHYSICAL_RECEIPT_|REVISION_|VOICE_TICKET_|ARCHIVE_VERIFY_|WORKER_NOT_EXITED$|WORKSPACE_)/.test(code)) return fail(409);
   return fail(500, 'INTERNAL_SERVER_ERROR');
@@ -575,6 +618,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/mailbox/send', engine.sendMessage],
     ['/api/verdicts', engine.recordVerdict],
     ['/api/lanes/integrate', engine.integrateLane],
+    ['/api/remediation/attempt', engine.recordRemediationAttempt],
     ['/api/timeline/ingest', engine.ingestTimeline],
     ['/api/reviews/shadow-diff', engine.createShadowDiff],
     ['/api/reviews/shadow-diff/adjudicate', engine.adjudicateShadowDiff],
@@ -592,6 +636,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/chat/events', (token, url, response, request) => engine.streamChatEvents(token,
       { ...Object.fromEntries(url.searchParams), lastEventId: request.headers['last-event-id'] }, response)],
     ['/api/accounts/discovered', (token, url) => engine.discoverLocalCliAccounts(token, { forceRefresh: url.searchParams.get('refresh') === '1' })],
+    ['/api/remediation/ledger', (token, url) => engine.getRemediationLedger(token, Object.fromEntries(url.searchParams))],
     ['/api/project/rules-and-skills/merged', (token, url) => engine.getMergedRulesAndSkills(token, { projectPath: url.searchParams.get('projectPath') })],
     ['/api/remote/web-access', remoteAccess.getStatus],
   ]);

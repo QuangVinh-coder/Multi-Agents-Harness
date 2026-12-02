@@ -7,8 +7,9 @@ import fileSystem from 'node:fs';
 import filePath from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const SCHEMA_VERSION = 26;
+export const SCHEMA_VERSION = 27;
 const PREVIOUS_SCHEMA_VERSION = 25;
+const VERSION_26_SCHEMA_VERSION = 26;
 const LEGACY_SCHEMA_VERSION = 23;
 const PRE_CHAT_SCHEMA_VERSION = 24;
 const SQLITE_BUSY_TIMEOUT_MS = 5000;
@@ -214,7 +215,7 @@ export const DEFAULT_ACCOUNT_SLOTS = Object.freeze([
     provider: 'codex',
     workspaceType: 'BUSINESS',
     label: 'Business Workspace (CODEX_HOME=acc1-business)',
-    modelsDesc: 'gpt-6.2-sol (high / xhigh) & gpt-6.2-astra (medium) — 70% Codex Allocation',
+    modelsDesc: 'gpt-6.2-sol (high / xhigh) & gpt-6.2-astra (medium) — Dynamic Live-Usage Allocation',
     usedPct: 45,
     status: 'ACTIVE',
     resetAt: '2026-11-26T11:00:00+07:00',
@@ -224,7 +225,7 @@ export const DEFAULT_ACCOUNT_SLOTS = Object.freeze([
     provider: 'codex',
     workspaceType: 'PERSONAL',
     label: 'Personal Workspace (CODEX_HOME=acc1-personal)',
-    modelsDesc: 'gpt-6.2-sol (high) — Coding & Multi-Agent Fan-out (70% Codex Allocation)',
+    modelsDesc: 'gpt-6.2-sol (high) — Coding & Multi-Agent Fan-out (Dynamic Live-Usage Allocation)',
     usedPct: 18,
     status: 'STANDBY',
     resetAt: '2026-11-26T12:30:00+07:00',
@@ -627,6 +628,103 @@ function migrateToVersion26(database) {
   `);
 }
 
+const PHASE2_ACCOUNT_PROFILE_COLUMNS = [
+  ['account_profiles', 'canonical_user_id', 'TEXT'],
+  ['account_profiles', 'workspace_id', 'TEXT'],
+  ['account_profiles', 'workspace_name', 'TEXT'],
+  ['account_profiles', 'email_hash', 'TEXT'],
+  ['account_profiles', 'plan_type', 'TEXT'],
+  ['account_profiles', 'display_label', 'TEXT'],
+  ['account_profiles', 'capabilities_json', 'TEXT'],
+  ['account_profiles', 'compliance_status', "TEXT NOT NULL DEFAULT 'ALLOWED'"],
+  ['account_profiles', 'auth_state', "TEXT NOT NULL DEFAULT 'AUTHENTICATED'"],
+  ['account_profiles', 'last_error_code', 'TEXT'],
+  ['account_profiles', 'updated_at_utc', 'TEXT'],
+];
+
+const PHASE2_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS session_authority_leases (
+    session_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    orchestrator_id TEXT NOT NULL,
+    authority_generation INTEGER NOT NULL,
+    owner_pid INTEGER NOT NULL,
+    owner_process_start_ms INTEGER NOT NULL,
+    heartbeat_at_utc TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'RELEASED', 'EXPIRED'))
+  );
+  CREATE TABLE IF NOT EXISTS task_ownership_leases (
+    task_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    writer_lane_id TEXT,
+    writer_pid INTEGER,
+    writer_process_start_ms INTEGER,
+    lease_version INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'HANDOFF_PENDING', 'TRANSFERRED', 'RELEASED')),
+    updated_at_utc TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS cross_provider_approvals (
+    approval_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT,
+    from_provider TEXT NOT NULL,
+    to_provider TEXT NOT NULL,
+    from_profile_id TEXT,
+    to_profile_id TEXT,
+    from_workspace_type TEXT NOT NULL,
+    to_workspace_type TEXT NOT NULL,
+    data_classification TEXT NOT NULL,
+    role TEXT NOT NULL,
+    target_model TEXT NOT NULL,
+    target_effort TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    capability_summary_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED', 'EXPIRED', 'CONSUMED')),
+    expires_at_utc TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    decided_at_utc TEXT,
+    decision_channel TEXT
+  );
+  CREATE TABLE IF NOT EXISTS compliance_policy_revocations (
+    policy_key TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    revoked_at_utc TEXT NOT NULL,
+    min_harness_version TEXT
+  );
+  CREATE TABLE IF NOT EXISTS remediation_attempt_records (
+    record_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    lane_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    canonical_fingerprint TEXT NOT NULL,
+    strategy_fingerprint TEXT NOT NULL,
+    strategy_description TEXT NOT NULL,
+    model TEXT,
+    agent TEXT,
+    grant_id TEXT,
+    outcome TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_account_profiles_canonical_identity
+    ON account_profiles (provider, canonical_user_id, workspace_id)
+    WHERE canonical_user_id IS NOT NULL AND workspace_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_cross_provider_approvals_status
+    ON cross_provider_approvals (status, created_at_utc);
+  CREATE INDEX IF NOT EXISTS idx_remediation_attempt_records_finding
+    ON remediation_attempt_records (task_id, lane_id, finding_id, created_at_utc);
+`;
+
+/** Nâng cấp schema lên phiên bản 27: Global Account Pool, Multi-Session Authority, Cross-Provider Approval, Compliance Revocation và System B Remediation Ledger. */
+function migrateToVersion27(database) {
+  addColumns(database, PHASE2_ACCOUNT_PROFILE_COLUMNS);
+  database.exec(PHASE2_SCHEMA);
+}
+
 /**
  * Mở harness_state.db, nâng lên phiên bản 26 (có sao lưu VACUUM INTO trước migration) và thêm hai tài khoản mặc định nếu bảng tài khoản trống.
  * @param options.dataDir Thư mục chứa tệp SQLite. Tạo thư mục nếu cần.
@@ -710,8 +808,11 @@ export function openHarnessDatabase({ dataDir }) {
       db.exec(CHAT_USAGE_WAIT_SCHEMA);
       addColumns(db, [['chat_rewind_file_intents', 'request_json', 'TEXT']]);
       ensureChatRunActiveIndex(db);
-      if (version < SCHEMA_VERSION) {
+      if (version < VERSION_26_SCHEMA_VERSION) {
         migrateToVersion26(db);
+      }
+      if (version < SCHEMA_VERSION) {
+        migrateToVersion27(db);
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       }
       if (db.prepare('SELECT 1 FROM account_pool LIMIT 1').get()) return;

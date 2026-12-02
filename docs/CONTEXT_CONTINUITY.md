@@ -169,3 +169,31 @@
   1. Kiểm tra cổng `4790` (dừng server UAT nếu Owner chưa tắt) và chạy `scan_secrets.mjs` (`0/0`).
   2. Tạo **Git commit cục bộ riêng cho Phase 1B** (chưa `git push`, loại trừ tuyệt đối 4 tệp `X31–X33`, giữ nguyên SHA-256 `X29-A`).
   3. Khởi động **Phase 2 (`Account Pool, Providers & Continuity`)** theo [Master Plan](plans/2026-12-01-plan-harness-reform-master-plan.md): Global Account Pool tách khỏi `projectId` (`ACC-01..10`), chọn động toàn bộ model/effort/Fast theo tài khoản sống (`ACC-05`, chuyển `N04` từ `RED_VERIFIED` sang `FIX_VERIFIED`), Usage Parser động (`1/2/N` bucket, 20 `PlanType`, `ordinaryUsageAllowed`) + Adaptive Watchdog (`Q5`), Spike Codex Phương án A (`accountSession/list` + cô lập `app-server` theo workspace) & Antigravity WSL, Multi-Session Authority (`session_authority_leases` + `task_ownership_leases`), compliance `POL-01..10` (`BR-011` vẫn `POLICY_BLOCKED`, không tự đốt quota thật), QA/CTO độc lập + xuất hướng dẫn nghiệm thu step-by-step Phase 2 (`OL-2026-12-02-A01`).
+
+---
+
+## 6. Context Checkpoint — Mốc hoàn tất Phase 2 (`QA_PASS` R3 + `CTO_APPROVE`) · Chờ Owner UAT & Mở Phase 3 (`2026-12-02 09:42 +07:00`)
+
+- **Chuỗi commit cục bộ (chưa `git push`):**
+  - Phase 0: **`cac245bc4ee7754c15bfef2d38e3e5111e3b90bf`** (`18` tệp).
+  - Phase 1A: **`07e53f9bd6cb174b2da68dbce50a04d9588c1364`** (`44` tệp).
+  - Phase 1B: **`ed3e04a4624e238a6a2c7d8336b2b02570d869fe`** (`29` tệp, đã chốt cục bộ đầu phiên sau khi dừng cổng `4790` và kiểm `scan_secrets.mjs` `0/0`).
+  - Phase 2: đang ở working tree **chưa commit** (chờ Owner UAT theo [`docs/owner_review/2026-12-02-huong-dan-nghiem-thu-phase-2.md`](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-2.md)).
+- **Bằng chứng độc lập kép Revision R3 (`21/21` SHA-256 khớp, có Escalation Cap = 2 → CTO `RETURN_TO_FIX` → QA R3):**
+  - **Independent QA R3 (`fa0d105a-07a3-4df4-b8ea-0eb27e247cc0`):** đóng trọn `F-01`, `F-02`, `F-03` (`12/12` tổ hợp chuyển trạng thái tuân thủ bị cấm trả `403 ERROR_COMPLIANCE_PROHIBITED`), ký **`QA_PASS`** — **`242/242`** test ngoại tuyến PASS (`0` fail/skip/cancel), `scan_javascript_rules.mjs`: `84` tệp · `0` blocker · `12` advisory · `610` nợ cũ `BR-026` (`0` nợ mới), `scan_secrets.mjs`: `301` tệp · `0/0`, `clean_room_smoke_test.mjs`: `ok: true` (`packageSha256: 5b7f75c322d9eb8a135c441305c2dbbce36909aa973fb55eaacfef2e016a4400`, `0` rò Playwright/`node_modules`).
+  - **Independent CTO (`16e2f84c-b795-4b31-9cc7-d76dd78469f7`, model `pro`, chỉ đọc):** đọc xác minh trực tiếp 20/20 tệp production + bản vá `F-02` + WSL helpers + spikes, ký **`CTO_APPROVE` (`G1–G10` 10/10 PASS, `0` finding chặn)**; `ADV-P2-03` đã đóng ngay bằng chạy lại `build_architecture_graph.mjs` (`48` nodes, `115` edges, đồng bộ SHA-256 R3 `B0450E2E...`); `ADV-P2-01` & `ADV-P2-02` (`TIER_A`) đã ghi vào `docs/RISK_REGISTER.md` cho Phase 3.
+- **Cập nhật Revision R4 sau UAT Owner (`OL-2026-12-02-A05` — `2026-12-02 10:38 +07:00`):**
+  - Sửa lỗi dropdown `Orchestrator Model` hiển thị `"undefined"` (`workspace_view.js` + `provider_capability_discovery.mjs`), bổ sung badge `Ưu tiên #<số>` + ẩn `Fast 1.5x` cho `UNKNOWN` (`panels.js`), bổ sung assertion Playwright thật `renderedModelLabels` & `Ưu tiên #1 <-> #2`, và sửa đúng route `POST /api/approvals/cross-provider` + `?taskId=` trong hướng dẫn UAT.
+  - **Independent QA R4 (`fa0d105a...`)** ký **`QA_PASS`** (`24/24` PASS, `21/21` SHA-256 khớp, Clean-Room `ok: true` `c3957042...`, `scan_javascript_rules` `84` tệp `0` blocker / `0` nợ mới `BR-026`, `scan_secrets` `302` tệp `0/0`) & **Independent CTO (`16e2f84c...`)** bảo lưu **`CTO_APPROVE`** trên Revision R4.
+- **Tài sản bảo toàn 100% nguyên trạng:**
+  - 4 tệp `X31–X33` của Owner (tuyệt đối giữ ngoài commit Phase 2): `AGENTS.md`, `.agents/rules/team-workflow.md`, `.agents/skills/agent-orchestrate/SKILL.md`, `docs/owner-log/2026-12.md`.
+  - 2 tệp `X29-A`: `BRANCH_MANIFEST.json` (`852D0B7B...`) & `company-x29-a-researcher-policy.json` (`D8F7AC40...`).
+- **Bài học kỹ thuật Phase 2 (KHÔNG LẶP LẠI):**
+  1. `isSafeId` yêu cầu ký tự đầu là chữ/số (`^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$`) → sentinel Global Account Pool luôn là `'global-account-pool'` (cấm `'__global__'`).
+  2. Chặn nâng quyền trạng thái tuân thủ (`updateProfile`) phải khóa bất biến 2 lớp: (a) cấm thoát khỏi `PROHIBITED`/`POLICY_BLOCKED` sang **bất kỳ** trạng thái nào khác (kể cả `UNKNOWN`/`EXPIRED`), và (b) cấm mọi trạng thái ngoài `ALLOWED`/`CONDITIONAL` nâng lên `ALLOWED`/`CONDITIONAL`; đồng thời `formatGlobalProfileView` phải fail-closed trên cả `EXPIRED`/`UNKNOWN`.
+  3. Trên Windows hiện hành: `codex.exe 0.170.0` chưa mở `accountSession/list` (chạy Phương án B với `CODEX_HOME`/`app-server` cô lập riêng từng workspace), và `agy.exe 1.5.21 --app_data_dir` vẫn dùng chung đăng nhập Google máy chủ (bắt buộc cách ly WSL2, cấm fallback `agy.exe`).
+  4. **Bài học UAT `OL-2026-12-02-A05` (đã chốt vào `.agents/rules/error-ledger.md`):** (a) Test Playwright cho mọi `<select>` bắt buộc kiểm cả `option.textContent` (cấm `undefined`/`null`/`NaN`/`[object Object]`), không chỉ kiểm `option.value`; (b) Mọi nút đổi thứ tự (`↑/↓`) phải có phản hồi trực quan ngay trên thẻ (`Ưu tiên #N`) và phải bấm thật trong Playwright; (c) 100% lệnh HTTP/CLI trong mọi tài liệu `docs/owner_review/*-huong-dan-nghiem-thu-*.md` phải được chạy kiểm chứng sống trên `createHarnessServer` cổng `0` trước khi gửi Owner, và luôn tách riêng hồ sơ cho ca phá hủy (`PROHIBITED`/xóa).
+- **Bước tiếp theo sau khi Owner UAT Phase 2:**
+  1. Ghi nhận kết quả UAT vào `docs/owner-log/2026-12.md`, dừng server UAT cổng `4790` nếu còn chạy, kiểm `scan_secrets.mjs` (`0/0`).
+  2. Tạo **1 Git commit cục bộ riêng cho Phase 2** (chưa `git push`, loại trừ tuyệt đối 4 tệp `X31–X33`, bảo toàn `X29-A`).
+  3. Mở **Phase 3 (`Hybrid UX, Delta SSE, Mobile UAT, xử lý ADV-P2-01/02 & dọn 100% 610 nợ cũ BR-026`)**.

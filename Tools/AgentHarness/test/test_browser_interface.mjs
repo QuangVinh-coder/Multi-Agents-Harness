@@ -668,7 +668,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       await assertCleanDom(page);
     });
 
-    await t.test('Ca 20b.2 · Mode, Model, Effort độc lập và Fast chỉ hiện với Codex', async () => {
+    await t.test('Ca 20b.2 · Mode, Model, Effort động theo Global Account Pool và Fast chỉ hiện với Codex', async () => {
       /** Trả danh sách cặp value và nhãn đang có trong một select. */
       async function choices(id) {
         return page.evaluate(selector => [...document.querySelector(selector).options]
@@ -676,13 +676,29 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       }
       assert.deepEqual(await choices('composer-mode'), [['auto_orchestrate', 'Auto-Orchestrate'],
         ['plan_only', 'Plan Only'], ['workspace_write', 'Workspace Write']]);
-      assert.deepEqual(await choices('composer-effort'), [['low', 'Low'], ['medium', 'Medium'],
-        ['high', 'High'], ['xhigh', 'XHigh']]);
+      // Khi chưa có tài khoản nào (0 profile), bộ chọn model và nút gửi bị khóa rõ ràng (ACC-05 / N04).
+      assert.equal(await page.evaluate(selector => document.querySelector(selector).disabled, byId('composer-model')), true);
+      assert.equal(await page.evaluate(selector => document.querySelector(selector).disabled, byId('btn-send-chat')), true);
+
+      // Đăng ký 1 hồ sơ Antigravity và 1 hồ sơ Codex Business để kiểm chứng model/effort/Fast động không chứa Claude (ACC-05 / ACC-10).
+      await api('/api/account-profiles', {
+        profileId: 'cdp-preview-agy', provider: 'antigravity', autoCreateAuthDir: true, workspaceType: 'PERSONAL',
+      });
+      await api('/api/account-profiles', {
+        profileId: 'cdp-preview-codex', provider: 'codex', autoCreateAuthDir: true, workspaceType: 'BUSINESS',
+      });
+      await page.click(byId('nav-accounts-usage'));
+      await page.wait(selector => {
+        const element = document.querySelector(selector);
+        return Boolean(element) && !element.disabled && element.options.length > 0;
+      }, 'nạp danh sách model động sau khi có tài khoản', byId('composer-model'));
+      await page.click(byId('nav-accounts-usage'));
+
       const model = byId('composer-model');
       const fast = byId('composer-fast-toggle');
+      assert.equal(await page.evaluate(selector =>
+        Boolean(document.querySelector(selector + ' option[value="claude-opus-5.5"]')), model), false);
       await page.change(model, 'gemini-4-neon');
-      assert.equal(await page.evaluate(selector => document.querySelector(selector).hidden, fast), true);
-      await page.change(model, 'claude-opus-5.5');
       assert.equal(await page.evaluate(selector => document.querySelector(selector).hidden, fast), true);
       await page.change(model, 'gpt-6.2-sol');
       assert.deepEqual(await page.evaluate(selector => {
@@ -701,6 +717,11 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         const carbon = document.querySelector(selector + ' option[value="gemini-4-carbon"]');
         return Boolean(carbon) && !carbon.disabled && !carbon.textContent.includes('OWNER-LOCKED');
       }, model), true);
+      await api('/api/account-profiles/delete', { profileId: 'cdp-preview-codex' });
+      await api('/api/account-profiles/delete', { profileId: 'cdp-preview-agy' });
+      await page.click(byId('nav-accounts-usage'));
+      await page.wait(selector => document.querySelector(selector)?.disabled === true, 'khóa lại composer khi xóa tài khoản thử', byId('composer-model'));
+      await page.click(byId('nav-accounts-usage'));
     });
 
 
@@ -840,7 +861,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         await page.wait((selector, name) => document.querySelector(selector).textContent.includes(name),
           'sự kiện đăng ký profile của B cập nhật DOM', accountPanel, profileId);
         const before = await page.evaluate(selector => document.querySelector(selector).textContent, accountPanel);
-        assert.doesNotMatch(before, /cdp-codex/);
+        assert.match(before, /cdp-codex/);
         await page.evaluate(() => window.__cdpDelayedUsage.release());
         await page.wait(() => window.__cdpDelayedUsage.delivered, 'phản hồi trễ của A đã về');
         assert.equal(await page.evaluate(selector => document.querySelector(selector).textContent, accountPanel), before);
@@ -928,6 +949,11 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const strip = byId('lanes-realtime-strip');
       await page.wait(selector => document.querySelector(selector)?.textContent.includes('cdp-worker · RUNNING'),
         'worker RUNNING qua SSE', strip);
+      await api('/api/account-profiles', {
+        profileId: 'cdp-agy-fast-check', provider: 'antigravity', autoCreateAuthDir: true, workspaceType: 'PERSONAL',
+      });
+      await page.wait(selector => Boolean(document.querySelector(selector + ' option[value="gemini-4-neon"]')),
+        'model Antigravity động hiện trong composer', byId('composer-model'));
       await page.change(byId('composer-mode'), 'auto_orchestrate');
       await page.change(byId('composer-model'), 'gemini-4-neon');
       await page.change(byId('composer-effort'), 'low');
@@ -1330,7 +1356,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
           rows: [...box.querySelectorAll('progress')].map(node => node.value),
           resets: [...box.querySelectorAll('time')].map(node => node.dateTime) };
       }, groups);
-      assert.deepEqual(usage.titles, ['Codex', 'Antigravity', 'Claude Code']);
+      assert.deepEqual(usage.titles, ['Codex', 'Antigravity', 'Claude Code', 'Custom CLI']);
       assert.doesNotMatch(usage.text, /LOCAL_CLI_DEFAULT|ACCOUNT_POOL/);
       const nullWindows = await page.evaluate(route => window.__cdpResponses[route][0].data.agents.flatMap(agent =>
         agent.registeredProfiles.flatMap((account, index) =>

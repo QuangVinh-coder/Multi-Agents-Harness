@@ -91,7 +91,8 @@ export function createEventStream({ heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) 
     // Xét từng trình duyệt đã đăng ký và gửi nếu cùng dự án; dừng sau khi đã kiểm tra hết các kết nối.
     // Gửi live frame cho subscriber đúng project và giới hạn task nếu stream chat đã chọn task.
     for (const subscriber of subscribers) {
-      if (subscriber.projectId === projectId && (subscriber.taskId === null || subscriber.taskId === taskId)) send(subscriber, frame);
+      const matchesProject = subscriber.projectId === projectId || projectId === 'global-account-pool';
+      if (matchesProject && (subscriber.taskId === null || subscriber.taskId === taskId)) send(subscriber, frame);
     }
     return eventId;
   }

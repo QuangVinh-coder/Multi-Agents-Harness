@@ -367,6 +367,13 @@ test('1B-2 · Playwright real interaction verifies Rewind file list (no undefine
       workerCount: 1,
     })).status, 201);
 
+    assert.equal((await server.requestJson('/api/account-profiles', {
+      profileId: 'ui-f5-codex',
+      provider: 'codex',
+      authDir: fixture.authenticationDirectory,
+      workspaceType: 'BUSINESS',
+    })).status, 201);
+
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     await page.goto(server.serverUrl, { waitUntil: 'networkidle' });
     await page.locator('input[type="password"]').fill(server.password);

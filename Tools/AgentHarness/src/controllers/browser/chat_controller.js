@@ -386,20 +386,42 @@ export function createChatController(controller, view) {
     }
   }
 
-  /** Chọn model còn dùng được, dựng ô nhập và nối các thao tác đổi kích thước, gửi tin. */
+  /** Chọn model động từ Global Account Pool khả dụng (ACC-05 / N04), khóa gửi khi 0 tài khoản và nối thao tác gửi tin. */
   function drawComposer() {
-    const { workspace: selected, policy, project, signal } = controller;
+    const { workspace: selected, policy, project, signal, accountPool } = controller;
     const ui = view.getUi();
     const session = selected.session;
-    const available = modelsFor('ORCHESTRATOR');
+    const discoveredModels = Array.isArray(accountPool?.capabilities?.models)
+      ? accountPool.capabilities.models.filter((modelItem) =>
+        modelItem.provider !== 'claude' && modelItem.provider !== 'custom_cli')
+      : [];
+    const available = discoveredModels.map((modelItem) => ({
+      id: modelItem.id,
+      provider: modelItem.provider,
+      displayName: modelItem.displayName ?? modelItem.id,
+      supportedEfforts: Array.isArray(modelItem.supportedEfforts) && modelItem.supportedEfforts.length > 0
+        ? modelItem.supportedEfforts
+        : ['low', 'medium', 'high'],
+      defaultEffort: modelItem.defaultEffort ?? 'high',
+      fastSupported: Boolean(modelItem.fastSupported),
+      ownerLocked: false,
+    }));
     const suggested = (selected.routing?.roles ?? policy.presets[policy.defaultPreset]?.roles)?.ORCHESTRATOR;
-    if (!available.some(model => model.id === selected.model && !model.ownerLocked)) {
-      selected.model = suggested?.model ?? available.find(model => !model.ownerLocked)?.id ?? '';
+    if (available.length === 0) {
+      selected.model = '';
+    } else if (!available.some(model => model.id === selected.model)) {
+      const suggestedInPool = suggested?.model && available.find((model) => model.id === suggested.model);
+      selected.model = suggestedInPool?.id ?? available[0].id;
+    }
+    const activeModel = available.find((model) => model.id === selected.model) ?? null;
+    if (activeModel && !activeModel.supportedEfforts.includes(selected.effort)) {
+      selected.effort = activeModel.defaultEffort ?? activeModel.supportedEfforts[0] ?? 'high';
     }
     const currentTaskIdentifier = taskId(session.task);
     const availableLanes = (controller.state.lanes ?? []).filter((lane) => !currentTaskIdentifier || lane.taskId === currentTaskIdentifier);
     renderComposer(ui.composer, {
       selected, available, availableLanes,
+      openAccountsPanel: () => view.openAccountsPanel?.(),
       onDraftInput: (input, suggestions) => {
         if (/^\/[a-z]*$/u.test(input.value)) {
           const matches = [...CHAT_SLASH_COMMANDS].filter(([command]) => command.startsWith(input.value));
