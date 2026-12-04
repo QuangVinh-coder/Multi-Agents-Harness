@@ -5,14 +5,39 @@
 import fileSystem from 'node:fs';
 import filePath from 'node:path';
 import { createHash } from 'node:crypto';
-import { TextDecoder } from 'node:util';
-import { createFileSystemError } from './safe_file_system_operation.mjs';
+import { execFile, spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { promisify, TextDecoder } from 'node:util';
+import { createFileSystemError, ensureTreeDirectory, requirePhysicalDirectory,
+  writeFileAtomicallyOnSameVolume } from './safe_file_system_operation.mjs';
 import { runBoundedCli } from './usage_probes.mjs';
 
 const ACCOUNT_DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
 const DISTRIBUTION_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
 const LINUX_USER_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/u;
 const MAXIMUM_REGISTERED_PROFILES = 32;
+const WINDOWS_SUBSYSTEM_COMMAND_TIMEOUT_MILLISECONDS = 5_000;
+const WINDOWS_SUBSYSTEM_IDENTITY_PROBE_TIMEOUT_MILLISECONDS = 15_000;
+const WINDOWS_SUBSYSTEM_ACCOUNT_INSPECT_TIMEOUT_MILLISECONDS = 22_000;
+const WINDOWS_SUBSYSTEM_DISTRIBUTION_CREATION_TIMEOUT_MILLISECONDS = 10 * 60_000;
+const WINDOWS_SUBSYSTEM_SIGN_IN_TIMEOUT_MILLISECONDS = 5 * 60_000;
+const WINDOWS_SUBSYSTEM_AUTHORIZATION_URL_TIMEOUT_MILLISECONDS = 40_000;
+const WINDOWS_SUBSYSTEM_SIGN_IN_VERIFICATION_TIMEOUT_MILLISECONDS = 35_000;
+const WINDOWS_SUBSYSTEM_SIGN_IN_STOP_GRACE_MILLISECONDS = 2_000;
+const WINDOWS_SUBSYSTEM_SIGN_IN_OUTPUT_LIMIT = 32 * 1024;
+// GNU tar áp dụng mẫu ngay trong distro nguồn, trước khi luồng archive đi qua Windows.
+const ROOT_FILE_SYSTEM_EXCLUSIONS = Object.freeze([
+  './home/*/.gemini', './home/*/.config/antigravity', './home/*/.local/state/harness-wsl-pilot',
+  './root/.gemini', './root/.config/antigravity', './root/.local/state/harness-wsl-pilot',
+  './tmp/*', './proc/*', './sys/*', './dev/*', './run/*', './mnt/*',
+  // Áp dụng cùng quy tắc cho tài khoản có home ngoài /home và /root.
+  '.gemini', '.config/antigravity', '.local/state/harness-wsl-pilot',
+  // Giữ tệp phiên ngoài archive ngay cả khi cấu hình agy chuyển sang thư mục khác.
+  'antigravity-oauth-token', 'credential-user-scope', 'verified-account.json', 'account_metadata.json',
+]);
+const WINDOWS_SUBSYSTEM_CONFIGURATION_FILENAME = 'antigravity-wsl-profiles.json';
+const runWindowsSubsystemCommand = promisify(execFile);
+export const NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER = 'antigravity-windows-local';
 const CHAT_RUNTIME_LIMIT = '30m';
 const CHAT_STOP_TIMEOUT_MILLISECONDS = 5_000;
 const CHAT_HELP_TIMEOUT_MILLISECONDS = 4_000;
@@ -36,6 +61,473 @@ const CHAT_IDENTITY_GATE = [
   'launcher = sys.argv[3]',
   'os.execv(launcher, [launcher, *sys.argv[4:]])',
 ].join('\n');
+const PACKAGED_CHAT_IDENTITY_GATE = [
+  'import json, os, subprocess, sys',
+  'try:',
+  '    result = subprocess.run([sys.executable, "-c", sys.argv[1]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)',
+  '    identity = json.loads(result.stdout)',
+  'except Exception:',
+  '    raise SystemExit(78)',
+  'if identity.get("identity_digest") != sys.argv[2]:',
+  '    raise SystemExit(77)',
+  'os.execv(sys.argv[3], sys.argv[3:])',
+].join('\n');
+const LINUX_EXECUTABLE_GUARD = [
+  'set -eu',
+  'PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"',
+  'executable="$1"',
+  'shift',
+  'if [ -z "$executable" ]; then executable="$(command -v agy)"; fi',
+  'executable="$(/usr/bin/realpath -e -- "$executable")"',
+  'case "$executable" in /mnt/*|*.[eE][xX][eE]) exit 67;; esac',
+  'if [ "$(/usr/bin/head -c 2 -- "$executable")" = MZ ]; then exit 67; fi',
+  'exec "$executable" "$@"',
+].join('\n');
+
+/** Dùng WSL của hệ thống qua đường dẫn tuyệt đối, không tìm theo PATH của dự án. */
+function windowsSubsystemExecutable() {
+  return filePath.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wsl.exe');
+}
+
+/** Chạy một lệnh WSL giới hạn với danh sách đối số cố định và giữ nguyên byte đầu ra. */
+async function executeWindowsSubsystemCommand(
+  commandArguments,
+  executeCommand = runWindowsSubsystemCommand,
+  timeoutMilliseconds = WINDOWS_SUBSYSTEM_COMMAND_TIMEOUT_MILLISECONDS,
+) {
+  try {
+    return await executeCommand(windowsSubsystemExecutable(), commandArguments, {
+      shell: false, windowsHide: true, encoding: 'buffer',
+      timeout: timeoutMilliseconds, maxBuffer: 128 * 1024,
+    });
+  } catch (error) {
+    return { exitCode: error.code ?? 1 };
+  }
+}
+
+/** Nhận diện UTF-16LE có hoặc thiếu BOM và UTF-8 từ bộ liệt kê WSL. */
+function decodeWindowsSubsystemListing(output) {
+  const bytes = Buffer.isBuffer(output) ? output : Buffer.from(output ?? '');
+  const isWide = bytes[0] === 255 && bytes[1] === 254 ||
+    bytes.subarray(0, 32).some((byte, index) => index % 2 === 1 && byte === 0);
+  return bytes.toString(isWide ? 'utf16le' : 'utf8').replace(/^\uFEFF/u, '').replaceAll('\0', '');
+}
+
+/** Chỉ đọc metadata của Windows. Distro ở trạng thái Stopped không bị khởi chạy. */
+export async function discoverAntigravityWindowsSubsystemDistributions({ executeCommand } = {}) {
+  if (process.platform !== 'win32' && !executeCommand) return [];
+  const verbose = await executeWindowsSubsystemCommand(['--list', '--verbose'], executeCommand);
+  const verboseEntries = decodeWindowsSubsystemListing(verbose.stdout).split(/\r?\n/u).flatMap((line) => {
+    const match = /^\s*\*?\s*([A-Za-z0-9][A-Za-z0-9._-]{0,79})\s+(.+?)\s+([12])\s*$/u.exec(line);
+    if (!match) return [];
+    const wslVersion = Number(match[3]);
+    return [{ distributionName: match[1], runtimeState: match[2], wslVersion, isWsl2: wslVersion === 2 }];
+  });
+  const quiet = verboseEntries.length ? null
+    : await executeWindowsSubsystemCommand(['--list', '--quiet'], executeCommand);
+  const entries = quiet ? decodeWindowsSubsystemListing(quiet.stdout).split(/\r?\n/u)
+    .map((line) => line.trim()).filter((line) => DISTRIBUTION_NAME_PATTERN.test(line))
+    .map((distributionName) => ({ distributionName, runtimeState: 'UNKNOWN', wslVersion: null, isWsl2: false }))
+    : verboseEntries;
+  return entries.filter(({ distributionName }) => !/^docker-desktop/iu.test(distributionName));
+}
+
+/** Kiểm tên dùng để đăng ký distro và chọn thư mục cài mới bên dưới dataDir. */
+export function isNewAntigravityWindowsSubsystemDistributionName(distributionName) {
+  return typeof distributionName === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{1,47}$/u.test(distributionName) &&
+    !/^docker-desktop/iu.test(distributionName);
+}
+
+/** Nối stdout nhị phân của tar vào descriptor; bỏ stderr để lệnh Linux không đưa nội dung nhạy cảm về HTTP. */
+async function archiveWindowsSubsystemRootFileSystem(commandArguments, destination, executeCommand) {
+  const descriptor = fileSystem.openSync(destination, 'wx', 0o600);
+  const options = {
+    shell: false, windowsHide: true, stdio: ['ignore', descriptor, 'ignore'],
+    timeout: WINDOWS_SUBSYSTEM_DISTRIBUTION_CREATION_TIMEOUT_MILLISECONDS,
+  };
+  try {
+    if (executeCommand) {
+      const result = await executeCommand(windowsSubsystemExecutable(), commandArguments, options);
+      if ((result.exitCode ?? result.code ?? 0) !== 0) throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+    } else {
+      await new Promise((resolve, reject) => {
+        const childProcess = spawn(windowsSubsystemExecutable(), commandArguments, options);
+        childProcess.once('error', reject);
+        childProcess.once('close', (exitCode) => {
+          if (exitCode === 0) resolve();
+          else reject(createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED'));
+        });
+      });
+    }
+    if (fileSystem.fstatSync(descriptor).size === 0) {
+      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+    }
+  } catch {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+  } finally {
+    fileSystem.closeSync(descriptor);
+  }
+}
+
+/** Tạo tar đã loại credential rồi import WSL2. Dọn archive tạm sau cả lỗi tar lẫn lỗi import. */
+export async function createAntigravityWindowsSubsystemDistribution(
+  { sourceDistributionName, newDistributionName, dataDirectory }, { executeCommand } = {},
+) {
+  if (!DISTRIBUTION_NAME_PATTERN.test(sourceDistributionName ?? '') || /^docker-desktop/iu.test(sourceDistributionName) ||
+    !isNewAntigravityWindowsSubsystemDistributionName(newDistributionName)) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  if (process.platform !== 'win32' && !executeCommand) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE');
+  }
+  const distributionKey = newDistributionName.toLowerCase();
+  const directorySlug = distributionKey.replaceAll('.', '-') + '-' +
+    createHash('sha256').update(distributionKey).digest('hex').slice(0, 10);
+  const distributionsDirectory = ensureTreeDirectory(dataDirectory, 'wsl-distros');
+  const installDirectory = filePath.join(distributionsDirectory, directorySlug);
+  const exportDirectory = ensureTreeDirectory(dataDirectory, 'wsl-exports');
+  const temporaryDirectory = fileSystem.mkdtempSync(filePath.join(exportDirectory, 'root-filesystem-'));
+  const archivePath = filePath.join(temporaryDirectory, 'root-filesystem.tar');
+  let installDirectoryCreated = false;
+  let imported = false;
+  try {
+    const existingInstallDirectory = fileSystem.lstatSync(installDirectory, { throwIfNoEntry: false });
+    if (existingInstallDirectory && (!existingInstallDirectory.isDirectory() ||
+      fileSystem.readdirSync(requirePhysicalDirectory(installDirectory)).length > 0)) {
+      throw createFileSystemError('ERR_PROFILE_ALREADY_EXISTS');
+    }
+    await archiveWindowsSubsystemRootFileSystem([
+      '--distribution', sourceDistributionName, '--user', 'root', '--cd', '/', '--exec',
+      '/usr/bin/env', '-u', 'TAR_OPTIONS', '/bin/tar', '--one-file-system',
+      ...ROOT_FILE_SYSTEM_EXCLUSIONS.map((pattern) => '--exclude=' + pattern),
+      '--create', '--file=-', '--directory=/', '.',
+    ], archivePath, executeCommand);
+    requirePhysicalDirectory(distributionsDirectory);
+    if (!existingInstallDirectory) {
+      fileSystem.mkdirSync(installDirectory, { mode: 0o700 });
+      installDirectoryCreated = true;
+    }
+    requirePhysicalDirectory(installDirectory);
+    const result = await executeWindowsSubsystemCommand(
+      ['--import', newDistributionName, installDirectory, archivePath, '--version', '2'],
+      executeCommand, WINDOWS_SUBSYSTEM_DISTRIBUTION_CREATION_TIMEOUT_MILLISECONDS,
+    );
+    if ((result.exitCode ?? result.code ?? 0) !== 0) throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+    imported = true;
+  } finally {
+    try {
+      requirePhysicalDirectory(temporaryDirectory);
+      fileSystem.rmSync(archivePath, { force: true });
+      fileSystem.rmdirSync(temporaryDirectory);
+    } finally {
+      if (installDirectoryCreated && !imported) {
+        // Chỉ dọn thư mục rỗng do lượt này tạo; WSL có thể đã ghi dữ liệu cần giữ để đối soát lỗi import.
+        try { fileSystem.rmdirSync(requirePhysicalDirectory(installDirectory)); } catch {
+          // Giữ dữ liệu WSL đã tạo nếu thư mục không còn rỗng hoặc đường dẫn không còn an toàn.
+        }
+      }
+    }
+  }
+}
+
+/** Chọn user theo lựa chọn Owner hoặc dùng ứng viên /home như luồng kiểm tra hiện tại. Nếu /home trống, dùng user mặc định của distro. */
+export async function resolveAntigravityWindowsSubsystemLinuxUser(distributionName, linuxUser, { executeCommand } = {}) {
+  if (!DISTRIBUTION_NAME_PATTERN.test(distributionName ?? '') ||
+    (linuxUser !== undefined && (typeof linuxUser !== 'string' || !LINUX_USER_NAME_PATTERN.test(linuxUser)))) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  if (linuxUser !== undefined) return linuxUser;
+  const users = await executeWindowsSubsystemCommand(
+    ['--distribution', distributionName, '--exec', '/bin/ls', '-1', '/home'], executeCommand,
+    WINDOWS_SUBSYSTEM_IDENTITY_PROBE_TIMEOUT_MILLISECONDS,
+  );
+  const candidate = Buffer.from(users.stdout ?? '').toString('utf8').split(/\r?\n/u)
+    .map((entry) => entry.trim()).find((entry) => entry !== 'lost+found' && LINUX_USER_NAME_PATTERN.test(entry));
+  if (candidate) return candidate;
+  const defaultUser = await executeWindowsSubsystemCommand(
+    ['--distribution', distributionName, '--exec', '/usr/bin/id', '-un'], executeCommand,
+  );
+  const detectedUser = Buffer.from(defaultUser.stdout ?? '').toString('utf8').trim();
+  return LINUX_USER_NAME_PATTERN.test(detectedUser) ? detectedUser : null;
+}
+
+/** Nạp helper từ bản cài Windows rồi chạy trong Linux với cwd Linux và user đã chọn. */
+function antigravityWindowsSubsystemAccountCommand(distributionName, linuxUser, ...argumentsList) {
+  if (!DISTRIBUTION_NAME_PATTERN.test(distributionName ?? '') || !LINUX_USER_NAME_PATTERN.test(linuxUser ?? '')) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  const source = fileSystem.readFileSync(new URL('../../scripts/wsl/harness_wsl_sign_in_account.py', import.meta.url), 'utf8');
+  return ['--distribution', distributionName, '--user', linuxUser, '--cd', '/', '--exec',
+    '/usr/bin/python3', '-B', '-c', source, ...argumentsList];
+}
+
+/** Gỡ các tệp phiên bằng unlink trong đúng home Linux; helper không mở tệp credential để đọc. */
+export async function signOutAntigravityWindowsSubsystemDistribution({ distributionName, linuxUser }, { executeCommand } = {}) {
+  if (process.platform !== 'win32' && !executeCommand) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE');
+  }
+  const result = await executeWindowsSubsystemCommand(
+    antigravityWindowsSubsystemAccountCommand(distributionName, linuxUser, '--sign-out'), executeCommand,
+  );
+  if ((result.exitCode ?? result.code ?? 0) !== 0) throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+}
+
+/** Yêu cầu WSL hủy đăng ký đúng distro mà runtime đã kiểm tra và Owner đã gõ tên xác nhận. */
+export async function deleteAntigravityWindowsSubsystemDistribution(distributionName, { executeCommand } = {}) {
+  if (!DISTRIBUTION_NAME_PATTERN.test(distributionName ?? '') || /^docker-desktop/iu.test(distributionName)) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  if (process.platform !== 'win32' && !executeCommand) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE');
+  }
+  const result = await executeWindowsSubsystemCommand(['--unregister', distributionName], executeCommand,
+    WINDOWS_SUBSYSTEM_DISTRIBUTION_CREATION_TIMEOUT_MILLISECONDS);
+  if ((result.exitCode ?? result.code ?? 0) !== 0) throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+}
+
+/** Chỉ cho phép URL OAuth Google do CLI trả về, không chuyển log PTY sang client. */
+function readAntigravityGoogleAuthorizationUrl(value) {
+  if (typeof value !== 'string' || !value.startsWith('https://accounts.google.com/o/oauth2/')) return null;
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://accounts.google.com' && !url.username && !url.password &&
+      url.pathname.startsWith('/o/oauth2/') ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Mở CLI OAuth, đọc hai sự kiện đã lọc, giữ mã Owner gửi trên stdin và kết thúc tiến trình khi hủy hoặc quá hạn. */
+export function openAntigravityWindowsSubsystemSignIn({ distributionName, linuxUser }, { spawnSignIn } = {}) {
+  if (process.platform !== 'win32' && !spawnSignIn) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE');
+  }
+  const processHandle = (spawnSignIn ?? spawn)(windowsSubsystemExecutable(),
+    antigravityWindowsSubsystemAccountCommand(distributionName, linuxUser), {
+      shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  const result = { state: 'STARTING', authorizationUrl: null };
+  const ready = Promise.withResolvers();
+  const completion = Promise.withResolvers();
+  let outputBytes = 0;
+  let completionReported = false;
+  let killTimer;
+  let verificationTimer;
+  const authorizationTimer = setTimeout(() => stop('FAILED'), WINDOWS_SUBSYSTEM_AUTHORIZATION_URL_TIMEOUT_MILLISECONDS);
+  const lifetimeTimer = setTimeout(() => stop('FAILED'), WINDOWS_SUBSYSTEM_SIGN_IN_TIMEOUT_MILLISECONDS);
+  authorizationTimer.unref();
+  lifetimeTimer.unref();
+
+  /** Đóng stdin để helper Linux dọn PTY; chỉ ép dừng WSL khi helper chưa thoát sau thời gian chờ. */
+  function stop(state) {
+    if (!['STARTING', 'WAITING_FOR_CODE', 'VERIFYING'].includes(result.state)) return;
+    result.state = state;
+    result.authorizationUrl = null;
+    ready.resolve();
+    killTimer = setTimeout(() => processHandle.kill(), WINDOWS_SUBSYSTEM_SIGN_IN_STOP_GRACE_MILLISECONDS);
+    killTimer.unref();
+    processHandle.stdin.end();
+  }
+
+  const lines = createInterface({ input: processHandle.stdout, crlfDelay: Infinity });
+  processHandle.stdout.on('data', (chunk) => {
+    outputBytes += Buffer.byteLength(chunk);
+    if (outputBytes > WINDOWS_SUBSYSTEM_SIGN_IN_OUTPUT_LIMIT) stop('FAILED');
+  });
+  lines.on('error', () => stop('FAILED'));
+  processHandle.stdin.on('error', () => stop('FAILED'));
+  lines.on('line', (line) => {
+    let event;
+    try { event = JSON.parse(line); } catch { return; }
+    if (result.state === 'STARTING' && event?.event === 'auth_url') {
+      result.authorizationUrl = readAntigravityGoogleAuthorizationUrl(event.url);
+      if (!result.authorizationUrl) return stop('FAILED');
+      clearTimeout(authorizationTimer);
+      result.state = 'WAITING_FOR_CODE';
+      ready.resolve();
+    } else if (result.state === 'VERIFYING' && event?.event === 'completed') {
+      completionReported = true;
+    }
+  });
+  processHandle.once('error', () => stop('FAILED'));
+  processHandle.once('close', (exitCode) => {
+    clearTimeout(authorizationTimer);
+    clearTimeout(lifetimeTimer);
+    clearTimeout(killTimer);
+    clearTimeout(verificationTimer);
+    lines.close();
+    if (['STARTING', 'WAITING_FOR_CODE', 'VERIFYING'].includes(result.state)) {
+      result.state = exitCode === 0 && completionReported ? 'COMPLETED' : 'FAILED';
+    }
+    result.authorizationUrl = null;
+    ready.resolve();
+    completion.resolve();
+  });
+  return {
+    result,
+    ready: ready.promise,
+    completion: completion.promise,
+    /** Gửi duy nhất một mã khi CLI đang chờ và xóa URL khỏi phản hồi trạng thái. */
+    submit(authorizationCode) {
+      if (result.state !== 'WAITING_FOR_CODE') return false;
+      result.state = 'VERIFYING';
+      result.authorizationUrl = null;
+      verificationTimer = setTimeout(() => stop('FAILED'), WINDOWS_SUBSYSTEM_SIGN_IN_VERIFICATION_TIMEOUT_MILLISECONDS);
+      verificationTimer.unref();
+      processHandle.stdin.write(JSON.stringify({ code: authorizationCode }) + '\n');
+      return true;
+    },
+    /** Báo hủy qua EOF, sau đó runtime chờ `completion` nếu sắp sửa distro. */
+    cancel() { stop('CANCELLED'); },
+  };
+}
+
+/** Kiểm đường dẫn thực thi tuyệt đối trong Linux trước khi tạo binding. */
+function isSafeAntigravityLinuxExecutable(executable) {
+  return executable === undefined || typeof executable === 'string' &&
+    /^\/[A-Za-z0-9_./+-]{1,254}$/u.test(executable) &&
+    !/^\/mnt(?:\/|$)/iu.test(executable) &&
+    !executable.split('/').slice(1).some((segment) => !segment || segment === '.' || segment === '..');
+}
+
+/** Nạp script đã đóng gói mà không truyền đường dẫn Windows hoặc email vào môi trường WSL. */
+function readPackagedWindowsSubsystemIdentityScript() {
+  return fileSystem.readFileSync(new URL('../../scripts/wsl/harness_wsl_identity_probe.py', import.meta.url), 'utf8');
+}
+
+/** Nạp script kiểm tra Gmail và gói Antigravity qua hook statusLine chính thức khi Owner bấm kiểm tra. */
+function readPackagedWindowsSubsystemInspectScript() {
+  return fileSystem.readFileSync(new URL('../../scripts/wsl/harness_wsl_inspect_account.py', import.meta.url), 'utf8');
+}
+
+/** Chuẩn hóa tên gói Antigravity trả về từ statusLine sang nhãn PRO/ULTRA/FREE/UNKNOWN cho giao diện. */
+export function classifyAntigravityPlanBadge(planTier) {
+  if (typeof planTier !== 'string' || !planTier.trim()) return 'UNKNOWN';
+  const normalized = planTier.trim().toLowerCase();
+  if (normalized.includes('ultra')) return 'ULTRA';
+  if (normalized.includes('pro')) return 'PRO';
+  if (normalized.includes('starter') || normalized.includes('free')) return 'FREE';
+  return 'UNKNOWN';
+}
+
+/**
+ * Chủ động dò user Linux, Gmail và gói Antigravity bên trong một distro WSL2 theo yêu cầu trực tiếp của Owner.
+ * Không gọi tự động khi mở danh sách để không đánh thức distro đang Stopped trái quy ước.
+ */
+export async function inspectAntigravityWindowsSubsystemDistribution(
+  { distributionName, linuxUser },
+  { executeCommand } = {},
+) {
+  if (!DISTRIBUTION_NAME_PATTERN.test(distributionName ?? '')) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  if (linuxUser !== undefined && linuxUser !== null && linuxUser !== '' && !LINUX_USER_NAME_PATTERN.test(linuxUser)) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  if (process.platform !== 'win32' && !executeCommand) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE');
+  }
+
+  const resolvedLinuxUser = await resolveAntigravityWindowsSubsystemLinuxUser(distributionName,
+    linuxUser || undefined, { executeCommand });
+  if (!resolvedLinuxUser) {
+    return {
+      distributionName,
+      detectedLinuxUser: null,
+      accountEmail: null,
+      planTier: null,
+      planBadge: 'UNKNOWN',
+      verified: false,
+      reason: 'LINUX_USER_NOT_FOUND',
+    };
+  }
+
+  const inspectionResult = await executeWindowsSubsystemCommand(
+    ['--distribution', distributionName, '--user', resolvedLinuxUser, '--exec',
+      '/usr/bin/python3', '-B', '-c', readPackagedWindowsSubsystemInspectScript()],
+    executeCommand,
+    WINDOWS_SUBSYSTEM_ACCOUNT_INSPECT_TIMEOUT_MILLISECONDS,
+  );
+  try {
+    const stdoutText = Buffer.from(inspectionResult.stdout ?? '').toString('utf8').trim();
+    const lastLine = stdoutText.split(/\r?\n/u).filter(Boolean).at(-1) ?? '';
+    const parsed = JSON.parse(lastLine);
+    const accountEmail = typeof parsed?.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(parsed.email.trim())
+      ? parsed.email.trim()
+      : null;
+    const planTier = typeof parsed?.plan_tier === 'string' && parsed.plan_tier.trim()
+      ? parsed.plan_tier.trim()
+      : null;
+    return {
+      distributionName,
+      detectedLinuxUser: resolvedLinuxUser,
+      accountEmail,
+      planTier,
+      planBadge: classifyAntigravityPlanBadge(planTier),
+      verified: Boolean(accountEmail),
+      reason: accountEmail ? null : (typeof parsed?.reason === 'string' ? parsed.reason : 'NO_ACCOUNT_OR_SIGN_IN_REQUIRED'),
+    };
+  } catch {
+    return {
+      distributionName,
+      detectedLinuxUser: resolvedLinuxUser,
+      accountEmail: null,
+      planTier: null,
+      planBadge: 'UNKNOWN',
+      verified: false,
+      reason: 'INSPECT_PARSE_FAILED',
+    };
+  }
+}
+
+/** Đọc digest khi Owner liên kết và chuyển mọi lỗi tiến trình thành mã đã lọc. */
+export async function probeAntigravityWindowsSubsystemDistributionIdentity(
+  { distributionName, linuxUser, antigravityExecutable }, { executeCommand } = {},
+) {
+  if (!DISTRIBUTION_NAME_PATTERN.test(distributionName ?? '') ||
+    !LINUX_USER_NAME_PATTERN.test(linuxUser ?? '') || !isSafeAntigravityLinuxExecutable(antigravityExecutable)) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  if (process.platform !== 'win32' && !executeCommand) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE');
+  }
+  const result = await executeWindowsSubsystemCommand(['--distribution', distributionName, '--user', linuxUser,
+    '--exec', '/usr/bin/timeout', '4s', '/usr/bin/python3', '-c', readPackagedWindowsSubsystemIdentityScript()],
+  executeCommand, WINDOWS_SUBSYSTEM_IDENTITY_PROBE_TIMEOUT_MILLISECONDS);
+  if (result.exitCode === 78 || result.code === 78) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED');
+  }
+  try {
+    if ((result.exitCode ?? result.code ?? 0) !== 0) throw new Error();
+    const identity = JSON.parse(Buffer.from(result.stdout ?? '').toString('utf8'));
+    if (typeof identity?.identity_digest === 'string' && ACCOUNT_DIGEST_PATTERN.test(identity.identity_digest)) {
+      return { accountDigest: identity.identity_digest };
+    }
+  } catch {
+    // Đầu ra của tiến trình có thể chứa metadata nhạy cảm. Chỉ trả mã lỗi bên dưới.
+  }
+  throw createFileSystemError('ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED');
+}
+
+/** Đọc cấu hình đã lưu với cùng validator dùng lúc khởi động runtime. */
+export function readAntigravityWindowsSubsystemProfileFile(dataDirectory) {
+  let registrations;
+  try {
+    registrations = JSON.parse(fileSystem.readFileSync(
+      filePath.join(dataDirectory, WINDOWS_SUBSYSTEM_CONFIGURATION_FILENAME), 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
+  }
+  return [...registerAntigravityWindowsSubsystemProfiles(registrations).values()];
+}
+
+/** Ghi danh sách đã xác minh qua tệp tạm cùng ổ đĩa, rồi thay tại một lần rename. */
+export function writeAntigravityWindowsSubsystemProfileFile(dataDirectory, bindings) {
+  const registrations = [...registerAntigravityWindowsSubsystemProfiles(bindings).values()];
+  writeFileAtomicallyOnSameVolume(filePath.join(dataDirectory, WINDOWS_SUBSYSTEM_CONFIGURATION_FILENAME),
+    JSON.stringify(registrations, null, 2) + '\n', { mode: 0o600 });
+}
 
 /**
  * Lấy tên mà Windows dùng để đối chiếu hai đường dẫn thư mục đã qua kiểm tra vật lý.
@@ -55,7 +547,7 @@ function normalizeProfileDirectory(directory) {
 export function registerAntigravityWindowsSubsystemProfiles(registrations) {
   const registeredProfiles = new Map();
   if (registrations === undefined) return registeredProfiles;
-  if (process.platform !== 'win32' || !Array.isArray(registrations) ||
+  if (!Array.isArray(registrations) ||
     registrations.length > MAXIMUM_REGISTERED_PROFILES) {
     throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
   }
@@ -69,7 +561,11 @@ export function registerAntigravityWindowsSubsystemProfiles(registrations) {
       typeof registration.distributionName !== 'string' ||
       !DISTRIBUTION_NAME_PATTERN.test(registration.distributionName) ||
       typeof registration.linuxUser !== 'string' || !LINUX_USER_NAME_PATTERN.test(registration.linuxUser) ||
-      typeof registration.accountDigest !== 'string' || !ACCOUNT_DIGEST_PATTERN.test(registration.accountDigest)) {
+      typeof registration.accountDigest !== 'string' || !ACCOUNT_DIGEST_PATTERN.test(registration.accountDigest) ||
+      !isSafeAntigravityLinuxExecutable(registration.antigravityExecutable) ||
+      (registration.usePackagedHelpers !== undefined && typeof registration.usePackagedHelpers !== 'boolean') ||
+      (registration.label !== undefined && (typeof registration.label !== 'string' ||
+        !/^[^\u0000-\u001f\u007f]{1,80}$/u.test(registration.label)))) {
       throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
     }
 
@@ -81,12 +577,43 @@ export function registerAntigravityWindowsSubsystemProfiles(registrations) {
       accountDigests.has(registration.accountDigest)) {
       throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID');
     }
-    const { distributionName, linuxUser, accountDigest } = registration;
-    registeredProfiles.set(profileKey, { profileDirectory, distributionName, linuxUser, accountDigest });
+    const { distributionName, linuxUser, accountDigest, label, antigravityExecutable, usePackagedHelpers } = registration;
+    registeredProfiles.set(profileKey, { profileDirectory, distributionName, linuxUser, accountDigest,
+      ...(label === undefined ? {} : { label }), ...(antigravityExecutable === undefined ? {} : { antigravityExecutable }),
+      ...(usePackagedHelpers === undefined ? {} : { usePackagedHelpers }) });
     distributions.add(distributionKey);
     accountDigests.add(accountDigest);
   }
   return registeredProfiles;
+}
+
+/**
+ * Tính khóa phiên bản danh tính SHA-256 cho binding WSL2 Antigravity.
+ * Dùng làm khóa fencing để hủy kết quả probe cũ khi hồ sơ bị rebind giữa lúc probe đang chạy.
+ * @param {object|null|undefined} registration Cấu hình binding WSL2 của hồ sơ Antigravity.
+ * @returns {string} Mã băm SHA-256 64 ký tự hex từ distributionName, linuxUser, accountDigest và antigravityExecutablePath.
+ */
+export function computeAntigravityIdentityRevision(registration) {
+  if (!registration || typeof registration !== 'object') {
+    return createHash('sha256').update('unregistered').digest('hex');
+  }
+  const distributionName = typeof registration.distributionName === 'string'
+    ? registration.distributionName.trim().toLowerCase()
+    : '';
+  const linuxUser = typeof registration.linuxUser === 'string'
+    ? registration.linuxUser.trim()
+    : '';
+  const accountDigest = typeof registration.accountDigest === 'string'
+    ? registration.accountDigest.trim().toLowerCase()
+    : '';
+  const antigravityExecutablePath = typeof registration.antigravityExecutablePath === 'string'
+    ? registration.antigravityExecutablePath.trim()
+    : typeof registration.antigravityExecutable === 'string'
+      ? registration.antigravityExecutable.trim()
+      : '';
+  return createHash('sha256')
+    .update([distributionName, linuxUser, accountDigest, antigravityExecutablePath].join('\0'))
+    .digest('hex');
 }
 
 /** Tạo ID mờ để giao diện chọn một binding mà không nhận đường dẫn hay mã băm email. */
@@ -100,7 +627,7 @@ function antigravityWindowsSubsystemBindingId(registration) {
 export function listAntigravityWindowsSubsystemBindings(registeredProfiles) {
   return [...registeredProfiles.values()].map((registration) => ({
     bindingId: antigravityWindowsSubsystemBindingId(registration),
-    label: registration.linuxUser + '@' + registration.distributionName,
+    label: registration.label ?? registration.distributionName,
   }));
 }
 
@@ -113,9 +640,20 @@ export function findAntigravityWindowsSubsystemBinding(registeredProfiles, bindi
   return null;
 }
 
+/** Chỉ binding hoặc dấu hiệu Windows native tường minh được chọn transport. */
+export function resolveAccountProfileTransport(registeredProfiles, profile) {
+  if (profile?.provider !== 'antigravity') return 'official_cli';
+  const profileDirectory = profile.auth_dir ?? profile.profileDirectory;
+  if (typeof profileDirectory === 'string' &&
+    registeredProfiles?.has(normalizeProfileDirectory(profileDirectory))) return 'wsl_isolated';
+  if (profile.transportMode === 'windows_native' ||
+    (profile.profile_id ?? profile.profileId) === NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER) return 'windows_native';
+  return 'wsl_isolated';
+}
+
 /** Kiểm tra đường dẫn làm việc Linux và sinh argv cho một lượt chat thuộc đúng binding. */
 export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId, linuxWorkingDirectory,
-  model, effort }) {
+  model, effort, worker = false, workspaceWrite = false }) {
   if (!registration || typeof registration !== 'object' ||
     typeof runId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(runId) ||
     typeof linuxWorkingDirectory !== 'string' || !linuxWorkingDirectory.startsWith('/') ||
@@ -125,20 +663,36 @@ export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId
     throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CHAT_INVALID');
   }
 
-  const unitName = 'harness-chat-' + createHash('sha256').update(runId).digest('hex').slice(0, 32);
+  const unitName = getAntigravityWindowsSubsystemUnitName(runId, worker);
   const linuxHomeDirectory = '/home/' + registration.linuxUser;
   const launcher = linuxHomeDirectory + '/.local/bin/harness-pilot-run-in-profile';
   const identityProbe = linuxHomeDirectory + '/.local/state/harness-wsl-pilot/drive-identity-tui.py';
   const windowsSubsystemArguments = ['--distribution', registration.distributionName,
     '--user', registration.linuxUser, '--cd', linuxHomeDirectory, '--exec'];
-  const antigravityArguments = ['agy', '--mode', 'plan', '--sandbox', '--disable-slash-commands',
+  const antigravityArguments = ['agy', ...(worker && workspaceWrite ? [] : ['--mode', 'plan']), '--sandbox', '--disable-slash-commands',
     '--model', model, '--effort', effort, '--input-format', 'text', '--print'];
+  const identityCommand = registration.usePackagedHelpers
+    ? ['/usr/bin/python3', '-c', PACKAGED_CHAT_IDENTITY_GATE, readPackagedWindowsSubsystemIdentityScript(),
+      registration.accountDigest, ...buildPackagedAntigravityCommand(registration, antigravityArguments.slice(1))]
+    : ['/usr/bin/python3', '-c', CHAT_IDENTITY_GATE, identityProbe, registration.accountDigest, launcher,
+      ...antigravityArguments];
   const commandArguments = [...windowsSubsystemArguments, '/usr/bin/systemd-run', '--user', '--wait', '--pipe', '--collect',
     '--unit=' + unitName, '--property=KillMode=control-group', '--property=TimeoutStopSec=2s',
     '--property=RuntimeMaxSec=' + CHAT_RUNTIME_LIMIT, '--property=WorkingDirectory=' + linuxWorkingDirectory,
-    '--', '/usr/bin/python3', '-c', CHAT_IDENTITY_GATE, identityProbe, registration.accountDigest,
-    launcher, ...antigravityArguments];
+    '--', ...identityCommand];
   return { unitName, commandArguments };
+}
+
+/** Dùng cùng định danh cho lệnh chạy và lệnh dừng, kể cả sau khi Harness mở lại. */
+export function getAntigravityWindowsSubsystemUnitName(runIdentifier, worker = false) {
+  return (worker ? 'harness-worker-' : 'harness-chat-') +
+    createHash('sha256').update(runIdentifier).digest('hex').slice(0, 32);
+}
+
+/** Chạy binary Linux qua script cố định với mọi đối số bên ngoài được truyền theo argv. */
+function buildPackagedAntigravityCommand(registration, commandArguments) {
+  return ['/usr/bin/bash', '-c', LINUX_EXECUTABLE_GUARD, 'harness-antigravity',
+    registration.antigravityExecutable ?? '', ...commandArguments];
 }
 
 /**
@@ -147,15 +701,22 @@ export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId
  * @param profileDirectory Thư mục hồ sơ vừa được broker xác minh lại.
  * @returns Thông tin chạy và khóa cache của bản Linux, hoặc undefined nếu máy vẫn dùng cấu hình cũ.
  */
-export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profileDirectory) {
-  const registration = registeredProfiles.get(normalizeProfileDirectory(profileDirectory));
+export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profileDirectory, profile) {
+  const registration = typeof profileDirectory === 'string'
+    ? registeredProfiles?.get(normalizeProfileDirectory(profileDirectory))
+    : undefined;
   if (!registration) {
-    if (registeredProfiles.size === 0) return undefined;
-    // Máy đã dùng hồ sơ WSL. Một thư mục ngoài danh sách không được đọc kho đăng nhập Windows.
+    if (profile && resolveAccountProfileTransport(registeredProfiles, profile) === 'windows_native') return undefined;
+    // Hồ sơ thiếu binding không được đọc kho đăng nhập Windows, kể cả khi đã gỡ binding cuối.
     return {
       cacheScope: 'unregistered',
+      identityRevision: computeAntigravityIdentityRevision(null),
       /** Trả lý do từ chối cho màn hình Usage mà không mở một tiến trình dùng sai kho. */
       async collect() {
+        return { reason: 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED' };
+      },
+      /** Trả cùng mã từ chối khi khám phá danh mục model trên hồ sơ chưa đăng ký binding WSL2. */
+      async listModels() {
         return { reason: 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED' };
       },
     };
@@ -167,6 +728,15 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
   const executable = filePath.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wsl.exe');
   const windowsSubsystemArguments = ['--distribution', registration.distributionName,
     '--user', registration.linuxUser, '--cd', linuxHomeDirectory, '--exec'];
+  const identityCommand = registration.usePackagedHelpers
+    ? ['/usr/bin/python3', '-c', readPackagedWindowsSubsystemIdentityScript()]
+    : ['/usr/bin/python3', identityProbe];
+
+  /** Chọn wrapper cùng loại với cách binding được thiết lập. */
+  function antigravityCommand(commandArguments) {
+    return registration.usePackagedHelpers ? buildPackagedAntigravityCommand(registration, commandArguments)
+      : [launcher, 'agy', ...commandArguments];
+  }
 
   /**
    * Chạy đúng một phép kiểm trong Linux và giữ giới hạn dọn tiến trình của bộ chạy Windows.
@@ -184,7 +754,7 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
 
   /** Xác nhận binding bằng digest trước khi giao hồ sơ cho chat hoặc Account Pool. */
   async function verifyIdentity(runningOptions) {
-    const result = await runBoundedLinuxCommand(runningOptions, ['/usr/bin/python3', identityProbe]);
+    const result = await runBoundedLinuxCommand(runningOptions, identityCommand);
     if (result.reason) return { verified: false, reason: result.reason };
     try {
       const identity = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(result.value));
@@ -201,7 +771,7 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
   async function discoverChatCapabilities(runningOptions) {
     const result = await runBoundedLinuxCommand({ ...runningOptions,
       timeoutMs: Math.min(runningOptions.timeoutMs, CHAT_HELP_TIMEOUT_MILLISECONDS), maxBytes: CHAT_HELP_OUTPUT_BYTES },
-    [launcher, 'agy', '--help']);
+    antigravityCommand(['--help']));
     if (result.reason) return { supported: false };
     const helpText = Buffer.concat([result.value, result.stderr ?? Buffer.alloc(0)]).toString('utf8');
     const hasEveryRequiredOption = CHAT_REQUIRED_OPTIONS.every((option) =>
@@ -232,7 +802,7 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
 
   /** Dừng riêng service chat đã tạo và chờ systemd xác nhận đóng đúng cgroup. */
   async function stopChatUnit(runningOptions, unitName) {
-    if (typeof unitName !== 'string' || !/^harness-chat-[a-f0-9]{32}$/u.test(unitName)) {
+    if (typeof unitName !== 'string' || !/^harness-(?:chat|worker)-[a-f0-9]{32}$/u.test(unitName)) {
       return { stopped: false, reason: 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CHAT_UNIT_INVALID' };
     }
     const stopTimeoutSeconds = (CHAT_STOP_TIMEOUT_MILLISECONDS - 500) / 1000;
@@ -241,6 +811,16 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
       args: [...windowsSubsystemArguments, '/usr/bin/timeout', '--kill-after=0.2s',
         stopTimeoutSeconds + 's', '/usr/bin/systemctl', '--user', 'stop', unitName + '.service'],
     });
+    if (result.reason && unitName.startsWith('harness-worker-')) {
+      const state = await runBoundedCli({ ...runningOptions, executable,
+        timeoutMs: CHAT_STOP_TIMEOUT_MILLISECONDS,
+        args: [...windowsSubsystemArguments, '/usr/bin/timeout', '--kill-after=0.2s',
+          stopTimeoutSeconds + 's', '/usr/bin/bash', '-c',
+          'state="$(/usr/bin/systemctl --user show --property=ActiveState --value "$1")" || exit 1; ' +
+          '[ "$state" = inactive ] || [ "$state" = failed ]', 'harness-check-unit', unitName + '.service'],
+      });
+      if (!state.reason) return { stopped: true };
+    }
     return result.reason ? { stopped: false, reason: result.reason } : { stopped: true };
   }
 
@@ -257,7 +837,8 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
     const remainingMilliseconds = Math.floor(runningOptions.timeoutMs - (performance.now() - startedAtMilliseconds));
     if (remainingMilliseconds <= 250) return { reason: 'TIMEOUT' };
     return runBoundedLinuxCommand({ ...runningOptions, timeoutMs: remainingMilliseconds },
-      [launcher, 'agy', '--print', '/usage', '--output-format', 'json']);
+      antigravityCommand(registration.usePackagedHelpers
+        ? ['usage', '--output-format', 'json'] : ['--print', '/usage', '--output-format', 'json']));
   }
 
   /** Đọc danh sách model thật trong đúng hồ sơ WSL sau khi xác minh accountDigest (ACC-05 / POL-03). */
@@ -267,13 +848,13 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
     if (!identityResult.verified) return { reason: identityResult.reason };
     const remainingMilliseconds = Math.floor(runningOptions.timeoutMs - (performance.now() - startedAtMilliseconds));
     if (remainingMilliseconds <= 250) return { reason: 'TIMEOUT' };
-    return runBoundedLinuxCommand({ ...runningOptions, timeoutMs: remainingMilliseconds },
-      [launcher, 'agy', 'models']);
+    return runBoundedLinuxCommand({ ...runningOptions, timeoutMs: remainingMilliseconds }, antigravityCommand(['models']));
   }
 
   return {
     // Cùng một thư mục có thể được cấu hình lại cho tài khoản khác khi mở máy chủ mới.
     cacheScope: [registration.distributionName.toLowerCase(), registration.linuxUser, registration.accountDigest].join('|'),
+    identityRevision: computeAntigravityIdentityRevision(registration),
     collect: collectVerifiedAntigravityQuota,
     listModels,
     verifyIdentity,
@@ -291,10 +872,13 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
  * @param {string} executablePath Đường dẫn tệp thực thi sắp được spawn.
  * @param {string} profileDirectory Thư mục hồ sơ tài khoản đang dùng.
  */
-export function assertNoAntigravityWindowsFallback(registeredProfiles, { provider, executablePath, profileDirectory }) {
-  if (provider !== 'antigravity' || !registeredProfiles || registeredProfiles.size === 0) return;
+export function assertNoAntigravityWindowsFallback(registeredProfiles, { provider, executablePath, profileDirectory,
+  profileId, transportMode }) {
+  if (provider !== 'antigravity' ||
+    resolveAccountProfileTransport(registeredProfiles, { provider, profileDirectory, profileId, transportMode })
+      === 'windows_native') return;
   const registration = typeof profileDirectory === 'string'
-    ? registeredProfiles.get(normalizeProfileDirectory(profileDirectory))
+    ? registeredProfiles?.get(normalizeProfileDirectory(profileDirectory))
     : null;
   if (!registration) {
     throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');

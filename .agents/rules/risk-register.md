@@ -40,3 +40,9 @@ Trạng thái hợp lệ: `MỞ` (chưa có biện pháp) · `CÓ THIẾT KẾ` 
 ## RK-05 — Dùng sổ khi lập plan và review
 
 Planner đọc các dòng `MỞ`/`CÓ THIẾT KẾ` liên quan tới vùng code của task và nêu trong plan dòng nào task này đóng, dòng nào không. Reviewer kiểm báo cáo có cập nhật sổ theo RK-02 không; thiếu là finding `Advisory`, hoặc `Required` khi rủi ro bị bỏ quên chạm tiền/xác thực.
+
+## Rủi ro hậu H1 và advisory khi QA đã đạt
+
+Ghi `TIER_A` không phá hủy còn lại dưới dạng `ADVISORY` khi các AC bắt buộc đã đạt trên đúng revision. Gắn tác động, revision, bằng chứng, người theo dõi và điều kiện kiểm lại. Rủi ro phá hủy, bảo mật, lỗi luồng chính và sai revision tiếp tục theo cổng bắt buộc.
+
+Theo dõi dấu H1, hash đồ thị nghiệp vụ và receipt/state hậu H1 khi đánh giá rủi ro drift. Từ H1, bootstrap đã niêm phong vĩnh viễn. Báo `ERR_BOOTSTRAP_PERMANENTLY_SEALED` khi yêu cầu đi qua đường bootstrap, hoặc `ERR_BOOTSTRAP_SEAL_CORRUPTED` khi dấu niêm phong lỗi. Xử lý bằng phục hồi nguồn và đối chiếu thẩm quyền theo mốc đã khóa.

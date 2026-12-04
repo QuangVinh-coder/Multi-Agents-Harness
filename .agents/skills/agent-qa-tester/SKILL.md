@@ -32,7 +32,13 @@ description: Kiểm định độc lập ứng viên theo Threat Tier A/B/C. Gi�
 
 ## 3. Tiêu chí dừng (Stop Conditions)
 
+- **Chủ động tìm lỗi ngoài testcase của Executor (`OL-2026-12-02-A23`).** QA không chỉ chạy lại danh sách testcase Executor nộp; phải chủ động kiểm tra biên, trạng thái lỗi, phục hồi, F5/restart, tương tác đồng thời và Smoke Test toàn ứng dụng trên môi trường thực tế không mock khi AC yêu cầu `REAL_RUNTIME` (sử dụng verifier phù hợp stack dự án: Web, Unity Dedicated Server/Editor/Build, Desktop, CLI, Backend).
+- **Cưỡng chế qua `acceptance_evidence_gate.mjs` & trung thực phạm vi.** Mọi gói bằng chứng AC phải qua xác minh của `Tools/AIControlPlane/acceptance_evidence_gate.mjs` (cả ở Direct Mode lẫn Company Mode). Không tự ý hạ AC bắt buộc xuống `ADVISORY`, không chấp nhận `MOCK_VERIFIED`/`PARTIAL`/`ENV_UNAVAILABLE` làm `PASS` toàn bộ, và luôn phân biệt rõ phạm vi đã kiểm với `UAT_PENDING` (OAuth/MFA/tài khoản thật/thiết bị thật). Khi Owner phát hiện lỗi sau `QA_PASS`, thực hiện Dual-RCA (lỗi sản phẩm + nguyên nhân lọt kiểm thử).
 - Xuất bảng trạng thái từng `F-xx` (`CLOSED`/`OPEN`) và từng AC theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được). Ghi rõ bằng chứng tự chạy và bằng chứng do Host hoặc Owner cung cấp.
 - Khi một AC bắt buộc tại mốc còn `CHƯA KIỂM`, báo Orchestrator bước còn thiếu và giữ lượt xét `QA_PASS` ở trạng thái chờ. Khi đủ bằng chứng để kết luận, ghi đúng một dòng **`VERDICT: QA_PASS`** hoặc **`VERDICT: QA_FAIL`** và dùng `company-qa` trên đúng `candidate_revision`. Trường hợp `TRADEOFF_CONFLICT` chuyển theo quy trình phân xử.
 
 Áp dụng [vòng sửa theo finding](../../rules/company-workflow.md#vòng-sửa-sau-qa) khi QA phát hiện lỗi trên bản bàn giao.
+
+## Phiên sạch và lớp bằng chứng hậu H1
+
+Theo `OL-2026-12-03-A14`, xác minh phiên sạch và model hoặc hãng khác tác giả qua `actorId` và `authorLineage`. Lưu revision và kiểm lại độc lập khi đổi reviewer. Gắn một lớp bằng chứng đúng với phép kiểm cho từng AC: `VALIDATOR_DETERMINISTIC_TEST`, `RUNTIME_SYSTEM_VERIFICATION`, `LIVE_LLM_BEHAVIOR_EVAL`, `GENERALIZATION_HELD_OUT_EVAL` hoặc `OWNER_UAT_PENDING`. Báo theo đúng môi trường, phạm vi và cỡ mẫu đã kiểm. Cơ sở phân loại nằm trong [EV-10](../../rules/evidence-and-claims.md#ev-10--lớp-bằng-chứng-của-cải-tổ-harness).

@@ -194,6 +194,7 @@ export function createAdaptiveUsageWatchdog({
   baseBackoffMilliseconds = DEFAULT_BASE_FAILURE_BACKOFF_MILLISECONDS,
   maximumBackoffMilliseconds = DEFAULT_MAXIMUM_FAILURE_BACKOFF_MILLISECONDS,
   onSnapshotUpdated = null,
+  checkAtReset = false,
 } = {}) {
   if (typeof probeProfileSnapshot !== 'function') {
     throw createFileSystemError('ERROR_WATCHDOG_PROBE_HANDLER_REQUIRED');
@@ -209,6 +210,8 @@ export function createAdaptiveUsageWatchdog({
         profileKey,
         inflightPromise: null,
         timerHandle: null,
+        timerDeadline: null,
+        timerTracksWait: false,
         lastSnapshot: null,
         lastSchedule: null,
         consecutiveFailures: 0,
@@ -225,9 +228,45 @@ export function createAdaptiveUsageWatchdog({
   /** Xóa bộ hẹn giờ đang chờ của một hồ sơ nếu có. */
   function clearProfileTimer(profileState) {
     if (profileState.timerHandle !== null) {
-      cancelTimer(profileState.timerHandle);
+      if (typeof profileState.timerHandle === 'function') profileState.timerHandle();
+      else cancelTimer(profileState.timerHandle);
       profileState.timerHandle = null;
+      profileState.timerDeadline = null;
+      profileState.timerTracksWait = false;
     }
+  }
+
+  /** Giữ một hẹn giờ theo hồ sơ và chia nhỏ thời gian nếu vượt giới hạn của Node. */
+  function armProfileTimer(profileState, deadline, tracksWait = false) {
+    if (closed || !Number.isFinite(deadline) ||
+      (profileState.timerDeadline !== null && profileState.timerDeadline <= deadline)) return;
+    clearProfileTimer(profileState);
+    profileState.timerDeadline = deadline;
+    profileState.timerTracksWait = tracksWait;
+    const timerHandle = scheduleTimer(() => {
+      if (closed || statesByProfileKey.get(profileState.profileKey) !== profileState ||
+        profileState.timerHandle !== timerHandle) return;
+      profileState.timerHandle = null;
+      profileState.timerDeadline = null;
+      profileState.timerTracksWait = false;
+      if (clock() < deadline) {
+        armProfileTimer(profileState, deadline, tracksWait);
+      } else {
+        void executeProbe(profileState.profileKey).catch(() => {});
+      }
+    }, Math.max(1, Math.min(2_147_483_647, deadline - clock())));
+    timerHandle?.unref?.();
+    profileState.timerHandle = timerHandle;
+  }
+
+  /** Gộp yêu cầu của các lượt cùng hồ sơ vào mốc đã lưu, giữ backoff và trạng thái khóa. */
+  function trackProfileAt(profileKey, deadline) {
+    if (closed || typeof profileKey !== 'string' || !profileKey || !Number.isFinite(deadline)) return;
+    const profileState = getOrCreateProfileState(profileKey);
+    const action = profileState.lastSchedule?.recommendedAction;
+    if (profileState.inflightPromise || ['AUTH_REQUIRED', 'POLICY_BLOCKED', 'UNKNOWN_HOLD'].includes(action)) return;
+    if (action === 'READY' && !profileState.timerTracksWait) clearProfileTimer(profileState);
+    armProfileTimer(profileState, deadline, true);
   }
 
   /** Chạy một phép đo duy nhất (single-flight) và tự đặt lịch lần kiểm tra thích ứng kế tiếp. */
@@ -272,6 +311,9 @@ export function createAdaptiveUsageWatchdog({
         };
       }
       const completedAtMilliseconds = clock();
+      if (closed || statesByProfileKey.get(profileKey) !== profileState) {
+        return { profileKey, snapshot, schedule: null, coalesced: false, probeCount: profileState.probeCount };
+      }
       profileState.lastCompletedAtMilliseconds = completedAtMilliseconds;
 
       if (snapshot?.probeStatus === 'LIVE') {
@@ -285,7 +327,7 @@ export function createAdaptiveUsageWatchdog({
         profileState.consecutiveFailures += 1;
       }
 
-      const schedule = computeNextWatchdogSchedule({
+      let schedule = computeNextWatchdogSchedule({
         snapshot,
         currentTimeMilliseconds: completedAtMilliseconds,
         consecutiveFailures: profileState.consecutiveFailures,
@@ -295,23 +337,19 @@ export function createAdaptiveUsageWatchdog({
         maximumBackoffMilliseconds,
         randomSource,
       });
+      const reset = checkAtReset && schedule.recommendedAction === 'WAIT_RESOURCE'
+        ? findEarliestFutureResetTimestamp(snapshot, completedAtMilliseconds) : null;
+      if (reset) schedule = { ...schedule, nextCheckAtMilliseconds: reset,
+        delayMilliseconds: reset - completedAtMilliseconds, earlyCheckScheduled: false };
       if (schedule.earlyCheckScheduled) {
         profileState.earlyChecksUsed += 1;
       }
       profileState.lastSnapshot = snapshot;
       profileState.lastSchedule = schedule;
-      onSnapshotUpdated?.({ profileKey, snapshot, schedule });
-
       if (!closed && Number.isFinite(schedule.delayMilliseconds) && schedule.delayMilliseconds > 0) {
-        const timerHandle = scheduleTimer(() => {
-          profileState.timerHandle = null;
-          if (!closed) {
-            void executeProbe(profileKey, { manual: false });
-          }
-        }, schedule.delayMilliseconds);
-        timerHandle?.unref?.();
-        profileState.timerHandle = timerHandle;
+        armProfileTimer(profileState, schedule.nextCheckAtMilliseconds);
       }
+      onSnapshotUpdated?.({ profileKey, snapshot, schedule });
 
       return {
         profileKey,
@@ -370,6 +408,7 @@ export function createAdaptiveUsageWatchdog({
     refreshProfile: (profileKey, options = {}) => executeProbe(profileKey, { manual: false, ...options }),
     triggerManualRefresh: (profileKey, options = {}) => executeProbe(profileKey, { manual: true, ...options }),
     getStatus,
+    trackProfileAt,
     untrackProfile,
     close,
   };

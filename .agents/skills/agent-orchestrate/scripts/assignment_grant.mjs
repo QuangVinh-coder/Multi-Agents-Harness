@@ -5,6 +5,9 @@ import fileSystem from "node:fs";
 import filePath from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { createRemediationAttemptLedger, executeCrossStoreLedgerSync, MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES,
+  reconcileCrossStoreLedger } from "../../../../Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs";
 
 export const ARGON_SUNSET_ISO = "2026-11-30T00:00:00+07:00";
 export const ARGON_SUNSET_MS = Date.parse(ARGON_SUNSET_ISO);
@@ -43,6 +46,154 @@ function requireRule(condition, message) {
     err.exitCode = 2;
     throw err;
   }
+}
+
+
+/** Đối chiếu quota từng cửa sổ và bảo vệ nguồn QA độc lập trước khi dùng slot. */
+export function verifyDispatchReadiness({ windows, floorPct = 20, estimatedTurnReservePct = 4,
+  weeklyFloorPct = 10, role, slotId, actorId, accountId, authorLineage = [] } = {}) {
+  const tester = ["TESTER", "QA", "S4"].includes(String(role ?? "").toUpperCase()) || /(?:^|-)s4(?:-|$)/iu.test(slotId ?? "");
+  const identity = actorId ?? accountId;
+  if (tester && identity && authorLineage.some((author) => String(author).toLowerCase() === String(identity).toLowerCase())) {
+    return { allowed: false, status: "BLOCKED", reasonCode: "ERR_AUTHOR_LINEAGE_REVIEW_FORBIDDEN" };
+  }
+  const validPercentage = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
+  const entries = Array.isArray(windows) ? windows.map((window) => [window?.windowKey ?? window?.kind, window])
+    : Object.entries(windows ?? {});
+  const measured = entries.filter(([windowName]) => ["5h", "7d", "weekly"].includes(windowName));
+  const wait = (blockingWindow) => ({ allowed: false, status: "WAIT_RESOURCE",
+    reasonCode: "ERR_QUOTA_FLOOR_PROTECTED", blockingWindow });
+  if (!measured.length || (tester && authorLineage.length > 0 && !identity)) return wait(null);
+  // Kiểm số dư dự kiến theo từng cửa sổ. QA giữ sàn tuần lớn hơn 10 phần trăm.
+  for (const [windowName, reading] of measured) {
+    const weekly = windowName !== "5h";
+    const remaining = typeof reading === "number" ? reading : reading?.remainingPct ?? reading?.remainingPercentage;
+    const floor = reading?.floorPct ?? (weekly ? weeklyFloorPct : floorPct);
+    const reserve = reading?.estimatedTurnReservePct ?? estimatedTurnReservePct;
+    if (![remaining, floor, reserve].every(validPercentage) || remaining - reserve < floor ||
+        (weekly && remaining <= 10) || (tester && weekly && remaining - reserve <= 10)) return wait(windowName);
+  }
+  return { allowed: true, status: "QUOTA_OK", reasonCode: null, blockingWindow: null };
+}
+
+const loadGovernanceModule = createRequire(import.meta.url);
+
+/** Dùng cùng dấu niêm phong với launcher Wave 0 để mọi đường cấp Grant có kết quả giống nhau. */
+export function verifyBootstrapGovernanceSeal(projectRootDirectory, options = {}) {
+  if (typeof projectRootDirectory === "object") {
+    options = projectRootDirectory;
+    projectRootDirectory = options.rootDirectory ?? options.rootDir;
+  }
+  const governance = loadGovernanceModule("./gemini_turn.mjs");
+  const result = governance.verifyBootstrapGovernanceSeal(projectRootDirectory, {
+    ...options,
+    taskIdentifier: options.taskIdentifier ?? options.taskId,
+    bootstrapRequested: options.bootstrapRequested === true || options.bootstrapMode === true,
+    expectedBusinessGraphSha256: options.expectedBusinessGraphSha256 ?? options.businessGraphSha256,
+  });
+  return result;
+}
+
+export { PRE_H1_BOOTSTRAP_SUBTICKETS } from "./gemini_turn.mjs";
+
+const reformGovernanceTicket = /^reform-(?:h[12]-|w[23]-)/iu;
+
+/** Xác minh Plan và khoá byte đồ thị khi cấp grant sau H1. */
+function resolveGrantGovernance(projectRootDirectory, specification) {
+  const taskIdentifier = specification.taskId;
+  const graphPath = filePath.join(projectRootDirectory, "docs", "architecture", "business-graph.json");
+  const bootstrapRequested = specification.bootstrapRequested === true || specification.bootstrapMode === true ||
+    specification.businessGraphSha256 === "BOOTSTRAP_PRE_H1";
+  if (bootstrapRequested) {
+    const bootstrap = verifyBootstrapGovernanceSeal(projectRootDirectory, { taskIdentifier, bootstrapRequested });
+    return { contractRevision: "v1", businessGraphSha256: bootstrap.businessGraphSha256 };
+  }
+
+  let hasGovernanceAnchor = false;
+  try {
+    verifyBootstrapGovernanceSeal(projectRootDirectory, { taskIdentifier: "reform-w1-lane1b", bootstrapRequested: true });
+  } catch (error) {
+    if (error.code !== "ERR_BOOTSTRAP_PERMANENTLY_SEALED") throw error;
+    hasGovernanceAnchor = true;
+  }
+  if (!hasGovernanceAnchor && !specification.enforcePostH1Governance && !specification.planPath &&
+      specification.verifyPlan !== true && !specification.businessGraphSha256 &&
+      !reformGovernanceTicket.test(taskIdentifier ?? "")) return {};
+
+  const graphStatus = fileSystem.lstatSync(graphPath, { throwIfNoEntry: false });
+  const expectedBusinessGraphSha256 = specification.businessGraphSha256 ??
+    (graphStatus?.isFile() && createHash("sha256").update(fileSystem.readFileSync(graphPath)).digest("hex"));
+  const binding = verifyBootstrapGovernanceSeal(projectRootDirectory, { taskIdentifier, expectedBusinessGraphSha256 });
+  const architecture = loadGovernanceModule("../../../../Tools/AIControlPlane/build_architecture_graph.mjs");
+  let verified;
+  if (typeof architecture.verifyPlanCompleteness === "function") {
+    requireRule(Boolean(specification.planPath), "ERR_PLAN_VERIFICATION_REQUIRED: Thiếu đường dẫn Plan.");
+    verified = architecture.verifyPlanCompleteness(projectRootDirectory, specification.planPath, {
+      plannedFiles: specification.allowedFiles ?? specification.plannedFiles,
+    });
+    requireRule(verified && typeof verified.then !== "function" && verified.ok !== false && verified.verified !== false &&
+      !(verified.errors?.length), verified?.errorCode ?? verified?.errors?.[0]?.code ?? "ERR_PLAN_VERIFICATION_REQUIRED");
+    requireRule(!verified.businessGraphSha256 || verified.businessGraphSha256 === binding.businessGraphSha256,
+      "ERR_BUSINESS_GRAPH_DRIFT: Kết quả Plan không khớp SHA-256 của Business Graph.");
+  } else {
+    requireRule(false, "ERR_PLAN_VERIFICATION_REQUIRED: Lane 1A chưa cung cấp verifyPlanCompleteness.");
+  }
+  return { contractRevision: "v1", businessGraphSha256: binding.businessGraphSha256,
+    coveredReqIds: verified.coveredReqIds ?? [], preservedReqIds: verified.preservedReqIds ?? [] };
+}
+
+/** Đọc sổ finding dưới khoá grant và chỉ mở lượt sắp sửa sau khi đối chiếu chiến lược cùng checkpoint. */
+function prepareFindingRemediation(projectRootDirectory, grant, options) {
+  if (!options.findingId) return null;
+  requireRule(typeof options.attemptId === "string" && options.attemptId.trim(), "ERR_REMEDIATION_CAP: Thiếu mã lượt sửa.");
+  const ledgerPath = filePath.join(projectRootDirectory, "agents", "branches", ".control", "ledger",
+    createHash("sha256").update(grant.taskId).digest("hex") + ".json");
+  const ledger = createRemediationAttemptLedger({ ledgerFilePath: ledgerPath, taskIdentifier: grant.taskId });
+  const snapshot = options.database ? reconcileCrossStoreLedger({ ledgerFilePath: ledgerPath, database: options.database,
+    taskIdentifier: grant.taskId, projectId: options.projectId, laneId: options.laneId }) : ledger.getSnapshot();
+  const fingerprint = snapshot.findingFingerprintByAlias[options.findingId] ?? options.findingId;
+  const finding = Object.hasOwn(snapshot.findingsByFingerprint, fingerprint) && snapshot.findingsByFingerprint[fingerprint];
+  requireRule(finding, "ERROR_FINDING_NOT_FOUND: Grant sửa QA cần finding đã ghi.");
+  const attempts = finding.distinctStrategies;
+  const strategy = attempts.find((entry) => entry.attemptIdentifier === options.remediationAttemptId);
+  requireRule(strategy?.outcome === "REGISTERED" && attempts.length <= MAXIMUM_DISTINCT_REMEDIATION_STRATEGIES &&
+    !finding.tradeoffConflict && !grant.tradeoffConflict,
+    "ERR_REMEDIATION_CAP: Cần chiến lược đã đăng ký, còn trong trần và chưa có xung đột.");
+  const consumedStrategies = grant.consumedRemediationStrategies ?? [];
+  const consumed = consumedStrategies.find((entry) => entry.attemptIdentifier === strategy.attemptIdentifier);
+  requireRule(!consumed || (options.attemptId && consumed.attemptId === options.attemptId),
+    "ERROR_DUPLICATE_REMEDIATION_STRATEGY: Chiến lược đã dùng cho lượt khác.");
+  const needsCheckpoint = attempts.length > 2 || finding.consecutiveQaFails >= 2 ||
+    grant.escalationLocked || grant.consecutiveQaFails >= 2;
+  if (!needsCheckpoint) return { ledger, ledgerPath, finding, strategy, consumed, checkpoint: null };
+  const checkpoint = finding.rootCauseAnalysisCheckpoints.find((entry) => entry.rcaCheckpointId === options.rcaCheckpointId);
+  requireRule(checkpoint?.rootCauseSummary && checkpoint.evidenceReference &&
+    (!checkpoint.consumedByGrantId || (checkpoint.consumedByGrantId === grant.grantId &&
+      (checkpoint.consumedByAttemptId === strategy.attemptIdentifier || consumed))),
+    "ERROR_RCA_CHECKPOINT_ALREADY_CONSUMED: Cần checkpoint hợp lệ chưa tiêu cho lượt sửa.");
+  return { ledger, ledgerPath, finding, strategy, checkpoint, consumed };
+}
+
+/** Ghi việc tiêu checkpoint trước khi cộng lượt, với định danh ổn định cho lần xử lý lại. */
+function consumeFindingRemediation(grant, prepared, options) {
+  if (!prepared || prepared.consumed) return;
+  const { finding, strategy, checkpoint, ledger, ledgerPath } = prepared;
+  if (checkpoint) {
+    if (options.database) {
+      const eventId = createHash("sha256").update(JSON.stringify([checkpoint.rcaCheckpointId, grant.grantId])).digest("hex");
+      executeCrossStoreLedgerSync({ ledgerFilePath: ledgerPath, database: options.database, taskIdentifier: grant.taskId,
+        projectId: options.projectId, laneId: options.laneId, event: { eventId, kind: "RCA_CHECKPOINT_CONSUMED",
+          findingFingerprint: finding.canonicalFingerprint, findingId: finding.findingId,
+          outcome: "CONSUMED", rcaCheckpointId: checkpoint.rcaCheckpointId,
+          attemptIdentifier: strategy.attemptIdentifier, consumedByGrantId: grant.grantId } });
+    } else {
+      ledger.consumeRootCauseAnalysisCheckpoint({ findingId: finding.findingId,
+        rcaCheckpointId: checkpoint.rcaCheckpointId, grantId: grant.grantId, attemptIdentifier: strategy.attemptIdentifier });
+    }
+  }
+  grant.consumedRemediationStrategies ??= [];
+  grant.consumedRemediationStrategies.push({ attemptIdentifier: strategy.attemptIdentifier, attemptId: options.attemptId,
+    rcaCheckpointId: checkpoint?.rcaCheckpointId ?? null });
 }
 
 /** Kiểm tra Argon đã tới mốc ngừng hỗ trợ. Khi bỏ tham số, ưu tiên HARNESS_NOW_ISO rồi mới dùng giờ hệ thống. */
@@ -455,6 +606,9 @@ export function issueAssignmentGrant(
   const outPath = grantFilePath(rootDir, rawSpec.taskId);
   return withGrantLock(outPath, () => {
     // Bất biến BR-024 / N05: cấp lại grant cho cùng task tuyệt đối không reset lượt đã tiêu hay lịch sử QA fail.
+    const governance = resolveGrantGovernance(rootDir, rawSpec);
+    Object.assign(grantRecord, governance);
+    if (Array.isArray(rawSpec.dependencyEdges)) grantRecord.dependencyEdges = rawSpec.dependencyEdges;
     let existingGrant = null;
     if (fileSystem.existsSync(outPath)) {
       try {
@@ -608,6 +762,9 @@ export function issueAssignmentGrant(
         preservedHistoricalTurns[historicalSlotIdentifier] = historicalSlotEntry.consumedTurns;
       }
 
+      if (Array.isArray(existingGrant.consumedRemediationStrategies)) {
+        grantRecord.consumedRemediationStrategies = existingGrant.consumedRemediationStrategies;
+      }
       grantRecord.historicalSlotStateById = preservedSlotHistory;
       grantRecord.historicalConsumedTurnsBySlot = preservedHistoricalTurns;
       grantRecord.consecutiveQaFails = Math.max(
@@ -631,6 +788,12 @@ export function issueAssignmentGrant(
       if (Array.isArray(existingGrant.qaVerdictHistory)) {
         grantRecord.qaVerdictHistory = [...existingGrant.qaVerdictHistory];
       }
+    }
+    const authorLineage = [...new Set([...(existingGrant?.authorLineage ?? []), ...(rawSpec.authorLineage ?? [])])];
+    if (authorLineage.length) grantRecord.authorLineage = authorLineage;
+    if (rawSpec.dispatchReadiness) {
+      const readiness = verifyDispatchReadiness({ ...rawSpec.dispatchReadiness, authorLineage });
+      requireRule(readiness.allowed, `${readiness.status}: ${readiness.reasonCode}`);
     }
     atomicWriteJson(outPath, grantRecord);
     return grantRecord;
@@ -680,7 +843,7 @@ export function recordUnifiedQaOutcome(
  * @returns {object} Slot đã được duyệt trong grant.
  * @throws Khi thiếu slot, slot bị khóa hoặc thông tin lệnh không khớp grant.
  */
-function validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO }) {
+function validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO, allowFindingRemediation = false }) {
   const slot = (grant.slots || []).find((s) => s.slotId === slotId);
   const ticketPolicy = ticketPolicyForGrant(grant);
   const ticketBundle = ticketPolicy?.taskBundles?.[grant.taskId] || null;
@@ -709,7 +872,8 @@ function validateSlotAgainstGrant(grant, slotId, { provider, model, effort, auto
   // Cưỡng chế cứng Escalation Cap = 2 & Tradeoff Conflict trên EXECUTOR/TESTER (R-03/R-04, OL-2026-11-27-A12)
   if (
     (slot.role === "EXECUTOR" || slot.role === "TESTER") &&
-    (grant.escalationLocked === true || (grant.consecutiveQaFails || 0) >= 2 || grant.tradeoffConflict === true)
+    ((!allowFindingRemediation && (grant.escalationLocked === true || (grant.consecutiveQaFails || 0) >= 2)) ||
+      grant.tradeoffConflict === true)
   ) {
     requireRule(
       false,
@@ -763,13 +927,25 @@ export function checkAssignmentGrantSlot(
   rootDir,
   taskId,
   slotId,
-  { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO }
+  { provider, model, effort, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO,
+    findingId, remediationAttemptId, rcaCheckpointId, attemptId, dispatchReadiness }
 ) {
   const file = grantFilePath(rootDir, taskId);
   requireRule(fileSystem.existsSync(file), `ERR_GRANT_MISSING: Chưa có Bảng phân công được Owner duyệt cho task "${taskId}".`);
   const grant = JSON.parse(fileSystem.readFileSync(file, "utf8"));
   requireRule(grant.taskId === taskId, `ERR_GRANT_TASK_MISMATCH: Grant file does not belong to requested task "${taskId}".`);
-  const slot = validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso });
+  if (grant.businessGraphSha256) verifyBootstrapGovernanceSeal(rootDir, {
+    taskIdentifier: taskId, businessGraphSha256: grant.businessGraphSha256,
+  });
+  const prepared = prepareFindingRemediation(rootDir, grant, { findingId, remediationAttemptId, rcaCheckpointId, attemptId });
+  const slot = validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso,
+    allowFindingRemediation: Boolean(prepared?.checkpoint) });
+  requireRule(!findingId || slot.role === "EXECUTOR", "ERR_REMEDIATION_CAP: Chỉ slot thực thi được cấp lượt sửa.");
+  if (dispatchReadiness) {
+    const readiness = verifyDispatchReadiness({ ...dispatchReadiness, role: slot.role, slotId,
+      authorLineage: grant.authorLineage ?? dispatchReadiness.authorLineage });
+    requireRule(readiness.allowed, `${readiness.status}: ${readiness.reasonCode}`);
+  }
   requireRule(
     slot.consumedTurns < slot.maxTurns,
     `ERR_GRANT_BUDGET_EXCEEDED: Slot "${slotId}" đã dùng hết trần lượt (${slot.consumedTurns}/${slot.maxTurns}).`
@@ -862,7 +1038,8 @@ export function consumeAssignmentGrantSlot(
   rootDir,
   taskId,
   slotId,
-  { provider, model, effort, attemptId = null, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO, sandbox = null, expectedGrantId = null }
+  { provider, model, effort, attemptId = null, autoFallbackSunset = false, nowIso = process.env.HARNESS_NOW_ISO, sandbox = null, expectedGrantId = null,
+    findingId, remediationAttemptId, rcaCheckpointId, database, projectId, laneId, dispatchReadiness }
 ) {
   const file = grantFilePath(rootDir, taskId);
   requireRule(
@@ -883,7 +1060,20 @@ export function consumeAssignmentGrantSlot(
     if (expectedGrantId !== null) {
       requireRule(grant.grantId === expectedGrantId, `ERR_GRANT_ID_MISMATCH: Grant changed before consumption for task "${taskId}".`);
     }
-    const slot = validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso });
+    if (grant.businessGraphSha256) verifyBootstrapGovernanceSeal(rootDir, {
+      taskIdentifier: taskId, businessGraphSha256: grant.businessGraphSha256,
+    });
+    const remediationOptions = { findingId, remediationAttemptId, rcaCheckpointId, database, projectId, laneId, attemptId };
+    const role = (grant.slots || []).find((entry) => entry.slotId === slotId)?.role;
+    requireRule(!findingId || role === "EXECUTOR", "ERR_REMEDIATION_CAP: Chỉ slot thực thi được cấp lượt sửa.");
+    const prepared = prepareFindingRemediation(rootDir, grant, remediationOptions);
+    const slot = validateSlotAgainstGrant(grant, slotId, { provider, model, effort, autoFallbackSunset, nowIso,
+      allowFindingRemediation: Boolean(prepared?.checkpoint) });
+    if (dispatchReadiness) {
+      const readiness = verifyDispatchReadiness({ ...dispatchReadiness, role, slotId,
+        authorLineage: grant.authorLineage ?? dispatchReadiness.authorLineage });
+      requireRule(readiness.allowed, `${readiness.status}: ${readiness.reasonCode}`);
+    }
     if (slot.ticketPolicyId === "M4-X23" && slot.ticketReadOnlyRequired) {
       // Từ chối sandbox không chỉ đọc trước khi tiêu lượt nghiên cứu hoặc phản biện.
       requireRule(
@@ -900,6 +1090,7 @@ export function consumeAssignmentGrantSlot(
       `ERR_GRANT_BUDGET_EXCEEDED: Slot "${slotId}" đã dùng hết trần lượt (${slot.consumedTurns}/${slot.maxTurns}).`
     );
 
+    consumeFindingRemediation(grant, prepared, remediationOptions);
     slot.consumedTurns += 1;
     slot.lastConsumedAt = nowIso || new Date().toISOString();
     if (attemptId) {

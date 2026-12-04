@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createHarnessServer } from '../src/server.mjs';
+import { loadFrontendDistribution } from '../src/controllers/frontend_distribution.mjs';
 
 const agentNames = ['codex', 'antigravity', 'claude'];
 const resetAtUtc = '2030-01-01T00:00:00.000Z';
@@ -284,6 +285,7 @@ test('F-01/02 remote Host allowlist, QR login and companion socket lifecycle', a
   assert.equal((await route(endpoint)).body.preferredUrl, on.body.preferredUrl);
   const remotePort = Number(remote.port);
   const ownerKey = fileSystem.readFileSync(filePath.join(dataDir, 'owner_local_secret.key'), 'utf8').trim();
+  let remoteBearer;
   for (const address of ['localhost', '100.80.1.2', '192.168.1.10']) {
     const host = address + ':' + remotePort;
     for (const [pathname, contentType] of [['/', 'text/html'], ['/index.html', 'text/html'],
@@ -303,8 +305,11 @@ test('F-01/02 remote Host allowlist, QR login and companion socket lifecycle', a
     const login = await request(remotePort, '/api/auth/login', { host, body: { username: 'owner', password: ownerKey } });
     assert.equal(login.status, 200);
     assert.ok(login.body.token);
+    remoteBearer = login.body.token;
     assert.equal((await request(remotePort, '/api/state', { host, token: login.body.token })).status, 200);
-    assert.equal((await route('/api/state', { host })).status, 200);
+    assert.equal((await request(remotePort, '/api/state', { host, token })).status, 401);
+    assert.equal((await route('/api/state', { host })).status, address === 'localhost' ? 200 : 401);
+    assert.equal((await route('/api/state', { host, token: remoteBearer })).status, 200);
   }
   for (const host of ['machine.example', 'evil.example', '8.8.8.8']) {
     for (const result of [await request(remotePort, '/', { host }),
@@ -315,10 +320,13 @@ test('F-01/02 remote Host allowlist, QR login and companion socket lifecycle', a
     }
   }
   const sessionDb = openDb();
+  const remoteDigest = createHash('sha256').update(remoteBearer).digest('hex');
   try {
     sessionDb.prepare("UPDATE sessions SET role='OBSERVER' WHERE token=?").run(token);
+    sessionDb.prepare(`UPDATE sessions SET role='OBSERVER' WHERE token='remote-session:' ||
+      (SELECT token_id FROM remote_access_tokens WHERE token_sha256=?)`).run(remoteDigest);
     assert.equal((await route(endpoint)).status, 403);
-    assert.equal((await request(remotePort, '/api/state', { token })).status, 403);
+    assert.equal((await request(remotePort, '/api/state', { token: remoteBearer })).status, 403);
   } finally {
     sessionDb.prepare("UPDATE sessions SET role='OWNER' WHERE token=?").run(token);
     sessionDb.close();
@@ -333,7 +341,9 @@ test('F-01/02 remote Host allowlist, QR login and companion socket lifecycle', a
   assert.equal((await route('/api/state', { host: '100.80.1.2' })).status, 403);
   const second = await route(endpoint, { body: { enabled: true } });
   const secondPort = Number(new URL(second.body.preferredUrl).port);
-  assert.equal((await request(secondPort, endpoint, { token, body: { enabled: false } })).body.enabled, false);
+  const secondLogin = await request(secondPort, '/api/auth/login', { body: { username: 'owner', password: ownerKey } });
+  assert.equal(secondLogin.status, 200);
+  assert.equal((await request(secondPort, endpoint, { token: secondLogin.body.token, body: { enabled: false } })).body.enabled, false);
   await assert.rejects(request(secondPort, '/api/state', { token }), { code: 'ECONNREFUSED' });
   const third = await route(endpoint, { body: { enabled: true } });
   await app.close();
@@ -381,8 +391,18 @@ test('AC-MVC-04 serves the fixed view allowlist before Local and Remote login', 
       bodies.set(pathname, asset.body);
     }
     assert.equal(bodies.get('/'), bodies.get('/index.html'), listener);
-    assert.match(bodies.get('/'), /<link rel="stylesheet" href="\/views\/styles\.css">/, listener);
-    assert.match(bodies.get('/'), /<script type="module" src="\/views\/app\.js"><\/script>/, listener);
+    const distribution = loadFrontendDistribution();
+    const manifest = JSON.parse(fileSystem.readFileSync(filePath.join(distribution.directory, '.vite', 'manifest.json'), 'utf8'));
+    const entry = manifest['index.html'];
+    const entryPaths = [['/' + entry.file, 'text/javascript'], ...entry.css.map((stylesheet) => ['/' + stylesheet, 'text/css'])];
+    // Kiểm entry thực của cùng bản dựng trên cả cổng Local và listener Remote.
+    for (const [pathname, contentType] of entryPaths) {
+      assert.ok(bodies.get('/').includes(`"${pathname}"`), `${listener} ${pathname}`);
+      const asset = await request(listenerPort, pathname, { host });
+      assert.equal(asset.status, 200, `${listener} ${pathname}`);
+      assert.equal(asset.contentType, `${contentType}; charset=utf-8`);
+      assert.equal(asset.body, fileSystem.readFileSync(distribution.get(pathname).filePath, 'utf8'));
+    }
     assert.equal(bodies.get('/styles.css'), bodies.get('/views/styles.css'), listener);
     assert.equal(bodies.get('/app.js'), bodies.get('/views/app.js'), listener);
 
@@ -399,15 +419,18 @@ test('AC-MVC-04 serves the fixed view allowlist before Local and Remote login', 
 });
 
 test('AC-MVC-03 keeps server controllers private and closes both listeners once', async (t) => {
-  const { app, route, port, token } = await fixture(t, () => ({ system: { networkInterfaces } }));
+  const { app, route, port, ['dataDir']: dataDirectory } = await fixture(t, () => ({ system: { networkInterfaces } }));
   const enabled = await route('/api/remote/web-access', { body: { enabled: true } });
   assert.equal(enabled.status, 200);
   const remotePort = Number(new URL(enabled.body.preferredUrl).port);
+  const ownerKey = fileSystem.readFileSync(filePath.join(dataDirectory, 'owner_local_secret.key'), 'utf8').trim();
+  const login = await request(remotePort, '/api/auth/login', { body: { username: 'owner', password: ownerKey } });
+  assert.equal(login.status, 200);
   for (const controller of ['http.mjs', 'remote_access.mjs']) {
     const pathname = '/controllers/' + controller;
     const notFound = { ok: false, status: 404, error: 'NOT_FOUND' };
     assert.equal((await request(remotePort, pathname)).status, 401);
-    for (const result of [await request(port, pathname), await request(remotePort, pathname, { token })]) {
+    for (const result of [await request(port, pathname), await request(remotePort, pathname, { token: login.body.token })]) {
       assert.equal(result.status, 404, pathname);
       assert.deepEqual(result.body, notFound);
     }
@@ -542,7 +565,7 @@ test('AC-UX-06 Antigravity Add Account verifies an opaque binding under an Owner
   assert.equal(listed.body.antigravityBindings.length, 2);
   const [firstBinding, secondBinding] = listed.body.antigravityBindings;
   assert.deepEqual(Object.keys(firstBinding).sort(), ['bindingId', 'label']);
-  assert.equal(firstBinding.label, 'vinh@Ubuntu-First');
+  assert.equal(firstBinding.label, 'Ubuntu-First');
   assert.match(firstBinding.bindingId, /^[a-f0-9]{32}$/u);
   assert.equal(JSON.stringify(listed.body.antigravityBindings).includes(f.authRoot), false);
   assert.equal(JSON.stringify(listed.body.antigravityBindings).includes('a'.repeat(64)), false);
@@ -696,7 +719,8 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
         probes.push(options);
         return {
           codex: { liveVerified: true, mappedWorkspaceType: 'BUSINESS', workspaceName: 'Fixture workspace',
-            emailMasked: 'f***@example.test', primaryWindow: { usedPct: 38, windowDurationMins: 300, resetsAtIso: resetAtUtc } },
+            accountEmail: 'fixture-owner@example.test', emailMasked: 'f***@example.test',
+            primaryWindow: { usedPct: 38, windowDurationMins: 300, resetsAtIso: resetAtUtc } },
           antigravity: { probeStatus: 'UNKNOWN' },
         };
       },
@@ -734,6 +758,7 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   assert.deepEqual(codex.discoveredAccounts.map(({ workspaceType }) => workspaceType).sort(), ['BUSINESS', 'PERSONAL']);
   const business = codex.discoveredAccounts.find(({ workspaceType }) => workspaceType === 'BUSINESS');
   assert.deepEqual(business.windows, { '5h': quota, '7d': null });
+  assert.equal(business.accountEmail, 'fixture-owner@example.test');
   assert.equal(business.emailMasked, 'f***@example.test');
   assert.equal(codex.discoveredAccounts.find(({ workspaceType }) => workspaceType === 'PERSONAL').usedPct, null);
   assert.equal(agy.discoveredAccounts[0].status, 'UNKNOWN');
@@ -750,6 +775,84 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
   const calls = fileSystem.readFileSync(filePath.join(f.base, 'probe-calls.txt'), 'utf8').trim().split('\n').sort();
   assert.deepEqual(calls, ['codex-sample', 'codex-sample', 'custom', 'custom']);
   assert.deepEqual(probes.map(({ forceRefresh }) => forceRefresh), [false, true, true]);
+});
+
+test('UAT 3.2 trả Gmail Codex từ auth_dir của hồ sơ cho Owner và giữ email ngoài snapshot và SQLite', async (testContext) => {
+  const fixtureEmail = 'ctuet-fixture@example.test';
+  const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+  const claims = Buffer.from(JSON.stringify({ email: fixtureEmail })).toString('base64url');
+  const identityToken = [header, claims, ''].join('.');
+  const application = await fixture(testContext, ({ authRoot }) => ({ m32: {
+    policyPath: policyPath(), authRoots: [authRoot],
+    inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 1230 }),
+    /** Trả thông tin native khác để bắt lỗi lấy nhầm Gmail từ Codex mặc định của máy. */
+    discoverAccountsProbe() {
+      return { codex: { accountEmail: 'native-fixture@example.test', liveVerified: true, mappedWorkspaceType: 'PERSONAL' },
+        antigravity: { probeStatus: 'UNKNOWN' } };
+    },
+    /** Trả snapshot đã chuẩn hóa để kiểm đường lưu dữ liệu thật mà không khởi chạy Codex. */
+    probeProfileSnapshot() {
+      return { probeStatus: 'LIVE', observedAtUtc: '2026-12-03T08:00:00.000Z', validUntilUtc: resetAtUtc,
+        windows: { '5h': quota, '7d': null } };
+    },
+  } }));
+  const profilesPath = '/api/account-profiles';
+  const discoveryPath = '/api/accounts/discovered';
+  const profileDirectory = filePath.join(application.authRoot, 'custom-codex');
+  fileSystem.mkdirSync(profileDirectory);
+  const credentialPath = filePath.join(profileDirectory, 'auth.json');
+  const profileIdentifier = 'ctuet-workspace';
+  fileSystem.writeFileSync(credentialPath, JSON.stringify({ tokens: { id_token: identityToken } }));
+  const registration = await application.route(profilesPath, { body: { ['profileId']: profileIdentifier,
+    provider: 'codex', workspaceType: 'BUSINESS', workspaceName: 'Ctuet', ['authDir']: profileDirectory } });
+  assert.equal(registration.status, 201);
+  assert.equal((await application.route(profilesPath, { token: null })).status, 401);
+  assert.equal((await application.route(discoveryPath, { token: 'wrong-owner-bearer' })).status, 401);
+
+  /** Đọc hồ sơ vừa đăng ký từ payload Owner và từ chối phản hồi có nhầm định danh. */
+  async function readProfile() {
+    const response = await application.route(profilesPath);
+    assert.equal(response.status, 200);
+    assert.doesNotMatch(JSON.stringify(response.body), /auth_dir|authDir|id_token/u);
+    assert.equal(JSON.stringify(response.body).includes(identityToken), false);
+    return response.body.profiles.find(({ profileId }) => profileId === profileIdentifier);
+  }
+  const registered = await readProfile();
+  assert.equal(registered.workspaceName, 'Ctuet');
+  assert.equal(registered.accountEmail, fixtureEmail);
+  assert.equal(registered.emailMasked, 'c***@example.test');
+  const discovered = await application.route(discoveryPath + '?refresh=1');
+  const discoveredRegistration = discovered.body.registeredProfiles.find(({ profileId }) => profileId === profileIdentifier);
+  assert.equal(discoveredRegistration.accountEmail, fixtureEmail);
+  assert.equal(discoveredRegistration.emailMasked, 'c***@example.test');
+  assert.equal(JSON.stringify(discovered.body).includes(identityToken), false);
+
+  // Kiểm cả snapshot và byte của SQLite/WAL để bắt email được lưu ngoài ý muốn.
+  const storedDatabase = application.openDb();
+  try {
+    const snapshots = storedDatabase.prepare('SELECT payload_json FROM usage_probe_snapshots WHERE profile_id = ?').all(profileIdentifier);
+    assert.equal(snapshots.length, 1);
+    assert.equal(JSON.stringify(snapshots).includes(fixtureEmail), false);
+  } finally { storedDatabase.close(); }
+  for (const filename of fileSystem.readdirSync(application.dataDir).filter((name) => name.startsWith('harness_state.db'))) {
+    const storedBytes = fileSystem.readFileSync(filePath.join(application.dataDir, filename));
+    assert.equal(storedBytes.includes(fixtureEmail), false);
+    assert.equal(storedBytes.includes(identityToken), false);
+  }
+
+  fileSystem.writeFileSync(credentialPath, JSON.stringify({ email: 'standalone-fixture@example.test' }));
+  assert.equal((await readProfile()).accountEmail, 'standalone-fixture@example.test');
+  fileSystem.writeFileSync(credentialPath, '{');
+  assert.equal((await readProfile()).accountEmail, null);
+  fileSystem.unlinkSync(credentialPath);
+  assert.equal((await readProfile()).accountEmail, null);
+
+  const redirectedDirectory = filePath.join(application.authRoot, 'redirected-codex');
+  fileSystem.mkdirSync(redirectedDirectory);
+  fileSystem.writeFileSync(filePath.join(redirectedDirectory, 'auth.json'), JSON.stringify({ email: fixtureEmail }));
+  fileSystem.rmdirSync(profileDirectory);
+  fileSystem.symlinkSync(redirectedDirectory, profileDirectory, 'junction');
+  assert.equal((await readProfile()).accountEmail, null);
 });
 
 test('AC-UX-02 remote control and KeepAwake validate before invoking safe fixtures', async (t) => {
@@ -1001,7 +1104,7 @@ test('Session deletion removes dependent records and preserves integrated or act
       assert.equal(blocked.body.error, 'ERR_TASK_IN_USE');
       assert.ok(db.prepare('SELECT 1 FROM tasks WHERE task_id=?').get(ids[name]));
     }
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 27);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 30);
   } finally { db.close(); }
 });
 

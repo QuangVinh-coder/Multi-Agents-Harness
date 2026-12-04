@@ -1,4 +1,4 @@
-/** Kiểm tra bản Portable bằng một thư mục ứng dụng và một thư mục dữ liệu mới trên ổ đĩa. */
+/** Kiểm tra bản Portable với thư mục gói, dữ liệu và dự án riêng. */
 import assert from 'node:assert/strict';
 import fileSystem from 'node:fs';
 import os from 'node:os';
@@ -8,13 +8,15 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { packageWindowsPortable } from './package_windows.mjs';
+import { loadFrontendDistribution, verifyFrontendDistributionTree } from '../src/controllers/frontend_distribution.mjs';
+import { hashProjectRoot } from '../src/core/workspace_isolation.mjs';
 
 /** Kiểm tra manifest với tệp thật trong gói và xác nhận các tệp khởi chạy cần có.
  * @param {string} directory Thư mục gói Portable vừa tạo.
  * @returns {object} Manifest đã xác minh.
  * @throws Khi manifest, mã băm hoặc danh sách tệp không khớp gói.
  */
-function verifyManifest(directory) {
+export function verifyManifest(directory) {
   const manifest = JSON.parse(fileSystem.readFileSync(filePath.join(directory, 'RELEASE_MANIFEST.json'), 'utf8'));
   const files = [];
   /** Gom đường dẫn và mã băm của từng tệp trong gói, bỏ manifest và vùng dữ liệu. */
@@ -50,16 +52,35 @@ function verifyManifest(directory) {
   assert.deepEqual(manifest.files, files);
   assert.equal(manifest.packageSha256, packageSha256);
   for (const file of ['.portable', 'Start-AgentHarness.cmd', 'Launch-AgentHarness-GUI.vbs', 'src/server.mjs',
-    'scripts/windows_m4_guard.c', 'scripts/windows_m4_guard.exe']) {
+    'scripts/windows_m4_guard.c', 'scripts/windows_m4_guard.exe', 'dist/index.html', 'dist/.vite/manifest.json']) {
     assert.ok(files.some((entry) => entry.path === file), `Missing ${file}`);
   }
+  verifyFrontendDistributionTree(loadFrontendDistribution(filePath.join(directory, 'dist')));
   return manifest;
 }
 
-/** Kiểm helper trên chương trình Node fixture trong snapshot, không gọi provider hay CLI thật. */
-async function verifyWindowsM4Guard(directory) {
-  const helperPath = filePath.join(directory, 'scripts', 'windows_m4_guard.exe');
-  const fixturePath = filePath.join(directory, 'scripts', 'windows-m4-job-fixture.mjs');
+/** So mã băm HTML, JS và CSS nhận qua HTTP với tệp đúng trong gói đã xác minh. */
+async function verifyFrontendResponses(baseUrl, directory, manifest) {
+  const distribution = loadFrontendDistribution(filePath.join(directory, 'dist'));
+  const hashes = new Map(manifest.files.map((file) => [file.path, file.sha256]));
+  // Chỉ tải tệp thực được dùng làm HTML, stylesheet hoặc bundle của bản Portable.
+  for (const [urlPath, asset] of distribution.entries()) {
+    if (!asset.contentType.startsWith('text/')) continue;
+    const relativePath = filePath.relative(directory, asset.filePath).split(filePath.sep).join('/');
+    const response = await fetch(baseUrl + urlPath, { signal: AbortSignal.timeout(5_000) });
+    assert.equal(response.status, 200, urlPath);
+    assert.equal(response.headers.get('content-type'), asset.contentType, urlPath);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff', urlPath);
+    assert.equal(response.headers.get('cache-control'), 'no-store', urlPath);
+    assert.equal(createHash('sha256').update(new Uint8Array(await response.arrayBuffer())).digest('hex'),
+      hashes.get(relativePath), urlPath);
+  }
+}
+
+/** Chạy helper trong gói với fixture và tệp dấu kiểm đặt ở thư mục dữ liệu tạm. */
+async function verifyWindowsM4Guard(packageDirectory, fixtureDirectory) {
+  const helperPath = filePath.join(packageDirectory, 'scripts', 'windows_m4_guard.exe');
+  const fixturePath = filePath.join(fixtureDirectory, 'windows-m4-job-fixture.mjs');
   const fixtureSource = `
 import fileSystem from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -81,11 +102,11 @@ if (role === 'grandchild') {
 `;
   fileSystem.writeFileSync(fixturePath, fixtureSource, 'utf8');
 
-  /** Khởi chạy fixture qua helper với handshake rỗng trong snapshot tạm. */
+  /** Khởi chạy fixture qua helper với handshake rỗng trong thư mục tạm. */
   function startFixture(parentMarkerPath, heartbeatPath, shouldStart = true) {
     const child = spawn(helperPath, ['--m4-run-v1', process.execPath, fixturePath,
       'parent', parentMarkerPath, heartbeatPath], {
-      cwd: directory, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: fixtureDirectory, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
     let standardOutput = '';
     let standardError = '';
@@ -131,8 +152,8 @@ if (role === 'grandchild') {
     return result;
   }
 
-  const prelaunchMarker = filePath.join(directory, 'guard-prelaunch.marker');
-  const prelaunchHeartbeat = filePath.join(directory, 'guard-prelaunch.heartbeat');
+  const prelaunchMarker = filePath.join(fixtureDirectory, 'guard-prelaunch.marker');
+  const prelaunchHeartbeat = filePath.join(fixtureDirectory, 'guard-prelaunch.heartbeat');
   const prelaunch = startFixture(prelaunchMarker, prelaunchHeartbeat, false);
   prelaunch.child.stdin.write('C');
   const prelaunchResult = await waitForClose(prelaunch);
@@ -140,8 +161,8 @@ if (role === 'grandchild') {
   assert.equal(fileSystem.existsSync(prelaunchMarker), false);
 
   for (const controlAction of ['cancel', 'disconnect']) {
-    const parentMarker = filePath.join(directory, `guard-${controlAction}.marker`);
-    const heartbeatPath = filePath.join(directory, `guard-${controlAction}.heartbeat`);
+    const parentMarker = filePath.join(fixtureDirectory, `guard-${controlAction}.marker`);
+    const heartbeatPath = filePath.join(fixtureDirectory, `guard-${controlAction}.heartbeat`);
     const fixture = startFixture(parentMarker, heartbeatPath);
     await fixture.ready;
     await waitForFile(parentMarker);
@@ -163,29 +184,90 @@ if (role === 'grandchild') {
 /** Xóa thư mục tạm của bài kiểm thử và xác nhận thư mục đã biến mất. */
 function removeTempDir(directory) {
   if (!directory) return;
-  fileSystem.rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  // Windows có thể còn giữ tệp một lúc sau khi tiến trình chạy gói đã thoát.
+  fileSystem.rmSync(directory, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
   assert.ok(!fileSystem.existsSync(directory), `Temporary directory still exists at ${directory}`);
 }
 
 /**
- * Mở server loopback từ bản Portable vừa tạo, kiểm API và kiểm dữ liệu sau khi mở lại.
+ * Mở server loopback từ bản Portable mới hoặc có sẵn, kiểm API và dữ liệu sau khi mở lại.
+ * @param {object} [options] Thư mục do bên gọi giữ hoặc cờ giữ lại thư mục tạm sau khi thành công.
  * @returns Kết quả smoke test cùng mã băm của gói đã kiểm.
  * @throws Khi manifest, API hoặc việc dọn thư mục tạm không đạt kiểm tra.
  */
-export async function runCleanRoomSmokeTest() {
+export async function runCleanRoomSmokeTest({
+  packageDirectory = process.env.HARNESS_CLEAN_ROOM_PACKAGE_DIR, keepPackageDirectory = false,
+} = {}) {
   let cleanAppDir;
   let cleanDataDir;
+  let cleanProjectDirectory;
+  let passed = false;
   let app;
   let baseUrl;
   let token;
 
-  /** Khởi động máy chủ từ gói đã chép và lưu URL loopback để gửi yêu cầu thử. */
-  async function start(createHarnessServer) {
-    app = createHarnessServer({ repoRoot: cleanAppDir, dataDir: cleanDataDir });
-    const listening = once(app.server, 'listening');
-    app.server.listen(0, '127.0.0.1');
-    await listening;
-    baseUrl = `http://127.0.0.1:${app.server.address().port}`;
+  /** Mở server từ gói và chuyển các thao tác ghi dự án sang thư mục dự án tạm. */
+  async function start() {
+    const bootstrap = `
+      import { createHarnessServer } from './src/server.mjs';
+      import { once } from 'node:events';
+      const application = createHarnessServer({ repoRoot: process.argv[2], dataDir: process.argv[1] });
+      let closing = false;
+      async function shutdown() {
+        if (closing) return;
+        closing = true;
+        try {
+          await application.close();
+          process.exit(0);
+        } catch (error) {
+          console.error(error);
+          process.exit(1);
+        }
+      }
+      process.once('message', async (message) => {
+        if (message?.type === 'shutdown') await shutdown();
+      });
+      process.once('disconnect', shutdown);
+      const listening = once(application.server, 'listening');
+      application.server.listen(0, '127.0.0.1');
+      await listening;
+      process.send({ port: application.server.address().port });
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '--eval', bootstrap, cleanDataDir, cleanProjectDirectory], {
+      cwd: cleanAppDir, windowsHide: true, shell: false, stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    });
+    const exited = once(child, 'exit');
+    void exited.catch(() => undefined);
+    let diagnostics = '';
+    child.stderr.on('data', (chunk) => { diagnostics = (diagnostics + chunk).slice(-4096); });
+    app = {
+      /** Giữ IPC tới khi server đóng SQLite, với mốc dừng cưỡng bức nếu child không thoát. */
+      async close() {
+        const forceShutdown = setTimeout(() => child.kill('SIGKILL'), 5000);
+        let exitTimeout;
+        try {
+          if (child.connected) child.send({ type: 'shutdown' }, (error) => {
+            if (error) child.kill('SIGKILL');
+          });
+          const [code] = await Promise.race([
+            exited,
+            new Promise((resolve, reject) => {
+              exitTimeout = setTimeout(() => reject(new Error('Clean-Room server chưa thoát sau khi dừng.')), 10_000);
+            }),
+          ]);
+          if (code !== 0) throw new Error(`Clean-Room server thoát với mã ${code}. ${diagnostics}`);
+        } finally {
+          clearTimeout(forceShutdown);
+          clearTimeout(exitTimeout);
+        }
+      },
+    };
+    const [message] = await Promise.race([
+      once(child, 'message', { signal: AbortSignal.timeout(15_000) }),
+      exited.then(([code]) => { throw new Error(`Clean-Room server không mở được (${code}). ${diagnostics}`); }),
+    ]);
+    assert.ok(Number.isInteger(message.port));
+    baseUrl = `http://127.0.0.1:${message.port}`;
   }
 
   /** Gửi yêu cầu JSON tới máy chủ thử và kiểm tra mã HTTP cùng cờ ok trong phản hồi.
@@ -209,20 +291,26 @@ export async function runCleanRoomSmokeTest() {
   }
 
   try {
-    cleanAppDir = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'Agent Harness App-'));
+    cleanAppDir = packageDirectory ? filePath.resolve(packageDirectory)
+      : fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'Agent Harness App-'));
     cleanDataDir = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'Agent Harness Data-'));
-    packageWindowsPortable({ outDir: cleanAppDir });
+    cleanProjectDirectory = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'Agent Harness Project-'));
+    if (!fileSystem.existsSync(filePath.join(cleanAppDir, 'RELEASE_MANIFEST.json'))) {
+      packageWindowsPortable({ outDir: cleanAppDir });
+    }
+    cleanAppDir = fileSystem.realpathSync(cleanAppDir);
     const manifest = verifyManifest(cleanAppDir);
     assert.ok(!fileSystem.existsSync(filePath.join(cleanAppDir, '.agents')));
-    assert.ok(!fileSystem.existsSync(filePath.join(cleanAppDir, 'node_modules')),
-      'Windows Portable production bundle must never include node_modules or Playwright.');
+    // Duyệt cả cha của gói vì Node có thể phân giải dependency cài bên ngoài thư mục Portable.
+    for (let directory = cleanAppDir; ; directory = filePath.dirname(directory)) {
+      assert.ok(!fileSystem.existsSync(filePath.join(directory, 'node_modules')), directory);
+      if (filePath.dirname(directory) === directory) break;
+    }
     assert.ok(!manifest.files.some((entry) => /(?:^|\/)(?:node_modules|playwright)(?:\/|$)/i.test(entry.path)),
       'RELEASE_MANIFEST.json must never contain Playwright or node_modules.');
-    await verifyWindowsM4Guard(cleanAppDir);
-    // Nạp điểm vào từ bản vừa chép để phát hiện tài nguyên hoặc module thiếu trong gói.
-    const serverUrl = pathToFileURL(filePath.join(cleanAppDir, 'src', 'server.mjs'));
-    const { createHarnessServer } = await import(serverUrl.href);
-    await start(createHarnessServer);
+    await verifyWindowsM4Guard(cleanAppDir, cleanDataDir);
+    await start();
+    await verifyFrontendResponses(baseUrl, cleanAppDir, manifest);
 
     const generatedSecret = fileSystem.readFileSync(filePath.join(cleanDataDir, 'owner_local_secret.key'), 'utf8').trim();
     assert.ok(generatedSecret.length >= 16);
@@ -273,8 +361,10 @@ export async function runCleanRoomSmokeTest() {
 
     const openLaneId = 'lane-clean-room-continuation';
     await request('/api/lanes/dispatch', { status: 201, body: { taskId, laneId: openLaneId } });
-    // F-24: chặn cứng xoay chéo BUSINESS -> PERSONAL khi hết hạn mức.
-    const blockedFailover = await request('/api/agent/simulate-429', { status: 429, body: { laneId: openLaneId } });
+    const classificationPath = '/api/projects/' + hashProjectRoot(fileSystem.realpathSync.native(cleanProjectDirectory)) +
+      '/data-classification';
+    await request(classificationPath, { method: 'PUT', body: { dataClassification: 'WORK_CONFIDENTIAL' } });
+    const blockedFailover = await request('/api/agent/simulate-429', { status: 403, body: { laneId: openLaneId } });
     assert.equal(blockedFailover.error, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
     assert.equal(blockedFailover.activeWorkspace, 'NONE');
     assert.equal(blockedFailover.activeSlotId, null);
@@ -297,7 +387,8 @@ export async function runCleanRoomSmokeTest() {
     for (const suffix of ['-wal', '-shm']) {
       assert.ok(!fileSystem.existsSync(filePath.join(cleanDataDir, 'harness_state.db' + suffix)));
     }
-    await start(createHarnessServer);
+    await start();
+    await verifyFrontendResponses(baseUrl, cleanAppDir, manifest);
     const restored = await request('/api/state');
     assert.deepEqual(restored, beforeRestart);
     assert.equal(restored.session.activeSlotId, null);
@@ -307,7 +398,10 @@ export async function runCleanRoomSmokeTest() {
     await request('/api/auth/logout', { body: {} });
     const unauthorized = await request('/api/state', { status: 401 });
     assert.equal(unauthorized.error, 'UNAUTHORIZED');
-    return { ok: true, manifestVerified: true, cleanRoomE2ePassed: true, packageSha256: manifest.packageSha256 };
+    assert.equal(verifyManifest(cleanAppDir).packageSha256, manifest.packageSha256);
+    passed = true;
+    return { ok: true, manifestVerified: true, cleanRoomE2ePassed: true, packageSha256: manifest.packageSha256,
+      ...(packageDirectory || keepPackageDirectory ? { packageDirectory: cleanAppDir } : {}) };
   } finally {
     try {
       await app?.close();
@@ -315,7 +409,11 @@ export async function runCleanRoomSmokeTest() {
       try {
         removeTempDir(cleanDataDir);
       } finally {
-        removeTempDir(cleanAppDir);
+        try {
+          removeTempDir(cleanProjectDirectory);
+        } finally {
+          if (!packageDirectory && (!keepPackageDirectory || !passed)) removeTempDir(cleanAppDir);
+        }
       }
     }
   }

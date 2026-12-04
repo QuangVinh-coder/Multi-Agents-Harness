@@ -25,3 +25,14 @@ Thứ tự ưu tiên khi mâu thuẫn: **Chỉ thị trực tiếp của Owner (
 | `error-ledger.md` | Cổng trước khi báo xong, vòng tự học cải thiện tự động sau mỗi sai lầm (`OL-2026-12-02-A06`) và sổ lỗi đã gặp |
 | `owner-dialogue-log.md` | Sổ ghi nguyên văn lời Owner `docs/owner-log/` |
 | [`documentation-cleanup.md`](documentation-cleanup.md) | Phạm vi Maintainer, phòng lỗi tái diễn và đồng bộ hướng dẫn khi cập nhật, đổi tên hoặc bỏ luật, skill hay tài liệu |
+
+## Tra cứu nghiệp vụ và kiểm định hậu H1
+
+| Nhu cầu | Nguồn |
+|---|---|
+| Độc lập phiên, đổi reviewer theo hãng và model | [Company workflow](company-workflow.md#độc-lập-qa-và-cto-theo-ol-2026-12-03-a14) và [TW-11](team-workflow.md#tw-11--xác-nhận-độc-lập-khi-phân-công-lại-reviewer) |
+| PEAS, khả dụng model và giao lượt | [Control plane](control-plane-governance.md#năng-lực-theo-vai-và-điều-kiện-giao-lượt-hậu-h1) |
+| Context Manifest, hồi quy cùng invariant | [Execution contract](codex-execution-contract.md#context-manifest-và-hồi-quy-toàn-bộ-đường-thực-thi) |
+| Đầu ra tám vai, Soft Rubric và DecisionRecord | [Scorecard](review-scorecard.md#hợp-đồng-đầu-ra-theo-vai) |
+| Lớp bằng chứng, authorityEvidence, advisory và seal | [Evidence](evidence-and-claims.md#ev-10--lớp-bằng-chứng-của-cải-tổ-harness), [Owner log](owner-dialogue-log.md#ol-08--xác-minh-thẩm-quyền-khi-đóng-hoặc-hoãn-req), [Risk register](risk-register.md#rủi-ro-hậu-h1-và-advisory-khi-qa-đã-đạt) |
+| Họ lỗi, bài học và bốn đồ thị | [Error ledger](error-ledger.md#failure-taxonomy-và-bài-học-tổng-quát), [Documentation cleanup](documentation-cleanup.md#bộ-hiện-vật-bắt-buộc-từ-h1) |

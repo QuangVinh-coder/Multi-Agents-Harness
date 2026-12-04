@@ -10,12 +10,14 @@ import { fenceOrchestrator, withImmediateTransaction } from '../models/harness_d
 import { createFileSystemError, isPathWithin, isSafeId, pathKey, sha256 } from './safe_file_system_operation.mjs';
 import { isModelId, nativeExecutable, resolveDispatchFastMode, validateSlotWithPolicy } from './model_policy.mjs';
 import { isWorkspaceCompatibleForQuota, latestPhysicalUsage } from './usage_probes.mjs';
+import { readLaneOwnerBlock } from './steering_router.mjs';
 import { hashProjectRoot } from './workspace_isolation.mjs';
-import { assertNoAntigravityWindowsFallback } from './antigravity_windows_subsystem_transport.mjs';
-import { evaluateComplianceOperation } from './provider_compliance_gate.mjs';
+import { assertNoAntigravityWindowsFallback, resolveAccountProfileTransport,
+  selectAntigravityWindowsSubsystemUsage } from './antigravity_windows_subsystem_transport.mjs';
+import { assertComplianceAllowed, evaluateComplianceOperation, evaluateDataBoundaryPolicy,
+  isRunnableAccountComplianceStatus } from './provider_compliance_gate.mjs';
 
 const GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL = 'global-account-pool';
-const BLOCKED_COMPLIANCE_STATES = new Set(['PROHIBITED', 'POLICY_BLOCKED', 'EXPIRED', 'UNKNOWN']);
 
 const routingMode = 'live_usage_dynamic';
 const live = ['RESERVED', 'RUNNING', 'START_UNKNOWN'];
@@ -44,10 +46,15 @@ export function openWorkerSupervisor({
   ownerIdentity,
   publish = () => {},
   antigravityWslProfiles = null,
+  readProjectDataClassification = () => 'STANDARD',
+  stopRecoveredWindowsSubsystemWorker = null,
+  spawnWorkerProcess = spawn,
+  revalidateBeforeSpawn = null,
 }) {
   let closing = false;
   const children = new Map();
   const pending = new Set();
+  const windowsSubsystemRecovery = new Map();
   const read = db.prepare('SELECT * FROM worker_runs WHERE run_id = ?');
   const getLane = db.prepare('SELECT * FROM lanes WHERE lane_id = ?');
   const getProfile = db.prepare('SELECT * FROM account_profiles WHERE profile_id = ?');
@@ -56,10 +63,14 @@ export function openWorkerSupervisor({
   const iso = () => new Date(now()).toISOString();
 
   /** Kiểm tra hồ sơ trước khi cấp quyền Worker theo cột compliance_status và danh sách thu hồi trong SQLite (POL-05 / POL-08). */
-  function assertWorkerProfileCompliance(profile) {
-    if (profile.compliance_status && BLOCKED_COMPLIANCE_STATES.has(String(profile.compliance_status).toUpperCase())) {
+  function assertWorkerProfileCompliance(profile, projectIdentifier) {
+    if (!profile) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
+    if (!isRunnableAccountComplianceStatus(profile.compliance_status)) {
       throw createFileSystemError('ERROR_COMPLIANCE_PROHIBITED');
     }
+    assertComplianceAllowed(evaluateDataBoundaryPolicy({
+      dataClassification: readProjectDataClassification(projectIdentifier), targetWorkspace: profile.workspace_type,
+    }));
     let revocations = [];
     try {
       revocations = db.prepare('SELECT policy_key AS policyKey, status, reason FROM compliance_policy_revocations').all();
@@ -67,12 +78,19 @@ export function openWorkerSupervisor({
       revocations = [];
     }
     const isCustomProvider = Boolean(policy?.providers?.[profile.provider]?.custom);
-    const transportKind = profile.provider === 'antigravity' && antigravityWslProfiles?.size > 0
-      ? 'wsl_isolated'
-      : 'official_cli';
+    const transportKind = resolveAccountProfileTransport(antigravityWslProfiles, profile);
+    if (transportKind === 'wsl_isolated' && (profile.auth_state === 'UNBOUND' ||
+      !selectAntigravityWindowsSubsystemUsage(antigravityWslProfiles ?? new Map(), profile.auth_dir, profile)?.registration)) {
+      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
+    }
+    if (transportKind === 'wsl_isolated' && db.prepare(`SELECT 1 FROM worker_runs AS worker
+      JOIN account_profiles AS account ON account.profile_id = worker.profile_id
+      WHERE account.physical_dir_key = ? AND worker.state = 'STOP_UNVERIFIED'`).get(profile.physical_dir_key)) {
+      throw createFileSystemError('ERR_PROFILE_LEASE_BUSY');
+    }
     const decision = evaluateComplianceOperation({
       provider: profile.provider,
-      transport: transportKind,
+      transport: transportKind === 'windows_native' ? 'official_cli' : transportKind,
       planScope: profile.workspace_type === 'BUSINESS' ? 'BUSINESS' : 'PERSONAL',
       operation: 'interactive_chat',
       nowMilliseconds: now(),
@@ -112,6 +130,14 @@ export function openWorkerSupervisor({
    * @throws ERR_SUBAGENT_SPAWN_LOCKED hoặc ERR_PROFILE_WORKSPACE_MISMATCH khi profile chưa dùng được.
    */
   function assertProfileRouting(session, profile) {
+    if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') {
+      const saved = db.prepare(`SELECT from_profile_id FROM orchestrator_checkpoints
+        WHERE session_id = ? AND orchestrator_generation = ?`).get(session.session_id, session.orchestrator_generation);
+      const waiting = saved && getProfile.get(saved.from_profile_id);
+      if (!waiting || (waiting.provider === profile.provider && waiting.physical_dir_key === profile.physical_dir_key)) {
+        throw createFileSystemError('ERR_ORCHESTRATOR_HIBERNATED');
+      }
+    }
     const active = session.active_profile_id && getProfile.get(session.active_profile_id);
     if (session.subagent_spawn_locked && active?.physical_dir_key === profile.physical_dir_key &&
       active.provider === profile.provider) throw createFileSystemError('ERR_SUBAGENT_SPAWN_LOCKED');
@@ -158,21 +184,25 @@ export function openWorkerSupervisor({
    * @param slot Slot model, effort và số Worker của grant.
    * @throws Lỗi quyền điều phối, dự án, lane hoặc grant nếu trạng thái không còn khớp.
    */
-  function reserve(args, requestHash, current, runId, fast, profile, slot) {
+  function claimResumeIntentAndReserveWorker(args, requestHash, current, runId, fast, profile, slot) {
     const { sessionId, orchestratorGeneration, requestId, taskId, laneId, grantId } = args;
     return withImmediateTransaction(db, () => {
       // Kiểm phiên và giữ lane trong một lượt ghi SQLite để hai lời gọi cùng lane không đặt chỗ đồng thời.
       const session = fenceOrchestrator(db, sessionId, orchestratorGeneration);
       const projectId = session.orchestrator_project_id;
-      if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw createFileSystemError('ERR_ORCHESTRATOR_HIBERNATED');
       assertProfileRouting(session, profile);
       if (!projectId || current.projectId !== projectId ||
         (profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL && profile.project_id !== projectId)) {
         throw createFileSystemError('ERR_PROJECT_MISMATCH');
       }
-      assertWorkerProfileCompliance(profile);
+      assertWorkerProfileCompliance(getProfile.get(profile.profile_id), projectId);
       const lane = getLane.get(laneId);
-      if (lane && (lane.task_id !== taskId || lane.dispatched_generation === null || lane.status === 'INTEGRATED' ||
+      assertDependencyOwnerDecision(projectId, laneId);
+      if (args.resumeIntentId) claimPendingResumeIntent(args, runId, projectId, lane);
+      if (!args.resumeIntentId && ['WAIT_DEPENDENCY', 'READY_TO_RESUME', 'BLOCKED_AWAITING_OWNER'].includes(lane?.status)) {
+        throw createFileSystemError(lane.status);
+      }
+      if (lane && (lane.task_id !== taskId || (!args.resumeIntentId && lane.dispatched_generation === null) || lane.status === 'INTEGRATED' ||
         lane.role !== slot.role || lane.model !== slot.model || lane.effort !== slot.effort)) {
         throw createFileSystemError('ERR_GRANT_SLOT_MISMATCH');
       }
@@ -198,6 +228,7 @@ export function openWorkerSupervisor({
         `).run(laneId, taskId, slot.role, slot.model, slot.effort, JSON.stringify([profile.profile_id]),
           iso(), orchestratorGeneration, current.task.project_context_json);
       } else {
+        if (args.resumeIntentId) db.prepare("UPDATE lanes SET status = 'OPEN' WHERE lane_id = ?").run(laneId);
         const lineage = [...new Set([...JSON.parse(lane.author_lineage_json), profile.profile_id])];
         db.prepare('UPDATE lanes SET dispatched_generation = ?, author_lineage_json = ?, updated_at = ? WHERE lane_id = ?')
           .run(orchestratorGeneration, JSON.stringify(lineage), iso(), laneId);
@@ -208,10 +239,40 @@ export function openWorkerSupervisor({
         VALUES (?,?,?,?,?,?,?,?,?,?,'RESERVED',?,?,?)
       `).run(runId, sessionId, projectId, taskId, laneId, grantId, profile.profile_id, orchestratorGeneration,
         requestId, requestHash, Number(fast.enabled), fast.evaluatedAtUtc, iso());
-      db.prepare('INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      db.prepare('INSERT INTO audit_events (event_id, action, actor_id, target_id, outcome, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
         randomUUID(), 'WORKER_RESERVED', session.username, runId, 'OK', JSON.stringify({ taskId, laneId,
           profileId: profile.profile_id, effectiveFastMode: fast.enabled, evaluatedAtUtc: fast.evaluatedAtUtc }), iso());
     });
+  }
+
+  /** Chặn consumer khi một producer trong cùng project đang cần Owner quyết định. */
+  function assertDependencyOwnerDecision(projectId, laneId) {
+    const block = readLaneOwnerBlock(db, projectId, laneId);
+    // Giữ mã lỗi steering cũ cho lane được Owner nêu đích danh.
+    if (!block.allowed && block.blockedByLaneId !== laneId) {
+      throw createFileSystemError(block.status, { blockedByLaneId: block.blockedByLaneId });
+    }
+  }
+
+  /** Nhận intent bên trong giao dịch reserve, để lỗi đặt chỗ tự hoàn tác cả bước nhận intent. */
+  function claimPendingResumeIntent(request, runId, projectId, lane) {
+    const intent = db.prepare(`
+      SELECT * FROM lane_resume_intents WHERE intent_id = ? AND project_id = ? AND task_id = ? AND lane_id = ?
+    `).get(request.resumeIntentId, projectId, request.taskId, request.laneId);
+    const bundle = JSON.parse(lane?.continuation_bundle_json ?? '{}');
+    const unsatisfied = db.prepare(`
+      SELECT 1 FROM lane_dependency_edges WHERE project_id = ? AND consumer_lane_id = ? AND status <> 'SATISFIED'
+    `).get(projectId, request.laneId);
+    if (!intent || !['WAIT_DEPENDENCY', 'READY_TO_RESUME'].includes(lane?.status) || unsatisfied ||
+        intent.grant_id !== request.grantId || intent.deterministic_request_id !== request.requestId ||
+        intent.checkpoint_revision !== (bundle.checkpointRevision ?? bundle.checkpoint?.revision)) {
+      throw createFileSystemError('ERR_RESUME_INTENT_STALE');
+    }
+    const claimed = db.prepare(`
+      UPDATE lane_resume_intents SET status = 'CLAIMED', claimed_by_run_id = ?, updated_at_utc = ?
+      WHERE intent_id = ? AND status = 'PENDING'
+    `).run(runId, iso(), intent.intent_id);
+    if (claimed.changes !== 1) throw createFileSystemError('ERR_RESUME_INTENT_ALREADY_CLAIMED');
   }
 
   /**
@@ -225,7 +286,9 @@ export function openWorkerSupervisor({
     const session = db.prepare('SELECT * FROM sessions WHERE session_id = ? AND role = ?').get(sessionId, 'OWNER');
     if (session?.orchestrator_generation !== orchestratorGeneration) throw createFileSystemError('ERR_STALE_ORCHESTRATOR_GENERATION');
     const existing = db.prepare('SELECT * FROM worker_runs WHERE session_id = ? AND request_id = ?').get(sessionId, args.requestId);
-    const requestHash = sha256(JSON.stringify(routeKeys.map((key) => args[key])));
+    const routingValues = routeKeys.map((key) => args[key]);
+    if (args.resumeIntentId) routingValues.push(args.resumeIntentId);
+    const requestHash = sha256(JSON.stringify(routingValues));
     // Cùng requestId chỉ dùng lại lượt cũ khi mọi trường định tuyến khớp.
     if (existing) {
       if (existing.request_sha256 !== requestHash) throw createFileSystemError('ERR_IDEMPOTENCY_PAYLOAD_MISMATCH');
@@ -239,6 +302,7 @@ export function openWorkerSupervisor({
     if (!slots?.length || slots.some((item) => item.routingMode !== routingMode)) throw createFileSystemError('ERR_GRANT_NOT_APPROVED');
     const profile = getProfile.get(profileId);
     if (!profile) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
+    if (profile.auth_state === 'UNBOUND') throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
     const slot = slots.find((item) => item.role === role && item.model === model && item.effort === effort && item.provider === profile.provider);
     if (!slot || profile.status !== 'ACTIVE') throw createFileSystemError('ERR_GRANT_SLOT_MISMATCH');
     let projectRoot;
@@ -249,7 +313,7 @@ export function openWorkerSupervisor({
       (profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL && profile.project_id !== projectId)) {
       throw createFileSystemError('ERR_PROJECT_MISMATCH');
     }
-    assertWorkerProfileCompliance(profile);
+    assertWorkerProfileCompliance(profile, projectId);
     return { session, task, profile, slot, projectId, projectRoot, requestHash, lane: getLane.get(laneId) };
   }
 
@@ -297,18 +361,41 @@ export function openWorkerSupervisor({
         resolve();
       }
       /** Lưu mã thoát, nhả claim, bỏ theo dõi tiến trình và báo kết quả cho dự án. */
-      function onExit(code, signal) {
-        db.prepare("UPDATE worker_runs SET state='EXITED',exit_code=?,exit_signal=?,updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','RUNNING','START_UNKNOWN')")
-          .run(code, signal, iso(), runId);
-        release(claim);
+      function finishExit(code, signal, verified) {
+        db.prepare(`UPDATE worker_runs SET state=?,exit_code=?,exit_signal=?,updated_at_utc=?
+          WHERE run_id=? AND state IN ('RESERVED','RUNNING','START_UNKNOWN','STOP_UNVERIFIED')`)
+          .run(verified ? 'EXITED' : 'STOP_UNVERIFIED', code, signal, iso(), runId);
+        if (verified) release({ ...claim, cleanupVerified: true });
+        else {
+          try {
+            broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'QUARANTINED', members: [] } });
+          } catch { /* SQLite vẫn giữ STOP_UNVERIFIED để khóa lần mở kế. */ }
+        }
         children.delete(runId);
-        notify(runId, 'worker-exited');
+        notify(runId, verified ? 'worker-exited' : 'worker-stop-unverified');
+      }
+      /** Với WSL, mã thoát của bridge không xác nhận unit Linux dừng nếu có lỗi. */
+      function onExit(code, signal) {
+        if (!spec.confirmWindowsSubsystemStop || (code === 0 && signal === null && !item.stopConfirmation)) {
+          finishExit(code, signal, true);
+          return;
+        }
+        const confirmation = requestWindowsSubsystemStop(item).then((verified) => finishExit(code, signal, verified));
+        pending.add(confirmation);
+        confirmation.then(() => pending.delete(confirmation), () => pending.delete(confirmation));
       }
       child.stdin.on('error', onInputError);
       child.once('spawn', onSpawn);
       child.on('error', onError);
       child.once('exit', onExit);
     });
+  }
+
+  /** Gộp các yêu cầu dừng cùng một Worker đang được theo dõi. */
+  function requestWindowsSubsystemStop(worker) {
+    worker.stopConfirmation ??= Promise.resolve().then(() => worker.spec.confirmWindowsSubsystemStop())
+      .then((outcome) => outcome?.stopped === true, () => false);
+    return worker.stopConfirmation;
   }
 
   /**
@@ -318,6 +405,46 @@ export function openWorkerSupervisor({
    * Nếu tiến trình đã mở nhưng chưa xác minh được, run có thể ở START_UNKNOWN.
    * @throws Promise bị từ chối khi bước kiểm quyền hoặc chuẩn bị thất bại, ví dụ quyền đã đổi, lane bận hoặc CLI không hợp lệ.
    */
+  function readTaskOwnership(taskId) {
+    return db.prepare('SELECT * FROM task_ownership_leases WHERE task_id = ?').get(taskId);
+  }
+
+  /** Kiểm lại Grant, profile, Fast và quyền sở hữu ở biên tạo tiến trình. Hook phải trả đồng bộ. */
+  function assertDispatchBinding(request, initialOwnership, profile, slot, fast, projectId, runId) {
+    const currentOwnership = readTaskOwnership(request.taskId);
+    const grant = db.prepare('SELECT slots_json FROM assignment_grants WHERE grant_id = ? AND task_id = ?')
+      .get(request.grantId, request.taskId);
+    const currentSlot = grant && JSON.parse(grant.slots_json).find((entry) =>
+      entry.role === slot.role && entry.model === slot.model && entry.effort === slot.effort &&
+      entry.provider === profile.provider && entry.presetId === slot.presetId && entry.routingMode === slot.routingMode);
+    const profileFast = resolveDispatchFastMode({ provider: profile.provider, workspaceType: profile.workspace_type,
+      profileFastMode: profile.fast_mode, policy, nowUtcMs: now() });
+    if (!currentSlot || profile.profile_id !== request.profileId || profile.status !== 'ACTIVE' ||
+        profileFast.enabled !== fast.enabled) throw createFileSystemError('ERR_GRANT_SLOT_MISMATCH');
+    validateSlotWithPolicy({ policy, presetId: currentSlot.presetId, slot: currentSlot, nowUtcMs: now(), scope: currentSlot.scope });
+    if ((initialOwnership || currentOwnership || request.ownershipLeaseVersion !== undefined) && (!currentOwnership || currentOwnership.status !== 'ACTIVE' ||
+        currentOwnership.project_id !== projectId || currentOwnership.session_id !== request.sessionId ||
+        (request.ownershipLeaseVersion !== undefined &&
+          (currentOwnership.lease_version !== request.ownershipLeaseVersion ||
+            (currentOwnership.writer_lane_id && currentOwnership.writer_lane_id !== request.laneId))) ||
+        (initialOwnership && initialOwnership.lease_version !== currentOwnership.lease_version))) {
+      throw createFileSystemError('ERROR_TASK_OWNERSHIP_VERSION_STALE');
+    }
+    if (request.resumeIntentId &&
+        !db.prepare("SELECT 1 FROM lane_resume_intents WHERE intent_id = ? AND claimed_by_run_id = ? AND status = 'CLAIMED'")
+          .get(request.resumeIntentId, runId)) {
+      throw createFileSystemError('ERR_RESUME_INTENT_STALE');
+    }
+    if (revalidateBeforeSpawn) {
+      const result = revalidateBeforeSpawn({ profileId: profile.profile_id, model: currentSlot.model,
+        effort: currentSlot.effort, fastMode: profileFast.enabled, taskId: request.taskId,
+        laneId: request.laneId, projectId, ownershipLease: currentOwnership ?? null });
+      if (result === false || result?.allowed === false || typeof result?.then === 'function') {
+        throw createFileSystemError('ERR_DISPATCH_BINDING_STALE');
+      }
+    }
+  }
+
   async function launch(args) {
     if (closing) throw createFileSystemError('ERR_WORKERS_CLOSING');
     if (!isModelId(args.model) || routeKeys.filter((key) => key !== 'orchestratorGeneration' && key !== 'model')
@@ -326,6 +453,9 @@ export function openWorkerSupervisor({
     }
     if (!Number.isSafeInteger(args.orchestratorGeneration) || args.orchestratorGeneration < 0) {
       throw createFileSystemError('ERR_INVALID_ORCHESTRATOR_GENERATION');
+    }
+    if (args.resumeIntentId !== undefined && !isSafeId(args.resumeIntentId)) {
+      throw createFileSystemError('ERR_INVALID_WORKER_REQUEST');
     }
     const current = lookup(args);
     if (current.existing) return { run: view(current.existing), deduplicated: true };
@@ -339,14 +469,15 @@ export function openWorkerSupervisor({
     const owner = { ...identity(), projectId, claimId: runId };
     const lease = broker.acquireLease({ ...owner, authDir: profile.auth_dir });
     const claim = { ...owner, physicalDirKey: lease.physicalDirKey, leaseVersion: lease.leaseVersion };
+    const initialOwnership = readTaskOwnership(args.taskId);
     let child;
     let reserved = false;
     try {
       if (lease.physicalDirKey !== profile.physical_dir_key) throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
-      reserve(args, current.requestHash, current, runId, fast, profile, slot);
+      claimResumeIntentAndReserveWorker(args, current.requestHash, current, runId, fast, profile, slot);
       reserved = true;
       const spec = await resolveLaunchSpec({ ...args, projectId, projectRoot: current.projectRoot,
-        task: current.task, profile, slot, fastMode: fast, runId });
+        task: current.task, profile, slot, fastMode: fast, runId, claim });
       if (!spec || !Array.isArray(spec.args) || !spec.args.every((arg) => typeof arg === 'string' && !arg.includes('\0')) ||
         typeof spec.stdin !== 'string' || !filePath.isAbsolute(spec.cwd ?? '') || !spec.env) {
         throw createFileSystemError('ERR_PROVIDER_ADAPTER_UNAVAILABLE');
@@ -355,7 +486,6 @@ export function openWorkerSupervisor({
       if (isPathWithin(pathKey(current.projectRoot), pathKey(cwd)) || pathKey(cwd) !== pathKey(spec.cwd)) {
         throw createFileSystemError('ERR_WORKSPACE_INSIDE_PROJECT');
       }
-      broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'STARTING' } });
       withImmediateTransaction(db, () => {
         // Chờ tạo cấu hình có thể làm phân công cũ đi. Kiểm các điều kiện lần cuối trong cùng lượt mở CLI.
         const session = fenceOrchestrator(db, args.sessionId, args.orchestratorGeneration);
@@ -365,8 +495,11 @@ export function openWorkerSupervisor({
           lane.dispatched_generation !== args.orchestratorGeneration || session.orchestrator_project_id !== projectId) {
           throw createFileSystemError('ERR_LANE_ALREADY_RUNNING');
         }
-        if (session.supervisor_state === 'HIBERNATED_WAITING_RESET') throw createFileSystemError('ERR_ORCHESTRATOR_HIBERNATED');
-        assertProfileRouting(session, profile);
+        const freshProfile = getProfile.get(profile.profile_id);
+        assertWorkerProfileCompliance(freshProfile, projectId);
+        assertProfileRouting(session, freshProfile);
+        assertDependencyOwnerDecision(projectId, args.laneId);
+        assertDispatchBinding(args, initialOwnership, freshProfile, slot, fast, projectId, runId);
         if (db.prepare("SELECT lane_ids_json FROM steering_events WHERE task_id=? AND kind='SCOPE_CONFLICT' AND state<>'CONSUMED'")
           .all(args.taskId).some((event) => JSON.parse(event.lane_ids_json).includes(args.laneId))) {
           throw createFileSystemError('ERR_SCOPE_CONFLICT_PENDING');
@@ -381,10 +514,16 @@ export function openWorkerSupervisor({
           provider: profile.provider,
           executablePath: executable,
           profileDirectory: profile.auth_dir,
+          ['profileId']: profile.profile_id,
         });
+        broker.renewLease({ ...claim, claim: { claimId: runId, phase: 'STARTING' } });
         // Truyền đối số thẳng cho CLI để dữ liệu trong đối số không đi qua trình thông dịch lệnh.
-        child = spawn(executable, spec.args, { cwd, env: spec.env, shell: false, windowsHide: true, detached: true,
+        child = spawnWorkerProcess(executable, spec.args, { cwd, env: spec.env, shell: false, windowsHide: true, detached: true,
           stdio: ['pipe', 'ignore', 'ignore'] });
+        if (args.resumeIntentId) {
+          db.prepare("UPDATE lane_resume_intents SET status = 'DISPATCHED', updated_at_utc = ? WHERE intent_id = ?")
+            .run(iso(), args.resumeIntentId);
+        }
       });
       await awaitLaunch(child, runId, claim, spec);
       return { run: view(read.get(runId)), deduplicated: false };
@@ -395,6 +534,14 @@ export function openWorkerSupervisor({
         child.unref();
       }
       if (reserved) {
+        if (!child && args.resumeIntentId) {
+          withImmediateTransaction(db, () => {
+            db.prepare("UPDATE lane_resume_intents SET status = 'STALE', updated_at_utc = ? WHERE intent_id = ? AND status = 'CLAIMED'")
+              .run(iso(), args.resumeIntentId);
+            db.prepare("UPDATE lanes SET status = 'WAIT_DEPENDENCY', updated_at = ? WHERE lane_id = ? AND status = 'OPEN'")
+              .run(iso(), args.laneId);
+          });
+        }
         db.prepare("UPDATE worker_runs SET state=?,pid=?,updated_at_utc=? WHERE run_id=? AND state='RESERVED'")
           .run(child ? 'START_UNKNOWN' : 'FAILED_TO_START', child?.pid ?? null, iso(), runId);
       }
@@ -414,6 +561,8 @@ export function openWorkerSupervisor({
   /** Đối chiếu lượt đang chạy trong DB với PID sau khi Harness mở lại và thu hồi lượt đã chết. */
   function observeRecovered(row) {
     if (children.has(row.run_id) || !row.pid || !row.process_start_ms) return row;
+    const account = getProfile.get(row.profile_id);
+    if (resolveAccountProfileTransport(antigravityWslProfiles, account) === 'wsl_isolated') return row;
     const processIdentity = broker.inspectProcess(row.pid);
     if (processIdentity?.status === 'DEAD' ||
       (processIdentity?.status === 'ALIVE' && processIdentity.startTimeMs !== row.process_start_ms)) {
@@ -495,6 +644,15 @@ export function openWorkerSupervisor({
     if (!row) throw createFileSystemError('ERR_WORKER_NOT_FOUND');
     if (!live.includes(row.state) && row.state !== 'STOP_UNVERIFIED') return { state: 'ALREADY_EXITED' };
     const worker = children.get(runId);
+    const account = getProfile.get(row.profile_id);
+    if (resolveAccountProfileTransport(antigravityWslProfiles, account) === 'wsl_isolated') {
+      if (worker?.spec.confirmWindowsSubsystemStop) {
+        void requestWindowsSubsystemStop(worker);
+        return { state: 'STOP_REQUESTED' };
+      }
+      void reconcileWindowsSubsystemWorker(row, account).catch(() => {});
+      return { state: 'STOP_REQUESTED' };
+    }
     if (worker?.spec.requestSoftStop) {
       try {
         const stopAccepted = worker.spec.requestSoftStop({ pid: row.pid, processStartMs: row.process_start_ms });
@@ -532,6 +690,11 @@ export function openWorkerSupervisor({
       const processIdentity = broker.inspectProcess(currentRow.pid);
       if (processIdentity?.status === 'DEAD' ||
         (processIdentity?.status === 'ALIVE' && currentRow.process_start_ms && processIdentity.startTimeMs !== currentRow.process_start_ms)) {
+        const account = getProfile.get(currentRow.profile_id);
+        if (resolveAccountProfileTransport(antigravityWslProfiles, account) === 'wsl_isolated') {
+          const verified = await reconcileWindowsSubsystemWorker(currentRow, account);
+          return { verified, state: verified ? 'EXITED' : 'STOP_UNVERIFIED' };
+        }
         const updated = observeRecovered(currentRow);
         if (updated?.state === 'STOP_UNVERIFIED') {
           db.prepare("UPDATE worker_runs SET state='EXITED',updated_at_utc=? WHERE run_id=?").run(iso(), runId);
@@ -547,8 +710,39 @@ export function openWorkerSupervisor({
     return { verified: false, state: 'STOP_UNVERIFIED' };
   }
 
+  /** Chỉ nhả Worker WSL đã mất bridge khi xác minh unit Linux dừng. */
+  function reconcileWindowsSubsystemWorker(row, account) {
+    const previous = windowsSubsystemRecovery.get(row.run_id);
+    if (previous) return previous;
+    const recovery = verifyWindowsSubsystemWorker(row, account);
+    windowsSubsystemRecovery.set(row.run_id, recovery);
+    pending.add(recovery);
+    const forget = () => { pending.delete(recovery); windowsSubsystemRecovery.delete(row.run_id); };
+    recovery.then(forget, forget);
+    return recovery;
+  }
+
+  /** Đồng bộ kết quả xác minh unit với trạng thái SQLite và broker. */
+  async function verifyWindowsSubsystemWorker(row, account) {
+    const current = children.get(row.run_id);
+    const verified = current ? await requestWindowsSubsystemStop(current)
+      : (await stopRecoveredWindowsSubsystemWorker?.(account, row.run_id))?.stopped === true;
+    db.prepare(`UPDATE worker_runs SET state=?,updated_at_utc=? WHERE run_id=?
+      AND state IN ('RESERVED','RUNNING','START_UNKNOWN','STOP_UNVERIFIED')`)
+      .run(verified ? 'EXITED' : 'STOP_UNVERIFIED', iso(), row.run_id);
+    if (verified) {
+      const lease = broker.listLeases().find((entry) => entry.physicalDirKey === account.physical_dir_key &&
+        entry.ownerProjectId === row.project_id && entry.claims.some((claim) => claim.claimId === row.run_id));
+      if (lease) release({ physicalDirKey: account.physical_dir_key, projectId: row.project_id,
+        leaseVersion: lease.leaseVersion, ownerPid: lease.ownerPid,
+        ownerProcessStartMs: lease.ownerProcessStartMs, claimId: row.run_id, cleanupVerified: true });
+    }
+    notify(row.run_id, verified ? 'worker-exited' : 'worker-stop-unverified');
+    return verified;
+  }
+
   /** Đối soát toàn bộ worker_runs còn mở sau khởi động lại và thu hồi claim của tiến trình đã chết. */
-  function reconcileWorkers() {
+  async function reconcileWorkers() {
     const openRows = db.prepare(
       "SELECT * FROM worker_runs WHERE state IN ('RESERVED','RUNNING','START_UNKNOWN','STOP_UNVERIFIED') ORDER BY rowid",
     ).all();
@@ -562,14 +756,56 @@ export function openWorkerSupervisor({
         continue;
       }
       if (!row.pid) {
-        db.prepare("UPDATE worker_runs SET state='FAILED_TO_START',updated_at_utc=? WHERE run_id=? AND state IN ('RESERVED','START_UNKNOWN')")
-          .run(iso(), row.run_id);
+        const updatedAt = iso();
+        const failedToStart = withImmediateTransaction(db, () => {
+          // Chốt lỗi khởi chạy và trả quyền tiếp tục cho lane trong cùng giao dịch.
+          const workerChange = db.prepare(`
+            UPDATE worker_runs SET state = 'FAILED_TO_START', updated_at_utc = ?
+            WHERE run_id = ? AND pid IS NULL AND state IN ('RESERVED', 'START_UNKNOWN')
+          `).run(updatedAt, row.run_id);
+          if (workerChange.changes !== 1) return false;
+
+          const releasedIntent = db.prepare(`
+            UPDATE lane_resume_intents SET status = 'PENDING', claimed_by_run_id = NULL, updated_at_utc = ?
+            WHERE claimed_by_run_id = ? AND status = 'CLAIMED'
+          `).run(updatedAt, row.run_id);
+          if (releasedIntent.changes > 0) {
+            db.prepare("UPDATE lanes SET status = 'READY_TO_RESUME', updated_at = ? WHERE lane_id = ? AND status = 'OPEN'")
+              .run(updatedAt, row.lane_id);
+          }
+          return true;
+        });
+        if (!failedToStart) {
+          if (row.state === 'STOP_UNVERIFIED') stopUnverifiedCount += 1;
+          continue;
+        }
+
+        // Nhả claim sau khi giao dịch SQLite hoàn tất. Broker có thể đã thu hồi lease.
+        const physicalDirectoryKey = getProfile.get(row.profile_id)?.physical_dir_key;
+        const lease = broker.listLeases().find((item) => item.physicalDirKey === physicalDirectoryKey &&
+          item.ownerProjectId === row.project_id && item.claims.some((claim) => claim.claimId === row.run_id));
+        if (lease) {
+          release({
+            physicalDirKey: physicalDirectoryKey,
+            projectId: row.project_id,
+            leaseVersion: lease.leaseVersion,
+            ownerPid: lease.ownerPid,
+            ownerProcessStartMs: lease.ownerProcessStartMs,
+            claimId: row.run_id,
+          });
+        }
         failedToStartCount += 1;
         continue;
       }
       const processIdentity = broker.inspectProcess(row.pid);
       if (processIdentity?.status === 'DEAD' ||
         (processIdentity?.status === 'ALIVE' && row.process_start_ms && processIdentity.startTimeMs !== row.process_start_ms)) {
+        const account = getProfile.get(row.profile_id);
+        if (resolveAccountProfileTransport(antigravityWslProfiles, account) === 'wsl_isolated') {
+          if (await reconcileWindowsSubsystemWorker(row, account)) exitedCount += 1;
+          else stopUnverifiedCount += 1;
+          continue;
+        }
         db.prepare("UPDATE worker_runs SET state='EXITED',updated_at_utc=? WHERE run_id=?").run(iso(), row.run_id);
         const key = getProfile.get(row.profile_id)?.physical_dir_key;
         const lease = broker.listLeases().find((item) => item.physicalDirKey === key &&
@@ -603,7 +839,7 @@ export function openWorkerSupervisor({
   /** Ngừng nhận lượt mới, chờ các lần mở CLI xong rồi tháo listener và bỏ theo dõi tiến trình. */
   async function close() {
     closing = true;
-    await Promise.allSettled([...pending]);
+    while (pending.size > 0) await Promise.allSettled([...pending]);
     // Khi việc đang chạy đã xong, tháo listener cũ và bỏ qua lỗi đến muộn từ mỗi tiến trình con.
     // Đóng stdin rồi gọi unref để Node.js không phải chờ các tiến trình này.
     for (const { child, onSpawn, onError, onExit, onInputError } of children.values()) {

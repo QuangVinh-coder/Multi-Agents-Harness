@@ -17,11 +17,48 @@ import {
   createRemediationAttemptLedger,
   detectWaitForGraphCycle,
 } from "../../../../Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs";
-import { recordUnifiedQaOutcome } from "./assignment_grant.mjs";
+import { recordUnifiedQaOutcome, verifyBootstrapGovernanceSeal } from "./assignment_grant.mjs";
 
 const root = fileSystem.realpathSync.native(process.cwd());
 const directory = "agents/branches/.control/merge";
 const ledgerDirectory = "agents/branches/.control/ledger";
+
+/** Kiểm lại khóa đồ thị đã cấp trước khi ghi phán quyết hoặc chốt tích hợp. */
+function readCompanyBusinessGraph(state) {
+  if (!state.businessGraphSha256 && !state.bootstrapMode) return undefined;
+  const binding = verifyBootstrapGovernanceSeal(root, {
+    taskIdentifier: state.ticket, bootstrapMode: state.bootstrapMode,
+    businessGraphSha256: state.businessGraphSha256,
+  });
+  if (binding.bootstrapMode) return undefined;
+  const bytes = readBytes(root, "docs/architecture/business-graph.json");
+  requireThat(bytes && hash(bytes).toLowerCase() === String(binding.businessGraphSha256).toLowerCase(),
+    "ERR_BUSINESS_GRAPH_DRIFT: Business Graph đã thay đổi.");
+  return JSON.parse(bytes.toString("utf8").replace(/^\uFEFF/u, ""));
+}
+
+/** Dùng manifest thực và phạm vi của Grant khi chấm cùng một revision. */
+function acceptanceScope(state, snapshot, businessGraph) {
+  return {
+    actualDiffFiles: snapshot.manifest.map((entry) => entry.file),
+    allowedFiles: state.allowedFiles,
+    coveredReqIds: state.coveredReqIds,
+    preservedReqIds: state.preservedReqIds,
+    businessGraph,
+  };
+}
+
+/** Trả mã phù hợp với loại tệp ngoài phạm vi để người đọc thấy test oracle bị sửa. */
+function unauthorizedMergePath(relativePath, isDirectory) {
+  const path = relativePath.toLowerCase();
+  const testRoot = "tools/agentharness/test";
+  if (path === testRoot || path.startsWith(testRoot + "/")) {
+    return "ERROR_UNAUTHORIZED_TEST_ORACLE_MUTATION: " + relativePath;
+  }
+  return "ERROR_FORBIDDEN_MERGE_PATH: " +
+    (isDirectory ? "Undeclared directory: " : "Undeclared file: ") + relativePath;
+}
+
 const PASSING_ACCEPTANCE_STATUS_SET = new Set(["PASS", "FIX_VERIFIED", "FULL_ACCEPTED"]);
 const reserved = new Set(["BRANCH_HANDOFF.md", "PROMPT.md", "BRANCH_MANIFEST.json", "CONTINUATION_BUNDLE.json"]);
 /** Tính SHA-256 của dữ liệu để so sánh nội dung tệp. */
@@ -228,6 +265,9 @@ export function appendCompanyAuthorLineage(branch, newAccount) {
   if (!lineage.some((a) => a.toLowerCase() === newAccount.toLowerCase())) {
     lineage.push(newAccount);
   }
+  const candidateState = { ...state, authorLineage: lineage };
+  const postLineageIntegrity = evaluatePostReassignmentReviewerSet(candidateState);
+  requireThat(postLineageIntegrity.valid, postLineageIntegrity.reason || "ERR_REVIEWER_MODEL_NOT_INDEPENDENT");
   state.authorLineage = lineage;
   atomicJson(stateFile(branch), state);
   return state.authorLineage;
@@ -307,6 +347,818 @@ function checkGrant(grant) {
   return { files, authorLineage: uniqueLineage };
 }
 
+/** Chuẩn hóa tên hãng về khóa gốc (`antigravity` gộp về `gemini`) để đối chiếu độc lập model.
+ * @param {string} rawProviderName Tên hãng thô từ actor hoặc Assignment Grant.
+ * @returns {string} Tên hãng đã chuẩn hóa chữ thường.
+ */
+function normalizeReviewerProviderKey(rawProviderName) {
+  const normalizedProvider = String(rawProviderName || "").trim().toLowerCase();
+  return normalizedProvider === "antigravity" ? "gemini" : normalizedProvider;
+}
+
+/** Lọc các bản ghi lịch sử phát sinh sau lần đổi người kiểm định gần nhất của đúng vai trò.
+ * @param {object} state Hồ sơ grant của nhánh Company.
+ * @param {string} roleSpecification Đích vai trò (`qa` hoặc `cto:<domain>`).
+ * @returns {object[]} Danh sách sự kiện lịch sử còn hiệu lực sau mốc đổi người.
+ */
+function historyAfterLatestReassignment(state, roleSpecification) {
+  const latestIndex = state.history.findLastIndex(
+    (entry) => entry.kind === "REVIEWER_REASSIGNMENT" && entry.targetRole === roleSpecification
+  );
+  return latestIndex >= 0 ? state.history.slice(latestIndex + 1) : state.history;
+}
+
+/** Tách định danh người kiểm định `<provider>:<model>-<effort>-<roleTag>` thành 4 trường chuẩn hóa.
+ * @param {string} rawActorIdentifier Định danh người kiểm định được truyền từ CLI.
+ * @returns {{provider: string, model: string, effort: string|null, roleTag: string|null}|null} Cấu trúc đã tách hoặc null.
+ */
+function parseReviewerActorIdentity(rawActorIdentifier) {
+  const normalizedActor = String(rawActorIdentifier || "").trim().toLowerCase();
+  const colonIndex = normalizedActor.indexOf(":");
+  if (colonIndex <= 0 || colonIndex === normalizedActor.length - 1) return null;
+  const canonicalProvider = normalizeReviewerProviderKey(normalizedActor.slice(0, colonIndex));
+  const remainder = normalizedActor.slice(colonIndex + 1);
+  if (remainder.includes(":")) {
+    const colonSegments = remainder.split(":");
+    if (colonSegments.length !== 3 || colonSegments.some((part) => !part)) return null;
+    const [modelSegment, effortSegment, roleSegment] = colonSegments;
+    if (!/^(?:low|medium|high|xhigh|max|ultra)$/u.test(effortSegment)) return null;
+    if (!/^(?:qa|cto|tester|reviewer|s4|s5)$/u.test(roleSegment)) return null;
+    return { provider: canonicalProvider, model: modelSegment, effort: effortSegment, roleTag: roleSegment };
+  }
+  let workingModel = remainder;
+  let roleTag = null;
+  const roleSuffixMatch = /^(.*)-(qa|cto|tester|reviewer|s4|s5)$/u.exec(workingModel);
+  if (roleSuffixMatch && roleSuffixMatch[1]) {
+    workingModel = roleSuffixMatch[1];
+    roleTag = roleSuffixMatch[2];
+  }
+  let effort = null;
+  const effortSuffixMatch = /^(.*)-(low|medium|high|xhigh|max|ultra)$/u.exec(workingModel);
+  if (effortSuffixMatch && effortSuffixMatch[1]) {
+    workingModel = effortSuffixMatch[1];
+    effort = effortSuffixMatch[2];
+  }
+  if (!workingModel) return null;
+  return { provider: canonicalProvider, model: workingModel, effort, roleTag };
+}
+
+/** Rút khóa `<canonicalProvider>:<model>` từ định danh chứa tên model thật hoặc từ thư mục model của nhánh.
+ * @param {string} rawIdentifier Định danh actor hoặc đoạn tên thư mục cuối của nhánh ảo.
+ * @returns {string|null} Khóa `<provider>:<model>` đã chuẩn hóa hoặc null nếu là định danh tài khoản cũ.
+ */
+function canonicalActorModelKey(rawIdentifier) {
+  const normalizedText = String(rawIdentifier || "").trim().toLowerCase();
+  if (!normalizedText) return null;
+  if (normalizedText.includes(":")) {
+    const colonIndex = normalizedText.indexOf(":");
+    const canonicalProvider = normalizeReviewerProviderKey(normalizedText.slice(0, colonIndex));
+    let body = normalizedText.slice(colonIndex + 1).split(":")[0];
+    for (let pass = 0; pass < 2; pass++) {
+      const roleOrAuthorSuffix = /^(.*)-(qa|cto|tester|reviewer|s4|s5|executor|orchestrator|author|lead)$/u.exec(body);
+      if (roleOrAuthorSuffix && roleOrAuthorSuffix[1]) body = roleOrAuthorSuffix[1];
+      const effortSuffix = /^(.*)-(low|medium|high|xhigh|max|ultra)$/u.exec(body);
+      if (effortSuffix && effortSuffix[1]) body = effortSuffix[1];
+    }
+    if (/^(?:gpt-\d|gemini-\d|gemini-pro-orchestrator|claude-(?:opus|sonnet|haiku))/u.test(body)) {
+      return canonicalProvider + ":" + body;
+    }
+    return null;
+  }
+  let segment = normalizedText.replace(/-w[1-9]\d*$/u, "");
+  const effortMatch = /^(.*)-(low|medium|high|xhigh|max|ultra)$/u.exec(segment);
+  if (!effortMatch || !effortMatch[1]) return null;
+  const modelToken = effortMatch[1];
+  if (modelToken.startsWith("codex-")) return "codex:" + modelToken.slice("codex-".length);
+  if (modelToken.startsWith("antigravity-")) return "gemini:" + modelToken.slice("antigravity-".length);
+  if (modelToken.startsWith("gemini-")) return "gemini:" + modelToken;
+  if (modelToken.startsWith("claude-")) return "claude:" + modelToken;
+  return null;
+}
+
+/** Thu thập toàn bộ khóa `<provider>:<model>` của tác giả từ `authorLineage`, thư mục nhánh và Assignment Grant.
+ * @param {object} state Hồ sơ nhánh Company.
+ * @param {object|null} assignmentGrantRecord Bản ghi Assignment Grant của ticket.
+ * @returns {Set<string>} Tập khóa model của tác giả đã chuẩn hóa.
+ * @throws Khi bất kỳ mục nào trong `authorLineage` dùng định danh cũ không phân giải được model.
+ */
+function collectAuthorCanonicalModelKeys(state, assignmentGrantRecord) {
+  const branchModelSegment = String(state.branch || "").split("/").at(-1) || "";
+  const branchModelKey = canonicalActorModelKey(branchModelSegment);
+  const authorCandidates = Array.isArray(state.authorLineage) && state.authorLineage.length > 0
+    ? [...state.authorLineage]
+    : [state.author];
+  const forbiddenAuthorModelKeys = new Set(branchModelKey ? [branchModelKey] : []);
+  for (const authorEntry of authorCandidates) {
+    const directAuthorKey = canonicalActorModelKey(authorEntry);
+    if (directAuthorKey) {
+      forbiddenAuthorModelKeys.add(directAuthorKey);
+      continue;
+    }
+    const normalizedAuthor = String(authorEntry || "").trim().toLowerCase();
+    const colonIndex = normalizedAuthor.indexOf(":");
+    requireThat(
+      colonIndex > 0,
+      `ERR_AUTHOR_MODEL_UNRESOLVED: Không xác định được hãng của tác giả "${authorEntry}".`
+    );
+    const authorProvider = normalizeReviewerProviderKey(normalizedAuthor.slice(0, colonIndex));
+    const resolvedAuthorKeys = new Set();
+    if (branchModelKey && branchModelKey.startsWith(authorProvider + ":")) {
+      resolvedAuthorKeys.add(branchModelKey);
+    }
+    for (const slotEntry of assignmentGrantRecord?.slots || []) {
+      const slotRole = String(slotEntry?.role || "").toUpperCase();
+      if (!["EXECUTOR", "LEAD", "MAINTAINER"].includes(slotRole)) continue;
+      const slotProvider = normalizeReviewerProviderKey(slotEntry?.provider);
+      const slotModel = String(slotEntry?.model || "").trim().toLowerCase();
+      if (slotProvider === authorProvider && slotModel) {
+        resolvedAuthorKeys.add(slotProvider + ":" + slotModel);
+      }
+    }
+    requireThat(
+      resolvedAuthorKeys.size > 0,
+      `ERR_AUTHOR_MODEL_UNRESOLVED: Không xác định được model của tác giả "${authorEntry}" từ nhánh hoặc Assignment Grant.`
+    );
+    for (const resolvedKey of resolvedAuthorKeys) forbiddenAuthorModelKeys.add(resolvedKey);
+  }
+  return forbiddenAuthorModelKeys;
+}
+
+/** Phân giải model chuẩn `<provider>:<model>` cho reviewer hiện hành (kể cả định danh tài khoản cũ qua Assignment Grant).
+ * @param {string} existingActorIdentifier Chuỗi định danh reviewer đang lưu trong hồ sơ nhánh.
+ * @param {string} expectedSlotRole Vai trò tương ứng trong Assignment Grant (`TESTER` hoặc `CTO`).
+ * @param {object} assignmentGrantRecord Bản ghi Assignment Grant có thẩm quyền của ticket.
+ * @returns {string} Khóa `<provider>:<model>` duy nhất đã xác minh.
+ * @throws Khi định danh tài khoản cũ không xác định được hoặc mơ hồ model trong Assignment Grant.
+ */
+function resolveExistingReviewerModelKey(existingActorIdentifier, expectedSlotRole, assignmentGrantRecord) {
+  const directModelKey = canonicalActorModelKey(existingActorIdentifier);
+  if (directModelKey) return directModelKey;
+  const normalizedText = String(existingActorIdentifier || "").trim().toLowerCase();
+  const colonIndex = normalizedText.indexOf(":");
+  requireThat(
+    colonIndex > 0,
+    `ERR_REVIEWER_MODEL_UNRESOLVED: Không xác định được hãng của reviewer hiện hành "${existingActorIdentifier}".`
+  );
+  const expectedProvider = normalizeReviewerProviderKey(normalizedText.slice(0, colonIndex));
+  const resolvedSlotModels = new Set();
+  for (const slotEntry of assignmentGrantRecord.slots || []) {
+    if (String(slotEntry?.role || "").toUpperCase() !== expectedSlotRole) continue;
+    const slotProvider = normalizeReviewerProviderKey(slotEntry?.provider);
+    const slotModel = String(slotEntry?.model || "").trim().toLowerCase();
+    if (slotProvider === expectedProvider && slotModel) {
+      resolvedSlotModels.add(slotProvider + ":" + slotModel);
+    }
+  }
+  requireThat(
+    resolvedSlotModels.size === 1,
+    `ERR_REVIEWER_MODEL_UNRESOLVED: Không thể xác định duy nhất model của reviewer hiện hành "${existingActorIdentifier}" (${expectedSlotRole}) từ Assignment Grant.`
+  );
+  return [...resolvedSlotModels][0];
+}
+
+/** Kiểm chứng độc lập `<provider>:<model>` từng đôi giữa reviewer mới, tác giả và toàn bộ các vai reviewer còn lại.
+ * @param {object} state Hồ sơ grant hiện tại của nhánh.
+ * @param {{normalizedSpecification: string, parsedReviewer: {provider: string, model: string}, assignmentGrantRecord: object}} context Ngữ cảnh đổi reviewer.
+ * @throws Khi chưa xác định được model hiện hành hoặc bất kỳ cặp reviewer/tác giả nào trùng `<provider>:<model>`.
+ */
+function verifyCanonicalModelIndependence(state, context) {
+  const { normalizedSpecification, parsedReviewer, assignmentGrantRecord } = context;
+  const nextModelKey = parsedReviewer.provider + ":" + parsedReviewer.model;
+  const forbiddenAuthorModelKeys = collectAuthorCanonicalModelKeys(state, assignmentGrantRecord);
+  requireThat(
+    !forbiddenAuthorModelKeys.has(nextModelKey),
+    `ERR_REVIEWER_MODEL_NOT_INDEPENDENT: Reviewer "${nextModelKey}" trùng hãng và model với tác giả của nhánh (OL-2026-12-03-A14).`
+  );
+  const otherReviewers = [];
+  if (normalizedSpecification !== "qa") {
+    otherReviewers.push({ label: "qa", grantRole: "TESTER", actor: state.qa });
+  }
+  for (const [domainKey, actorValue] of Object.entries(state.ctos || {})) {
+    if (normalizedSpecification !== "cto:" + domainKey) {
+      otherReviewers.push({ label: "cto:" + domainKey, grantRole: "CTO", actor: actorValue });
+    }
+  }
+  const seenOtherReviewerModelKeys = new Set();
+  for (const reviewerEntry of otherReviewers) {
+    const resolvedOtherKey = resolveExistingReviewerModelKey(
+      reviewerEntry.actor,
+      reviewerEntry.grantRole,
+      assignmentGrantRecord
+    );
+    requireThat(
+      !forbiddenAuthorModelKeys.has(resolvedOtherKey),
+      `ERR_REVIEWER_MODEL_NOT_INDEPENDENT: Reviewer hiện hành "${reviewerEntry.label}" ("${resolvedOtherKey}") trùng model với tác giả.`
+    );
+    requireThat(
+      !seenOtherReviewerModelKeys.has(resolvedOtherKey),
+      `ERR_REVIEWER_MODEL_NOT_INDEPENDENT: Các vai kiểm định hiện hành trùng hãng và model "${resolvedOtherKey}" (OL-2026-12-03-A14).`
+    );
+    seenOtherReviewerModelKeys.add(resolvedOtherKey);
+  }
+  requireThat(
+    !seenOtherReviewerModelKeys.has(nextModelKey),
+    `ERR_REVIEWER_MODEL_NOT_INDEPENDENT: Reviewer "${nextModelKey}" trùng hãng và model với vai kiểm định còn lại (OL-2026-12-03-A14).`
+  );
+}
+
+/** Đảm bảo khi nhánh đã dùng `REVIEWER_REASSIGNMENT`, mọi vai kiểm định (`qa` và tất cả `ctos`) đều mang model chuẩn và độc lập từng đôi.
+ * @param {object} state Hồ sơ nhánh Company.
+ * @returns {{valid: boolean, reason: string|null}} Kết quả kiểm tra tính toàn vẹn tập reviewer sau khi đổi người.
+ */
+function evaluatePostReassignmentReviewerSet(state) {
+  if (!state.history.some((entry) => entry.kind === "REVIEWER_REASSIGNMENT")) {
+    return { valid: true, reason: null };
+  }
+  const grantTaskIdentifier = state.grantTaskId || state.ticket;
+  const assignmentGrantBytes = readBytes(root, "agents/branches/.control/grants/" + grantTaskIdentifier + ".json");
+  let assignmentGrantRecord = null;
+  if (assignmentGrantBytes) {
+    try {
+      assignmentGrantRecord = JSON.parse(assignmentGrantBytes.toString("utf8").replace(/^\uFEFF/u, ""));
+    } catch {
+      assignmentGrantRecord = null;
+    }
+  }
+  let authorModelKeys;
+  try {
+    authorModelKeys = collectAuthorCanonicalModelKeys(state, assignmentGrantRecord);
+  } catch (authorError) {
+    return { valid: false, reason: authorError.message };
+  }
+  const qaModelKey = canonicalActorModelKey(state.qa);
+  if (!qaModelKey) {
+    return { valid: false, reason: `ERR_LEGACY_REVIEWER_REQUIRES_CANONICAL_MODEL: QA "${state.qa}" chưa chuyển sang định danh provider:model chuẩn.` };
+  }
+  if (authorModelKeys.has(qaModelKey)) {
+    return { valid: false, reason: `ERR_REVIEWER_MODEL_NOT_INDEPENDENT: QA "${qaModelKey}" trùng model với tác giả.` };
+  }
+  const seenReviewerModelKeys = new Set([qaModelKey]);
+  for (const [domainName, ctoActor] of Object.entries(state.ctos || {})) {
+    const ctoModelKey = canonicalActorModelKey(ctoActor);
+    if (!ctoModelKey) {
+      return { valid: false, reason: `ERR_LEGACY_REVIEWER_REQUIRES_CANONICAL_MODEL: CTO "${domainName}" ("${ctoActor}") chưa chuyển sang định danh provider:model chuẩn.` };
+    }
+    if (seenReviewerModelKeys.has(ctoModelKey) || authorModelKeys.has(ctoModelKey)) {
+      return { valid: false, reason: `ERR_REVIEWER_MODEL_NOT_INDEPENDENT: CTO "${domainName}" ("${ctoModelKey}") trùng model với reviewer khác hoặc tác giả.` };
+    }
+    seenReviewerModelKeys.add(ctoModelKey);
+  }
+  return { valid: true, reason: null };
+}
+
+/** Xác thực quyền riêng của Orchestrator khi đổi reviewer; từ chối thẳng mọi credential review (`qa` hoặc `cto-*`).
+ * @param {object} state Hồ sơ nhánh Company.
+ * @returns {{mintedLegacyOrchestrator: boolean}} Cho biết nhánh cũ chưa có khóa `orchestrator` có cần cấp khóa riêng hay không.
+ * @throws Khi thiếu stdin, dùng nhầm khóa review hoặc sai khóa Orchestrator.
+ */
+function authenticateOrchestratorForReassignment(state) {
+  let rawInput = "";
+  const credentialEnvironmentFile = process.env.COMPANY_CREDENTIAL_FILE;
+  if (credentialEnvironmentFile) {
+    rawInput = independentInput(credentialEnvironmentFile).toString("utf8").trim();
+  } else {
+    requireThat(!process.stdin.isTTY, "ERR_CREDENTIAL_TIMEOUT: Missing piped credential on stdin (TTY detected)");
+    rawInput = readStdinBounded(3000);
+  }
+  requireThat(rawInput.length > 0, "ERR_CREDENTIAL_TIMEOUT: Empty credential input");
+  const suppliedDigest = hash(rawInput);
+  for (const [roleKey, expectedRoleHash] of Object.entries(state.credentialHashes || {})) {
+    if (roleKey === "orchestrator" || typeof expectedRoleHash !== "string") continue;
+    if (expectedRoleHash.length === suppliedDigest.length &&
+      timingSafeEqual(Buffer.from(expectedRoleHash), Buffer.from(suppliedDigest))) {
+      requireThat(
+        false,
+        `ERR_REVIEWER_CREDENTIAL_CANNOT_REASSIGN: Credential review ("${roleKey}") chỉ cấp quyền ký verdict, cấm dùng để đổi reviewer hoặc nhận khóa thay thế.`
+      );
+    }
+  }
+  if (typeof state.credentialHashes?.orchestrator === "string") {
+    requireThat(
+      state.credentialHashes.orchestrator.length === suppliedDigest.length &&
+        timingSafeEqual(Buffer.from(state.credentialHashes.orchestrator), Buffer.from(suppliedDigest)),
+      "Invalid orchestrator credential"
+    );
+    return { mintedLegacyOrchestrator: false };
+  }
+  let parsedBundle = null;
+  try {
+    parsedBundle = JSON.parse(rawInput);
+  } catch {
+    parsedBundle = null;
+  }
+  requireThat(
+    Boolean(parsedBundle && typeof parsedBundle === "object" && typeof parsedBundle.qa === "string" &&
+      parsedBundle.ctos && typeof parsedBundle.ctos === "object"),
+    "Invalid orchestrator credential"
+  );
+  const expectedQaHash = state.credentialHashes?.qa;
+  const suppliedQaHash = hash(String(parsedBundle.qa).trim());
+  requireThat(
+    typeof expectedQaHash === "string" && expectedQaHash.length === suppliedQaHash.length &&
+      timingSafeEqual(Buffer.from(expectedQaHash), Buffer.from(suppliedQaHash)),
+    "Invalid orchestrator credential"
+  );
+  const domainNames = Object.keys(state.ctos || {});
+  requireThat(domainNames.length > 0, "Invalid orchestrator credential");
+  for (const domainName of domainNames) {
+    const expectedCtoHash = state.credentialHashes?.["cto-" + domainName];
+    const rawDomainSecret = parsedBundle.ctos?.[domainName];
+    requireThat(typeof expectedCtoHash === "string" && typeof rawDomainSecret === "string", "Invalid orchestrator credential");
+    const suppliedCtoHash = hash(rawDomainSecret.trim());
+    requireThat(
+      expectedCtoHash.length === suppliedCtoHash.length &&
+        timingSafeEqual(Buffer.from(expectedCtoHash), Buffer.from(suppliedCtoHash)),
+      "Invalid orchestrator credential"
+    );
+  }
+  return { mintedLegacyOrchestrator: true };
+}
+
+/** Xóa vật lý mọi tệp credential cũ khớp mã băm đã thu hồi; chỉ bỏ qua ENOENT và ném `ERR_CREDENTIAL_PURGE_FAILED` cho mọi lỗi khác.
+ * @param {string} directoryPath Thư mục chứa tệp credential tạm.
+ * @param {string|null} revokedCredentialHash Mã băm SHA-256 của khóa review vừa bị thu hồi.
+ * @throws Khi không thể duyệt thư mục, gặp liên kết lạ hoặc không xóa được tệp khóa cũ trên đĩa.
+ */
+function purgeRevokedCredentialFiles(directoryPath, revokedCredentialHash) {
+  if (!revokedCredentialHash || typeof directoryPath !== "string" || !directoryPath.trim()) return;
+  let directoryEntries = [];
+  try {
+    directoryEntries = fileSystem.readdirSync(directoryPath, { withFileTypes: true });
+  } catch (directoryFailure) {
+    if (directoryFailure?.code === "ENOENT") return;
+    throw new Error(`ERR_CREDENTIAL_PURGE_FAILED: Không duyệt được thư mục khóa (${directoryFailure?.code || directoryFailure?.message}).`);
+  }
+  for (const entry of directoryEntries) {
+    const childPath = filePath.join(directoryPath, entry.name);
+    requireThat(!entry.isSymbolicLink(), `ERR_CREDENTIAL_PURGE_FAILED: Phát hiện liên kết bất thường "${childPath}".`);
+    if (entry.isDirectory()) {
+      purgeRevokedCredentialFiles(childPath, revokedCredentialHash);
+      continue;
+    }
+    requireThat(entry.isFile(), `ERR_CREDENTIAL_PURGE_FAILED: Tệp đặc biệt không hợp lệ "${childPath}".`);
+    let contentText = null;
+    try {
+      contentText = fileSystem.readFileSync(childPath, "utf8").trim();
+    } catch (readFailure) {
+      if (readFailure?.code === "ENOENT") continue;
+      throw new Error(`ERR_CREDENTIAL_PURGE_FAILED: Không đọc được tệp khóa cần thu hồi (${readFailure?.code || readFailure?.message}).`);
+    }
+    if (hash(contentText) !== revokedCredentialHash) continue;
+    try {
+      fileSystem.unlinkSync(childPath);
+    } catch (unlinkFailure) {
+      if (unlinkFailure?.code !== "ENOENT") {
+        throw new Error(`ERR_CREDENTIAL_PURGE_FAILED: Không xóa được tệp khóa cũ trên đĩa (${unlinkFailure?.code || unlinkFailure?.message}).`);
+      }
+    }
+    requireThat(
+      !fileSystem.existsSync(childPath),
+      `ERR_CREDENTIAL_PURGE_FAILED: Tệp khóa cũ vẫn còn tồn tại sau khi xóa "${childPath}".`
+    );
+  }
+}
+
+/** Rút mã phiên thực thi (`threadId` hoặc `conversationId`) từ báo cáo kiểm định.
+ * @param {string} evidenceText Nội dung báo cáo kiểm định.
+ * @returns {string|null} Mã phiên UUID chữ thường hoặc null.
+ */
+function extractReviewSessionTraceIdentifier(evidenceText) {
+  const traceMatch = /(?:threadId|conversationId)\s*[:=]\s*`?([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})`?/iu.exec(String(evidenceText || ""));
+  return traceMatch ? traceMatch[1].toLowerCase() : null;
+}
+
+/** Kiểm tra bản ghi checkpoint/manifest của launcher có khớp mã phiên `traceIdentifier` (cả `threadId` lẫn `conversationId`) hay không.
+ * @param {object|null} record Bản ghi JSON đọc từ đĩa.
+ * @param {string} traceIdentifier Mã phiên UUID chữ thường.
+ * @returns {boolean} True khi `threadId` hoặc `conversationId` khớp.
+ */
+function matchesSessionTraceRecord(record, traceIdentifier) {
+  if (!record || typeof record !== "object") return false;
+  const recordedThread = String(record.threadId || "").trim().toLowerCase();
+  const recordedConversation = String(record.conversationId || "").trim().toLowerCase();
+  return recordedThread === traceIdentifier || recordedConversation === traceIdentifier;
+}
+
+/** Rút tên hãng chuẩn từ bản ghi checkpoint thực thi của launcher (`codex_turn.mjs` hoặc `gemini_turn.mjs`).
+ * @param {object} executionRecord Bản ghi thực thi đọc từ đĩa.
+ * @returns {string} Khóa hãng chuẩn (`codex`, `gemini`, `claude`) hoặc chuỗi rỗng.
+ */
+function inferLauncherExecutionProvider(executionRecord) {
+  if (typeof executionRecord?.provider === "string" && executionRecord.provider.trim()) {
+    return normalizeReviewerProviderKey(executionRecord.provider);
+  }
+  if (typeof executionRecord?.threadId === "string" && executionRecord.threadId.trim() && !executionRecord.conversationId) {
+    return "codex";
+  }
+  return "";
+}
+
+/** Duyệt đệ quy toàn bộ cây thư mục `agents/branches/.control/launch` (gồm `grant-threads`, `x23-threads`, `root-x23` và mọi tệp `.json` con) để thu mọi bản sao checkpoint khớp UUID.
+ * @param {string} relativeDirectoryPath Đường dẫn tương đối từ gốc repo tới thư mục con trong `launch`.
+ * @param {string} traceIdentifier Mã UUID `threadId` hoặc `conversationId` chữ thường.
+ * @param {object[]} matchedRecords Danh sách bản ghi khớp đang tích lũy.
+ * @throws Khi tệp mang tên `<traceIdentifier>.json` bị sửa lệch `threadId`/`conversationId` hoặc JSON hỏng.
+ */
+function collectLaunchDirectoryRecordsRecursive(relativeDirectoryPath, traceIdentifier, matchedRecords) {
+  const absoluteDirectoryPath = filePath.join(root, relativeDirectoryPath);
+  if (!fileSystem.existsSync(absoluteDirectoryPath)) return;
+  for (const directoryEntry of fileSystem.readdirSync(absoluteDirectoryPath, { withFileTypes: true })) {
+    const childRelativePath = relativeDirectoryPath + "/" + directoryEntry.name;
+    if (directoryEntry.isDirectory()) {
+      collectLaunchDirectoryRecordsRecursive(childRelativePath, traceIdentifier, matchedRecords);
+      continue;
+    }
+    if (!directoryEntry.isFile() || !directoryEntry.name.endsWith(".json")) continue;
+    const childBytes = readBytes(root, childRelativePath);
+    if (!childBytes) continue;
+    const parsedRecord = JSON.parse(childBytes.toString("utf8").replace(/^\uFEFF/u, ""));
+    const fileNamedForTrace = directoryEntry.name.toLowerCase() === traceIdentifier + ".json";
+    const recordMatchesTrace = matchesSessionTraceRecord(parsedRecord, traceIdentifier);
+    if (!fileNamedForTrace && !recordMatchesTrace) continue;
+    requireThat(
+      recordMatchesTrace,
+      `ERR_UNVERIFIED_SESSION_EXECUTION_RECORD: Bản sao checkpoint "${childRelativePath}" lệch định danh phiên "${traceIdentifier}".`
+    );
+    matchedRecords.push(parsedRecord);
+  }
+}
+
+/** Thu thập toàn bộ bản ghi thực thi của launcher khớp mã phiên `traceIdentifier` trên cả root (`grant-threads`, `x23-threads`, `root-x23`, `launch/**`) và lane (`BRANCH_MANIFEST.json`).
+ * @param {string} traceIdentifier Mã UUID `threadId` hoặc `conversationId` chữ thường.
+ * @returns {object[]} Danh sách mọi bản ghi checkpoint/manifest khớp mã phiên.
+ */
+function collectLauncherSessionExecutionRecords(traceIdentifier) {
+  const matchedRecords = [];
+  collectLaunchDirectoryRecordsRecursive("agents/branches/.control/launch", traceIdentifier, matchedRecords);
+  const branchesRoot = filePath.join(root, "agents", "branches");
+  if (!fileSystem.existsSync(branchesRoot)) return matchedRecords;
+  for (const typeEntry of fileSystem.readdirSync(branchesRoot, { withFileTypes: true })) {
+    if (!typeEntry.isDirectory() || typeEntry.name.startsWith(".")) continue;
+    const typePath = filePath.join(branchesRoot, typeEntry.name);
+    for (const laneEntry of fileSystem.readdirSync(typePath, { withFileTypes: true })) {
+      if (!laneEntry.isDirectory()) continue;
+      const lanePath = filePath.join(typePath, laneEntry.name);
+      for (const modelEntry of fileSystem.readdirSync(lanePath, { withFileTypes: true })) {
+        if (!modelEntry.isDirectory()) continue;
+        const manifestRelativePath = ["agents/branches", typeEntry.name, laneEntry.name, modelEntry.name, "BRANCH_MANIFEST.json"].join("/");
+        const manifestBytes = readBytes(root, manifestRelativePath);
+        if (!manifestBytes) continue;
+        const parsedManifest = JSON.parse(manifestBytes.toString("utf8").replace(/^\uFEFF/u, ""));
+        if (matchesSessionTraceRecord(parsedManifest, traceIdentifier)) matchedRecords.push(parsedManifest);
+      }
+    }
+  }
+  return matchedRecords;
+}
+
+/** Xác minh phần ràng buộc Assignment Grant (`assignedGrantId`, `assignedGrantTableSha256`, `assignedSlotRole`, `(provider, model, effort)`, `assignedSlotId`) cho vai trò vừa đổi reviewer.
+ * @param {object} state Hồ sơ nhánh Company.
+ * @param {string} roleKey Khóa vai trò (`qa` hoặc `cto-<domain>`).
+ * @returns {{reassignmentRecord: object, reassignmentTimestampMilliseconds: number, grantTaskIdentifier: string, assignedSlot: object, expectedGrantRole: string}|null} Ngữ cảnh grant đã xác minh hoặc null nếu vai trò này chưa từng đổi reviewer.
+ * @throws Khi hồ sơ đổi người thiếu trường, thiếu Assignment Grant hoặc grant/slot hiện hành đã lệch.
+ */
+function verifyAssignedReviewerGrantBinding(state, roleKey) {
+  const targetRole = roleKey === "qa" ? "qa" : "cto:" + roleKey.slice(4);
+  const expectedGrantRole = roleKey === "qa" ? "TESTER" : "CTO";
+  const latestReassignmentIndex = state.history.findLastIndex(
+    (entry) => entry.kind === "REVIEWER_REASSIGNMENT" && entry.targetRole === targetRole
+  );
+  if (latestReassignmentIndex < 0) return null;
+  const reassignmentRecord = state.history[latestReassignmentIndex];
+  const reassignmentTimestampMilliseconds = Date.parse(String(reassignmentRecord.at || ""));
+  requireThat(
+    typeof reassignmentRecord.assignedGrantId === "string" && reassignmentRecord.assignedGrantId.length > 0 &&
+      typeof reassignmentRecord.assignedGrantTableSha256 === "string" && /^[0-9a-f]{64}$/u.test(reassignmentRecord.assignedGrantTableSha256) &&
+      reassignmentRecord.assignedSlotRole === expectedGrantRole &&
+      typeof reassignmentRecord.assignedReviewerProvider === "string" && reassignmentRecord.assignedReviewerProvider.length > 0 &&
+      typeof reassignmentRecord.assignedReviewerModel === "string" && reassignmentRecord.assignedReviewerModel.length > 0 &&
+      typeof reassignmentRecord.assignedReviewerEffort === "string" && reassignmentRecord.assignedReviewerEffort.length > 0 &&
+      Array.isArray(reassignmentRecord.slotAttemptIdsAtReassignment) && Number.isFinite(reassignmentTimestampMilliseconds),
+    `ERR_STALE_SLOT_ATTEMPT: Bản ghi đổi reviewer thiếu định danh grant, mã băm bảng slot, vai trò hoặc danh sách attempt gốc.`
+  );
+  const grantTaskIdentifier = state.grantTaskId || state.ticket;
+  const assignmentGrantBytes = readBytes(root, "agents/branches/.control/grants/" + grantTaskIdentifier + ".json");
+  requireThat(
+    Boolean(assignmentGrantBytes),
+    `ERR_ASSIGNED_REVIEWER_SESSION_NOT_EXECUTED: Thiếu Assignment Grant cho ticket "${grantTaskIdentifier}".`
+  );
+  const assignmentGrantRecord = JSON.parse(assignmentGrantBytes.toString("utf8").replace(/^\uFEFF/u, ""));
+  requireThat(
+    assignmentGrantRecord?.taskId === grantTaskIdentifier &&
+      assignmentGrantRecord?.ownerApprovalOlId === reassignmentRecord.ownerDecisionOlId &&
+      assignmentGrantRecord?.grantId === reassignmentRecord.assignedGrantId &&
+      String(assignmentGrantRecord?.tableSha256 || "").trim().toLowerCase() === reassignmentRecord.assignedGrantTableSha256,
+    `ERR_REASSIGNED_GRANT_DRIFT: Assignment Grant hiện hành đã thay đổi định danh hoặc bảng phân công sau khi đổi reviewer.`
+  );
+  const assignedSlot = (assignmentGrantRecord.slots || []).find(
+    (slotEntry) => slotEntry?.slotId === reassignmentRecord.assignedSlotId
+  );
+  requireThat(
+    Boolean(assignedSlot) &&
+      assignedSlot.role === expectedGrantRole &&
+      normalizeReviewerProviderKey(assignedSlot.provider) === reassignmentRecord.assignedReviewerProvider &&
+      String(assignedSlot.model || "").trim().toLowerCase() === reassignmentRecord.assignedReviewerModel &&
+      String(assignedSlot.effort || "").trim().toLowerCase() === reassignmentRecord.assignedReviewerEffort,
+    `ERR_REASSIGNED_GRANT_DRIFT: Vai trò hoặc cấu hình của slot "${reassignmentRecord.assignedSlotId}" không khớp reviewer ${expectedGrantRole} đã phân công.`
+  );
+  return {
+    reassignmentRecord,
+    reassignmentTimestampMilliseconds,
+    grantTaskIdentifier,
+    assignedSlot,
+    expectedGrantRole,
+  };
+}
+
+/** Đối chiếu chữ ký mới sau `REVIEWER_REASSIGNMENT` với ràng buộc Assignment Grant và mọi bản sao checkpoint thực thi (`grant-threads`, `x23-threads`, `root-x23`, `launch/**`, `BRANCH_MANIFEST.json`).
+ * @param {object} state Hồ sơ nhánh Company.
+ * @param {string} roleKey Khóa vai trò trong `verdict`, `arbitrate`, `preCtoCheck` hoặc `integrate` (`qa` hoặc `cto-<domain>`).
+ * @param {string} evidenceText Nội dung báo cáo kiểm định vừa nộp.
+ * @param {number} currentHistoryIndex Chỉ số lịch sử của chính bản ghi đang kiểm khi gọi lại ở `preCtoCheck`/`integrate` (`-1` khi ghi verdict mới).
+ * @throws Khi grant bị cấp lại đổi vai trò/bảng slot, checkpoint thiếu/lệch chứng cứ chỉ đọc `sandbox`/`role` hoặc lệch `grantId`/`model`/`effort`/`slotId`, attempt cũ hoặc tái sử dụng mã phiên.
+ */
+function verifyAssignedReviewerSessionExecuted(state, roleKey, evidenceText, currentHistoryIndex = -1) {
+  const verifiedGrantBinding = verifyAssignedReviewerGrantBinding(state, roleKey);
+  if (!verifiedGrantBinding) return;
+  const {
+    reassignmentRecord,
+    reassignmentTimestampMilliseconds,
+    grantTaskIdentifier,
+    assignedSlot,
+    expectedGrantRole,
+  } = verifiedGrantBinding;
+  const baselineTurns = Number(reassignmentRecord.slotConsumedTurnsAtReassignment ?? 0);
+  const currentTurns = Number(assignedSlot?.consumedTurns ?? 0);
+  requireThat(
+    currentTurns > baselineTurns,
+    `ERR_ASSIGNED_REVIEWER_SESSION_NOT_EXECUTED: Slot được phân công "${reassignmentRecord.assignedSlotId}" chưa thực thi phiên kiểm định mới sau khi đổi reviewer (${currentTurns}/${baselineTurns}).`
+  );
+  const currentTraceIdentifier = extractReviewSessionTraceIdentifier(evidenceText);
+  requireThat(
+    Boolean(currentTraceIdentifier),
+    `ERR_ASSIGNED_REVIEWER_SESSION_NOT_EXECUTED: Báo cáo kiểm định sau khi đổi reviewer bắt buộc ghi rõ threadId/conversationId của phiên được phân công.`
+  );
+  const executionRecords = collectLauncherSessionExecutionRecords(currentTraceIdentifier);
+  requireThat(
+    executionRecords.length > 0,
+    `ERR_UNVERIFIED_SESSION_EXECUTION_RECORD: Mã phiên "${currentTraceIdentifier}" không tồn tại trong hồ sơ thực thi launcher.`
+  );
+  const previousAttemptIdentifiers = new Set(reassignmentRecord.slotAttemptIdsAtReassignment);
+  const consumedAttemptIdentifiers = new Set(assignedSlot.consumedAttemptIds || []);
+  const seenExecutionAttemptIds = new Set();
+  for (const executionRecord of executionRecords) {
+    requireThat(
+      executionRecord.taskId === grantTaskIdentifier && executionRecord.slotId === reassignmentRecord.assignedSlotId,
+      `ERR_SESSION_SLOT_MISMATCH: Bản ghi phiên "${currentTraceIdentifier}" thuộc (${executionRecord.taskId}/${executionRecord.slotId}), không khớp (${grantTaskIdentifier}/${reassignmentRecord.assignedSlotId}).`
+    );
+    requireThat(
+      executionRecord.grantId === reassignmentRecord.assignedGrantId,
+      `ERR_SESSION_GRANT_MISMATCH: Bản ghi phiên "${currentTraceIdentifier}" thuộc grant "${executionRecord.grantId}", không khớp "${reassignmentRecord.assignedGrantId}".`
+    );
+    const recordedProvider = inferLauncherExecutionProvider(executionRecord);
+    const recordedModel = String(executionRecord.model || "").trim().toLowerCase();
+    const recordedEffort = String(executionRecord.effort || "").trim().toLowerCase();
+    requireThat(
+      recordedProvider === reassignmentRecord.assignedReviewerProvider &&
+        recordedModel === reassignmentRecord.assignedReviewerModel &&
+        recordedEffort === reassignmentRecord.assignedReviewerEffort,
+      `ERR_SESSION_MODEL_EFFORT_MISMATCH: Cấu hình phiên "${currentTraceIdentifier}" (${recordedProvider}:${recordedModel}-${recordedEffort}) không khớp reviewer được cấp quyền (${reassignmentRecord.assignedReviewerProvider}:${reassignmentRecord.assignedReviewerModel}-${reassignmentRecord.assignedReviewerEffort}).`
+    );
+    if (recordedProvider === "gemini") {
+      const geminiRoleMatches = executionRecord.role === expectedGrantRole &&
+        executionRecord.verificationEvidence?.kernelBoundariesVerified === true;
+      const optionalSandboxValid = !Object.hasOwn(executionRecord, "sandbox") ||
+        executionRecord.sandbox === "read-only";
+      requireThat(
+        geminiRoleMatches && optionalSandboxValid,
+        `ERR_SESSION_ROLE_MISMATCH: Bản ghi phiên Gemini "${currentTraceIdentifier}" thiếu xác nhận chính xác role === "${expectedGrantRole}" hoặc ranh giới chỉ đọc.`
+      );
+    } else {
+      const codexReadOnlySandbox = executionRecord.sandbox === "read-only";
+      const optionalRoleValid = !Object.hasOwn(executionRecord, "role") ||
+        executionRecord.role === expectedGrantRole;
+      requireThat(
+        codexReadOnlySandbox && optionalRoleValid,
+        `ERR_SESSION_ROLE_MISMATCH: Bản ghi phiên "${currentTraceIdentifier}" bắt buộc khai báo tường minh sandbox === "read-only" trên mọi bản sao checkpoint.`
+      );
+    }
+    const executionCompleted = executionRecord.status === "COMPLETED" || executionRecord.verificationEvidence?.grantConsumed === true;
+    requireThat(
+      executionCompleted && typeof executionRecord.attemptId === "string" && executionRecord.attemptId.length > 0,
+      `ERR_UNVERIFIED_SESSION_EXECUTION_RECORD: Phiên "${currentTraceIdentifier}" chưa hoàn tất hợp lệ trên launcher.`
+    );
+    const executionTimestampMilliseconds = Date.parse(String(executionRecord.updatedAt || ""));
+    requireThat(
+      Number.isFinite(executionTimestampMilliseconds) && executionTimestampMilliseconds >= reassignmentTimestampMilliseconds,
+      `ERR_STALE_SLOT_ATTEMPT: Phiên "${currentTraceIdentifier}" có thời điểm thực thi trước mốc đổi reviewer.`
+    );
+    requireThat(
+      consumedAttemptIdentifiers.has(executionRecord.attemptId) && !previousAttemptIdentifiers.has(executionRecord.attemptId),
+      `ERR_STALE_SLOT_ATTEMPT: Lượt thực thi "${executionRecord.attemptId}" của phiên "${currentTraceIdentifier}" không phải lượt mới phát sinh sau khi đổi reviewer.`
+    );
+    seenExecutionAttemptIds.add(executionRecord.attemptId);
+  }
+  requireThat(
+    seenExecutionAttemptIds.size === 1,
+    `ERR_UNVERIFIED_SESSION_EXECUTION_RECORD: Các bản sao checkpoint của phiên "${currentTraceIdentifier}" mâu thuẫn attemptId.`
+  );
+  for (const [historicalIndex, historicalEntry] of state.history.entries()) {
+    if (currentHistoryIndex >= 0 && historicalIndex >= currentHistoryIndex) continue;
+    if (!historicalEntry.role || (!historicalEntry.evidenceSnapshot && !historicalEntry.evidence)) continue;
+    try {
+      const historicalText = readEvidenceRecordBytes(historicalEntry).toString("utf8");
+      const historicalTrace = extractReviewSessionTraceIdentifier(historicalText);
+      requireThat(
+        historicalTrace !== currentTraceIdentifier,
+        `ERR_REUSED_REVIEW_SESSION_TRACE: Mã phiên "${currentTraceIdentifier}" đã từng được dùng ở lượt trước.`
+      );
+    } catch (reusedError) {
+      if (String(reusedError?.message || "").startsWith("ERR_REUSED_REVIEW_SESSION_TRACE:")) throw reusedError;
+    }
+  }
+}
+
+/** Kiểm chứng mục OL thuộc loại quyết định có thẩm quyền, trả đúng `grantId`, `tableSha256`, `slotRole` và cấu hình reviewer để khóa phiên.
+ * @param {object} state Hồ sơ grant của nhánh Company đang mở.
+ * @param {{normalizedSpecification: string, expectedGrantRole: string, nextReviewerIdentifier: string, ownerApprovalOlIdentifier: string}} request Yêu cầu đổi reviewer.
+ * @returns {{assignedGrantId: string, assignedGrantTableSha256: string, assignedSlotId: string, assignedSlotRole: string, assignedReviewerProvider: string, assignedReviewerModel: string, assignedReviewerEffort: string, slotConsumedTurnsAtReassignment: number, slotAttemptIdsAtReassignment: string[]}} Thông tin khóa phiên.
+ * @throws Khi mục OL không hợp lệ, Assignment Grant không khớp hoặc trùng/không phân giải được model.
+ */
+function verifyReviewerReassignmentAuthorization(state, request) {
+  const { normalizedSpecification, expectedGrantRole, nextReviewerIdentifier, ownerApprovalOlIdentifier } = request;
+  verifyOwnerLogHasId(ownerApprovalOlIdentifier);
+  const yearMonthSegment = ownerApprovalOlIdentifier.slice(3, 10);
+  const ownerLogContent = fileSystem.readFileSync(filePath.join(root, "docs", "owner-log", `${yearMonthSegment}.md`), "utf8");
+  const sectionStartIndex = ownerLogContent.indexOf(`### ${ownerApprovalOlIdentifier}`);
+  const nextSectionIndex = ownerLogContent.indexOf("\n### OL-", sectionStartIndex + 8);
+  const ownerLogSection = ownerLogContent.slice(sectionStartIndex, nextSectionIndex >= 0 ? nextSectionIndex : ownerLogContent.length);
+  const kindMatch = /^\s*-\s*\*\*Loại:\*\*\s*([A-Z_]+)\s*$/mu.exec(ownerLogSection);
+  requireThat(
+    Boolean(kindMatch) && ["APPROVAL", "CORRECTION", "REQUEST"].includes(kindMatch[1]),
+    `ERR_OWNER_WAIVER_SCOPE_MISMATCH: Mục ${ownerApprovalOlIdentifier} không thuộc loại quyết định cấp quyền đổi reviewer.`
+  );
+  const grantTaskIdentifier = state.grantTaskId || state.ticket;
+  const assignmentGrantBytes = readBytes(root, "agents/branches/.control/grants/" + grantTaskIdentifier + ".json");
+  requireThat(
+    Boolean(assignmentGrantBytes),
+    `ERR_REASSIGN_GRANT_REQUIRED: Thiếu Assignment Grant đã duyệt cho ticket "${grantTaskIdentifier}".`
+  );
+  const assignmentGrantRecord = JSON.parse(assignmentGrantBytes.toString("utf8").replace(/^\uFEFF/u, ""));
+  const grantTableHash = String(assignmentGrantRecord?.tableSha256 || "").trim().toLowerCase();
+  requireThat(
+    typeof assignmentGrantRecord?.grantId === "string" && assignmentGrantRecord.grantId.trim().length > 0 &&
+      /^[0-9a-f]{64}$/u.test(grantTableHash) &&
+      assignmentGrantRecord?.taskId === grantTaskIdentifier &&
+      assignmentGrantRecord?.ownerApprovalOlId === ownerApprovalOlIdentifier &&
+      Array.isArray(assignmentGrantRecord?.slots),
+    `ERR_REASSIGN_GRANT_SCOPE_MISMATCH: Assignment Grant của ticket "${grantTaskIdentifier}" chưa gắn hợp lệ với quyết định ${ownerApprovalOlIdentifier}.`
+  );
+  const parsedReviewer = parseReviewerActorIdentity(nextReviewerIdentifier);
+  requireThat(
+    Boolean(parsedReviewer),
+    `ERR_REASSIGN_GRANT_SCOPE_MISMATCH: Định danh "${nextReviewerIdentifier}" phải theo chuẩn <provider>:<model>-<effort>-<qa|cto>.`
+  );
+  const allowedRoleTags = expectedGrantRole === "TESTER" ? new Set(["qa", "tester", "s4"]) : new Set(["cto", "s5"]);
+  requireThat(
+    Boolean(parsedReviewer.roleTag) && allowedRoleTags.has(parsedReviewer.roleTag),
+    `ERR_REASSIGN_GRANT_SCOPE_MISMATCH: Hậu tố vai trò "${parsedReviewer.roleTag ?? ""}" bắt buộc có mặt và khớp ${expectedGrantRole}.`
+  );
+  const matchingAuthorizedSlots = assignmentGrantRecord.slots.filter((slotEntry) => {
+    if (String(slotEntry?.role || "").toUpperCase() !== expectedGrantRole) return false;
+    const canonicalSlotProvider = normalizeReviewerProviderKey(slotEntry?.provider);
+    const slotModel = String(slotEntry?.model || "").trim().toLowerCase();
+    const slotEffort = slotEntry?.effort ? String(slotEntry.effort).trim().toLowerCase() : null;
+    if (parsedReviewer.provider !== canonicalSlotProvider || parsedReviewer.model !== slotModel) return false;
+    if ((parsedReviewer.effort ?? null) !== slotEffort) return false;
+    return true;
+  });
+  requireThat(
+    matchingAuthorizedSlots.length === 1,
+    `ERR_REASSIGN_GRANT_SCOPE_MISMATCH: Định danh "${nextReviewerIdentifier}" phải khớp duy nhất 1 slot ${expectedGrantRole} trong Assignment Grant "${grantTaskIdentifier}".`
+  );
+  verifyCanonicalModelIndependence(state, { normalizedSpecification, parsedReviewer, assignmentGrantRecord });
+  const authorizedSlot = matchingAuthorizedSlots[0];
+  return {
+    assignedGrantId: assignmentGrantRecord.grantId.trim(),
+    assignedGrantTableSha256: grantTableHash,
+    assignedSlotId: authorizedSlot.slotId,
+    assignedSlotRole: expectedGrantRole,
+    assignedReviewerProvider: parsedReviewer.provider,
+    assignedReviewerModel: parsedReviewer.model,
+    assignedReviewerEffort: parsedReviewer.effort,
+    slotConsumedTurnsAtReassignment: Number(authorizedSlot.consumedTurns ?? 0),
+    slotAttemptIdsAtReassignment: Array.isArray(authorizedSlot.consumedAttemptIds)
+      ? [...authorizedSlot.consumedAttemptIds]
+      : [],
+  };
+}
+
+/** Đổi reviewer bởi riêng Orchestrator, thu hồi & xóa khóa cũ, và ghi khóa thay thế vào hòm thư của slot được phân công.
+ * @param {object} state Hồ sơ grant của nhánh Company đang mở.
+ * @param {string} roleSpecification Đích vai trò cần đổi (`qa` hoặc `cto:<domain>`).
+ * @param {string} nextReviewerIdentifier Định danh model/provider của người kiểm định mới.
+ * @param {string} ownerApprovalOlIdentifier Mã quyết định Owner trong sổ `docs/owner-log/`.
+ * @returns {object} Bản tóm tắt thay đổi kèm đường dẫn hòm thư credential của slot được phân công.
+ * @throws Khi bên gọi dùng khóa review, xóa khóa cũ thất bại, thiếu quyền Orchestrator/Grant/OL hoặc vi phạm độc lập model.
+ */
+function reassignCompanyReviewer(state, roleSpecification, nextReviewerIdentifier, ownerApprovalOlIdentifier) {
+  requireThat(!state.intent && !state.receipt, "Cannot reassign reviewer on closed or merging candidate");
+  const normalizedSpecification = String(roleSpecification || "").trim();
+  let nextQaIdentifier = state.qa;
+  let nextCtosByDomain = { ...state.ctos };
+  let previousReviewerIdentifier = null;
+  let credentialRoleKey = null;
+  let expectedGrantRole = null;
+  if (normalizedSpecification === "qa") {
+    previousReviewerIdentifier = state.qa;
+    nextQaIdentifier = nextReviewerIdentifier;
+    credentialRoleKey = "qa";
+    expectedGrantRole = "TESTER";
+  } else if (normalizedSpecification.startsWith("cto:")) {
+    const domainName = normalizedSpecification.slice(4);
+    requireThat(Object.hasOwn(state.ctos, domainName), "Unknown CTO domain: " + domainName);
+    previousReviewerIdentifier = state.ctos[domainName];
+    nextCtosByDomain[domainName] = nextReviewerIdentifier;
+    credentialRoleKey = "cto-" + domainName;
+    expectedGrantRole = "CTO";
+  } else {
+    requireThat(false, "Invalid reviewer role target: " + normalizedSpecification);
+  }
+  const orchestratorAuthentication = authenticateOrchestratorForReassignment(state);
+  const slotBinding = verifyReviewerReassignmentAuthorization(state, {
+    normalizedSpecification,
+    expectedGrantRole,
+    nextReviewerIdentifier,
+    ownerApprovalOlIdentifier,
+  });
+  checkGrant({
+    ticket: state.ticket,
+    author: state.author,
+    authorLineage: state.authorLineage,
+    qa: nextQaIdentifier,
+    ctos: nextCtosByDomain,
+    mergeCto: state.mergeCto,
+    allowedFiles: state.allowedFiles,
+  });
+  const activeCredentialDirectory = typeof state.credentialDirectory === "string" && state.credentialDirectory.trim()
+    ? state.credentialDirectory
+    : fileSystem.mkdtempSync(filePath.join(os.tmpdir(), "company-credentials-"));
+  const previousCredentialHash = state.credentialHashes[credentialRoleKey] ?? null;
+  purgeRevokedCredentialFiles(activeCredentialDirectory, previousCredentialHash);
+  if (!fileSystem.existsSync(activeCredentialDirectory)) {
+    fileSystem.mkdirSync(activeCredentialDirectory, { recursive: true, mode: 0o700 });
+  }
+  let mintedOrchestratorCredentialPath = null;
+  if (orchestratorAuthentication.mintedLegacyOrchestrator) {
+    mintedOrchestratorCredentialPath = filePath.join(activeCredentialDirectory, "orchestrator-" + randomUUID());
+    const orchestratorSecret = randomBytes(32).toString("hex");
+    fileSystem.writeFileSync(mintedOrchestratorCredentialPath, orchestratorSecret, { mode: 0o600, flag: "wx" });
+    state.credentialHashes.orchestrator = hash(orchestratorSecret);
+  }
+  const assignedSlotDirectory = filePath.join(activeCredentialDirectory, "assigned-slots");
+  fileSystem.mkdirSync(assignedSlotDirectory, { recursive: true, mode: 0o700 });
+  const safeSlotFileName = slotBinding.assignedSlotId.replace(/[^a-z0-9_-]/giu, "_") + "-" + randomUUID() + ".cred";
+  const slotDeliveryCredentialPath = filePath.join(assignedSlotDirectory, safeSlotFileName);
+  const rotatedCredentialSecret = randomBytes(32).toString("hex");
+  fileSystem.writeFileSync(slotDeliveryCredentialPath, rotatedCredentialSecret, { mode: 0o600, flag: "wx" });
+  state.credentialDirectory = activeCredentialDirectory;
+  state.credentialHashes[credentialRoleKey] = hash(rotatedCredentialSecret);
+  const reassignmentRecord = {
+    kind: "REVIEWER_REASSIGNMENT",
+    targetRole: normalizedSpecification,
+    previousActor: previousReviewerIdentifier,
+    nextActor: nextReviewerIdentifier,
+    assignedGrantId: slotBinding.assignedGrantId,
+    assignedGrantTableSha256: slotBinding.assignedGrantTableSha256,
+    assignedSlotId: slotBinding.assignedSlotId,
+    assignedSlotRole: slotBinding.assignedSlotRole,
+    assignedReviewerProvider: slotBinding.assignedReviewerProvider,
+    assignedReviewerModel: slotBinding.assignedReviewerModel,
+    assignedReviewerEffort: slotBinding.assignedReviewerEffort,
+    slotConsumedTurnsAtReassignment: slotBinding.slotConsumedTurnsAtReassignment,
+    slotAttemptIdsAtReassignment: slotBinding.slotAttemptIdsAtReassignment,
+    ownerDecisionOlId: ownerApprovalOlIdentifier,
+    at: time(),
+  };
+  state.qa = nextQaIdentifier;
+  state.ctos = nextCtosByDomain;
+  state.history.push(reassignmentRecord);
+  atomicJson(stateFile(state.branch), state);
+  return {
+    ticket: state.ticket,
+    branch: state.branch,
+    targetRole: normalizedSpecification,
+    previousActor: previousReviewerIdentifier,
+    nextActor: nextReviewerIdentifier,
+    assignedGrantId: slotBinding.assignedGrantId,
+    assignedSlotId: slotBinding.assignedSlotId,
+    ownerDecisionOlId: ownerApprovalOlIdentifier,
+    slotCredentialMailboxPath: slotDeliveryCredentialPath,
+    ...(mintedOrchestratorCredentialPath ? { orchestratorCredentialPath: mintedOrchestratorCredentialPath } : {}),
+  };
+}
+
 /** Tạo lane từ grant, chép bản gốc và cấp tệp credential riêng cho người review.
  * @param {object} info Thông tin đường dẫn lane và thư mục task.
  * @param {string} file Tệp grant do người điều phối cung cấp.
@@ -316,6 +1168,7 @@ function checkGrant(grant) {
 function init(info, file) {
   const grant = JSON.parse(independentInput(file).toString("utf8").replace(/^\uFEFF/, ""));
   const { files, authorLineage } = checkGrant(grant);
+  readCompanyBusinessGraph(grant);
   const branchDir = safePath(root, info.rel, "directory");
   const taskDir = safePath(root, info.taskRel, "directory");
   requireThat(!fileSystem.existsSync(branchDir) && !fileSystem.existsSync(safePath(root, stateFile(info.rel))), "Lane already initialized");
@@ -350,13 +1203,24 @@ function init(info, file) {
     const cycleCheck = detectWaitForGraphCycle(grant.dependencyEdges);
     requireThat(
       !cycleCheck.hasCycle,
-      `${cycleCheck.errorCode}: Phát hiện chu trình phụ thuộc lane (${cycleCheck.cyclePath.join(" -> ")})`
+      `${cycleCheck.canonicalErrorCode} (${cycleCheck.errorCode}): Phát hiện chu trình phụ thuộc lane (${cycleCheck.cyclePath.join(" -> ")})`
     );
   }
-  const credentials = { qa: issue("qa"), ctos: Object.fromEntries(Object.keys(grant.ctos).map((domain) => [domain, issue("cto-" + domain)])) };
+  const credentials = {
+    orchestrator: issue("orchestrator"),
+    qa: issue("qa"),
+    ctos: Object.fromEntries(Object.keys(grant.ctos).map((domain) => [domain, issue("cto-" + domain)])),
+  };
   const state = { version: 1, branch: info.rel, ticket: grant.ticket, author: grant.author, authorLineage, qa: grant.qa, ctos: grant.ctos,
     mergeCto: grant.mergeCto, allowedFiles: files, baseline, credentialHashes, credentialDirectory: keyDir,
     requiredAcceptanceCriteria,
+    ...(Array.isArray(grant.dependencyEdges) ? { dependencyEdges: grant.dependencyEdges } : {}),
+    ...(Array.isArray(grant.producedContracts) ? { producedContracts: grant.producedContracts } : {}),
+    ...(grant.businessGraphSha256 ? { businessGraphSha256: grant.businessGraphSha256 } : {}),
+    ...(grant.bootstrapMode ? { bootstrapMode: true } : {}),
+    ...(grant.contractRevision ? { contractRevision: grant.contractRevision } : {}),
+    ...(Array.isArray(grant.coveredReqIds) ? { coveredReqIds: grant.coveredReqIds } : {}),
+    ...(Array.isArray(grant.preservedReqIds) ? { preservedReqIds: grant.preservedReqIds } : {}),
     pendingRemediationAttempts: [],
     history: [], intent: null, receipt: null };
   const registry = safePath(root, directory, "directory");
@@ -390,10 +1254,10 @@ function inspect(state) {
       if (reserved.has(rel)) {
         requireThat(entry.isFile(), "Invalid handoff metadata");
       } else if (entry.isDirectory()) {
-        requireThat(state.allowedFiles.some((file) => file.startsWith(rel + "/")), "Undeclared directory: " + rel);
+        requireThat(state.allowedFiles.some((file) => file.startsWith(rel + "/")), unauthorizedMergePath(rel, true));
         visit(rel);
       } else {
-        requireThat(state.allowedFiles.includes(rel), "Undeclared file: " + rel);
+        requireThat(state.allowedFiles.includes(rel), unauthorizedMergePath(rel, false));
         const bytes = readBytes(branch, rel);
         checkedContent(bytes);
         files.set(rel, { file: rel, sha256: hash(bytes), bytes });
@@ -526,6 +1390,7 @@ function verifyRiskRegisterHasId(rkId) {
  * @throws Khi revision cũ, tác giả tự review hoặc bằng chứng không hợp lệ.
  */
 function verdict(state, snapshot, role, actor, revision, decision, file) {
+  const businessGraph = readCompanyBusinessGraph(state);
   requireThat(!state.intent && !state.receipt && snapshot.revision === revision, "Stale or closed revision");
   const lineage = Array.isArray(state.authorLineage) ? state.authorLineage : [state.author];
   requireThat(!lineage.some((a) => a.toLowerCase() === String(actor).toLowerCase()), "Author lineage cannot review own candidate");
@@ -533,6 +1398,7 @@ function verdict(state, snapshot, role, actor, revision, decision, file) {
   requireThat(allowed.includes(decision), "Invalid verdict");
   const bytes = independentInput(file);
   const evidenceText = bytes.toString("utf8");
+  verifyAssignedReviewerSessionExecuted(state, role, evidenceText);
   let acceptanceGateSummary = null;
   if (role === "qa" && decision === "PASS") {
     requireThat(
@@ -543,6 +1409,7 @@ function verdict(state, snapshot, role, actor, revision, decision, file) {
       requiredAcceptanceCriteria: state.requiredAcceptanceCriteria,
       expectedCandidateRevision: revision,
       rawEvidenceText: evidenceText,
+      ...acceptanceScope(state, snapshot, businessGraph),
     });
   }
   const sha = hash(bytes);
@@ -728,6 +1595,7 @@ function arbitrate(state, snapshot, domain, revision, decision, file, extraArgs 
 
   const evidenceBytes = independentInput(file);
   const evidenceText = evidenceBytes.toString("utf8");
+  verifyAssignedReviewerSessionExecuted(state, "cto-" + domain, evidenceText);
   const qaFailsToCheck = [
     ...new Set([
       ...trailingQaFailRecords,
@@ -737,6 +1605,8 @@ function arbitrate(state, snapshot, domain, revision, decision, file, extraArgs 
 
   let attestationSha256 = null;
   if (normalizedDecision === "ARBITRATED_PASS") {
+    const reviewerSetIntegrity = evaluatePostReassignmentReviewerSet(state);
+    requireThat(reviewerSetIntegrity.valid, reviewerSetIntegrity.reason || "ERR_REVIEWER_SET_INVALID");
     requireThat(
       opts.category !== "VERIFIED_FAIL" && opts.category !== "SECURITY_DEFECT",
       "ERR_ARBITRATION_CANNOT_OVERRIDE_VERIFIED_FAIL: Cannot arbitrate PASS for VERIFIED_FAIL or SECURITY_DEFECT"
@@ -813,11 +1683,37 @@ function preCtoCheck(state, revision) {
   const snapshot = inspect(state);
   const branchDir = safePath(root, state.branch, "directory");
   const handoffPath = filePath.join(branchDir, "BRANCH_HANDOFF.md");
-  const qaForRev = state.history.filter((h) => h.role === "qa" && h.revision === revision);
+  const reviewerSetIntegrity = evaluatePostReassignmentReviewerSet(state);
+  const qaForRev = historyAfterLatestReassignment(state, "qa").filter(
+    (entry) => entry.role === "qa" && entry.revision === revision &&
+      String(entry.actor || "").toLowerCase() === state.qa.toLowerCase()
+  );
   const missing = [];
   if (snapshot.revision !== revision) missing.push("REVISION_MISMATCH");
   if (!fileSystem.existsSync(handoffPath)) missing.push("MISSING_BRANCH_HANDOFF");
   if (qaForRev.length === 0) missing.push("MISSING_QA_VERDICT_FOR_REVISION");
+  if (!reviewerSetIntegrity.valid) missing.push(reviewerSetIntegrity.reason || "ERR_REVIEWER_SET_INVALID");
+  if (qaForRev.length > 0) {
+    const latestQaRecord = qaForRev.at(-1);
+    try {
+      verifyAssignedReviewerSessionExecuted(state, "qa", readEvidenceRecordBytes(latestQaRecord).toString("utf8"), state.history.indexOf(latestQaRecord));
+    } catch (qaSessionError) {
+      missing.push(qaSessionError.message || "ERR_REASSIGNED_GRANT_DRIFT");
+    }
+  } else {
+    try {
+      verifyAssignedReviewerGrantBinding(state, "qa");
+    } catch (qaGrantError) {
+      missing.push(qaGrantError.message || "ERR_REASSIGNED_GRANT_DRIFT");
+    }
+  }
+  for (const domainName of Object.keys(state.ctos || {})) {
+    try {
+      verifyAssignedReviewerGrantBinding(state, "cto-" + domainName);
+    } catch (ctoGrantError) {
+      missing.push(ctoGrantError.message || "ERR_REASSIGNED_GRANT_DRIFT");
+    }
+  }
   return {
     ticket: state.ticket,
     branch: state.branch,
@@ -1324,6 +2220,7 @@ function integrateBoundCompanyCandidate(
  * @throws Khi revision, baseline, bằng chứng hoặc phê duyệt không còn hợp lệ.
  */
 function integrate(state, revision) {
+  const businessGraph = readCompanyBusinessGraph(state);
   if (state.receipt) {
     requireThat(state.receipt.revision === revision, "Another revision already integrated");
     return state.receipt;
@@ -1347,9 +2244,28 @@ function integrate(state, revision) {
   }
 
   let needsOwnerAck = false;
-  const latestQaGate = state.history.findLast(
-    (item) => item.revision === revision && (item.role === "qa" || item.kind === "ARBITRATION")
+  const reviewerSetIntegrity = evaluatePostReassignmentReviewerSet(state);
+  requireThat(reviewerSetIntegrity.valid, reviewerSetIntegrity.reason || "ERR_REVIEWER_SET_INVALID");
+  const latestQaReassignmentIndex = state.history.findLastIndex(
+    (entry) => entry.kind === "REVIEWER_REASSIGNMENT" && entry.targetRole === "qa"
   );
+  const latestQaGate = state.history.findLast((item, historyIndex) => {
+    if (item.revision !== revision) return false;
+    if (item.role === "qa") {
+      return historyIndex > latestQaReassignmentIndex &&
+        String(item.actor || "").toLowerCase() === state.qa.toLowerCase();
+    }
+    if (item.kind === "ARBITRATION" && typeof item.role === "string" && item.role.startsWith("cto-")) {
+      const arbitrationDomain = item.role.slice(4);
+      const latestDomainReassignmentIndex = state.history.findLastIndex(
+        (entry) => entry.kind === "REVIEWER_REASSIGNMENT" && entry.targetRole === "cto:" + arbitrationDomain
+      );
+      return historyIndex > latestQaReassignmentIndex &&
+        historyIndex > latestDomainReassignmentIndex &&
+        String(item.actor || "").toLowerCase() === String(state.ctos[arbitrationDomain] || "").toLowerCase();
+    }
+    return false;
+  });
   let qaApproval = null;
   if (latestQaGate) {
     if (latestQaGate.role === "qa" && latestQaGate.decision === "PASS") {
@@ -1362,6 +2278,7 @@ function integrate(state, revision) {
   requireThat(Boolean(qaApproval), "Missing current approval for qa");
   const qaApprovalBytes = independentInput(qaApproval.evidence);
   requireThat(hash(qaApprovalBytes) === qaApproval.evidenceSha256, "Evidence changed after review");
+  verifyAssignedReviewerSessionExecuted(state, qaApproval.role, qaApprovalBytes.toString("utf8"), state.history.indexOf(qaApproval));
   requireThat(
     Array.isArray(state.requiredAcceptanceCriteria) && state.requiredAcceptanceCriteria.length > 0,
     "ERROR_ACCEPTANCE_CRITERIA_REQUIRED: Hồ sơ nhánh Company thiếu requiredAcceptanceCriteria bắt buộc."
@@ -1370,6 +2287,7 @@ function integrate(state, revision) {
     requiredAcceptanceCriteria: state.requiredAcceptanceCriteria,
     expectedCandidateRevision: revision,
     rawEvidenceText: qaApprovalBytes.toString("utf8"),
+    ...acceptanceScope(state, snapshot, businessGraph),
   });
   const acceptanceGateVerified = true;
   const verifiedAcceptanceEvidence = verificationResult.packet;
@@ -1382,16 +2300,21 @@ function integrate(state, revision) {
     "ERROR_TRADEOFF_CONFLICT_LOCKED: Ticket còn finding bị khóa do TRADEOFF_CONFLICT chưa được phân xử."
   );
 
-  const ctoRoles = Object.keys(state.ctos).map((domain) => "cto-" + domain);
-  const ctoApprovals = ctoRoles.map((role) => {
-    const latestCtoVerdict = state.history.findLast((item) => item.role === role && !item.kind && item.revision === revision);
-    const latestRoleEvent = state.history.findLast((item) => item.role === role && item.revision === revision);
+  const ctoApprovals = Object.keys(state.ctos).map((domain) => {
+    const role = "cto-" + domain;
+    const activeDomainHistory = historyAfterLatestReassignment(state, "cto:" + domain).filter(
+      (entry) => String(entry.actor || "").toLowerCase() === state.ctos[domain].toLowerCase()
+    );
+    const latestCtoVerdict = activeDomainHistory.findLast((item) => item.role === role && !item.kind && item.revision === revision);
+    const latestRoleEvent = activeDomainHistory.findLast((item) => item.role === role && item.revision === revision);
     requireThat(latestCtoVerdict?.decision === "APPROVE", "Missing current approval for " + role);
     requireThat(
       !latestRoleEvent?.kind || latestRoleEvent.decision === "ARBITRATED_PASS",
       "Latest arbitration revoked approval for " + role
     );
-    requireThat(hash(independentInput(latestCtoVerdict.evidence)) === latestCtoVerdict.evidenceSha256, "Evidence changed after review");
+    const ctoEvidenceBytes = independentInput(latestCtoVerdict.evidence);
+    requireThat(hash(ctoEvidenceBytes) === latestCtoVerdict.evidenceSha256, "Evidence changed after review");
+    verifyAssignedReviewerSessionExecuted(state, role, ctoEvidenceBytes.toString("utf8"), state.history.indexOf(latestCtoVerdict));
     return latestCtoVerdict;
   });
   const approvals = [qaApproval, ...ctoApprovals];
@@ -1503,6 +2426,11 @@ export function companyCommand(cmd, info, args) {
     requireThat(args.length === 3, "Invalid company command arguments");
     const state = stateFor(info.rel);
     return closeOwnerOverride(state, args[0], args[1], args[2]);
+  }
+  if (cmd === "company-reassign-reviewer") {
+    requireThat(args.length === 3, "Invalid company command arguments");
+    const state = stateFor(info.rel);
+    return reassignCompanyReviewer(state, args[0], args[1], args[2]);
   }
   if (cmd === "company-remediation") {
     requireThat(args.length === 1, "Invalid company command arguments");

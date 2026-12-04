@@ -4,6 +4,7 @@
 import fileSystem from "node:fs";
 import filePath from "node:path";
 import { createHash } from "node:crypto";
+import { evaluateModelAvailability, loadModelPolicy } from "../../../../Tools/AgentHarness/src/core/model_policy.mjs";
 
 import {
   allowedTarget,
@@ -18,28 +19,11 @@ import {
 import {
   ARGON_SUNSET_ISO,
   checkAssignmentGrantSlot,
-  isArgonRetired,
 } from "./assignment_grant.mjs";
 
 const ROOT = fileSystem.realpathSync(process.cwd());
 const ORCHESTRATOR_STATE_REL = "agents/branches/ORCHESTRATOR_STATE.json";
 const ALLOWED_TYPES = new Set(["feature", "fix", "refactor", "test", "docs"]);
-const ALLOWED_AGENT_MODELS = new Set([
-  "gemini-4-hydrogen-high",
-  "gemini-4-hydrogen-xhigh",
-  "gemini-4-neon-medium",
-  "gemini-4-neon-high",
-  "gemini-4-neon-xhigh",
-  "gemini-4-argon-medium",
-  "gemini-4-argon-high",
-  "codex-gpt-6.2-sol-high",
-  "codex-gpt-6.2-sol-xhigh",
-  "codex-gpt-6.2-astra-medium",
-  "codex-gpt-6.2-astra-high",
-  "claude-opus-5.5-medium",
-  "claude-opus-5.5-high",
-  "claude-opus-5.5-xhigh",
-]);
 const ALLOWED_STATUSES = new Set([
   "INITIALIZED",
   "RUNNING",
@@ -118,15 +102,22 @@ function parseAgentModelDir(dirName) {
     baseModelEffort = suffixMatch[1];
     workerSlot = Number(suffixMatch[2]);
   }
-  if (!ALLOWED_AGENT_MODELS.has(baseModelEffort)) {
-    fail(
-      `Định danh model "${dirName}" vi phạm bảng CPG-02 (chỉ cho phép: ${[...ALLOWED_AGENT_MODELS].join(", ")}, tùy chọn kèm hậu tố -w<N>).`
-    );
+  if (!/^(?:codex-gpt-|gemini-|claude-)[a-z0-9.-]+-(?:low|medium|high|xhigh)$/.test(baseModelEffort)) {
+    fail(`Định danh nhánh "${dirName}" cần có provider, model và effort hợp lệ.`);
   }
-  if (baseModelEffort.startsWith("gemini-4-argon-") && isArgonRetired()) {
+  const { provider, model, effort } = parseBranchGrantDefaults(baseModelEffort);
+  const policyProvider = provider === "gemini" ? "antigravity" : provider;
+  const policy = loadModelPolicy({ policyPath: new URL("../../../config/model-policy.json", import.meta.url) });
+  const definition = policy.providers[policyProvider];
+  const availability = evaluateModelAvailability({ policy, provider: policyProvider, modelId: model, effort });
+  if (availability.reasonCode === "MODEL_SUNSET") {
     fail(
       `ARGON_SUNSET_EXPIRED: Nhánh "${dirName}" dùng Gemini 4 Argon đã hết hạn từ ${ARGON_SUNSET_ISO} (OL-2026-11-26-A06). Hãy dùng gemini-4-neon-xhigh.`
     );
+  }
+  if (availability.status === "POLICY_BLOCKED" || !Object.hasOwn(definition.models, model) ||
+      !definition.efforts.includes(effort)) {
+    fail(`Định danh model "${dirName}" vi phạm chính sách (${availability.reasonCode}).`);
   }
   return { agentModelEffort: dirName, baseModelEffort, workerSlot };
 }

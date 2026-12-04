@@ -15,7 +15,8 @@ Company Mode theo `company-workflow.md`. Mỗi CTO chấm G1–G10 độc lập 
 
 - **Profile dự án (`R-V2-09`):** Chạy compile, test và kiểm tĩnh đã chốt cho stack. Với Harness chạy `node --check`, `node --test`, `scan_javascript_rules.mjs` và `scan_secrets.mjs`. Khi giao gói chạy được, dùng thêm Clean-Room.
 - **Giới hạn finding theo vòng (`R-V2-02`, `OL-2026-11-26-A22`, `A32`).** Mỗi revision mới mở Fresh QA Thread và nhận `Frozen Finding Set` từ vòng 1 cùng `lockedDecisions`. Ở vòng 2+, chỉ mở `Critical`/`Required` cho finding vòng 1 chưa đóng, hồi quy trực tiếp do diff mới hoặc lỗi bảo mật/an toàn rõ ràng (`SECURITY_DEFECT`) thuộc Threat Tier của ticket. Ghi `Advisory / Backlog` cho ý thích UX chủ quan và ca lý thuyết nằm ngoài Threat Tier.
-- **Khóa CTO sau `QA_PASS` (`OL-2026-11-27-A19`).** Áp dụng khi S4 ký `QA_PASS` đúng revision và toàn bộ AC bắt buộc tại mốc đã đạt, gồm các kiểm tra `TIER_C` và luồng chính `TIER_B` thuộc phạm vi ticket. S5 chỉ dùng `CTO_REJECT` cho lỗi bảo mật hoặc vi phạm `TIER_C`, mất/hỏng dữ liệu hoặc crash thật trên luồng chính, sai revision hoặc vi phạm phạm vi G6. Khi chỉ còn ca biên phụ `TIER_A` không mất dữ liệu, ghi `Advisory / Backlog` và ký `CTO_APPROVE`.
+- **Khóa CTO sau `QA_PASS` (`OL-2026-11-27-A19`, `OL-2026-12-02-A23`).** Áp dụng khi S4 ký `QA_PASS` đúng revision, cổng `acceptance_evidence_gate.mjs` đã xác minh đạt (không bỏ qua ở Direct Mode hay bất kỳ Track/Custom Role/provider/resume nào) và toàn bộ AC bắt buộc tại mốc đã đạt đúng môi trường & verifier (không dùng mock/API fixture/unit/đọc mã thay thế cho `REAL_RUNTIME`, không tự ý hạ AC bắt buộc xuống `ADVISORY`). S5 vẫn chặn (`CTO_REJECT`) với lỗi bảo mật hoặc vi phạm `TIER_C`, mất/hỏng dữ liệu hoặc crash/hỏng hành trình chính, thiếu bằng chứng thật bắt buộc, sai revision hoặc vi phạm phạm vi G6. Khi chỉ còn ca biên phụ `TIER_A` ngoài AC bắt buộc và không phá hủy, ghi `Advisory / Backlog` và ký `CTO_APPROVE`.
+- **Dual-RCA khi Owner phát hiện lỗi sau `QA_PASS` (`OL-2026-12-02-A23`).** Bắt buộc truy vết đồng thời cả **(a) nguyên nhân gốc của lỗi sản phẩm** và **(b) nguyên nhân kiểm thử/cổng nghiệm thu đã bỏ lọt lỗi** (thiếu AC, thiếu độ phủ, lạm dụng mock, cổng chưa chạy hoặc báo cáo sai phạm vi), khóa lại bằng test hồi quy và cổng `acceptance_evidence_gate.mjs` trước khi tiếp tục chặng kế.
 - **Phân xử.** Khi gặp mâu thuẫn vật lý không thể đồng thời thỏa mãn, dừng vòng sửa và trình hai phương án cho CTO/Owner. Khi chạm `Escalation Cap = 2`, chuyển `company-arbitrate` theo luật Company.
 - **AC qua vòng sửa.** Giữ danh sách AC đã duyệt qua từng vòng, kể cả mục bị bỏ sót ở vòng 1. Khi cập nhật trạng thái AC, đối chiếu bằng chứng còn hiệu lực theo [luật Company](company-workflow.md#hỏi-đáp-đối-soát-đĩa-và-ma-trận-mất-hiệu-lực-theo-phạm-vi-diff). `Frozen Finding Set` giới hạn việc mở finding theo phạm vi ở trên. Với AC bắt buộc, ghi `FAIL` nếu đã xác minh hành vi sai hoặc `CHƯA KIỂM` nếu thiếu bằng chứng. Báo Orchestrator để xử lý trước khi xét ký đạt, kể cả khi mục đó chưa có mã finding.
 - **UX Parity từ pha Plan (`R-V2-07`).** Chốt bố cục, thao tác và kết quả mong đợi từ pha Plan. Với Harness web, dùng Headless Browser DOM qua loopback (`127.0.0.1`) theo IDE-07 để kiểm phần trình duyệt. Đối chiếu cả hành trình và phụ thuộc bắt buộc theo [CE-09](codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được).
@@ -36,7 +37,7 @@ Company Mode theo `company-workflow.md`. Mỗi CTO chấm G1–G10 độc lập 
 | **G5 Truy vết yêu cầu** | Từng AC có trạng thái và căn cứ theo CE-09 | Đối chiếu bảng AC và phần Requirements Check trên đúng revision hoặc gói | `PASS` khi tất cả AC bắt buộc tại mốc đạt. Có AC bắt buộc sai đã xác minh thì `FAIL`. Khi chưa xác minh lỗi và còn thiếu bằng chứng, kể cả bước `OWNER-ONLY`, ghi `BLOCKED` |
 | **G6 Phạm vi** | Tệp thay đổi so với Allowed Files | So revision, diff, trạng thái VCS hoặc danh mục tệp của workspace với baseline | 0 tệp vượt phạm vi. Kiểm dấu drift nếu tích hợp |
 | **G7 Rủi ro tĩnh** | Lỗi tĩnh, bí mật, chú thích | Chạy scanner theo stack. Đọc cảnh báo và kiểm quanh đoạn sửa. Với yêu cầu chú thích JavaScript áp dụng VCS-07 | 0 lỗi chặn và 0 bí mật. Mọi cảnh báo liên quan đã được xem |
-| **G8 Tài liệu & trạng thái** | STATUS, handoff, Plan và mã quyết định khớp revision | Đối chiếu số liệu, liên kết, mã OL và kết quả Pre-CTO nếu dùng Company | Hồ sơ đầy đủ trước khi tích hợp. Chuyển lệch metadata cho Orchestrator sửa |
+| **G8 Tài liệu & trạng thái** | STATUS, handoff, Plan, mã quyết định và `docs/architecture/*.json` khớp revision | Đối chiếu số liệu, liên kết, mã OL, kết quả Pre-CTO và chạy `node Tools/AIControlPlane/build_architecture_graph.mjs --check` (`OL-2026-12-03-A05`) | Hồ sơ đầy đủ trước khi tích hợp và `build_architecture_graph.mjs --check` thoát `0` (`0` tệp `STALE`/`MISSING`). Thiếu cập nhật đồ thị hoặc lệch metadata → không ký `PASS` |
 | **G9 Finding nặng** | Finding `Critical`/`Required` | Theo `code-audit.md`, có `file:line` + test/lệnh/bước tái hiện hoặc chứng cứ đọc code cụ thể | `0` finding nặng. Nghi vấn chưa tái hiện ghi “nghi vấn” và không tự chặn. Comment sai về hợp đồng/rủi ro có thể là finding theo hậu quả; **văn phong cứng hoặc thiếu comment cho `if` không tự là finding nặng** |
 | **G10 Runtime** | Luồng thực thi từ điểm vào sản phẩm đến kết quả cuối | Chạy theo CE-09 trên đúng ứng viên hoặc gói bằng môi trường đã chốt | `PASS` khi mọi bước bắt buộc tại mốc đạt. Có bước bắt buộc sai đã xác minh thì `FAIL`. Khi chưa xác minh lỗi và còn thiếu bước hoặc kết quả, ghi `BLOCKED` |
 
@@ -72,3 +73,26 @@ Lấy lệnh từ Plan hoặc manifest của dự án. Ghi thư mục chạy, re
 3. Một câu verdict suy ra **chỉ** từ RS-04.
 4. Giới hạn trung thực ở RS-04.
 5. Đóng review theo `team-workflow.md`: STATUS/ handoff `REVIEWED` hoặc trả lại `IN_PROGRESS`; cập nhật mốc nghiệm thu vào `docs/CONTEXT_CONTINUITY.md` và `docs/STATUS.md`; viết bản dễ đọc vào `docs/owner_review/` theo TW-09.
+
+## Hợp đồng đầu ra theo vai
+
+| Vai | Đầu ra để người nhận kiểm tiếp |
+|---|---|
+| Orchestrator | Ticket, grant, actor, phạm vi, dependency, kết quả điều phối và quyết định chờ |
+| Researcher | Nguồn, revision, phát hiện, mức bằng chứng, giả định và điều chưa biết |
+| Planner | Plan, ma trận REQ–AC, phạm vi, hợp đồng, rollback và oracle nghiệm thu |
+| Executor | Danh sách tệp, diff, revision, lệnh và kết quả RED/GREEN theo AC |
+| QA Tester | Revision, kết quả từng AC, lớp bằng chứng, finding cố định và retest |
+| CTO | G1–G10, quyết định, DecisionRecord, rủi ro còn lại và bất đồng |
+| Maintainer | Danh mục cập nhật, dẫn chiếu, bốn đồ thị và đầu ra `--check` |
+| Custom Role | Hiện vật, tiêu chí, nguồn và giới hạn quyền đã khai trong grant |
+
+### Soft Rubric sau Hard Gates
+
+Chỉ chấm phần mềm sau khi tất cả Hard Gates bắt buộc đạt. Chấm từng mặt rõ ràng, khả năng truy vết, khả năng tái kiểm và khả năng bàn giao theo thang `0` thiếu, `1` có nhưng cần suy luận hoặc thao tác thêm, `2` đủ để kiểm trực tiếp. Mỗi điểm dẫn bằng chứng và nêu thiếu sót. Điểm mềm không bù cho gate bắt buộc.
+
+### DecisionRecord và kiểm thiên vị
+
+Chốt trước tiêu chí và ràng buộc cứng. Ghi nguồn cho từng giả định, dữ kiện, kết quả và rủi ro còn lại. Trả `REJECT_BOTH` nếu cả hai phương án vi phạm ràng buộc cứng. Trả `ABSTAIN` nếu thiếu bằng chứng trọng yếu, kèm thông tin cần bổ sung hoặc spike có giới hạn. Với quyết định rủi ro cao, che định danh nếu khả thi và chấm lại khi đảo thứ tự A/B. Kết luận đổi với cùng dữ kiện phải ghi `DECISION_INSTABILITY` để phân xử trước khi ký. Khi mở lại, dẫn bằng chứng mới trọng yếu và bản ghi được thay thế, giữ lịch sử và ngân sách.
+
+Ghi provenance theo sáu mức `VERIFIED`, `DOCUMENTED`, `INFERRED`, `ASSUMED`, `UNKNOWN`, `CONTRADICTED`. Bản ghi giữ issue, authority, phương án, tiêu chí, revision, chứng cứ theo từng claim, lý do loại, xác minh, rollback, dissent và người chấp nhận rủi ro. Khi cổng kiểm nguồn phát hiện tham chiếu vắng, giữ trạng thái `UNVERIFIED` hoặc `CONTRADICTED` theo kết quả trả về.

@@ -197,3 +197,274 @@
   1. Ghi nhận kết quả UAT vào `docs/owner-log/2026-12.md`, dừng server UAT cổng `4790` nếu còn chạy, kiểm `scan_secrets.mjs` (`0/0`).
   2. Tạo **1 Git commit cục bộ riêng cho Phase 2** (chưa `git push`, loại trừ tuyệt đối 4 tệp `X31–X33`, bảo toàn `X29-A`).
   3. Mở **Phase 3 (`Hybrid UX, Delta SSE, Mobile UAT, xử lý ADV-P2-01/02 & dọn 100% 610 nợ cũ BR-026`)**.
+
+---
+
+## 7. Context Checkpoint — Mốc bàn giao Chặng 3.0 (`STAGE_3.0_ACCEPTED`) → Chặng 3.1 Production (`2026-12-02 13:31 +07:00`)
+
+- **Chuỗi commit cục bộ (chưa `git push`):**
+  - Phase 0: **`cac245bc4ee7754c15bfef2d38e3e5111e3b90bf`** (`18` tệp).
+  - Phase 1A: **`07e53f9bd6cb174b2da68dbce50a04d9588c1364`** (`44` tệp).
+  - Phase 1B: **`ed3e04a4624e238a6a2c7d8336b2b02570d869fe`** (`29` tệp).
+  - Phase 2: **`78653310935150d3d0753a0eb3e4c87fe7ddf5ae`** (`48` tệp, gồm cả luật tự học tự động `IDE-08`, chưa `git push`).
+  - Chặng 3.0 (đang ở working tree chưa commit):
+    - `docs/owner_review/2026-12-02-phase3-hybrid-ux-prototype.html` (`SHA-256: 9141A46C22552D3B812D896165A469D13E6C678E0685BA6E13DA2A385A7C67C5`)
+    - `docs/research/2026-12-02-phase3-q3-frontend-comparison.md` (`SHA-256: 9D81A13EF36FE9635286E1B20FDF86C0FBAD12AC32362ED3E01F970F406ABAD4`)
+    - Cập nhật hồ sơ chốt phiên: `docs/STATUS.md`, `docs/CONTEXT_CONTINUITY.md`, `.agents/rules/error-ledger.md`.
+- **Tài sản bảo toàn 100% nguyên trạng:**
+  - 4 tệp `X31–X33` của Owner (tuyệt đối KHÔNG gộp nhầm khi commit): `AGENTS.md`, `.agents/rules/team-workflow.md`, `.agents/skills/agent-orchestrate/SKILL.md`, `docs/owner-log/2026-12.md`. *(Lưu ý: Owner đã duyệt ở `OL-2026-12-02-A14` chỉ sửa đúng câu chữ §2 của `AGENTS.md` cho quyết định `React + TypeScript + Vite` build tĩnh trong khi bảo toàn mọi thay đổi `X31–X33` của Owner.)*
+  - Hồ sơ nhánh `X29-A`: `BRANCH_MANIFEST.json` (`852D0B7B...`) & `company-x29-a-researcher-policy.json` (`D8F7AC40...`).
+- **Toàn bộ quyết định đã khóa cho Phase 3 (`OL-2026-12-02-A10..A16` — KHÔNG hỏi lại):**
+  1. **Công nghệ Frontend `Q3`:** **`React + TypeScript + Vite` build tĩnh** đặt tại `Tools/AgentHarness/frontend/` → xuất `dist/`, `package_windows.mjs` chỉ đóng gói `dist/` (Windows Portable production **`0 node_modules`**, **`0` bước build runtime**). Giữ nguyên backend Node.js 24 ESM, SQLite `v27` và toàn bộ kết quả Phase 0–2.
+  2. **2 cổng bắt buộc trước tệp TSX production đầu tiên:**
+     - Cập nhật đúng câu chữ `AGENTS.md` §2 (dev/build/test lockfile vs Portable `0 node_modules` / `0` build, bảo toàn `X31–X33`).
+     - Mở rộng `Tools/AIControlPlane/scan_javascript_rules.mjs` quét `.ts`/`.tsx` + bổ sung `tsc --noEmit` bắt buộc + không lạm dụng `any`/ép kiểu + giữ runtime schema validation cho mọi payload API/SSE + đưa nợ `BR-026` (`610 → 0`) về `0` trước nghiệm thu Phase 3.
+  3. **Giao diện đã chốt:** Phong cách **Soft Navy Charcoal** (`#141C27` nền tổng thể, `#171F2B` Chat, `#1B2634` Sidebar/Control Center, `#222F40` Card/Timeline, `#1E2B3A` Composer, `#151E2A` Input/Dropdown, `#203B40` vùng chọn, `#304052` viền, `#E3EAF2` tiêu đề, `#CDD7E3` nội dung, `#9EADC0` phụ, `#53C7B7` accent chính, `#142A2A` chữ trên nút accent, `#739CC6` focus/active, `#86C8A6`/`#D9B878`/`#E09393` trạng thái), giữ nguyên Light Mode; bố cục Desktop 3-vùng resize/collapse/fullscreen/nhớ `localStorage` + Mobile Bottom Nav 4 tab + Global Approval Banner toàn app; `Enter` gửi tin (`Shift+Enter`/`Ctrl+Enter` xuống dòng); `% còn lại` căn phải; `ACC-09` chỉ mở khi click (tuyệt đối không hover tự bung); **bổ sung nút Thu gọn / Mở rộng trên khối phản hồi của Orchestrator trong khung Chat (`OL-2026-12-02-A16`)**; tách rõ `Model/Effort đang thực thi` vs `Lượt tiếp theo` + Context Usage trung thực; 3 Adaptive Tracks (`Auto` mặc định, `Fast` không vượt cổng an toàn); Custom Roles Form ↔ JSON chung schema do cả Owner và Orchestrator quản lý theo Project (kế thừa chống lặp 10 tầng & trần 5 chiến lược).
+  4. **Bảng phân bổ Agent/Model/Effort đã duyệt (`OL-2026-12-02-A11..A13`):**
+     - **ORCHESTRATOR:** Antigravity — `gemini-4-neon` (`high`). *(Mốc hồi cửa sổ 5h Gemini là `13:53 +07:00`; giữ số lượt tối thiểu, đẩy script Git/test/scanner/Playwright chạy tất định.)*
+     - **Codex (`C:\Users\Vinh\.codex` · Workspace `Ctuet` `BUSINESS / team` · Fast Mode `ON` `-c service_tier="fast"`, xếp hàng tuần tự 1 lượt/lần, dừng an toàn khi hết quota thường — không tự tiêu credits):**
+       - Chặng 3.1 (Delta SSE + Nền React/TS/Vite + Hybrid UX Desktop Core + nút thu gọn phản hồi Orchestrator): Planner `gpt-6.2-astra medium` → Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium` → CTO `gpt-6.2-astra high`.
+       - Chặng 3.2 (Mobile Bottom Nav + Global Approval Banner + Remote Hardening + `RK-032` + `ADV-P2-01/02`): Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium` → CTO `gpt-6.2-astra high`.
+       - Chặng 3.3 (3 Adaptive Tracks + Custom Roles Form/JSON + Continuous Learning): Planner `gpt-6.2-astra medium` → Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium` → CTO `gpt-6.2-astra high`.
+       - Chặng 3.4 (Dọn 100% nợ cũ `BR-026` `610 → 0`): Executor `gpt-6.2-sol medium` → QA `gpt-6.2-sol high`.
+       - Pilot Unity mẫu (cô lập): Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium`.
+       - Pilot Unity thực tế (dự án Unity thật của Owner — trình phạm vi xin duyệt trước khi ghi mã thật): Researcher `gpt-6.2-astra medium` → Planner `gpt-6.2-astra medium` → Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium` → CTO `gpt-6.2-astra high`.
+       - Final Release (Full Regression, Exploratory, Clean-Room Portable, Hướng dẫn UAT Desktop & Mobile): QA `gpt-6.2-astra high` → CTO `gpt-6.2-astra xhigh`.
+- **Bài học kỹ thuật Chặng 3.0 (`IDE-08`, KHÔNG LẶP LẠI):**
+  - **TUYỆT ĐỐI CẤM** để Codex tự khởi chạy `msedge.exe`, `chrome.exe`, `firefox.exe`, Playwright hay WSL bên trong Windows sandbox của Codex (sẽ gây lỗi `STATUS_BREAKPOINT 0x80000003` bật popup `msedge.exe - Application Error` trên màn hình Owner). Mọi prompt giao Codex đều phải ghi rõ chỉ chạy `node --check` / unit / DOM test, còn Playwright Microsoft Edge thật luôn do Orchestrator chạy ngoài sandbox.
+  - Phải đọc lại đúng 9 tiêu chí Master Plan §2 (dòng 101–109) thay vì tự tóm tắt lại, và kiểm Delta SSE bằng cách xác minh nối tăng dần vào cùng 1 Text node (`appendData`).
+- **Bước tiếp theo ngay khi mở phiên mới:** Triển khai tự chủ từ **Chặng 3.1** (bắt đầu bằng sửa câu chữ `AGENTS.md` §2 bảo toàn `X31–X33` + mở rộng `scan_javascript_rules.mjs` cho `.ts`/`.tsx` + `tsc --noEmit` → sau đó dựng `Tools/AgentHarness/frontend/` React+TS+Vite + Delta SSE backend/SQLite/frontend + Hybrid UX Desktop Core gồm nút thu gọn phản hồi Orchestrator → QA + CTO độc lập).
+
+---
+
+## 8. Context Checkpoint — Mốc tạm dừng an toàn quota Chặng 3.1 (`PAUSED_QUOTA_WAIT · 2026-12-02 14:58 +07:00`)
+
+- **Lý do dừng đúng luật (`CPG-02` & `OL-2026-12-02-A11..A13`):** Cửa sổ 5h Codex (`C:\Users\Vinh\.codex` · `Ctuet` `BUSINESS / team` · Fast ON) đạt **`95%` đã dùng (`5%` còn lại)**, 7d `15%` đã dùng, `ordinaryUsageAllowed: true`, `spendControlReached: false` — dừng trước ngưỡng 100% để **tuyệt đối không tiêu paid credits**. Mốc hồi cửa sổ 5h Codex: **`2026-12-02 16:55:48 +07:00`** (`resetsAt: 1796205348`).
+- **Đã hoàn tất & xác minh XANH 100% trên host (chưa commit — không tự `git push`):**
+  1. **Cổng tiên quyết 1 (`AGENTS.md` §2):** Đã cập nhật đúng câu chữ phân tách `devDependencies` (lockfile dev/build/test) vs Portable production (`0 node_modules`, `0` bước build runtime), bảo toàn nguyên vẹn `X31–X33`.
+  2. **Cổng tiên quyết 2 (`scan_javascript_rules.mjs` + `scan_typescript_declarations.mjs` + `tsc --noEmit`):** Dùng **`typescript@5.9.3`** (in-process `ts.createSourceFile`, đổi từ `7.0.2` bị named pipe `EPERM` trong sandbox Windows); `19/19` test scanner PASS, `tsc --noEmit` `0` lỗi, `vite build` `188ms`, `scan_javascript_rules.mjs` **`113` tệp · `0` blocker · `12` advisory · `610` nợ cũ `BR-026` (`0` mới)**, `scan_secrets.mjs` **`325` tệp · `0/0`**.
+  3. **SQLite `v28` + Delta SSE (`S31-AC-03..05`):** Bảng `chat_message_deltas` + `chat_message_deltas.mjs` + `chat_stream_runner.mjs` + `orchestration_runtime.mjs` + `event_stream.mjs`; **`79/79` test PASS** (`6/6` Delta SSE `256` vs `512` chunk: tỷ lệ byte SSE **`1.996×`**, SQLite logic **`2.000×`**, WAL **`2.069×`**, `0` GET history theo chunk; `41/41` orchestration; `12/12` live chat; `17/17` UX; `3/3` Phase 1B SQLite/Portable).
+  4. **React + TypeScript + Vite Hybrid UX Desktop Core + `frontend_distribution.mjs` + `package_windows.mjs` + `clean_room_smoke_test.mjs`:** Đã cài đầy đủ `Tools/AgentHarness/frontend/` (`dist/` build tĩnh, `0 node_modules` trong `Tools/AgentHarness/`), **`5/5`** desktop contracts PASS, **`4/4`** frontend distribution PASS, **Phase 1B Playwright (`2/2` PASS)**, **Phase 2 Playwright (`1/1` PASS)**, **`EC-MVC-06` / `Ca 20b.5` Portable / `Ca 21b` Diff & Rollback PASS**, bao gồm Soft Navy Charcoal + Light Mode, 3-vùng resize/collapse/fullscreen/F5, `running-model` metadata thật từ server, nút thu gọn phản hồi Orchestrator (`OL-2026-12-02-A16`), `% còn lại` căn phải, `ACC-09` click-only, reorder `#1/#2`.
+- **Tài sản bảo toàn 100% SHA-256 nguyên trạng:**
+  - `Tools/AIControlPlane/br026_legacy_baseline.json`: `6BF581DF8EE4B020F6E4D53144F08A0B476E7280D25673C47C9C61657B73709D`
+  - `docs/owner_review/2026-12-02-phase3-hybrid-ux-prototype.html`: `9141A46C22552D3B812D896165A469D13E6C678E0685BA6E13DA2A385A7C67C5`
+  - `docs/research/2026-12-02-phase3-q3-frontend-comparison.md`: `9D81A13EF36FE9635286E1B20FDF86C0FBAD12AC32362ED3E01F970F406ABAD4`
+  - `X29-A`: `BRANCH_MANIFEST.json` (`852D0B7B...`) & `company-x29-a-researcher-policy.json` (`D8F7AC40...`).
+- **Bài học kỹ thuật mới của Chặng 3.1 (`IDE-08`, KHÔNG LẶP LẠI):**
+  1. `typescript@7.0.2` gọi compiler ngoài qua Windows named pipe (gây `EPERM` trong sandbox) — giữ khóa **`typescript@5.9.3`** cho in-process AST `ts.createSourceFile` + `tsc --noEmit`.
+  2. Trên Node 24 Windows, `child.disconnect()` trong `clean_room_smoke_test.mjs` gây `Detected unsettled top-level await` (`exit 13`) — luôn dùng message IPC tường minh `{ type: 'shutdown' }` + `once(child, 'exit')` và tăng retry `removeTempDir` cho `EPERM` tạm thời của Windows.
+  3. Giữ Bearer token trong bộ nhớ JS (không lưu `sessionStorage`) vừa an toàn hơn trước XSS vừa đảm bảo `page.reload({ waitUntil: 'networkidle' })` và `#login-form` tương thích 100% mà vẫn khôi phục đủ trạng thái server/layout sau đăng nhập lại.
+- **Đúng 4 việc nhỏ để hoàn tất Chặng 3.1 sau khi hồi cửa sổ 5h (`16:55:48 +07:00`):**
+  1. `clean_room_smoke_test.mjs:186`: tăng retry/delay trong `removeTempDir` để xử lý `EPERM` tạm thời của Windows khi xóa `cleanAppDir` sau khi Clean-Room E2E đã PASS.
+  2. `Tools/AgentHarness/frontend/src/chat/chat_session.tsx`: hiển thị `<li>Không có tệp bị ảnh hưởng.</li>` khi `rewind.files.length === 0` để `<ul data-testid="rewind-file-list">` có chiều cao > 0 và `visible` trên Playwright (`test_phase3_desktop_playwright.mjs:342` source & portable).
+  3. `Tools/AgentHarness/frontend/src/application/desktop_workspace.tsx`: sửa mở `nav-role-routing` ngay sau khi đóng `WorkspaceTools` để `[data-role="MAINTAINER"]` hiển thị đúng (`test_phase1a_playwright_and_cleanroom.mjs:190`).
+  4. 5 assertion nhỏ còn lại trong `test_browser_interface.mjs`: `Ca 20b.2:726` (khóa composer sau xóa tài khoản), `Ca 20b.3:809` (quota 5h/7d live), `Ca 20b.4:981` (`fast=on` trên steering prefix), `Ca 20b.6:1219` (trailing space đường dẫn), `Ca 21b:1626` (CDP evaluate).
+  5. Sau đó: Orchestrator chạy 100% Playwright Edge + Clean-Room → **QA độc lập (`gpt-6.2-astra medium`)** → **CTO độc lập (`gpt-6.2-astra high`)** → tiếp Chặng **3.2 → 3.3 → 3.4 (`BR-026 = 0`) → Pilot Unity mẫu → trình phạm vi xin cấp quyền Pilot Unity thực tế** + xuất Hướng dẫn nghiệm thu Markdown (`OL-2026-12-02-A01`).
+
+---
+
+## 9. Context Checkpoint — HOÀN TẤT CHẶNG 3.1 (`QA_PASS` R3 + `CTO_APPROVE` R3 · `READY_FOR_STAGE_3.2`, `2026-12-02 16:42 +07:00`)
+
+- **Kết quả chính thức Chặng 3.1 (`Hybrid Desktop Core & Delta SSE` — Revision R3):**
+  - **Plan:** [`docs/plans/2026-12-02-plan-phase3-stage-3-1-hybrid-desktop-and-delta-sse.md`](plans/2026-12-02-plan-phase3-stage-3-1-hybrid-desktop-and-delta-sse.md).
+  - **Chữ ký độc lập kép trên đúng Revision R3 (`115/115` SHA-256 khớp manifest `0F62B19E0708016FC4D9063B8EBE7B3692B9F25CEB7F704586201117A949D3D9`):**
+    - **QA độc lập R3 (`gpt-6.2-astra medium`, read-only):** [`docs/reviews/2026-12-02-stage-3-1-qa-r3.md`](reviews/2026-12-02-stage-3-1-qa-r3.md) ký **`QA_PASS`** (đóng trọn `F-01..F-04`, `F-06`, Vite `cacheDir`, 2 điểm AST; giữ `F-05` native click ở `UAT_PENDING · OWNER-ONLY`).
+    - **CTO độc lập R3 (`gpt-6.2-astra high`, read-only):** [`docs/reviews/2026-12-02-stage-3-1-cto-review-r3.md`](reviews/2026-12-02-stage-3-1-cto-review-r3.md) ký **`CTO_APPROVE` (`G1–G10`: 10/10 PASS)**, xác minh độc lập `R3 backfill` + `R3 NULL fallback` + từ chối `6/6` payload hỏng cho `F-01` (`v27 -> v28`), cấp phép mở **Chặng 3.2**.
+  - **Bằng chứng host R3:** **`266/266` ca ngoại tuyến PASS** (`253/253` trên 27 suite + `13/13` E2E offline, `0` fail/skip/cancel); Clean-Room Smoke & Playwright Microsoft Edge Portable chạy trên **CÙNG 1 gói** khóa cùng **`packageSha256: c6f7fa4c7c13c53f0747a471e1436d187870b41791a745bdb9d4ffaa3c1d13bc`** (`61 === 61` byte-identical, `Tools/AgentHarness/node_modules = false`); `tsc --noEmit` `0` lỗi; `vite build --configLoader native` `exit 0`; `scan_javascript_rules.mjs` `113` tệp · `0` blocker · `610` nợ cũ `BR-026` (`0` mới); `scan_secrets.mjs` `0/0`.
+  - **Hướng dẫn nghiệm thu step-by-step Chặng 3.1 (`OL-2026-12-02-A01`):** [`docs/owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-1.md`](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-1.md).
+- **Lý do dừng trước Chặng 3.2 (`CPG-02` & `OL-2026-12-02-A11..A13`):** Tài khoản Codex hiện tại (`bito148pro@gmail.com` · `Ctuet` `BUSINESS`) vừa chạm **`100%` cửa sổ 5h / `ordinaryUsageAllowed: false`** ngay sau khi CTO R3 ký duyệt (`resetsAt: 20:06:40 +07:00`, **0 credits bị tiêu**; lưu ý tài khoản Codex đầu phiên `dqvinhktpm2311005` hồi cửa sổ 5h lúc **`16:55:48 +07:00`**).
+- **Bài học kỹ thuật mới khóa thêm sau vòng QA/CTO Chặng 3.1 (`IDE-08`, KHÔNG LẶP LẠI):**
+  1. Vite mặc định đặt `cacheDir` theo `root` (tạo thư mục thừa `Tools/AgentHarness/node_modules/.vite`) — luôn cấu hình `cacheDir` trỏ về root `node_modules/.vite` và chạy `vite build --configLoader native`.
+  2. Clean-Room Smoke phải truyền `repoRoot` là một thư mục dự án tạm riêng (`cleanProjectDir`), KHÔNG truyền `cleanAppDir` (tránh ghi tệp vào thư mục gói Portable làm lệch `verifyManifest`), và dùng chung chính gói đã kiểm cho Playwright Edge Portable với cùng 1 `packageSha256`.
+  3. Mọi cột metadata mới thêm vào bảng SQLite hiện hữu (`v27 -> v28`: `chat_runs.model/effort/provider`) đều phải vừa backfill an toàn trong migration vừa có fallback đọc từ JSON đã lưu (`chat_usage_waits.chat_input_json`) khi nâng cấp DB cũ.
+  4. Mọi helper `fetch()` trong test khởi động lại server trên cùng cổng Windows Node 24 phải gửi `Connection: 'close'` để tránh pool undici tái sử dụng socket chết (`TypeError: fetch failed`).
+- **Bước tiếp theo ngay khi có quota Codex thường (`ordinaryUsageAllowed: true`):**
+  1. **Chặng 3.2** (Mobile Bottom Nav 4 tab + Global Approval Banner toàn app kể cả Mobile + sửa layout mobile & Copy LAN + Remote Hardening token hash/TTL/TLS + đóng `RK-032` TOCTOU `three_way_synchronization.mjs` + đóng `ADV-P2-01/02`): **Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium` → CTO `gpt-6.2-astra high`** (kèm Playwright Edge Mobile viewport `390×844` + Desktop & Clean-Room trên host).
+  2. **Chặng 3.3** (3 Adaptive Tracks `Auto`/`Fast`/`Standard`/`Full Company` + Custom Roles Form ↔ JSON chung schema + Continuous Learning): **Planner `gpt-6.2-astra medium` → Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium` → CTO `gpt-6.2-astra high`**.
+  3. **Chặng 3.4** (Dọn 100% `610` nợ cũ `BR-026` → `0` không vỡ tương thích): **Executor `gpt-6.2-sol medium` → QA `gpt-6.2-sol high`**.
+  4. **Pilot Unity mẫu (cô lập):** **Executor `gpt-6.2-sol high` → QA `gpt-6.2-astra medium`**.
+  5. **Dừng trình phạm vi xin cấp quyền Owner cho Pilot Unity thực tế** (dự án Unity thật của Owner), sau đó **Final Release** (Full Regression, Clean-Room Portable, Hướng dẫn UAT Desktop & Mobile đầy đủ theo `OL-2026-12-02-A01`).
+
+---
+
+## 10. Context Checkpoint — HOÀN TẤT CHẶNG 3.1 REVISION R5 (`Visual Parity 1:1 + 6 Sửa Chức Năng Thực` · `QA_PASS` R5 + `CTO_APPROVE` R5, `2026-12-02 18:35 +07:00`)
+
+- **Bối cảnh (`OL-2026-12-02-A19..A22`):** Owner nghiệm thu sống bản R3 phát hiện giao diện Desktop thô khác xa prototype HTML, nút `Thêm tài khoản -> Codex` trả `503 ERROR_ACCOUNT_SIGN_IN_UNAVAILABLE` và `Antigravity` báo thiếu môi trường; Orchestrator chạy kiểm thử toàn luồng không mock trên `server.mjs` thực phát hiện thêm `Startup Doctor` báo `codex MISSING` & `git ERROR`, `AccountsAndUsage` ẩn `discoveredAccounts`, `RoleRoutingMatrix` mất cấu hình sau F5, và `404 /favicon.ico`.
+- **Chữ ký độc lập kép trên Revision R5 (`116/116` SHA-256 khớp manifest `9491E4052F8A9F108D167B2D380F046C6382B50E14CF74D615397E70434B9ACD`):**
+  - **QA R4 → R5:** [`docs/reviews/2026-12-02-stage-3-1-qa-r4.md`](reviews/2026-12-02-stage-3-1-qa-r4.md) (`QA_FAIL`: `R4-01..R4-04`, `F-04`) → sửa trọn vẹn → [`docs/reviews/2026-12-02-stage-3-1-qa-r5.md`](reviews/2026-12-02-stage-3-1-qa-r5.md) ký **`QA_PASS`** (đóng sạch `R4-01..R4-04` & `F-04`; giữ `F-05` native click ở `UAT_PENDING · OWNER-ONLY`).
+  - **CTO R5 (`gpt-6.2-astra high`, read-only):** [`docs/reviews/2026-12-02-stage-3-1-cto-review-r5.md`](reviews/2026-12-02-stage-3-1-cto-review-r5.md) ký **`CTO_APPROVE` (`G1–G10`: 10/10 PASS)** sau khi mở soi trực tiếp 4 ảnh chụp Edge `1440×900` và kiểm độc lập SHA-256, `tsc --noEmit`, `node --check` 91 tệp, in-process JSCC & `scan_secrets.mjs` (`334` tệp `0/0`).
+- **Bằng chứng host R5 (1 lần chạy liền mạch `exit 0`):** **`270/270` ca offline PASS** (`257/257` trên `27/27` suite + `13/13` offline E2E) + **`7/7` luồng strict không mock trên `server.mjs` thực PASS** (`0` console error, `0` page error, `0` HTTP fail) + Clean-Room/Edge Portable cùng `packageSha256: 9cbab869fdbf33733dbe551839ba980309d8196ea0daa918fba5067181a616bd` + `scan_javascript_rules.mjs` `114` tệp · `0` blocker · `609` nợ cũ `BR-026` (`0` mới).
+- **Bài học kỹ thuật mới khóa thêm (`IDE-08`, KHÔNG LẶP LẠI):**
+  1. Mọi chặng UI bắt buộc chụp ảnh thật bằng Microsoft Edge ngoài sandbox (`1440×900` & Mobile khi tới 3.2) và soi trực tiếp đối chiếu 1:1 với prototype HTML trước khi gửi QA/CTO hoặc Owner.
+  2. Mọi chặng UI bắt buộc có kiểm thử strict không mock chạy trực tiếp tiến trình `node Tools/AgentHarness/src/server.mjs` thật (`assert` giá trị kỳ vọng + `exit 1` khi sai) theo `CE-09`.
+  3. Trên Windows `agy.exe 1.5.22`, tệp `antigravity-oauth-token` là tệp tạm có thể bị CLI dọn khi không giữ daemon dù phiên Google trong Windows Credential Manager vẫn hợp lệ — xác thực native Antigravity phải kiểm thư mục không rỗng + xác minh thực qua `agy.exe models` (`LIVE` có model), không phụ thuộc cứng tên tệp tạm.
+- **Bước tiếp theo ngay sau khi Owner xác nhận ảnh/UAT bản R5:** Triển khai tiếp **Chặng 3.2** (Mobile Bottom Nav 4 tab + Global Approval Banner toàn app + Remote Hardening + `RK-032` + `ADV-P2-01/02`) → **Chặng 3.3** → **Chặng 3.4 (`BR-026: 609 → 0`)** → **Pilot Unity mẫu** → trình phạm vi xin cấp quyền **Pilot Unity thực tế** → **Final Release**.
+
+## 11. Context Checkpoint — CHẶNG 3.1 REVISION R7 (`OL-2026-12-02-A23` · Antigravity Live Usage + Cưỡng Chế Phase 1A Gate · `PAUSED_QUOTA_AND_CTO_RETURN_TO_FIX`, `2026-12-02 20:18 +07:00`)
+
+- **Bối cảnh (`OL-2026-12-02-A23`):** Owner phát hiện `Antigravity Windows (agy.exe)` vẫn hiển thị `Chưa có số liệu live` trên giao diện UAT sống và yêu cầu làm Root Cause Analysis vì sao 6 lỗi Chặng 3.1 lọt qua Phase 1A (`CE-09` + `AC/Evidence Gate` + QA/CTO), siết Rules & Skills hiện hữu (không tạo hệ thống song song), nâng cấp cưỡng chế Phase 1A đa stack (Web, Unity EditMode/PlayMode/ClientBuild/DedicatedServer/Multiplayer, Desktop, CLI, Backend) và chứng minh bằng test hồi quy trước khi sang Chặng 3.2.
+- **Kết quả đạt được & đã đóng qua QA R7 + CTO R7 (Manifest R7 `124/124` tệp `8C9883773954A4A7E046E359BF488576706FFEEB5E8DB4F51D315DF8837104A5`):**
+  1. **Antigravity Live Usage (`CLOSED`, `G10 PASS`):** `usage_probes.mjs` chuyển sang `agy.exe usage --output-format json` với 5 biến môi trường vị trí Windows tối thiểu và chuẩn hóa bucket `100%` chưa chạm có `reset_time: "1970-01-01T00:00:00Z"` thành `resetAtUtc: null` (vẫn từ chối bucket `< 100%` có reset quá khứ). `orchestration_runtime.mjs` lưu và trả ngay snapshot usage + `quotaState: 'OK'` trong lần đọc đầu tiên sau đăng ký. Kiểm thực không mock (`audit_r7_strict_and_shots.mjs` `7/7` PASS, `0` lỗi) + ảnh `04_accounts_agy_live_usage_r7_1440.png` xác nhận thẻ chính + thanh bên trái hiện ngay **`5h: 74%`, `7d: 18%`** và `ACC-09` hiện **`QUOTA:OK`** không cần làm mới.
+  2. **Siết 6 Rules & Skills hiện hữu (0 tệp trùng lặp):** `.agents/rules/codex-execution-contract.md`, `evidence-and-claims.md`, `review-scorecard.md`, `.agents/skills/agent-plan/SKILL.md`, `agent-qa-tester/SKILL.md`, `agent-review-scorecard/SKILL.md`.
+  3. **Cưỡng chế Phase 1A Gate (`R6-02 CLOSED`, `R6-03 CLOSED`, `G4 PASS`):** `acceptance_evidence_gate.mjs` + CLI Direct-Mode `Tools/AIControlPlane/acceptance_evidence_gate.mjs --verify-artifacts` + System A (`company_merge.mjs`) & System B (`integration_receipt_bridge.mjs`) dùng chung một cổng lõi; đã chứng minh thật 3 ca RED (`Mock`, `R6-01 packet bypass`, `R6-03 tampered artifact`) bị chặn `exit 1` và ca GREEN khớp 7/7 byte log thật (`exit 0`, `verifiedArtifactsCount: 7`, giữ nguyên `3` mục `uatPendingItems`).
+- **Phán quyết CTO R7 (`RETURN_TO_FIX` theo Chốt 3 `Escalation Cap = 2`) & Lý do tạm dừng an toàn (`CPG-02`):**
+  - Hồ sơ: [`docs/reviews/2026-12-02-stage-3-1-qa-r6.md`](reviews/2026-12-02-stage-3-1-qa-r6.md) → [`qa-r7.md`](reviews/2026-12-02-stage-3-1-qa-r7.md) → [`cto-review-r7.md`](reviews/2026-12-02-stage-3-1-cto-review-r7.md).
+  - **Đúng 1 bản vá nhỏ còn lại cho R8 (`R6-01`):** Trong `Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs`, ở cấp gói (`resolvedPacket`) khi có trường `status` thì CHỈ chấp nhận `'PASS'` (từ chối `null`, `"FIX_VERIFIED"`, `"FULL_ACCEPTED"` ở cấp gói; giữ tương thích Phase 1A ở cấp dòng AC), và khi có mặt `downgradedToAdvisory` hoặc `waivedCriteria` (`Object.hasOwn` / `!== undefined`) bắt buộc phải là Array (từ chối `null`), kèm 4 ca hồi quy QA R7.
+  - **Hồi quy host `G3`:** `296/298` PASS (`26/27` suites + `13/13` E2E offline); duy nhất `Ca 23.5` và `Ca 23.6–23.7` trong `test_foundation.mjs` thất bại `ERR_INSTANCE_NO_FREE_PORT` do server UAT live của Owner (`PID 12988`) đang giữ `127.0.0.1:4791`.
+  - **Chốt hạn mức Codex:** Đo live lúc `20:18 +07:00` còn `5h: 3%` (`7d: 70%`, hồi `22:12:10 +07:00`) -> dừng an toàn tuyệt đối, không tiêu credits.
+- **Trình tự nối phiên R8 ngắn (~5 phút) khi Codex `5h` hồi (hoặc đổi nick Codex) và Owner tắt/khởi động lại server UAT cổng `4791`:**
+  1. Đo lại live quota (`probeCodexUsageLive`).
+  2. Chạy Executor R8 (`gpt-6.2-sol high`) đóng nốt 4 ca biên `null`/`FIX_VERIFIED`/`FULL_ACCEPTED` của `R6-01` trong `acceptance_evidence_gate.mjs` + `test_phase1a_gate_research_preflight.mjs`.
+  3. Chạy lại host evidence R8 (xác nhận `298/298` PASS khi cổng `4791` trống + manifest 124/124 + `--verify-artifacts` GREEN).
+  4. Chạy QA R8 (`gpt-6.2-astra medium`) -> CTO R8 (`gpt-6.2-astra high`) chốt `QA_PASS` + `CTO_APPROVE`, rồi xin Owner xác nhận mở **Chặng 3.2**.
+
+## 12. Context Checkpoint — HOÀN TẤT CHẶNG 3.1 REVISION R8 (`OL-2026-12-02-A23..A24` · `QA_PASS` R8 + `CTO_APPROVE` R8 `G1–G10` 10/10 PASS · `READY_FOR_STAGE_3.2`, `2026-12-02 20:49 +07:00`)
+
+- **Kết quả chốt R8 trên đúng Manifest `9729BB9EF323B995FE4DB6AD32FAAA3E12285E53BF05DF636161FADE63AFE87A` (`124/124` tệp khớp đĩa, `6/6` tệp bảo vệ khớp baseline từng byte):**
+  - Đóng trọn `R6-01` (cấp gói chỉ nhận `status === 'PASS'` khi có mặt, từ chối `null`/`FIX_VERIFIED`/`FULL_ACCEPTED`; `waivedCriteria`/`downgradedToAdvisory` khi có mặt bắt buộc là Array, từ chối `null`; giữ tương thích Phase 1A ở cấp dòng AC) cùng `R6-02`, `R6-03` và `Quota Antigravity`.
+  - **Independent QA R8 (`gpt-6.2-astra medium`):** [`docs/reviews/2026-12-02-stage-3-1-qa-r8.md`](reviews/2026-12-02-stage-3-1-qa-r8.md) ký **`QA_PASS`**.
+  - **Independent CTO R8 (`gpt-6.2-astra high`):** [`docs/reviews/2026-12-02-stage-3-1-cto-review-r8.md`](reviews/2026-12-02-stage-3-1-cto-review-r8.md) ký **`CTO_APPROVE` (`G1–G10`: 10/10 PASS)**.
+  - **Bằng chứng host R8:** **`306/306`** offline PASS (`293/293` trên `27/27` suites gồm `test_foundation.mjs` `73/73` + `test_phase3_desktop_playwright.mjs` `2/2` trùng `packageSha256: 5767e07b52f7617b1b1c0ed4bcfa6d0fd8cc89fe252bfe072149c6a898cc81ae` với Clean-Room Portable + `13/13` offline E2E) + **`7/7`** real-server UI PASS (`agy5h: 68%`, `agy7d: 16%`, `ACC-09 QUOTA:OK`, sidebar đồng bộ tức thì) + **`5/5` RED / `1/1` GREEN** CLI `--verify-artifacts` (`verifiedArtifactsCount: 7`) + `scan_javascript_rules.mjs` `0` blocker / `0` mới `BR-026` + `scan_secrets.mjs` `0/0`.
+  - **2 mục `UAT_PENDING · OWNER-ONLY`:** `F-05` chọn thư mục hộp thoại Windows native & hoàn tất OAuth trên trang bên thứ ba thật.
+- **Bước tiếp theo ngay khi Owner xác nhận:** Triển khai **Chặng 3.2** (xem mục §13 bên dưới) → **Chặng 3.3** → **Chặng 3.4 (`BR-026: 609 → 0`)** → **Pilot Unity mẫu** → trình phạm vi xin cấp quyền **Pilot Unity thực tế** → **Final Release**.
+
+---
+
+## 13. Context Checkpoint — BÀN GIAO PHIÊN MỚI `STAGE_3.2_PLAN_DRAFTED` (`OL-2026-12-02-A25..A31`, `2026-12-02 21:57 +07:00`)
+
+- **Nghiên cứu trọng tâm đã hoàn tất (HTTP `200` trực tiếp ngày `2026-12-02`):** [`docs/research/2026-12-02-antigravity-tos-faq-q6-pol04-x31-reassessment.md`](research/2026-12-02-antigravity-tos-faq-q6-pol04-x31-reassessment.md) — xác minh nguyên văn `antigravity.google/terms`, `antigravity.google/docs/faq`, `antigravity.google/docs/plans`, `policies.google.com/terms`, `one.google.com/terms-of-service`, `openai.com/policies/row-terms-of-use/` và đối chiếu đủ Plan M4 (`AC-M4-12`, `AC-M4-16`, `AC-M4-18`, `OL-2026-11-30-X06..X11`).
+- **Quyết định Owner đã khóa (`OL-2026-12-02-A31` — KHÔNG HỎI LẠI):**
+  1. **Bối cảnh sở hữu:** Toàn bộ dự án hiện tại là dự án cá nhân của Owner; toàn bộ tài khoản Antigravity (`Google AI Pro`) và Codex (`Business` + `Personal/Pro`) đều do chính Owner đăng ký và thanh toán hợp lệ.
+  2. **Điều chỉnh `F-24` & Tách trục bảo mật vs tuân thủ quota:**
+     - **Trục Bảo mật Dữ liệu (`F-24`):** Dự án **`STANDARD`** (mặc định dự án cá nhân) cho phép dùng hợp lệ các workspace `Business` và `Personal` chính chủ đã được Owner cấp quyền; dự án **`WORK_CONFIDENTIAL`** tiếp tục khóa cứng `BUSINESS`-only (`403 ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED`).
+     - **Trục Tuân thủ Hạn mức Provider (`Quota Policy`):** Tách riêng từng hãng (`antigravity` vs `codex`, không gộp `ANY`). Đối với **auto-rotation dựa trên quota**, bắt buộc xác minh chính sách nhà cung cấp (`VERIFIED_COMPLIANT`) trước khi mở khóa — **tuyệt đối không xem `opt-in` hay `jitter` là bằng chứng tuân thủ**. Loại bỏ **Free** khỏi vòng xoay tự động. Giữ cứng `POL-02` (không rút OAuth token) và `POL-03` (WSL2 không fallback Windows `agy.exe`).
+  3. **Chốt `C1-A`:** Gỡ luồng xoay khác hãng khi hết quota (`Antigravity ↔ Codex` failover, `AC-M4-16 = SUPERSEDED`; giữ nguyên bảng SQLite cũ không `DROP TABLE`), **nhưng giữ nguyên 100% khả năng phân vai và điều phối đa provider** (`RoleRoutingMatrix`, Orchestrator Gemini + Executor/QA/CTO Codex).
+  4. **Chốt `A1`:** Quản lý nhiều tài khoản Antigravity (WSL2 distros + native Windows `agy.exe`) trực tiếp qua UI *Thêm tài khoản → Antigravity*, tự phát hiện distro WSL2 trên máy (`Harness-Antigravity-Test-A/B/C/X38-D` đã sẵn có), lưu nguyên tử `antigravity-wsl-profiles.json` trong `HARNESS_DATA_DIR` kèm **hot-reload**.
+  5. **Watchdog tự chủ qua đêm:** Tận dụng `adaptive_usage_watchdog.mjs` (`Q5`) hiện có — không over-engineering — để tối đa hóa tự chủ qua đêm (phân bổ độc lập đa tài khoản + Checkpoint sạch + `WAIT_RESOURCE` + tự động đánh thức & chạy tiếp tại `resetAtUtc`).
+- **Plan Chặng 3.2 đã soạn sẵn:** [`docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md`](plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md) (`DRAFT · READY_FOR_GATE_7_AND_EXECUTION`, chia 2 Sub-wave `3.2A` → `3.2B`, chưa sửa mã nguồn hoặc compliance gate).
+- **Trạng thái working tree & lưu ý vận hành cho phiên mới:**
+  - Thay đổi Phase 3 (Chặng 3.0–3.1 R8 + tài liệu nghiên cứu & Plan Chặng 3.2) đang nằm ở working tree trên nền commit Phase 2 `78653310935150d3d0753a0eb3e4c87fe7ddf5ae` (**chưa `git commit`/`git push`**). Bảo toàn nguyên 4 tệp `X31–X33`, `X29-A`, `br026_legacy_baseline.json`, và prototype HTML Chặng 3.0.
+  - Lưu ý nếu Owner còn mở server UAT cục bộ trên cổng `4791`, cần dọn/tạm tắt trước khi chạy `test_foundation.mjs` (`Ca 23.5–23.7`).
+  - Luôn chạy `probeCodexUsageLive` kiểm `ordinaryUsageAllowed: true` trước mỗi lượt gọi Codex (`CPG-02`), cấm Codex mở `msedge.exe`/Chrome/Playwright/WSL trong sandbox Windows, và chạy bắt buộc `node Tools/AIControlPlane/acceptance_evidence_gate.mjs --verify-artifacts` trước khi báo xong Chặng 3.2.
+
+---
+
+## 14. Context Checkpoint — CHẶNG 3.2 REVISION R2 `HOST_100%_GREEN` · `PAUSED_QUOTA_WAIT` CHỜ `QA R2` + `CTO R2` (`2026-12-03 00:02 +07:00`)
+
+- **Lý do tạm dừng đúng luật (`CPG-02` & `OL-2026-12-02-A11..A13`):** Cửa sổ 5h Codex (`C:\Users\Vinh\.codex` · `Ctuet` `BUSINESS`) còn **`1%`** (`7d: 69%`, `ordinaryUsageAllowed: true`, **0 credits bị tiêu**) ngay sau khi **Independent QA R1** hoàn tất. Mốc hồi cửa sổ 5h: **`2026-12-03 01:28:53 +07:00`** (`2026-12-02T18:28:53.000Z`).
+- **Đã hoàn tất 100% triển khai & đóng trọn 5/5 finding QA R1 (`F-01..F-05`) trên Revision R2:**
+  - **Hồ sơ truy vết:** Plan [`docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md`](plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md) (`ACTIVE`), Gate 7 [`docs/reviews/2026-12-02-stage-3-2-gate7-researcher.md`](reviews/2026-12-02-stage-3-2-gate7-researcher.md), QA R1 [`docs/reviews/2026-12-02-stage-3-2-qa-r1.md`](reviews/2026-12-02-stage-3-2-qa-r1.md), Hướng dẫn UAT [`docs/owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md`](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md).
+  - **5 finding QA R1 đã đóng bằng mã + test hồi quy R2 (`Frozen Finding Set`):**
+    1. **`F-01` (`instance_lock.mjs`):** `listenOnDynamicPort`, `validLock`, `publish`, `defaultProbeHealth` nhận diện `https.Server` (`EncryptedServer`), công bố & xác minh `https://127.0.0.1:<port>` + `/api/health` HTTPS (`3.2B F-01` test PASS).
+    2. **`F-02` (`rollback_journal.mjs`):** Nhánh guarded (`m4-file-v1`) nhận diện sạch bước `CONFLICT_LATE_DRIFT` trước retire/publish và rollback trả `SKIPPED_OWNER_MODIFIED` không ném `ERR_GUARDED_ROLLBACK_RECOVERY_REQUIRED` (`3.2B F-02` replace & delete 2/2 PASS).
+    3. **`F-03` (`test_phase3_mobile_and_approval_banner_playwright.mjs`):** Gắn 2 WSL2 binding khác digest qua UI modal → xác nhận xuất hiện ngay ở Accounts, Sidebar & Composer → F5 đăng nhập lại vẫn giữ nguyên → gỡ 1 binding cập nhật UI tức thì (`source` & `portable` PASS).
+    4. **`F-04` (`test_phase3_mobile_and_approval_banner_playwright.mjs` + real-server audit):** Lưu cấu hình `RoleRoutingMatrix` đa provider (`ORCHESTRATOR=antigravity/gemini-4-neon`, `EXECUTOR=codex/gpt-6.2-sol`, `CTO=codex/gpt-6.2-astra`) → F5 đăng nhập lại → xác nhận đúng từng nhà cung cấp & model.
+    5. **`F-05` (`docs/owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md`):** Đã xuất và gắn vào `docs/owner_review/README.md`, giữ trung thực 3 mục `UAT_PENDING · OWNER-ONLY` (OAuth WSL2 distro mới, điện thoại thật 4G+Tailscale, hộp thoại Windows native `F-05`).
+- **Bằng chứng Host R2 (`100%` XANH, `exit 0`):**
+  - **`328/328` offline PASS (`0` fail, `0` skip):** **`315/315`** trên **`29/29`** suite + **`13/13`** E2E offline.
+  - **Clean-Room Portable + Desktop Edge Portable + Mobile Edge Portable** khóa chung cùng **`packageSha256: 87b51c1256aea8d67e8aa6ab023356095e6a38424a9494d2703acbe68562e982`**, `Tools/AgentHarness/node_modules = false`.
+  - **`8/8` Strict Unmocked Real-Server Audit PASS (`0` console/page/HTTP error)**.
+  - **Phase 1A CLI `--verify-artifacts`:** GREEN `exit 0` (`9/9` ACs, `verifiedArtifactsCount: 9`) + 3× RED (`tampered`, `mock`, `bypass`) bị chặn `exit 1`.
+  - **Scanners & Bảo vệ:** `tsc --noEmit` `exit 0`, `vite build` `exit 0`, `scan_javascript_rules.mjs`: `116` tệp · `0` blocker · `12` advisory · `608` nợ cũ `BR-026` (`0` mới), `scan_secrets.mjs`: `0/0`, **7/7 tệp bảo vệ khớp từng byte**.
+  - **Thư mục bằng chứng R2 hiện có:** `C:\Users\Vinh\.gemini\antigravity\brain\61a798f5-522b-40ff-8f1f-d6aa78ff86e9\scratch\stage32_r2_evidence\` (chứa raw logs, 14 ảnh PNG `390×844` & `1440×900`, criteria, GREEN & 3× RED packets, manifest R2).
+- **Bài học kỹ thuật mới khóa vào `.agents/rules/error-ledger.md` (`IDE-08`):**
+  1. Wrapper bọc Codex dưới `watchdog_runner.mjs` bắt buộc phát heartbeat định kỳ ra `stdout` khi tiến trình con ghi dữ liệu (tránh bị `STALLED_MID_TASK` cắt nhầm phiên đang làm việc tốt).
+  2. Không dùng Playwright `.check()`/`.uncheck()` trên controlled React checkbox cập nhật bất đồng bộ theo API (`remote-web-access`); luôn dùng `.click()` + chờ phản hồi HTTP / `expect(...).toBeChecked()`.
+- **Trình tự nối phiên (~5 phút) khi Codex `5h` hồi (sau `01:28:53 +07:00`) hoặc Owner đổi tài khoản Codex:**
+  1. Đo `probeCodexUsageLive` xác nhận `ordinaryUsageAllowed: true` & `5h >= 15%`.
+  2. Chạy lại tính Manifest R2 khớp đĩa (do vừa cập nhật `STATUS.md`/`CONTEXT_CONTINUITY.md`/`RISK_REGISTER.md`/`error-ledger.md`) và chạy `acceptance_evidence_gate.mjs --verify-artifacts` GREEN (`exit 0`).
+  3. Chạy **Independent QA R2 (`gpt-6.2-astra medium`, Fast ON, read-only)** đối chiếu Frozen Finding Set `F-01..F-05` ký **`QA_PASS`** (`docs/reviews/2026-12-02-stage-3-2-qa-r2.md`).
+  4. Chạy **Independent CTO R2 (`gpt-6.2-astra high`, Fast ON, read-only)** chấm `G1–G10`, mở soi PNG Desktop + Mobile, ký **`CTO_APPROVE`** (`docs/reviews/2026-12-02-stage-3-2-cto-review-r2.md`).
+  5. Cập nhật `STATUS.md` sang `STAGE_3.2_R2_CTO_APPROVED` và dừng trình Owner nghiệm thu theo [`docs/owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md`](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md).
+
+---
+
+## 15. Context Checkpoint — CHẶNG 3.2 REVISION R4 (`Đóng AC-3.2-01 WSL2 Thật + G8 Đồng Bộ Hồ Sơ` — `2026-12-03 00:35 +07:00`)
+
+- **Kết quả QA R2 & Phân xử CTO R3 (`OL-2026-12-03-A01`):**
+  - [`docs/reviews/2026-12-02-stage-3-2-qa-r2.md`](reviews/2026-12-02-stage-3-2-qa-r2.md): đóng `F-01`, `F-02`, `F-04` (7/9 AC PASS), còn `F-03` assertion Sidebar+Composer & `F-05` `HARNESS_OPEN_BROWSER=0` + lock URL.
+  - [`docs/reviews/2026-12-03-stage-3-2-cto-review-r3.md`](reviews/2026-12-03-stage-3-2-cto-review-r3.md): xác nhận đóng trọn **5/5 finding QA (`F-01..F-05`)**, **8/9 AC PASS**, nhưng trả lại (`RETURN_TO_FIX`) đúng 3 điểm: (1) bổ sung bằng chứng Host `REAL_RUNTIME` liên kết thật 2 distro WSL2 cho `AC-3.2-01` (`G5`/`G10`), (2) đồng bộ hồ sơ `docs/plans/README.md`/`STATUS.md`/`CONTEXT_CONTINUITY.md` (`G8`), và (3) để QA S4 ký đúng SHA ứng viên cuối (`G1`).
+- **Phát hiện thực nghiệm quý giá trên WSL2 thật và cách khóa ở Revision R4:**
+  - Khi chạy `probeAntigravityWindowsSubsystemDistributionIdentity` thật trên `Harness-Antigravity-Test-A` và `Harness-Antigravity-Test-B` (`harness-pilot`), `agy 1.5.20` trên WSL2 lưu `~/.config/antigravity/credential-user-scope` + `~/.gemini/antigravity-cli/antigravity-oauth-token` (không tạo `verified-account.json`), và cold-start distro đang `Stopped` cần > `5_000ms`.
+  - Đã cập nhật `Tools/AgentHarness/scripts/wsl/harness_wsl_identity_probe.py` (đọc `credential-user-scope` khi tồn tại `antigravity-oauth-token` khác rỗng, tuyệt đối không đọc nội dung token), nâng trần timeout riêng của identity probe lên `15_000ms` trong `antigravity_windows_subsystem_transport.mjs`, và guard `onSpawn` trong `orchestration_runtime.mjs` để không làm lỗi `broker.renewLease` khi tiến trình `wsl.exe` ngắn trên Windows thoát trước lúc `Get-Process` trả `startTimeMs` (giữ nguyên claim `PROBING` fail-closed) + thêm ca unit test hồi quy + đồng bộ hồ sơ (`docs/plans/README.md`, `STATUS.md`, `CONTEXT_CONTINUITY.md`, `error-ledger.md`).
+- **Hoàn tất Revision R8 (`2026-12-03 02:05 +07:00`, `STAGE_3.2_R8_CTO_APPROVED · READY_FOR_OWNER_UAT`):**
+  - **Chữ ký độc lập kép trên đúng Revision R8 (`133/133` tệp, `candidateManifestSha256: 196145DBCB0326538134DA2227AE763C33D765DEC16897B640F6EEC1FDBDB728`, `sharedPackageSha256: 22d494800cbe15ff959a67d0ce4723494f268c246a8200f0c3e9658fa48da564`, `7/7` tệp bảo toàn khớp byte):**
+    - [`docs/reviews/2026-12-03-stage-3-2-qa-r8.md`](reviews/2026-12-03-stage-3-2-qa-r8.md) — **`QA_PASS`** (`9/9 AC`, đóng trọn `8/8` finding).
+    - [`docs/reviews/2026-12-03-stage-3-2-cto-review-r8.md`](reviews/2026-12-03-stage-3-2-cto-review-r8.md) — **`CTO_APPROVE`** (**`G1–G10`: 10/10 PASS**).
+  - **Kết quả Host R8:** `329/329` offline PASS (`29/29` suite `316/316` + `13/13` E2E offline), `14/14` strict unmocked real-server audit PASS (gồm 2 distro WSL2 thật `Test-A`/`Test-B` qua F5 + full server restart + gỡ Beta + chặn `Test-C` `409` + Linux `POL-02` `os.read == 0` trên cả 3 đường + `chmod 000`), `0` `__pycache__`/`.pyc`, `0` JSCC blocker (`0` nợ mới `BR-026`), `0/0` secrets, `--verify-artifacts` GREEN `exit 0` & 3× RED `exit 1`.
+  - **Trạng thái bàn giao:** Dừng chờ Owner nghiệm thu theo [`docs/owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md`](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md) (giữ trung thực 3 mục `UAT_PENDING · OWNER-ONLY`), chưa `git commit`/`git push`; sau khi Owner nghiệm thu mới mở **Chặng 3.3 → Chặng 3.4 (`BR-026: 608 → 0`) → Pilot Unity mẫu → xin cấp quyền Pilot Unity thực tế**.
+
+---
+
+## 16. Context Checkpoint — CẢI TỔ QUẢN TRỊ AGENT & MODEL ĐỘNG (`PAUSED_HANDOFF · SAFE_TO_RESTART` — `2026-12-04 01:08 +07:00`, `OL-2026-12-04-A01`)
+
+- **Lý do tạm dừng:** Owner yêu cầu `PAUSED_HANDOFF` an toàn để khởi động lại Windows do máy lag (`OL-2026-12-04-A01`). Toàn bộ tiến trình nền (`task-3194`), worker WSL2/Codex/Node đã dừng sạch; `0` `.lock`, `0` giao dịch `company-integrate` dở dang (`incompleteIntent: false`), `0` `.db-wal`/`.db-shm`, `4/4` tệp khóa SHA-256 nguyên vẹn; chưa `git commit`/`git push`.
+- **Plan & Handoff đang hoạt động:** [`docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md`](plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md) (`ACTIVE · GATE_7_PASS`) và [`docs/handoff/2026-12-03-harness-engineering-governance-and-dynamic-models.md`](handoff/2026-12-03-harness-engineering-governance-and-dynamic-models.md).
+- **Đã tích hợp hoàn tất lên cây chính (`INTEGRATED`):**
+  1. `reform-w0-bootstrap` (`ea31cc42...`) — Hợp đồng tích hợp `v1`, `model-policy.json`, `model_policy.mjs`, `gemini_turn.mjs` nền tảng.
+  2. `reform-w1-lane1b` (`9f70399a...`, `13` tệp) — SQLite `v30`, 2-phase crash-consistent JSON↔SQLite ledger, 5 `evidenceClass`, `reliability_analytics.mjs`, `WAIT_DEPENDENCY` + `lane_resume_intents`, `assignment_grant.mjs`, `company_merge.mjs`.
+  3. `reform-w1-reviewer-reassign` R16 (`42075eab...`, `company_merge.mjs`) — quy chế độc lập reviewer theo hãng/model (`OL-2026-12-03-A14`), `QA_PASS` + `CTO_APPROVE` (`10/10`).
+  4. `reform-w0-gemini-turn-fix2` R5 (`1f68b8db...`, `gemini_turn.mjs`) — cô lập kernel VFS mount namespace `/tmp` + `$HOME` theo từng lượt cùng UID Linux, `QA_PASS` (`01a23cb8...`) + `CTO_APPROVE` (`01a23cc2...`, `10/10`).
+- **3 nhánh ảo Wave 1 đang bảo toàn nguyên trạng (`OPEN`, chưa niêm phong `H1-MAINT`):**
+  1. `reform-w1-lane1a` (`R2 = b4270060...`): Đã có `BUSINESS_SPECIFICATION.md` (36 nguồn, 36 REQ) + `build_architecture_graph.mjs` (592 dòng, `GRAPH-01..05` PASS, `0` new `BR-026`). Đã ghi đủ 2 lượt `QA_FAIL` ([`qa-s4-r1.md`](reviews/2026-12-03-reform-w1-lane1a-qa-s4-r1.md) & [`qa-s4-r2.md`](reviews/2026-12-03-reform-w1-lane1a-qa-s4-r2.md), `F-03` đã đóng, còn 3 ca biên `F-01`, `F-02`, `F-04`) -> `consecutiveQaFails = 2`, `escalationLocked = true` (`w1-1a-s3 = 4/4`, `w1-1a-s4-codex = 2/4`, `w1-1a-s5 = 0/4`), Remediation Ledger đã ghi `W1-1A-QA-R1-F01-F04` (`strategy-1-4cd56bf0: QA_FAIL`).
+  2. `reform-w1-lane1c`: `w1-1c-s3 = 2/4`, chưa harvest, chưa vào QA.
+  3. `reform-w1-lane1d`: `w1-1d-s3 = 0/4`, khởi tạo sạch, chưa chạy.
+- **Bài học kỹ thuật vừa phát hiện (`IDE-08`, cần giữ khi nối phiên):**
+  - `assignment_grant.mjs:87` gọi `createRequire("./gemini_turn.mjs")` đồng bộ nên khi chạy `gemini_turn.mjs` trực tiếp làm CLI entry point với grant có `businessGraphSha256` sẽ vướng `ERR_REQUIRE_CYCLE_MODULE` trên Node.js 24 (`FP-NODE24-REQUIRE-ESM-SYNC-ENTRYPOINT-CYCLE`) — dùng `import { runGeminiTurn }` bất đồng bộ hoặc phá chu trình export trong Wave 2.
+  - Trong `Promise.all`, hàm `runCodexQaOnly` không được `throw` ngay khi `QA_FAIL` để tránh cắt ngang lượt Gemini đang chạy song song; và mọi ghi lên `ROOT` (`docs/reviews/*`, `STATUS.md`) phải đợi xong lượt `gemini_turn.mjs` đang bay (`captureWorkspaceFingerprint(ROOT)`).
+- **Nhiệm vụ tiếp tục chính xác ngay sau khi khởi động lại Windows:**
+  1. Đo lại live usage `G-Ultra` và `Codex Business` (`>= 20%`).
+  2. Chuyển **`reform-w1-lane1a` (`b4270060...`)** lên **Domain CTO S5 (`wave1_gemini_1a`, `codex:gpt-6.2-sol-xhigh-cto`)** phân xử `Escalation Cap = 2` (`company-arbitrate RETURN_TO_FIX` cho 3 ca biên `F-01` `acIds:[null]`, `F-02` `OL-2026-12-01-A01`, `F-04` `gate7AuditRef: AGENTS.md`) -> ghi `company-rca` -> sửa R3 -> `QA R3` -> `CTO Approve` -> `company-integrate`.
+  3. Chạy hoàn tất **`reform-w1-lane1c`** -> **`reform-w1-lane1d`** (song song hóa chỉ đọc `QA S4` với lượt Gemini kế tiếp) -> `company-integrate` -> **`H1-MAINT`** (sinh 4 đồ thị + niêm phong `h1_governance_sealed.json`) -> **`Wave 2 (Lane 2A ∥ Lane 2B) + H2-MAINT`** -> **`Wave 3 (3A Host + k=3 Live LLM + 3B/3C Cross-Provider QA/CTO + Hướng dẫn UAT + Báo cáo Đồ án 4 Unity)`**.
+
+
+---
+
+## 17. Context Checkpoint — `PAUSED_QUOTA_WAIT` (`CODEX_CREDITS_DEPLETED` · `2026-12-04 03:57 +07:00`, `OL-2026-12-04-A02`)
+
+- **Lý do tạm dừng đúng luật (`CPG-02` & `OL-2026-12-04-A02`):** `Codex Business` (`C:\Users\Vinh\.codex` · Workspace `Ctuet` · `planType: team`) chạm **`5h = 0%`** (`ordinaryUsageAllowed: false`, `quotaState: CREDITS_EXHAUSTED`, `rateLimitReachedType: workspace_member_credits_depleted`), mốc hồi **`2026-12-04 06:25:16 +07:00`** (`7d` còn **`71%`**). Tuyệt đối không dùng Gemini Ultra chạy thay việc Codex để bảo toàn **`G-Ultra 7d = 40.31%`** cho **Đồ án 4 Unity Dedicated Server** (hạn Chủ nhật `06/12/2026`).
+- **Tiến độ đã chốt sạch và lưu bền vững trước khi tạm dừng (`0` tiến trình nền/WSL2/Codex, `0` `.lock`, `4/4` tệp khóa SHA-256 nguyên vẹn):**
+  1. **`reform-w1-lane1a` (`R6 = 821aa382d7f506509a7e91479412bcfc0da95d1833a7debe3cd8717fbac94f0f`):** Đã hoàn tất phân xử CTO R5 (`01a23d9c-7bf0-7d71-8a13-3358883351c9`, `RETURN_TO_FIX` + `company-rca` + Strategy #5 + unlock) -> sửa R6 (`conversationId: 3093baeb-ec15-4791-8233-76238b536c5e`, `build_architecture_graph.mjs` **`599` dòng `< 600`**, `VERIFY_W1_1A_R5_ALL_PASSED` đóng trọn 3 ca R5 `fenced code block`, `and never open`, `finalSha256` bắt buộc 64-hex; `test_phase2_architecture_graph.mjs` PASS; `0` JSCC blocker) -> sẵn sàng `QA S4 R6` (grant `grant-reform-w1-lane1a-1fb8e223da42`, reviewer đã rebind).
+  2. **`reform-w1-lane1d` (`R2 = c7bcfaa7368f5e011dd637c06ec396214304c92f98d2e5f6219228ee358186ab`):** Đã hoàn tất sửa `F-01..F-04` (`conversationId: af5cab4e-90e3-4696-a443-5a65ed6f1ab3`, `tsc --noEmit` `exit 0`, `vite build` `exit 0`, 8/8 tệp `< 800` dòng, `0` `any`, `0` new `BR-026`) -> sẵn sàng `QA S4 R2` (QA R2 trước đó chỉ bị ngắt do Codex hết 5h credits, không phát hiện lỗi).
+  3. **`reform-w1-lane1c` (`R2 = 2485e6bb7e9cd81838d4bfabb528428399e88ed369929589c0b5787996ffad7b`):** Đã hoàn tất `QA S4 R2` (`01a23d9c-7bf0-74f0-a207-fabd98f019e6`), lưu [`docs/reviews/2026-12-04-reform-w1-lane1c-qa-s4-r2.md`](reviews/2026-12-04-reform-w1-lane1c-qa-s4-r2.md) và ghi `company-qa FAIL` (`F-02`, `F-05` CLOSED; còn `F-01`, `F-03`, `F-04`, `F-06`, `F-07` -> **`Escalation Cap = 2`**, chờ `Domain CTO S5` phân xử `RETURN_TO_FIX` + 1 vòng R3 cuối).
+- **Bài học kỹ thuật mới khóa (`IDE-08`):** Mọi điều phối chạy song song 2 hãng (`Gemini` ∥ `Codex`) bắt buộc dùng `Promise.allSettled` (không dùng `Promise.all` ném lỗi thẳng khi 1 hãng chạm `exit 3 PAUSED_QUOTA`) để không làm ngắt ngang lượt đang chạy ở hãng còn lại.
+- **Bước nối tiếp ngay khi Owner đổi nick Codex hoặc sau `06:25:16 +07:00`:** Đo `probeCodexUsageLive` -> chạy song song `QA 1A R6` ∥ `QA 1D R2` ∥ `CTO Arbitrate 1C R2` -> `1C R3` + `QA 1C R3` -> `CTO S5` + `company-integrate` theo thứ tự `1C -> 1D -> 1A` -> niêm phong `H1-MAINT` -> `Wave 2 (2A ∥ 2B)` 100% trên `Codex GPT-6.2 Sol XHigh` -> `H2-MAINT` -> `Wave 3 (3A + k=3 Live LLM + 3B/3C Cross-Provider)` -> Hướng dẫn UAT & Báo cáo Đồ án 4 Unity.
+
+---
+
+## 18. Context Checkpoint — `PAUSED_QUOTA_WAIT · WAVE_2_CODEX_CREDITS_DEPLETED` (`2026-12-04 09:29 +07:00`, `OL-2026-12-04-A04`/`A05`)
+
+- **Thành tựu lớn đã hoàn tất & NIÊM PHONG VĨNH VIỄN (`H1-MAINT` DONE):**
+  - Toàn bộ **7/7 vé Pre-H1** đã `QA_PASS` + `CTO_APPROVE` (`10/10`) + **`INTEGRATED`** lên cây chính: `reform-w0-bootstrap`, `reform-w1-lane1b`, `reform-w1-reviewer-reassign` R16, `reform-w0-gemini-turn-fix2` R5, **`reform-w1-lane1d` R3 (`bb9b83d7...`)**, **`reform-w1-lane1c` R4 (`7c1ec516...`, kèm log CLI thật `7df835f4...`)**, và **`reform-w1-lane1a` R8 (`3ef26f25...`, unified CommonMark fence + `json plan-coverage` single-pass state machine + raw 64-hex `finalSha256`, `598` dòng `< 600`, chứng minh RED trên R7 -> GREEN trên R8)**.
+  - **`H1-MAINT` đã đóng niêm phong vĩnh viễn (`08:42 +07:00`):** Sinh & kiểm đủ 4 đồ thị (`75` code nodes, `207` edges, `36` businessNodes, `businessGraphSha256: ae06a6d4d47bd71ac3e802d896d91f06f1985fe66e9765eb670a4e927bd17533`, `0` drift), ghi `agents/branches/.control/h1_governance_sealed.json` (`ERR_BOOTSTRAP_PERMANENTLY_SEALED = true`), Plan `2026-12-03` đạt `--verify-plan` `29/29` REQ.
+- **Tiến độ Wave 2 (100% `CODEX-FIRST`, Post-H1 `bootstrapRequested: false`):**
+  1. **`reform-w2-lane2b` (`R2 = ae61171791a7afd8a7a0e4b6513c7684e457c4188eadab8d8e8fff98e4c9fede`, 25 tệp):** **HOST VERIFY PASS 100%** (log SHA `fa8d6bf7...`, 3 suite mới `325/590/465` dòng `< 600`, kèm 4 bài học Generalized Learning gồm `FP-PARTIAL-FIX-BYPASSING-STATE-MACHINE` theo `OL-2026-12-04-A05`, `0` JSCC blocker, `0` new `BR-026`, `0/0` secrets). Grant `grant-reform-w2-lane2b-69cae10be3ae` (`w2-2b-s3: 3/6`, `w2-2b-s4: 1/6`, `w2-2b-s5: 0/6`). **Chỉ chờ `QA-2B-R1` (Codex Astra High).**
+  2. **`reform-w2-lane2a` (`R1 = 98ac6221651b8bfbc1513787997796bacd6c27b488e09986b1a9958d31da37ae`, 9 tệp):** Đã hoàn tất `QA-2A-R1` (`01a23ed6...`, [`docs/reviews/2026-12-04-reform-w2-lane2a-qa-s4-r1.md`](reviews/2026-12-04-reform-w2-lane2a-qa-s4-r1.md)) trả 6 finding rõ ràng (`F-01..F-06`) và đã đăng ký **Strategy #1 (`1/5`: `strategy-1-f482d262`)**. Grant `grant-reform-w2-lane2a-cded1de2e527` (`w2-2a-s3: 3/6`, `w2-2a-s4: 1/6`, `w2-2a-s5: 0/6`, `qaFails: 1`). **Sẵn sàng chạy `W2-2A-R2` đóng `F-01..F-06` -> Host verify -> `QA-2A-R2`.**
+- **Lý do dừng đúng luật (`CPG-02` & `OL-2026-12-04-A02`/`A04`):**
+  - Tài khoản Codex hiện hành (`C:\Users\Vinh\.codex`, `planType: team`) chạm **`5h = 0%`** (`usedPercent: 100%`, `rateLimitReachedType: workspace_owner_credits_depleted`, mốc hồi **`2026-12-04 13:18:27 +07:00`**; `7d` còn **`71%`**). Trên đĩa không còn profile Codex dự phòng nào khác (`%LOCALAPPDATA%\AH\profiles` rỗng).
+  - Bảo toàn **`Gemini Ultra` (`7d = 38.47%`)** cho **Đồ án 4 Unity Dedicated Server** và cross-provider **Domain CTO S5** (`2A`, `2B`, `3C-1`), không lấy `G-Ultra` hay `G-Pro-A` (`7d = 11.72%`, sát sàn 10%) chạy thay coding/QA Codex.
+  - Đã kiểm tra sạch: `0` tiến trình nền, `4/4` tệp khóa SHA-256 khớp byte, `scan_secrets.mjs` `0/0` (`439` tệp), chưa `git commit`/`git push`.
+- **Bước nối tiếp NGAY KHI Owner đổi tài khoản Codex hoặc sau `13:18:27 +07:00`:**
+  1. Chạy song song **`W2-2A-R2`** (Codex Sol XHigh đóng `F-01..F-06`) ∥ **`QA-2B-R1`** (Codex Astra High kiểm `ae611717...`) -> Host verify `2A R2` -> **`QA-2A-R2`** (`QA_PASS` cả `2A` & `2B`).
+  2. Đồng bộ `STATUS.md` & `handoff` -> chạy Cross-Provider **Domain CTO S5 (`Gemini 4 Neon XHigh`)** + `company-integrate` cả `2A` & `2B` -> chạy **`H2-MAINT`** (4 đồ thị `0` drift + `tsc`/`vite`/JSCC/secrets + khóa `candidateRevision`).
+  3. Chạy **`Wave 3A`** (32 suites + `reliability_analytics --discover-unknown-patterns` + 9 lượt Live LLM `k=3` trên Codex + Real Server Unmocked + Playwright Edge Desktop/Mobile + Clean-Room Portable + `acceptance_evidence_gate --verify-artifacts` 16 ACs) -> **`3C-2` (Codex CTO)** & **`3C-1` (Gemini CTO)** -> Hướng dẫn UAT + Báo cáo sẵn sàng Đồ án 4 Unity + Hướng dẫn tích hợp Rules/Skills.
+
+---
+
+## 19. Context Checkpoint — HOÀN TẤT ĐỢT CẢI TỔ `WAVE 0 → WAVE 3` · `READY_FOR_OWNER_UAT` (`2026-12-04 13:48 +07:00`, `OL-2026-12-04-A06..A08`)
+
+- **FINAL Frozen `candidateRevision`:** **`b778ee54d9614fc8a92d4e28631758918de8b10a5ff71a624bebd566c2bd8dec`** (`193` tệp · `businessGraphSha256: 0aff858c1325f6cb0fb5f1a727fecd6b9a5305b514a1cba2aad4a7d7f8c629d9`). Chưa `git commit`/`git push`; bảo toàn nguyên byte `4/4` tệp bất biến và dữ liệu `%LOCALAPPDATA%\AH-Stage32-UAT`.
+- **Toàn bộ `12/12` lane đã `QA_PASS` + `CTO_APPROVE` + `INTEGRATED` lên cây chính:**
+  - `7/7` Pre-H1 + niêm phong vĩnh viễn `H1-MAINT` (`h1_governance_sealed.json`).
+  - Wave 2: `reform-w2-lane2a` R3 (`7a19e52c...`), `reform-w2-hotfix-supervisor-reconcile` (`2b4a6ca7...`), `reform-w2-hotfix-v30-and-legacy-compat` (`84925789...`), `reform-w2-lane2b` R5 (`aa474a58...`) + `H2-MAINT` (`0` drift).
+  - Wave 3: `reform-w3-legacy-ui-test-fixtures` R6 (`21d12f6b...`, `QA_PASS` R2 + Gemini `CTO_APPROVE` `098c431e...` + `INTEGRATED`).
+- **Bằng chứng tách bạch 5 lớp `evidenceClass` (KHÔNG suy diễn 90% toàn cục):**
+  - `VALIDATOR_DETERMINISTIC_TEST`: `test_agent_behavior_reliability_40_cases.mjs` (`42/42` PASS) + A/B chạy thực `R7 naive regex` vs `R8 verifyPlanCompleteness` (`PROMOTION_ELIGIBLE`, `0` overblocking).
+  - `RUNTIME_SYSTEM_VERIFICATION`: **`32/32` suite (`386/386` PASS) + E2E `16/16` online + `16/16` offline (`0` fail, `0` skip)**; `tsc --noEmit` `exit 0`; `vite build` `exit 0`; `build_architecture_graph.mjs --check` `ok: true`; JSCC `124` tệp `0` blocker / `0` BR-026 mới; `scan_secrets.mjs` `0/0`; SQLite `v29 → v30` backup/restore Portable `v29`; Clean-Room Portable + Playwright Edge Desktop (`1440×900`) & Mobile (`390×844`) cùng **`packageSha256: 6d96539004e7345c6a4331d46d0e7e47a5d723e868512e90f1f04d00e9d6c41a`** (`0 node_modules`, `0 .pyc`, `0` console/page/HTTP error); unmocked `server.mjs` với Codex live + WSL2 Free & Ultra.
+  - `LIVE_LLM_BEHAVIOR_EVAL` (`BOUNDED_SCENARIO_SAMPLE_ONLY`): Đúng 3 kịch bản Plan §A.2 × `k=3` = **`9/9` PASS** (`min = 9/10`; Trial-1 qua thật `build_architecture_graph.mjs --verify-plan` `3/3` `exit 0`).
+  - `GENERALIZATION_HELD_OUT_EVAL` (`BOUNDED_SCENARIO_SAMPLE_ONLY`): `AC-REF-11` (`Plastic SCM`/`.meta`/`UNITY_DEDICATED_SERVER`) + `AC-REF-13` (real `agents/branches` discovery → `error-ledger.md:120` → A/B thật → `3/3` held-out C# Unity `9/9/10`, `0` overblocking).
+  - `OWNER_UAT_PENDING`: `UAT-OWNER-01..03` giữ nguyên chờ Owner nghiệm thu theo [`docs/owner_review/2026-12-03-huong-dan-nghiem-thu-cai-to-agent-va-model-dong.md`](owner_review/2026-12-03-huong-dan-nghiem-thu-cai-to-agent-va-model-dong.md).
+- **Cổng `--verify-artifacts`:** **16/16 AC bắt buộc Gate 5 GREEN (`exit 0`, `verified: true`) + 13/13 `preservedReqIds` + 3/3 RED fail-closed (`exit 1`)**.
+- **Hồ sơ Wave 3B/3C (Chốt 3 minh bạch):** [`2026-12-03-reform-qa-s4.md`](reviews/2026-12-03-reform-qa-s4.md), [`2026-12-03-reform-cto-s5-codex-domains.md`](reviews/2026-12-03-reform-cto-s5-codex-domains.md) (`3C-1` Gemini `CTO_APPROVE` `10/10`), [`2026-12-03-reform-cto-s5-gemini-domains.md`](reviews/2026-12-03-reform-cto-s5-gemini-domains.md) (`3C-2` Codex xác nhận `0` lỗi sản phẩm / `4` `ADVISORY` ghi tại `docs/RISK_REGISTER.md` `ADV-REF-01..04`).
+- **Live Quota lúc bàn giao (`13:44 +07:00`):** `Gemini Ultra` **`7d = 33.51%`**, `5h = 90.52%` (đã bảo toàn cho **Đồ án 4 Unity Dedicated Server**); `Codex Business` `7d = 44%`, `5h = 28%`; `Gemini Pro A` `7d = 11.72%`, `5h = 100%`.
+- **Bước tiếp theo khi Owner xác nhận UAT:** Chốt `git commit` cục bộ nếu Owner yêu cầu, và mở Pilot cô lập cho **Đồ án 4 Unity Dedicated Server (`Plastic SCM` + `.meta`)** theo mục 4 & 5 của hướng dẫn UAT.

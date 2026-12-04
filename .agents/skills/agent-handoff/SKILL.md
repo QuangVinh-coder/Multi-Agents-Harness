@@ -52,3 +52,7 @@ Chỉ thực hiện khi owner đã chính thức nghiệm thu (`ACCEPTED`):
 3. **Bước 3 (Cập nhật Plan & STATUS):** Đổi banner dòng 3 của plan trong `docs/plans/` sang `COMPLETED` (và chuyển mục trong `docs/plans/README.md`), cập nhật `docs/STATUS.md`.
 4. **Bước 4 (Xóa handoff cuối cùng):** Xóa file handoff đã đóng trong `docs/handoff/` và dòng tương ứng trong `docs/STATUS.md` → `## Đang làm`. Không bao giờ xóa handoff trước khi đã ghi mốc vào `docs/CONTEXT_CONTINUITY.md`.
 5. Đối chiếu liên kết, trạng thái và mã quyết định với hồ sơ đã ghi.
+
+## Trường phục hồi theo hợp đồng hậu H1
+
+Gắn `businessGraphSha256` và `contractRevision` vào handoff theo nguồn đã khóa. Ghi `evidenceClass` cho từng nhóm kết quả và revision của ứng viên đã kiểm. Khi nối phiên, đối chiếu lại đồ thị và hợp đồng. Nếu lệch, lấy Context Manifest hiện hành qua `--impact` rồi kiểm lại căn cứ trước khi tiếp tục dùng các kết luận cũ.

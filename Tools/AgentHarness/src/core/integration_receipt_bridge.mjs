@@ -409,7 +409,8 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
       journal.pending || journal.rolledBack || journal.hasIncompleteTail || !journal.applyPrefix ||
       !isDeepStrictEqual(journal.applyPrefix, integration.applyPrefix) ||
       !journal.records.some((entry) => entry.type === 'RUN_COMPLETED') ||
-      journal.records.some((entry) => entry.type === 'CONFLICT_LATE_DRIFT')) throw mismatch();
+      journal.records.some((entry) => entry.type.startsWith('ROLLBACK_') ||
+        entry.type === 'CONFLICT_LATE_DRIFT')) throw mismatch();
 
     const approvedByPath = new Map(receipt.files.map((entry) => [entry.file, entry.sha256]));
     const preparedByPath = new Map(journal.records.filter((entry) => entry.type === 'PREPARING')
@@ -543,6 +544,8 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
     }
     return { manifest, companyRevision: binding.companyRevision, ticket: binding.ticket, branch: binding.branch,
       integratedAt: new Date(Date.parse(at)).toISOString(), ...approvedReviewers,
+      ...(Array.isArray(authoritativeRegistry?.state?.producedContracts)
+        ? { producedContracts: authoritativeRegistry.state.producedContracts } : {}),
       ...(integrationProof === null ? {} : { integration: integrationProof }) };
   }
 
@@ -606,7 +609,8 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
         runId: integration.runId, mainDir: projectRoot });
     } catch (cause) { throw physicalMismatch(cause); }
     if (!journal || journal.journalPath !== integration.journalPath || journal.fileMutationProtocol !== 'm4-file-v1' ||
-      (journal.hasIncompleteTail && !allowRollbackRecovery) || !journal.applyPrefix ||
+      (!allowRollbackRecovery && (journal.hasIncompleteTail || journal.rolledBack || journal.pending ||
+        journal.records.some((entry) => entry.type.startsWith('ROLLBACK_')))) || !journal.applyPrefix ||
       journal.applyPrefix.byteLength > journal.validByteLength ||
       !isDeepStrictEqual(journal.applyPrefix, integration.applyPrefix) ||
       !journal.records.some((entry) => entry.type === 'RUN_COMPLETED')) throw physicalMismatch();
@@ -659,6 +663,105 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
     } catch (cause) { throw physicalMismatch(cause); }
   }
 
+  /** Kiểm phiên bản schema để trình đọc cũ vẫn xử lý được biên lai hiện hữu. */
+  function hasDependencyTables() {
+    return db.prepare(`
+      SELECT count(*) AS count FROM sqlite_schema
+      WHERE type = 'table' AND name IN ('lane_dependency_edges', 'lane_resume_intents')
+    `).get().count === 2;
+  }
+
+  /** Đóng cạnh khớp biên lai và tạo intent khi tất cả điều kiện của consumer đã đạt. */
+  function satisfyDependencies(projectId, receipt, digest) {
+    if (!hasDependencyTables() || !receipt.integration) return;
+    const waitingEdges = db.prepare(`
+      SELECT * FROM lane_dependency_edges WHERE project_id = ? AND producer_lane_id = ? AND status = 'WAITING'
+    `).all(projectId, receipt.laneId);
+    const updateEdge = db.prepare(`
+      UPDATE lane_dependency_edges SET status = 'SATISFIED', satisfied_receipt_sha256 = ?, updated_at_utc = ?
+      WHERE edge_id = ? AND status = 'WAITING'
+    `);
+    const affectedConsumers = new Set();
+    const timestamp = new Date().toISOString();
+    // Đối chiếu revision vật lý và bằng chứng digest từ hợp đồng đã gắn với Company.
+    for (const edge of waitingEdges) {
+      if (edge.required_producer_revision &&
+          edge.required_producer_revision.toLowerCase() !== receipt.merkleRevision.toLowerCase()) continue;
+      if (edge.contract_identifier || edge.required_contract_revision || edge.required_contract_digest) {
+        const contractMatches = receipt.producedContracts?.some((contract) =>
+          (!edge.contract_identifier || contract.contractIdentifier === edge.contract_identifier) &&
+          (!edge.required_contract_revision || contract.contractRevision === edge.required_contract_revision) &&
+          (!edge.required_contract_digest || (isSha256(contract.contractDigest) &&
+            contract.contractDigest.toLowerCase() === edge.required_contract_digest.toLowerCase())));
+        const publishedFile = !edge.required_contract_revision && edge.contract_identifier && edge.required_contract_digest &&
+          receipt.manifest.some((entry) => entry.relativePath === edge.contract_identifier &&
+            entry.sha256.toLowerCase() === edge.required_contract_digest.toLowerCase());
+        if (!contractMatches && !publishedFile) continue;
+      }
+      updateEdge.run(digest, timestamp, edge.edge_id);
+      affectedConsumers.add(edge.consumer_lane_id);
+    }
+    const remaining = db.prepare(`
+      SELECT 1 FROM lane_dependency_edges
+      WHERE project_id = ? AND consumer_lane_id = ? AND status <> 'SATISFIED' LIMIT 1
+    `);
+    const insertIntent = db.prepare(`
+      INSERT OR IGNORE INTO lane_resume_intents (intent_id, project_id, task_id, lane_id,
+        checkpoint_revision, grant_id, deterministic_request_id, status, created_at_utc, updated_at_utc)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+    `);
+    // Lấy checkpoint từ lane đang đợi. Không cấp intent nếu checkpoint hoặc grant đã thiếu.
+    for (const consumerId of affectedConsumers) {
+      if (remaining.get(projectId, consumerId)) continue;
+      const consumer = lane.get(consumerId);
+      if (!consumer || consumer.status !== 'WAIT_DEPENDENCY') continue;
+      const bundle = JSON.parse(consumer.continuation_bundle_json ?? '{}');
+      const checkpointRevision = bundle.checkpointRevision ?? bundle.checkpoint?.revision;
+      const grantId = bundle.grantId ?? bundle.checkpoint?.grantId;
+      const grant = isSafeId(grantId) && db.prepare('SELECT 1 FROM assignment_grants WHERE task_id = ? AND grant_id = ?')
+        .get(consumer.task_id, grantId);
+      if (typeof checkpointRevision !== 'string' || !checkpointRevision.trim() || !grant) continue;
+      const requestIdentifier = sha256(JSON.stringify([projectId, consumerId, checkpointRevision, grantId]));
+      insertIntent.run(requestIdentifier, projectId, consumer.task_id, consumerId, checkpointRevision, grantId,
+        requestIdentifier, timestamp, timestamp);
+    }
+  }
+
+  /** Vô hiệu các cạnh dựa trên producer đã rollback và chặn intent chưa được khởi chạy. */
+  function invalidateDependentLanesOnRollback(laneId, reason) {
+    if (!isSafeId(laneId)) throw createFileSystemError('ERR_INVALID_LANE_ID');
+    if (!hasDependencyTables()) return { invalidatedEdges: 0, cancelledIntents: 0 };
+    return withImmediateTransaction(db, () => {
+      const producer = lane.get(laneId);
+      if (!producer) throw createFileSystemError('ERR_LANE_NOT_FOUND');
+      const projectRoot = fileSystem.realpathSync.native(JSON.parse(task.get(producer.task_id).project_context_json).projectPath);
+      const projectId = hashProjectRoot(projectRoot);
+      const timestamp = new Date().toISOString();
+      const consumers = db.prepare(`
+        UPDATE lane_dependency_edges SET status = CASE WHEN status = 'SATISFIED' THEN 'STALE' ELSE 'INVALIDATED' END,
+          updated_at_utc = ?
+        WHERE project_id = ? AND producer_lane_id = ? AND status IN ('SATISFIED', 'WAITING')
+        RETURNING consumer_lane_id
+      `).all(timestamp, projectId, laneId);
+      const cancel = db.prepare(`
+        UPDATE lane_resume_intents SET status = CASE WHEN status = 'PENDING' THEN 'CANCELLED' ELSE 'STALE' END,
+          updated_at_utc = ?
+        WHERE project_id = ? AND lane_id = ? AND status IN ('PENDING', 'CLAIMED')
+      `);
+      let cancelledIntents = 0;
+      // Các lane không dùng producer này giữ nguyên quyền tiếp tục.
+      for (const consumerId of new Set(consumers.map((entry) => entry.consumer_lane_id))) {
+        const changes = cancel.run(timestamp, projectId, consumerId).changes;
+        if (changes > 0) {
+          cancelledIntents += changes;
+          db.prepare("UPDATE lanes SET status = 'WAIT_DEPENDENCY', updated_at = ? WHERE lane_id = ? AND status = 'OPEN'")
+            .run(timestamp, consumerId);
+        }
+      }
+      return { invalidatedEdges: consumers.length, cancelledIntents, reason };
+    });
+  }
+
   /**
    * Ghi biên lai vật lý rồi chốt tích hợp trong DB sau khi kiểm tra lại bằng chứng.
    * @param options Phiên, generation, lane và revision ứng viên cần tích hợp.
@@ -707,9 +810,10 @@ export function createIntegrationReceiptBridge({ db, receiptDir, dataDir, persis
       if (!db.prepare("SELECT 1 FROM lanes WHERE task_id=? AND status<>'INTEGRATED'").get(checked.row.task_id)) {
         db.prepare("UPDATE tasks SET status='INTEGRATED' WHERE task_id=?").run(checked.row.task_id);
       }
+      satisfyDependencies(hashProjectRoot(checked.projectRoot), envelope, digest);
       return { ...envelope, physicalReceiptSha256: digest };
     });
   }
 
-  return { stageCandidate, recordIntegration, verifyReceipt };
+  return { stageCandidate, recordIntegration, verifyReceipt, invalidateDependentLanesOnRollback };
 }

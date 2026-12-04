@@ -57,9 +57,15 @@ Trước khi gọi lại subagent sau khi đứt phiên chat, làm theo bước 
 
 ### Tách phiên Orchestrator
 
-Theo `OL-2026-11-30-X42`, chốt phiên điều phối sau mỗi chặng lớn của công việc, khi phiên vượt khoảng 30 lượt trao đổi, hoặc khi đến lần compact thứ ba. Nếu công việc kéo sang ngày tiếp theo, chốt phiên vào cuối ngày.
+Theo `OL-2026-12-01-X33`, Orchestrator chốt thread ở mốc đến trước:
 
-Ở mỗi mốc trên, Orchestrator cập nhật `docs/STATUS.md` và mục `Current state` trong handoff trước khi đề nghị Owner mở thread mới. Ghi mốc vừa xong, revision và bằng chứng đã xác minh, tiến trình còn chạy và bước kế tiếp. Dừng mở lượt việc mới trong thread cũ. Thread mới đọc hồ sơ và đối soát tiến trình đang chạy theo `TW-04` trước khi tiếp tục.
+- Khi hoàn thành một lane hoặc một chặng lớn.
+- Khi thread đạt **15 lượt trao đổi với Owner**, **120 lần gọi model** hoặc context một lần gọi đạt **250.000 token**. Đếm các lần gọi model từ đầu thread, kể cả các lần phát sinh trong một yêu cầu của Owner.
+- Cuối ngày nếu công việc kéo sang ngày tiếp theo.
+
+Dùng số liệu sẵn có trong phiên hoặc hồ sơ chạy. Đối chiếu mốc trước khi mở chặng, gọi thêm công cụ hoặc giao lượt tiếp theo. Chốt ngay khi số đo chạm ngưỡng, kể cả giữa chặng. Khi thiếu số đo lượt gọi hay context, chia phần đang làm thành các bước ngắn có kết quả kiểm được và chốt theo bước, kể cả trong một yêu cầu của Owner.
+
+Khi chạm mốc, dừng mở lượt việc mới. Cập nhật `docs/STATUS.md` và mục `Current state` trong handoff trước khi đề nghị Owner mở thread mới. Ghi mốc vừa xong, revision, bằng chứng đã xác minh, việc còn mở, tiến trình còn chạy và bước kế tiếp. Thread mới đọc hồ sơ, đối soát theo `TW-04` và áp dụng [chốt hạn mức](control-plane-governance.md#chốt-hạn-mức-khi-điều-phối) trước khi mở lượt tiếp theo.
 
 ## TW-05 — Cập nhật và đóng handoff
 
@@ -125,7 +131,7 @@ Khi điều phối nhiều lượt sửa, dùng workspace cô lập theo lane tr
 ## TW-12 — Evidence basis (`C51`), Read depth (`C80`), Vòng đời `docs/plans/` & Chốt máy Gates 0–7 (`OL-2026-11-22-A02`, `A04`, `OL-2026-11-26-A01`)
 
 1. **Evidence basis (`C51`):** Mọi plan, `Plan fix`, mô tả bước hay khuyến nghị phải dựa trên toàn bộ code, kiến trúc (bản đồ mã nguồn hoặc tài liệu kiến trúc của dự án), tài liệu, dữ liệu đo đạc, `error-ledger.md`, `RISK_REGISTER.md` và `docs/owner-log/` được đọc **ngay trong lượt đó**.
-2. **Read depth (`C80`):** Đọc **TRỌN VẸN 100% FILE NGUỒN (in full)** của mọi file sẽ sửa và mọi file liên quan trực tiếp (trừ lớp UI presentation thuần). Plan, handoff và báo cáo review bắt buộc có mục **`### Files read in full (C80)`**.
+2. **Read depth (`C80`):** Đọc trọn mọi tệp nguồn sẽ sửa và các tệp nguồn liên quan trực tiếp (trừ lớp UI presentation thuần). Áp dụng [giới hạn đầu ra theo C80](#giới-hạn-đầu-ra-theo-c80) khi đọc. Ghi từng tệp thực sự đã đọc trọn vào mục `### Files read in full (C80)` trong Plan, handoff và báo cáo review.
 3. **Vòng đời `docs/plans/` và Banner dòng 3:**
    - Mọi plan lưu tại `docs/plans/<YYYY-MM-DD-slug>.md`, được liệt kê trong `docs/plans/README.md`, và dòng 3 bắt buộc là banner:
      `> **TRẠNG THÁI: <ACTIVE|DRAFT|REFERENCE|COMPLETED|SUPERSEDED>** — <kết luận 1 câu> — cập nhật YYYY-MM-DD`
@@ -139,6 +145,11 @@ Khi điều phối nhiều lượt sửa, dùng workspace cô lập theo lane tr
    - **Gate 6 (khi có `## Plan fix N`):** Bắt buộc có mục `### Plan fix consistency`.
    - **Gate 7:** Mục `### Gate 7 — Independent Plan Scan` ghi bản Plan đã rà và dẫn báo cáo trong `docs/research/<plan-slug>/`. Với Company, áp dụng [điều kiện mở Pha 2](company-workflow.md#hai-pha-gọi-phiên-auto-orchestrate-pha-1--cổng-duyệt-pha-2--r-v2-05). Chỉ ghi ngoại lệ khi quy trình của task cho phép và có quyết định hoặc điều khoản làm căn cứ, kèm bằng chứng.
    - Giao các lượt chỉ đọc và trình Bảng phân công Pha 2 theo [luật Company](company-workflow.md#hai-pha-gọi-phiên-auto-orchestrate-pha-1--cổng-duyệt-pha-2--r-v2-05).
+
+### Giới hạn đầu ra theo C80
+
+- Giới hạn mỗi kết quả công cụ trước khi đưa vào context ở **20.000 ký tự**, tính cả các phần gộp trong cùng kết quả. Với công cụ có `max_output_tokens`, mặc định đặt tối đa **2.000 token**. Lọc ở nguồn theo mục, khoảng dòng hoặc hunk. Khi cần đọc trọn tệp, chia thành đoạn theo cấu trúc của tệp và tiếp tục tới phần cuối cần đọc.
+- Khi bàn giao, dẫn đường dẫn, revision hoặc hash, vùng mã đã kiểm và kết quả cần dùng tiếp. Vai nhận đối chiếu revision hoặc hash hiện tại trước khi dùng lại diff, log và báo cáo đã xác minh. Trả ra phần bằng chứng cần cho quyết định hiện tại. Ghi nguồn dùng lại trong mục bằng chứng, cùng phần đã tự đọc và kiểm.
 
 ## TW-13 — Vòng lặp Researcher chỉ đọc & Chống Prompt Injection khi tra cứu Internet (`OL-2026-11-22-A02`)
 
@@ -162,3 +173,7 @@ Khi điều phối nhiều lượt sửa, dùng workspace cô lập theo lane tr
 Theo `OL-2026-11-30-X42`, khi chờ Executor, QA, CTO hoặc bộ kiểm thử dài, ưu tiên đợi tiến trình tự thoát và trả kết quả. Nếu cần kiểm trạng thái trong lúc chờ, cách hai lần kiểm ít nhất 60 giây, thường chọn 60–120 giây. Cấm poll mỗi 5–15 giây hoặc lặp `write_stdin` rỗng, `Get-Process` hay lệnh tương đương để dò liên tục. Watchdog tự động tiếp tục dùng chu kỳ của từng hồ sơ theo `TW-14`.
 
 Gộp phần đọc log, kiểm trạng thái tiến trình và đối chiếu hash cần cho cùng một mốc vào một lần `exec`. Chạy các phép đọc độc lập trong cùng lượt và lọc đầu ra theo bằng chứng cần xác nhận. Thực hiện tuần tự những bước cần kết quả của bước trước.
+
+### TW-11 — Xác nhận độc lập khi phân công lại reviewer
+
+Áp dụng `OL-2026-12-03-A14` trong nhánh ảo. QA và CTO nhận đúng revision trong phiên sạch, dùng `actorId` phân biệt hãng và model so với người làm ra diff. Xác minh cả `authorLineage`. Handoff lưu lịch sử reviewer và revision. Xử lý đổi reviewer theo [quy trình Company](company-workflow.md#độc-lập-qa-và-cto-theo-ol-2026-12-03-a14).

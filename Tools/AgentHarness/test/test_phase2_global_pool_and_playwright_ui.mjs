@@ -4,16 +4,18 @@
  * quản trị hồ sơ (reorder/toggle/delete bền vững qua F5), hủy OAuth sạch khi đóng panel và phê duyệt chuyển khác hãng (POL-06).
  */
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import fileSystem from 'node:fs';
 import operatingSystem from 'node:os';
 import filePath from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 import { createHarnessServer } from '../src/server.mjs';
+import { buildCapabilitySnapshotV2 } from '../src/core/provider_capability_discovery.mjs';
 
 const repositoryRoot = filePath.resolve(fileURLToPath(new URL('../../../', import.meta.url)));
 
@@ -36,6 +38,8 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
   const profilesRootDirectory = filePath.join(dataDirectory, 'profiles');
   fileSystem.mkdirSync(profilesRootDirectory, { recursive: true });
   fileSystem.mkdirSync(projectDirectory, { recursive: true });
+  const antigravityDirectory = filePath.join(profilesRootDirectory, 'antigravity-fixture');
+  fileSystem.mkdirSync(antigravityDirectory);
 
   // Fixture Codex OAuth app-server chạy lâu để kiểm đóng panel giữa chừng hủy sạch không rò tiến trình hay gây 409 BUSY.
   const mockLoginScriptPath = filePath.join(workspaceDirectory, 'mock_login_codex.mjs');
@@ -47,6 +51,15 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
       const message = JSON.parse(line);
       if (message.method === 'initialize') {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }) + '\\n');
+      } else if (message.method === 'account/read') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id,
+          result: { account: { workspaceId: 'ws-biz-1', userId: 'user-owner-1', planType: 'team' } },
+        }) + '\\n');
+      } else if (message.method === 'model/list') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { data: [{
+          model: 'gpt-6.2-sol', supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+          defaultReasoningEffort: 'high', serviceTiers: ['fast'],
+        }], nextCursor: null } }) + '\\n');
       } else if (message.method === 'account/login/start') {
         process.stdout.write(JSON.stringify({
           jsonrpc: '2.0',
@@ -71,6 +84,18 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
       executables: { codex: process.execPath, antigravity: process.execPath },
       probeExecutableArgs: { codex: [mockLoginScriptPath], antigravity: [] },
       workspaceAllowlist: ['SCOPED_PROJECT_ROOT'],
+      antigravityWindowsSubsystemProfiles: [{ profileDirectory: antigravityDirectory,
+        distributionName: 'Fixture-WSL', linuxUser: 'owner', accountDigest: 'a'.repeat(64) }],
+      antigravityBindingVerifier: async () => true,
+      antigravityWindowsSubsystemChatFixture: () => ({
+        // Phản hồi usage xác nhận Neon thuộc quyền tài khoản, còn listModels cung cấp effort.
+        collect: async () => ({ value: Buffer.from(JSON.stringify({ command: { data: { groups: [{
+          description: 'Gemini 4 Neon', buckets: [
+            { ['id']: 'gemini-5h', remaining_fraction: 0.8, reset_time: '2030-01-01T00:00:00Z' },
+          ],
+        }] } } })) }),
+        listModels: async () => ({ value: Buffer.from('gemini-4-neon-high\tGemini 4 Neon\n') }),
+      }),
     },
   });
 
@@ -132,21 +157,44 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
     const { token } = await loginApi.json();
     const apiHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
+    const codexProfileIdentifier = 'global-codex-biz';
     const regCodex = await fetch(`${baseUrl}/api/account-profiles`, {
       method: 'POST',
       headers: apiHeaders,
       body: JSON.stringify({
-        profileId: 'global-codex-biz',
+        profileId: codexProfileIdentifier,
         provider: 'codex',
         workspaceType: 'BUSINESS',
         canonicalUserId: 'user-owner-1',
         workspaceId: 'ws-biz-1',
         displayLabel: 'Codex Business Primary',
         priority: 20,
+        fastMode: 'always_on',
         autoCreateAuthDir: true,
       }),
     });
     assert.equal(regCodex.status, 201);
+    // Khi fixture dùng Node thay CLI Codex, ghi quyền Sol và Fast vào đúng hồ sơ vừa đăng ký.
+    const capabilityDatabase = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+    try {
+      const profile = capabilityDatabase.prepare(
+        'SELECT physical_dir_key, workspace_id, canonical_user_id FROM account_profiles WHERE profile_id = ?',
+      ).get(codexProfileIdentifier);
+      const identityRevision = createHash('sha256').update([
+        'codex', 'official_cli', profile.physical_dir_key, profile.workspace_id, profile.canonical_user_id,
+      ].join('\0')).digest('hex');
+      const capability = buildCapabilitySnapshotV2({
+        profileId: codexProfileIdentifier, provider: 'codex', identityRevision, workspaceIdentifier: profile.workspace_id,
+        catalogModels: [{
+          modelId: 'gpt-6.2-sol', supportedEfforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high',
+          fastSupported: true, serviceTiers: ['fast'],
+        }],
+      });
+      capabilityDatabase.prepare('UPDATE account_profiles SET capabilities_json = ? WHERE profile_id = ?')
+        .run(JSON.stringify(capability), codexProfileIdentifier);
+    } finally {
+      capabilityDatabase.close();
+    }
 
     // Kiểm ACC-03: trùng (provider, canonicalUserId, workspaceId) bị từ chối 409.
     const dupCanonical = await fetch(`${baseUrl}/api/account-profiles`, {
@@ -163,6 +211,9 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
     });
     assert.equal(dupCanonical.status, 409);
 
+    const { projectId } = await (await fetch(baseUrl + '/api/model-policy', { headers: apiHeaders })).json();
+    const availableBindings = await (await fetch(baseUrl + '/api/account-profiles?projectId=' + projectId,
+      { headers: apiHeaders })).json();
     const regAgy = await fetch(`${baseUrl}/api/account-profiles`, {
       method: 'POST',
       headers: apiHeaders,
@@ -170,31 +221,25 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
         profileId: 'global-agy-pers',
         provider: 'antigravity',
         workspaceType: 'PERSONAL',
+        projectId,
+        bindingId: availableBindings.antigravityBindings[0].bindingId,
         displayLabel: 'Antigravity Personal',
         priority: 10,
-        autoCreateAuthDir: true,
       }),
     });
     assert.equal(regAgy.status, 201);
 
-    // Tạo 1 yêu cầu Cross-Provider Approval (POL-06) chờ duyệt trên Desktop UI.
-    const approvalCreate = await fetch(`${baseUrl}/api/approvals/cross-provider`, {
-      method: 'POST',
-      headers: apiHeaders,
-      body: JSON.stringify({
-        fromProvider: 'codex',
-        toProvider: 'antigravity',
-        fromWorkspaceType: 'PERSONAL',
-        toWorkspaceType: 'PERSONAL',
-        dataClassification: 'STANDARD',
-        role: 'ORCHESTRATOR',
-        targetModel: 'gemini-4-neon',
-        targetEffort: 'high',
-        reason: 'Codex Personal chạm giới hạn 5h',
-      }),
+    const removedRoute = '/api/approvals/cross-provider';
+    for (const [method, suffix] of [['GET', ''], ['POST', ''],
+      ['POST', '/historical/decide'], ['POST', '/historical/consume']]) {
+      const removed = await fetch(baseUrl + removedRoute + suffix, { method, headers: apiHeaders });
+      assert.equal(removed.status, 410);
+      assert.equal((await removed.json()).error, 'ERROR_CROSS_PROVIDER_HANDOFF_REMOVED');
+    }
+    const browserApprovalRequests = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname.startsWith(removedRoute)) browserApprovalRequests.push(request.url());
     });
-    assert.equal(approvalCreate.status, 201);
-    const { approval } = await approvalCreate.json();
 
     // 5. Tải lại trang (F5) -> xác minh N04 mở khóa Composer động, không có Claude, Fast 1.5x ẩn với Antigravity và hiện với Codex Business.
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -240,12 +285,8 @@ test('ACC-01 / ACC-05 (N04 FIX_VERIFIED) / ACC-06 / ACC-09 / ACC-10 / POL-06 · 
       document.querySelector('[data-testid="discovered-accounts"] [data-testid="profile-priority-rank-global-agy-pers"]')?.textContent === 'Ưu tiên #1'
     ), { timeout: 5_000 });
 
-    // Bấm Phê duyệt chuyển hãng (POL-06) trên Desktop UI bằng chuột thật.
-    await page.getByTestId(`approve-cross-provider-${approval.approvalId}`).click();
-    await page.waitForFunction((approvalId) => !document.querySelector(`[data-testid="cross-provider-approval-${approvalId}"]`), approval.approvalId, { timeout: 5_000 });
-    const verifiedApprovals = await (await fetch(`${baseUrl}/api/approvals/cross-provider`, { headers: apiHeaders })).json();
-    const decidedRecord = verifiedApprovals.approvals.find((item) => item.approvalId === approval.approvalId);
-    assert.equal(decidedRecord.status, 'APPROVED');
+    assert.equal(await page.locator('[data-testid^="cross-provider-approval-"]').count(), 0);
+    assert.deepEqual(browserApprovalRequests, []);
 
     // ACC-06: Bấm Tạm tắt cho Antigravity Personal bằng chuột thật -> Composer lập tức không còn model Antigravity.
     await discoveredAccountsPanel.getByTestId('profile-toggle-global-agy-pers').click();

@@ -16,6 +16,7 @@ description: Điều phối ticket Company, giao Planner và Research, phân cô
 2. Ghi nguyên văn mọi lời owner vào `docs/owner-log/YYYY-MM.md` **ngay trong cùng lượt, trước khi làm tiếp** (`owner-dialogue-log.md` OL-02). Chữ định danh: `C` Claude, `X` Codex, `A` Antigravity/Gemini.
 3. Khi khôi phục phiên bị ngắt, đối soát kết quả đã ghi trong phạm vi được giao theo [TW-11](../../rules/team-workflow.md). Kiểm báo cáo và mốc của lượt trước trước khi quyết định giao thêm.
 4. Ghi gốc, revision và trạng thái qua VCS hiện hành rồi cập nhật `docs/STATUS.md` (`TW-02`). Dự án thư mục thường dùng danh mục tệp thuộc phạm vi.
+5. Áp dụng [giới hạn đầu ra theo C80](../../rules/team-workflow.md#giới-hạn-đầu-ra-theo-c80) cho mọi lần đọc luật, mã hoặc log. Chọn mục hoặc khoảng dòng và giới hạn kết quả ngay trong lệnh đọc. Khi nhận báo cáo, đối chiếu revision hoặc hash rồi chỉ nạp phần bằng chứng cần quyết định.
 
 ## 1. Giao việc Pha 1 và duyệt Bảng phân công Pha 2
 
@@ -44,7 +45,8 @@ Khi có phần bảo trì luật, skill hoặc tài liệu, giao phạm vi cụ 
 4. **Phục hồi từ mốc đã lưu.** Ghi trạng thái thật của lượt và kết quả đã có theo [TW-11](../../rules/team-workflow.md). Khi hết hạn mức, áp dụng bước lưu và chờ của [chốt hạn mức](../../rules/control-plane-governance.md#chốt-hạn-mức-khi-điều-phối). Chỉ nối phần còn thiếu sau khi xác minh không có lượt trùng đang sống, số đo mới đủ điều kiện và quyền thực thi vẫn hợp lệ.
 5. **Giám sát tiến trình dài theo hồ sơ và xử lý treo (`TW-14`):**
    - Bọc mọi tiến trình dài qua `.agents/skills/agent-orchestrate/scripts/watchdog_runner.mjs` (tự động xử lý `COMPLETED_HUNG_CLEANED` và `STALLED_MID_TASK`).
-   - Khi điều phối viên cần kiểm trong lúc chờ, áp dụng [nhịp chờ và gộp log, tiến trình, hash](../../rules/team-workflow.md#chờ-tiến-trình-và-gộp-kiểm-tra). Chốt phiên ở các mốc [tách thread](../../rules/team-workflow.md#tách-phiên-orchestrator).
+   - Khi điều phối viên cần kiểm trong lúc chờ, áp dụng [nhịp chờ và gộp log, tiến trình, hash](../../rules/team-workflow.md#chờ-tiến-trình-và-gộp-kiểm-tra).
+6. **Chốt thread theo TW-04.** Kiểm các [mốc tách phiên](../../rules/team-workflow.md#tách-phiên-orchestrator) trước khi mở chặng, gọi thêm công cụ hoặc giao lượt tiếp theo. Khi chạm mốc, cập nhật STATUS và handoff, ghi tiến trình còn chạy nếu có, rồi dừng giao việc trong thread này.
 
 ## 3. Giao riêng vai viết chú thích (TW-10)
 
@@ -61,3 +63,7 @@ Chỉ mở khi Plan giao vai này. Ghi phạm vi, bản gốc, quy tắc chú th
 5. Khi `TESTER` ký `company-qa PASS` (hoặc CTO phân xử `company-arbitrate ARBITRATED_PASS`) và CTO ký `company-cto APPROVE` trên đúng `candidate_revision`, chạy `company-integrate`. Nếu Owner ra lệnh tích hợp trực tiếp (`OWNER_DIRECT_OVERRIDE`), bắt buộc chạy `company-close-override <branch> <rev> <OL-ID> <receipt.json>` để giải phóng reservation cho lát kế tiếp.
 6. Với task giao sản phẩm chạy được, áp dụng [cổng đóng gói](../../rules/company-workflow.md#ứng-viên-tích-hợp-và-cổng-đóng-gói-bản-dùng-được-clean-room-release-gate). Đóng gói, chạy Clean-Room, đối chiếu AC tại mốc bàn giao và xuất `Release Receipt` cùng bản dễ đọc `docs/owner_review/` (`TW-09`).
 7. **An toàn CLI Windows:** Không dùng PowerShell pipe trần cho tiến trình dài; chạy qua `watchdog_runner.mjs` (đặt `--wall-timeout-ms` khi cần), không dùng `--ignore-user-config --ignore-rules` trên Codex Windows.
+
+## Đổi reviewer theo OL-2026-12-03-A14
+
+Dùng `company-reassign-reviewer` khi đổi QA hoặc CTO trên ứng viên đang mở. Ghi `actorId` dạng `<provider>:<model>-<effort>-<role>`, căn cứ OL, revision và phiên sạch. Xác minh hãng/model độc lập với `authorLineage` và các vai kiểm định liên quan. Một người dùng có thể giữ cùng tài khoản nếu đủ phiên sạch và model hoặc hãng khác. Trước khi gọi phiên mới, kiểm `verifyDispatchReadiness` và giữ dấu vết lượt đã dùng.

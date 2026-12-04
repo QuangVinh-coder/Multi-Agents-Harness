@@ -13,6 +13,14 @@ const cursorPattern = /^([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 /** Mã hóa mã sự kiện, tên và dữ liệu thành một frame SSE. */
 const encode = (eventId, type, data) => Buffer.from('id: ' + eventId + '\nevent: ' + type + '\ndata: ' + JSON.stringify(data) + '\n\n');
 
+/** Phát tin cuối sau commit, kèm payload gọn để SSE dùng nếu toàn văn vượt ngân sách frame. */
+export function publishFinalAssistantChatMessage(publishEvent, projectId, message, status) {
+  if (!message) return;
+  const data = { ...message, status };
+  publishEvent({ projectId, type: 'chat-message', data,
+    oversizedData: { ...data, text: '', requiresHistory: true } });
+}
+
 /**
  * Tạo bộ phát SSE theo dự án với tối đa 2 MiB dữ liệu phát lại.
  * @param [options.heartbeatMs] Khoảng cách giữa hai tín hiệu giữ kết nối, theo mili giây.
@@ -73,14 +81,22 @@ export function createEventStream({ heartbeatMs = HEARTBEAT_INTERVAL_MS } = {}) 
    * @param [options.data.taskId] Phiên chat nhận sự kiện khi trình duyệt mở stream theo task.
    * @param options.type Tên sự kiện gồm chữ, số, gạch dưới hoặc gạch nối.
    * @param options.data Dữ liệu được mã hóa thành JSON.
+   * @param [options.oversizedData] Payload thay thế nếu frame cùng phần đóng khung HTTP vượt ngân sách.
    * @returns Mã sự kiện mới, hoặc null nếu bộ phát đã đóng.
    * @throws ERR_INVALID_EVENT_TYPE nếu tên sự kiện sai định dạng hoặc ERR_SSE_EVENT_TOO_LARGE nếu frame vượt giới hạn.
    */
-  function publish({ projectId, type, data }) {
+  function publish({ projectId, type, data, oversizedData }) {
     if (closed) return null;
     if (typeof type !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(type)) throw createFileSystemError('ERR_INVALID_EVENT_TYPE');
     const eventId = epoch + ':' + (eventSequence + 1);
-    const frame = encode(eventId, type, data);
+    const textAloneExceedsLimit = typeof data?.text === 'string' && oversizedData !== undefined &&
+      Buffer.byteLength(data.text, 'utf8') > CLIENT_LIMIT_BYTES;
+    let frame = encode(eventId, type, textAloneExceedsLimit ? oversizedData : data);
+    if (oversizedData !== undefined && !textAloneExceedsLimit &&
+        frame.length + frame.length.toString(16).length + 4 > CLIENT_LIMIT_BYTES) {
+      // Giữ cùng cursor cho thông báo gọn để client tải history một lần theo đúng tin nhắn.
+      frame = encode(eventId, type, oversizedData);
+    }
     if (frame.length > CLIENT_LIMIT_BYTES) throw createFileSystemError('ERR_SSE_EVENT_TOO_LARGE');
     eventSequence++;
     const taskId = typeof data?.taskId === 'string' ? data.taskId : null;

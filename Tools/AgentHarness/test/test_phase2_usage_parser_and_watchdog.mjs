@@ -9,6 +9,7 @@ import {
   classifyUsageProbeFailure,
   mapCodexPlanToWorkspaceType,
   parseCodexRateLimitsPayload,
+  probeAgyUsageLive,
   quotaFloor,
 } from '../src/core/usage_probes.mjs';
 import {
@@ -21,6 +22,63 @@ import {
   parseCodexModelListPayload,
   synthesizeGlobalPoolCapabilities,
 } from '../src/core/provider_capability_discovery.mjs';
+import { readVerifiedChatUsage } from '../src/models/orchestration/orchestration_runtime.mjs';
+
+test('A23 · Usage của agy 1.5.22 giữ cửa sổ Gemini và chấp nhận epoch zero khi quota còn nguyên', async () => {
+  const nowMilliseconds = Date.parse('2026-12-02T15:00:00Z');
+  const unusedResetTime = '1970-01-01T00:00:00Z';
+  const geminiBuckets = [
+    { id: 'gemini-weekly', remaining_fraction: 0.22, reset_time: '2026-12-08T16:09:26Z' },
+    { id: 'gemini-5h', remaining_fraction: 0.90, reset_time: '2026-12-02T16:34:39Z' },
+  ];
+  const unusedBuckets = [
+    { id: '3p-weekly', remaining_fraction: 1, reset_time: unusedResetTime },
+    { id: '3p-5h', remaining_fraction: 1, reset_time: unusedResetTime },
+  ];
+
+  /** Chạy phép dò với JSON theo hợp đồng agy 1.5.22 mà không mở tiến trình CLI. */
+  const probeFixture = (cacheScope, ...groups) => probeAgyUsageLive({
+    authDir: process.cwd(),
+    policy: { routingPolicy: { usageProbeMinCacheSeconds: 60 } },
+    now: () => nowMilliseconds,
+    workspaceType: 'PERSONAL',
+    antigravityUsageTransport: {
+      cacheScope,
+      /** Đưa các nhóm bucket giả lập qua cùng bước giải mã và kiểm hạn dùng của probe. */
+      async collect() {
+        const payload = { command: { data: { groups: groups.map((buckets) => ({ buckets })) } } };
+        return { value: Buffer.from(JSON.stringify(payload)) };
+      },
+    },
+  });
+
+  const snapshot = await probeFixture('agy-1.5.22-mixed', geminiBuckets, unusedBuckets);
+  assert.equal(snapshot.probeStatus, 'LIVE', snapshot.reason);
+  assert.deepEqual(snapshot.windows, {
+    '5h': { remainingPct: 90, resetAtUtc: '2026-12-02T16:34:39.000Z' },
+    '7d': { remainingPct: 22, resetAtUtc: '2026-12-08T16:09:26.000Z' },
+  });
+  assert.deepEqual(snapshot.buckets.slice(2).map(({ remainingPct, resetAtUtc }) => ({ remainingPct, resetAtUtc })), [
+    { remainingPct: 100, resetAtUtc: null },
+    { remainingPct: 100, resetAtUtc: null },
+  ]);
+  assert.equal(quotaFloor(snapshot, nowMilliseconds), 22);
+
+  const pristine = await probeFixture('agy-1.5.22-pristine', unusedBuckets);
+  assert.equal(pristine.probeStatus, 'LIVE', pristine.reason);
+  assert.equal(quotaFloor(pristine, nowMilliseconds), 100);
+  const profile = { provider: 'antigravity', workspace_type: 'PERSONAL' };
+  assert.equal(readVerifiedChatUsage(profile, pristine, nowMilliseconds).fiveHours.remainingPct, 100);
+
+  // Thử lần lượt epoch có quota đã dùng và ngày quá khứ thông thường, dù các bucket Gemini vẫn hợp lệ.
+  for (const resetTime of [unusedResetTime, '2026-12-01T00:00:00Z']) {
+    const stale = await probeFixture('agy-1.5.22-invalid-' + resetTime, geminiBuckets, [
+      { ...unusedBuckets[0], remaining_fraction: 0.5, reset_time: resetTime },
+    ]);
+    assert.equal(stale.probeStatus, 'UNKNOWN');
+    assert.equal(stale.reason, 'INVALID_RESPONSE');
+  }
+});
 
 test('ACC-04 · mapCodexPlanToWorkspaceType ánh xạ chuẩn đủ 20 PlanType của Codex 0.170', () => {
   const personalPlans = ['free', 'go', 'plus', 'pro', 'prolite', 'promax'];

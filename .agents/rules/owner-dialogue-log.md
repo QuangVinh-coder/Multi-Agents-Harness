@@ -62,3 +62,7 @@ Khi ghi bù một trao đổi đã qua: vẫn dùng đúng loại ở OL-02, đ�
 ## OL-07 — Kiểm tự động
 
 Dùng `log_owner_dialogue.mjs` để kiểm khi ghi mục mới. Khi rà hồ sơ, đối chiếu mã duy nhất, ngày/tháng, nhãn bắt buộc, loại mục và liên kết từ handoff, lịch sử và báo cáo. Chạy `scan_secrets.mjs` để kiểm chuỗi nhạy cảm.
+
+## OL-08 — Xác minh thẩm quyền khi đóng hoặc hoãn REQ
+
+Với `DEFERRED` và `SUPERSEDED`, ghi `authorityEvidence` gồm `olId`, `decisionKind`, `verbatimExcerpt`, `excerptSha256`, `targetKeywords` và `dispositionVerb`. Chuẩn hóa xuống dòng LF và bỏ khoảng trắng hai đầu trích đoạn trước khi băm UTF-8. So đoạn nguyên văn trong đúng mục OL, loại quyết định được phép, đối tượng và hành động cụ thể. Một câu hỏi hoặc quyết định về đối tượng khác không cấp quyền. Dùng `--verify-plan` để phát hiện `ERR_INVALID_OL_AUTHORITY` và `ERR_SEMANTIC_AUTHORITY_MISMATCH`. Nếu ngữ nghĩa chưa xác định, chuyển thẩm định độc lập Gate 7 trước khi cấp grant.

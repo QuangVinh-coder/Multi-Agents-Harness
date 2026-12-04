@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { loadFrontendDistribution, verifyFrontendDistributionTree } from '../src/controllers/frontend_distribution.mjs';
+import { resolveRealPathFromNearestExistingPath } from '../src/core/safe_file_system_operation.mjs';
 
 const defaultSourceRoot = fileURLToPath(new URL('../', import.meta.url));
 const MANIFEST = 'RELEASE_MANIFEST.json';
@@ -69,7 +71,7 @@ function isWithin(parent, candidate) {
 
 /** Chặn đích trùng hoặc chứa gốc nguồn. Cũng chặn đích trùng hoặc nằm dưới src, scripts hay data. */
 function assertPackageDirectoryIsSeparate(source, output) {
-  const copiedDirectories = ['src', 'scripts', 'data'];
+  const copiedDirectories = ['src', 'scripts', 'data', 'frontend'];
   const overlapsSource = isWithin(output, source)
     || copiedDirectories.some((name) => isWithin(filePath.join(source, name), output));
   if (overlapsSource) {
@@ -134,6 +136,8 @@ function copyPackageTree(sourceDirectory, destinationDirectory) {
   fileSystem.mkdirSync(destinationDirectory, { recursive: true });
   // Duyệt bằng đường dẫn Node để tránh lỗi bỏ qua cây nguồn Unicode của fs.cpSync trên Node 24.
   for (const entry of fileSystem.readdirSync(sourceDirectory, { withFileTypes: true })) {
+    const installedDependencyDirectory = ['node', 'modules'].join('_');
+    if (entry.name.toLowerCase() === installedDependencyDirectory || /\.(?:ts|tsx|mts|cts)$/iu.test(entry.name)) continue;
     const sourcePath = filePath.join(sourceDirectory, entry.name);
     const destinationPath = filePath.join(destinationDirectory, entry.name);
     if (entry.isDirectory()) {
@@ -189,18 +193,23 @@ export function packageWindowsPortable({
 } = {}) {
   if (typeof outDir !== 'string' || outDir.trim() === '') throw new TypeError('An output directory is required');
   const source = fileSystem.realpathSync(sourceRoot);
+  const frontendDirectory = filePath.join(source, 'frontend', 'dist');
+  verifyFrontendDistributionTree(loadFrontendDistribution(frontendDirectory));
   const resolvedOutDir = filePath.resolve(outDir);
   assertPackageDirectoryIsSeparate(source, resolvedOutDir);
+  assertPackageDirectoryIsSeparate(source, resolveRealPathFromNearestExistingPath(resolvedOutDir));
   fileSystem.mkdirSync(resolvedOutDir, { recursive: true });
   // Kiểm tra lại vị trí thật sau khi mở thư mục để phát hiện đích đi qua liên kết.
   const output = fileSystem.realpathSync(resolvedOutDir);
   assertPackageDirectoryIsSeparate(source, output);
+  if (fileSystem.readdirSync(output).length) throw new Error('Thư mục đóng gói Windows Portable phải trống.');
   for (const file of ['package.json', 'README.md']) {
     fileSystem.copyFileSync(filePath.join(source, file), filePath.join(output, file));
   }
   for (const directory of ['src', 'scripts']) {
     copyPackageTree(filePath.join(source, directory), filePath.join(output, directory));
   }
+  copyPackageTree(frontendDirectory, filePath.join(output, 'dist'));
   compileWindowsGuard(filePath.join(output, 'scripts'));
   fileSystem.writeFileSync(filePath.join(output, '.portable'), JSON.stringify({ portable: true, version: '2.0.0' }) + '\n', 'utf8');
   fileSystem.writeFileSync(filePath.join(output, 'Start-AgentHarness.cmd'), START_LAUNCHER, 'utf8');

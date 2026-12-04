@@ -1,0 +1,1832 @@
+/** Kiểm các hợp đồng lưu trữ và thực thi của Chặng 3.2 bằng fixture cục bộ. */
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
+import fileSystem from 'node:fs';
+import operatingSystem from 'node:os';
+import filePath from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { PassThrough } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+import { request as sendPlainRequest } from 'node:http';
+import { get as getEncryptedResponse, request as sendEncryptedRequest } from 'node:https';
+import { acquireSingleInstanceLock, listenOnDynamicPort, releaseSingleInstanceLock } from '../src/core/instance_lock.mjs';
+import { openHarnessDatabase } from '../src/models/harness_database.mjs';
+import { createHarnessServer } from '../src/server.mjs';
+import { createIsolatedLaneWorkspace, hashProjectRoot } from '../src/core/workspace_isolation.mjs';
+import { computeThreeWayPlan, executeThreeWayIntegration } from '../src/core/three_way_synchronization.mjs';
+import { readIntegrationJournal, rollbackIntegrationRun } from '../src/core/rollback_journal.mjs';
+import { createAdaptiveUsageWatchdog } from '../src/core/adaptive_usage_watchdog.mjs';
+import { evaluateDataBoundaryPolicy, evaluateQuotaPolicy, selectNextPaidProfileByPriority } from '../src/core/provider_compliance_gate.mjs';
+import { assertNoAntigravityWindowsFallback, discoverAntigravityWindowsSubsystemDistributions,
+  probeAntigravityWindowsSubsystemDistributionIdentity, readAntigravityWindowsSubsystemProfileFile,
+  writeAntigravityWindowsSubsystemProfileFile } from '../src/core/antigravity_windows_subsystem_transport.mjs';
+
+const fixtureTime = Date.parse('2026-12-02T09:00:00Z');
+const nativeIdentifier = 'antigravity-windows-local';
+const bindingsPath = '/api/account-profiles/antigravity/wsl-bindings';
+const environmentsPath = '/api/account-profiles/antigravity/wsl-environments';
+const distributionListing = '  NAME                   STATE           VERSION\r\n' +
+  '* Work-Alpha             Stopped         2\r\n  Work-Beta              Running         2\r\n' +
+  '  Work-Gamma             Stopped         2\r\n' +
+  '  Other-Account          Stopped         2\r\n  Bad-Identity           Stopped         2\r\n' +
+  '  Legacy                 Stopped         1\r\n  docker-desktop-data    Running         2\r\n';
+
+/** Dựng server loopback và chỉ cấp công cụ mô phỏng cho những lệnh WSL trong ca kiểm. */
+async function createFixtureApplication(testContext, settings = {}) {
+  const fixtureDirectory = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-stage32-http-'));
+  const projectDirectory = filePath.join(fixtureDirectory, 'project');
+  const dataDirectory = filePath.join(fixtureDirectory, 'data');
+  const profilesDirectory = filePath.join(dataDirectory, 'profiles');
+  fileSystem.mkdirSync(projectDirectory);
+  fileSystem.mkdirSync(profilesDirectory, { recursive: true });
+  const fixturePasscode = randomUUID();
+  const application = createHarnessServer({
+    repoRoot: projectDirectory,
+    ['dataDir']: dataDirectory,
+    expectedPassword: fixturePasscode,
+    m32: {
+      policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)),
+      authRoots: [profilesDirectory],
+      now: () => fixtureTime,
+      inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 91230 }),
+      ...settings,
+    },
+  });
+  testContext.after(async () => {
+    await application.close();
+    fileSystem.rmSync(fixtureDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const listening = once(application.server, 'listening');
+  application.server.listen(0, '127.0.0.1');
+  await listening;
+  const origin = 'http://127.0.0.1:' + application.server.address().port;
+  const login = application.engine.login({ username: 'owner', password: fixturePasscode });
+  assert.equal(login.ok, true);
+  const projectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(projectDirectory));
+  /** Gửi một yêu cầu Owner và giữ cả status HTTP để so khớp lỗi. */
+  async function request(pathname, { method = 'GET', body, authenticated = true } = {}) {
+    const headers = new Headers({ 'Content-Type': 'application/json' });
+    if (authenticated) headers.set('Authorization', 'Bearer ' + (authenticated === true ? login.token : authenticated));
+    const response = await fetch(origin + pathname, {
+      method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  return { application, request, dataDirectory, projectIdentifier, projectDirectory, fixturePasscode };
+}
+
+test('A1 đọc UTF-16LE có và không BOM, CRLF, WSL1, loại docker và giữ distro dừng', async () => {
+  for (const encoding of ['utf16le', 'utf8']) {
+    for (const prefix of ['', '\uFEFF']) {
+      const calls = [];
+      const environments = await discoverAntigravityWindowsSubsystemDistributions({
+        async executeCommand(executable, argumentsList, options) {
+          calls.push(argumentsList);
+          assert.match(executable, /wsl\.exe$/u);
+          assert.equal(options.shell, false);
+          assert.ok(options.timeout <= 5_000);
+          return { stdout: Buffer.from(prefix + distributionListing, encoding) };
+        },
+      });
+      assert.deepEqual(calls, [['--list', '--verbose']]);
+      assert.deepEqual(environments[0],
+        { distributionName: 'Work-Alpha', wslVersion: 2, runtimeState: 'Stopped', isWsl2: true });
+      assert.equal(environments.at(-1).isWsl2, false);
+      assert.ok(environments.every((environment) => !environment.distributionName.startsWith('docker-desktop')));
+    }
+  }
+  await assert.rejects(probeAntigravityWindowsSubsystemDistributionIdentity({
+    distributionName: 'Work-Alpha', linuxUser: 'owner', antigravityExecutable: '/mnt/c/agy.exe',
+  }, { executeCommand: () => assert.fail('Không được gọi WSL với đường dẫn Windows') }),
+  { code: 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CONFIGURATION_INVALID' });
+});
+
+test('A1 HTTP giữ native và hai WSL, rollback JSON, tuần tự gắn/gỡ, POL-03 sau khi gỡ cuối', async (testContext) => {
+  const calls = [];
+  const workerLaunches = [];
+  let rejectConfiguration = true;
+  const fixture = await createFixtureApplication(testContext, {
+    executables: { agy: process.execPath },
+    workspaceAllowlist: { mode: 'SCOPED_PROJECT_ROOT', allowlist: [] },
+    spawnWorkerProcess(executable, commandArguments) {
+      workerLaunches.push({ executable, commandArguments });
+      const child = new EventEmitter();
+      child['pid'] = 12340;
+      child.stdin = new PassThrough();
+      queueMicrotask(() => {
+        child.emit('spawn');
+        child.emit('exit', 0, null);
+      });
+      return child;
+    },
+    async executeAntigravityWindowsSubsystemCommand(executable, argumentsList) {
+      calls.push(argumentsList);
+      if (argumentsList[0] === '--list') return { stdout: Buffer.from(distributionListing, 'utf16le') };
+      if (argumentsList[1] === 'Bad-Identity') return { exitCode: 78, stdout: Buffer.from('ignored@example.invalid') };
+      const accountDigest = (argumentsList[1] === 'Work-Gamma' ? 'c' : argumentsList[1] === 'Work-Beta' ? 'b' : 'a').repeat(64);
+      return { stdout: Buffer.from(JSON.stringify({ identity_digest: accountDigest })) };
+    },
+    writeAntigravityBindingFile(dataDirectory, bindings) {
+      writeAntigravityWindowsSubsystemProfileFile(dataDirectory, bindings);
+      if (rejectConfiguration) throw Object.assign(new Error('fixture lỗi sau rename'), { code: 'EACCES' });
+    },
+    antigravityWindowsSubsystemChatFixture(registration) {
+      return {
+        async collect() {
+          const buckets = [
+            { ['id']: 'gemini-5h', remaining_fraction: 0.81, reset_time: '2026-12-02T12:00:00Z' },
+            { ['id']: 'gemini-weekly', remaining_fraction: 0.31, reset_time: '2026-12-09T07:00:00Z' },
+          ];
+          return { value: Buffer.from(JSON.stringify({ command: { data: { groups: [{ buckets }] } } })) };
+        },
+        async listModels() {
+          return { value: Buffer.from('fixture-model-high\tFixture (' + registration.distributionName + ')\n') };
+        },
+        async resolveLinuxWorkingDirectory() { return { value: '/mnt/d/fixture-lane' }; },
+      };
+    },
+  });
+  const { request, dataDirectory, projectIdentifier } = fixture;
+  assert.equal((await request(environmentsPath, { authenticated: false })).status, 401);
+  const listed = await request(environmentsPath);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.environments[0].verificationState, 'UNVERIFIED');
+  assert.deepEqual(calls, [['--list', '--verbose']]);
+  /** Gửi payload gắn distro theo đúng dự án fixture. */
+  const bind = (distributionName) => request(bindingsPath, { method: 'POST',
+    body: { distributionName, linuxUser: 'owner', ['projectId']: projectIdentifier } });
+  /** Gửi yêu cầu gỡ từ bindingId mờ mà server trả về. */
+  const unbind = (bindingIdentifier) => request(bindingsPath + '/' + bindingIdentifier, { method: 'DELETE' });
+  assert.equal((await bind('Legacy')).status, 400);
+  const signInRequired = await bind('Bad-Identity');
+  assert.equal(signInRequired.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED');
+  assert.doesNotMatch(JSON.stringify(signInRequired), /ignored@example/u);
+  assert.equal((await bind('Work-Alpha')).status, 500);
+  assert.equal(readAntigravityWindowsSubsystemProfileFile(dataDirectory), undefined);
+  assert.equal((await request('/api/account-profiles?projectId=' + projectIdentifier)).body.profiles.length, 0);
+  rejectConfiguration = false;
+
+  const setupDatabase = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  try {
+    setupDatabase.prepare(`INSERT INTO account_profiles (profile_id, project_id, provider, auth_dir,
+      physical_dir_key, workspace_type, fast_mode, priority, created_at_utc)
+      VALUES (?, 'global-account-pool', 'antigravity', ?, 'native-fixture', 'PERSONAL', 'off', 0, '2026-12-02')`)
+      .run(nativeIdentifier, dataDirectory);
+  } finally {
+    setupDatabase.close();
+  }
+
+  const [first, second] = await Promise.all([bind('Work-Alpha'), bind('Work-Beta')]);
+  assert.equal(first.status, 201, JSON.stringify(first));
+  assert.equal(second.status, 201, JSON.stringify(second));
+  assert.equal(first.body.profile.windows['5h'].remainingPct, 81);
+  assert.equal(second.body.capabilities.models[0].id, 'fixture-model');
+  assert.equal((await bind('Other-Account')).status, 409);
+  const profiles = (await request('/api/account-profiles?projectId=' + projectIdentifier)).body.profiles;
+  assert.deepEqual(profiles.map((profile) => profile.transportMode).sort(),
+    ['windows_native', 'wsl_isolated', 'wsl_isolated']);
+  assert.equal(readAntigravityWindowsSubsystemProfileFile(dataDirectory).length, 2);
+  const created = await request('/api/tasks', { method: 'POST', body: {
+    projectPath: fixture.projectDirectory, clientRequestId: randomUUID(), title: 'Worker WSL',
+    prompt: 'Đọc tài liệu', taskType: 'UI_ONLY',
+  } });
+  const taskIdentifier = created.body.task.taskId;
+  const slot = { role: 'RESEARCHER', model: 'gemini-4-neon', effort: 'high' };
+  const approved = await request('/api/orchestration/grants', { method: 'POST', body: {
+    taskId: taskIdentifier, ownerApprovalOlId: 'OL-stage32-fixture',
+    slots: [{ ...slot, provider: 'antigravity', workerCount: 1 }],
+  } });
+  assert.equal(approved.status, 200, JSON.stringify(approved));
+  const worker = await request('/api/workers/dispatch', { method: 'POST', body: {
+    ...slot, orchestratorGeneration: 0, ['requestId']: 'wsl-worker-transport',
+    taskId: taskIdentifier, laneId: 'wsl-worker-lane', grantId: approved.body.grant.grantId,
+    ['profileId']: second.body.profile.profileId,
+  } });
+  assert.equal(worker.status, 201, JSON.stringify(worker));
+  assert.equal(workerLaunches.length, 1);
+  assert.match(workerLaunches[0].executable, /wsl\.exe$/iu);
+  assert.deepEqual(workerLaunches[0].commandArguments.slice(0, 4), ['--distribution', 'Work-Beta', '--user', 'owner']);
+  assert.ok(workerLaunches[0].commandArguments.includes('plan'));
+  const failureDatabase = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  try {
+    failureDatabase.exec(`CREATE TRIGGER reject_binding_fixture BEFORE INSERT ON account_profiles
+      BEGIN SELECT RAISE(ABORT, 'fixture SQLite'); END;`);
+    assert.equal((await bind('Work-Gamma')).status, 500);
+    assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory).map((binding) => binding.distributionName),
+      ['Work-Alpha', 'Work-Beta']);
+    failureDatabase.exec('DROP TRIGGER reject_binding_fixture');
+  } finally {
+    failureDatabase.close();
+  }
+  const [removed, third] = await Promise.all([unbind(first.body.bindingId), bind('Work-Gamma')]);
+  assert.equal(removed.status, 200);
+  assert.equal(third.status, 201);
+  assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory).map((binding) => binding.distributionName),
+    ['Work-Beta', 'Work-Gamma']);
+  const results = await Promise.all([unbind(second.body.bindingId), unbind(third.body.bindingId)]);
+  assert.deepEqual(results.map((result) => result.status), [200, 200]);
+  assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory), []);
+  const stopped = await request('/api/account-profiles/update', { method: 'POST',
+    body: { ['profileId']: second.body.profile.profileId, status: 'ACTIVE' } });
+  assert.equal(stopped.status, 403);
+  assert.equal(stopped.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
+  const staleChat = await request('/api/chat/stream', { method: 'POST', body: {
+    ['projectId']: projectIdentifier, ['requestId']: 'after-last-binding', ['profileId']: second.body.profile.profileId,
+    text: 'Hồ sơ cũ', mode: 'plan_only', model: 'gemini-4-neon', effort: 'high', fast: false,
+  } });
+  assert.equal(staleChat.status, 403);
+  assert.equal(staleChat.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
+  assert.throws(() => assertNoAntigravityWindowsFallback(new Map(), { provider: 'antigravity',
+    executablePath: 'agy.exe', ['profileId']: first.body.profile.profileId, profileDirectory: dataDirectory }),
+  { code: 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED' });
+});
+
+/** Dùng HTTP, SQLite và JSON thật trong thư mục tạm. Thay lệnh WSL bằng kết quả theo tài khoản của fixture. */
+async function createRelinkFixture(testContext) {
+  let accountDigest = 'a'.repeat(64);
+  let rejectConfiguration = false;
+  const { request, dataDirectory, projectIdentifier } = await createFixtureApplication(testContext, {
+    async executeAntigravityWindowsSubsystemCommand(_executable, argumentsList) {
+      if (argumentsList[0] === '--list') return { stdout: Buffer.from(distributionListing, 'utf16le') };
+      assert.ok(['Work-Alpha', 'Work-Beta', 'Other-Account'].includes(argumentsList[1]));
+      const digest = argumentsList[1] === 'Work-Beta' ? 'c'.repeat(64) : accountDigest;
+      return { stdout: Buffer.from(JSON.stringify({ identity_digest: digest })) };
+    },
+    writeAntigravityBindingFile(directory, bindings) {
+      writeAntigravityWindowsSubsystemProfileFile(directory, bindings);
+      if (rejectConfiguration) throw Object.assign(new Error('fixture lỗi sau rename'), { code: 'EACCES' });
+    },
+    antigravityWindowsSubsystemChatFixture() {
+      return {
+        async collect() { return { value: Buffer.from('{}') }; },
+        async listModels() { return { value: Buffer.from('fixture-model-high\tFixture\n') }; },
+      };
+    },
+  });
+  return {
+    request, dataDirectory, projectIdentifier,
+    /** Đổi danh tính mà lệnh xác minh fixture trả về cho distro đang kiểm. */
+    switchAccount(digestCharacter) { accountDigest = digestCharacter.repeat(64); },
+    /** Mô phỏng lỗi sau khi JSON đã được thay để kiểm đường phục hồi. */
+    setConfigurationFailure(shouldFail) { rejectConfiguration = shouldFail; },
+    /** Gửi payload giống nút liên kết trên giao diện. */
+    bind(distributionName = 'Work-Alpha', label) {
+      return request(bindingsPath, { method: 'POST', body: { distributionName, linuxUser: 'owner', label } });
+    },
+    /** Gỡ theo ID server trả về sau khi gắn distro. */
+    unbind(bindingIdentifier) { return request(bindingsPath + '/' + bindingIdentifier, { method: 'DELETE' }); },
+  };
+}
+
+test('A07(a) gỡ nick A rồi liên kết nick B trên cùng distro, giữ lịch sử và giải phóng khóa thư mục', async (testContext) => {
+  const { bind, unbind, switchAccount, dataDirectory, projectIdentifier } = await createRelinkFixture(testContext);
+  // Đóng kết nối phụ trước khi hook dọn thư mục fixture trên Windows.
+  using database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  const first = await bind();
+  assert.equal(first.status, 201, JSON.stringify(first));
+  const firstProfileIdentifier = first.body.profile.profileId;
+  const readProfile = database.prepare('SELECT * FROM account_profiles WHERE profile_id = ?');
+  const physicalDirectoryKey = readProfile.get(firstProfileIdentifier).physical_dir_key;
+  assert.equal((await unbind(first.body.bindingId)).status, 200);
+  assert.equal(readProfile.get(firstProfileIdentifier).auth_state, 'UNBOUND');
+  switchAccount('b');
+  // Mô phỏng SQLite còn hồ sơ xác thực dù JSON đã mất binding.
+  const setAuthenticationState = database.prepare('UPDATE account_profiles SET auth_state = ? WHERE profile_id = ?');
+  setAuthenticationState.run('AUTHENTICATED', firstProfileIdentifier);
+  const occupiedDirectory = await bind();
+  assert.equal(occupiedDirectory.status, 409);
+  assert.equal(occupiedDirectory.body.error, 'ERR_PROFILE_ALREADY_EXISTS');
+  setAuthenticationState.run('UNBOUND', firstProfileIdentifier);
+  const second = await bind();
+  assert.equal(second.status, 201, JSON.stringify(second));
+  const secondProfileIdentifier = second.body.profile.profileId;
+  assert.notEqual(secondProfileIdentifier, firstProfileIdentifier);
+  assert.equal(readProfile.get(firstProfileIdentifier), undefined);
+  assert.equal(readProfile.get(secondProfileIdentifier).physical_dir_key, physicalDirectoryKey);
+  // Distro đã gắn và distro khác có cùng digest đều phải bị từ chối.
+  for (const duplicate of [await bind(), await bind('Other-Account')]) {
+    assert.equal(duplicate.status, 409);
+    assert.equal(duplicate.body.error, 'ERR_PROFILE_ALREADY_EXISTS');
+  }
+
+  database.prepare(`INSERT INTO chat_runs (run_id, project_id, task_id, session_id, request_id, body_digest,
+    status, profile_reference, created_at, updated_at)
+    VALUES ('relink-chat', ?, 'fixture-task', 'fixture-session', 'fixture-request', 'digest',
+    'COMPLETED', ?, '2026-12-02', '2026-12-02')`).run(projectIdentifier, secondProfileIdentifier);
+  assert.equal((await unbind(second.body.bindingId)).status, 200);
+  switchAccount('a');
+  const third = await bind();
+  assert.equal(third.status, 201, JSON.stringify(third));
+  assert.equal(third.body.profile.profileId, firstProfileIdentifier);
+  assert.equal(readProfile.get(secondProfileIdentifier).physical_dir_key, 'unbound:' + secondProfileIdentifier);
+  assert.equal(database.prepare('SELECT profile_reference FROM chat_runs WHERE run_id = ?')
+    .get('relink-chat').profile_reference, secondProfileIdentifier);
+  assert.equal((await unbind(third.body.bindingId)).status, 200);
+  switchAccount('b');
+  const fourth = await bind();
+  assert.equal(fourth.status, 201, JSON.stringify(fourth));
+  assert.equal(fourth.body.profile.profileId, secondProfileIdentifier);
+  assert.equal(readProfile.get(secondProfileIdentifier).physical_dir_key, physicalDirectoryKey);
+});
+
+test('A07(b) xóa hồ sơ WSL2 qua API, đối soát JSON và liên kết lại cùng distro', async (testContext) => {
+  const { bind, request, dataDirectory, projectIdentifier, setConfigurationFailure } = await createRelinkFixture(testContext);
+  using database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  const first = await bind();
+  assert.equal(first.status, 201, JSON.stringify(first));
+  const other = await bind('Work-Beta');
+  assert.equal(other.status, 201, JSON.stringify(other));
+  const profileIdentifier = first.body.profile.profileId;
+  const deleteRequest = () => request('/api/account-profiles/delete',
+    { method: 'POST', body: { ['profileId']: profileIdentifier } });
+  const readProfile = database.prepare('SELECT auth_state FROM account_profiles WHERE profile_id = ?');
+  const readBindings = () => readAntigravityWindowsSubsystemProfileFile(dataDirectory);
+  const originalBindings = readBindings();
+
+  const remove = await deleteRequest();
+  assert.equal(remove.status, 200, JSON.stringify(remove));
+  assert.equal(readProfile.get(profileIdentifier), undefined);
+  const relinked = await bind();
+  assert.equal(relinked.status, 201, JSON.stringify(relinked));
+  assert.equal(relinked.body.bindingId, first.body.bindingId);
+  assert.deepEqual(readBindings(), [originalBindings[1], originalBindings[0]]);
+
+  database.prepare(`INSERT INTO chat_runs (run_id, project_id, task_id, session_id, request_id, body_digest,
+    status, profile_reference, created_at, updated_at)
+    VALUES ('active-chat', ?, 'fixture-task', 'fixture-session', 'fixture-request', 'digest',
+    'WAITING_USAGE', ?, '2026-12-02', '2026-12-02')`).run(projectIdentifier, profileIdentifier);
+  const active = await deleteRequest();
+  assert.equal(active.status, 409);
+  assert.equal(active.body.error, 'ERROR_PROFILE_IN_USE_BY_ACTIVE_TASK');
+  assert.deepEqual(readBindings(), [originalBindings[1], originalBindings[0]]);
+  database.exec("DELETE FROM chat_runs WHERE run_id = 'active-chat'");
+
+  setConfigurationFailure(true);
+  assert.equal((await deleteRequest()).status, 500);
+  assert.equal(readProfile.get(profileIdentifier).auth_state, 'AUTHENTICATED');
+  assert.deepEqual(readBindings(), [originalBindings[1], originalBindings[0]]);
+  setConfigurationFailure(false);
+  database.exec(`CREATE TRIGGER reject_delete_fixture BEFORE DELETE ON account_profiles
+    BEGIN SELECT RAISE(ABORT, 'fixture SQLite'); END;`);
+  assert.equal((await deleteRequest()).status, 500);
+  assert.equal(readProfile.get(profileIdentifier).auth_state, 'AUTHENTICATED');
+  assert.deepEqual(readBindings(), [originalBindings[1], originalBindings[0]]);
+  database.exec('DROP TRIGGER reject_delete_fixture');
+  assert.equal((await deleteRequest()).status, 200);
+  assert.deepEqual(readBindings(), [originalBindings[1]]);
+  assert.equal((await request(environmentsPath)).body.environments
+    .find((environment) => environment.distributionName === 'Work-Alpha').bindingId, null);
+});
+
+test('A07(c) gỡ rồi liên kết cùng nick với nhãn mới sau khi dự án và độ ưu tiên thay đổi', async (testContext) => {
+  const { bind, unbind, dataDirectory, projectIdentifier } = await createRelinkFixture(testContext);
+  using database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  const first = await bind('Work-Alpha', 'Nhãn ban đầu');
+  assert.equal(first.status, 201, JSON.stringify(first));
+  const profileIdentifier = first.body.profile.profileId;
+  assert.equal((await unbind(first.body.bindingId)).status, 200);
+  database.prepare(`UPDATE account_profiles SET project_id = 'global-account-pool', priority = 50,
+    capabilities_json = '{}', updated_at_utc = '2026-01-01' WHERE profile_id = ?`).run(profileIdentifier);
+  database.prepare(`INSERT INTO usage_probe_snapshots (profile_id, probe_status, observed_at_utc, payload_json)
+    VALUES (?, 'UNKNOWN', '2026-01-01', '{}')`).run(profileIdentifier);
+  const relinked = await bind('Work-Alpha', 'Nhãn mới');
+  assert.equal(relinked.status, 201, JSON.stringify(relinked));
+  assert.equal(relinked.body.profile.profileId, profileIdentifier);
+  const row = database.prepare('SELECT * FROM account_profiles WHERE profile_id = ?').get(profileIdentifier);
+  assert.equal(row.project_id, projectIdentifier);
+  assert.equal(row.priority, 0);
+  assert.equal(row.status, 'ACTIVE');
+  assert.equal(row.auth_state, 'AUTHENTICATED');
+  assert.equal(row.display_label, 'Nhãn mới');
+  assert.notEqual(row.updated_at_utc, '2026-01-01');
+  assert.equal(database.prepare('SELECT 1 FROM usage_probe_snapshots WHERE profile_id = ? AND observed_at_utc = ?')
+    .get(profileIdentifier, '2026-01-01'), undefined);
+});
+
+test('A1 khi restart đối soát JSON đã rename nhưng transaction SQLite chưa commit', async (testContext) => {
+  const fixture = await createFixtureApplication(testContext);
+  const { application, projectDirectory, dataDirectory, fixturePasscode } = fixture;
+  await application.close();
+  const profileDirectory = filePath.join(dataDirectory, 'profiles', 'antigravity-wsl-restart');
+  fileSystem.mkdirSync(profileDirectory);
+  const pending = [{ profileDirectory, distributionName: 'Restart-Fixture', linuxUser: 'owner',
+    accountDigest: 'a'.repeat(64) }];
+  writeAntigravityWindowsSubsystemProfileFile(dataDirectory, pending);
+  const journal = filePath.join(dataDirectory, 'antigravity-wsl-bindings.pending.json');
+  fileSystem.writeFileSync(journal, JSON.stringify({
+    previous: [], next: pending, previousFileExisted: false,
+    profileIdentifier: 'uncommitted-profile', committedAuthenticationState: 'AUTHENTICATED',
+  }));
+  const reopened = createHarnessServer({
+    repoRoot: projectDirectory, ['dataDir']: dataDirectory, expectedPassword: fixturePasscode,
+    m32: { policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)),
+      authRoots: [filePath.join(dataDirectory, 'profiles')] },
+  });
+  try {
+    assert.equal(readAntigravityWindowsSubsystemProfileFile(dataDirectory), undefined);
+    assert.equal(fileSystem.existsSync(journal), false);
+  } finally {
+    await reopened.close();
+  }
+});
+
+test('F-24 và quota độc lập theo phân loại, hãng, transport, gói và trạng thái bằng chứng', () => {
+  for (const [provider, transport] of [['antigravity', 'wsl_isolated'],
+    ['antigravity', 'windows_native'], ['codex', 'official_cli']]) {
+    const policyKey = provider + '|' + transport + '|PAID|same_provider_quota_auto_rotation';
+    const verified = { policyKey, status: 'ALLOWED', evidenceStatus: 'VERIFIED_COMPLIANT',
+      verifiedAtUtc: '2026-12-01T00:00:00Z', expiresAtUtc: '2027-01-01T00:00:00Z' };
+    for (const dataClassification of ['STANDARD', 'WORK_CONFIDENTIAL']) {
+      for (const targetWorkspace of ['BUSINESS', 'PERSONAL', 'UNKNOWN']) {
+        assert.equal(evaluateDataBoundaryPolicy({ dataClassification, targetWorkspace }).allowed,
+          dataClassification === 'STANDARD' || targetWorkspace === 'BUSINESS');
+      }
+    }
+    for (const planType of ['FREE', 'UNKNOWN', 'PRO']) {
+      for (const [evidence, permitted] of [[null, false], [verified, true],
+        [{ ...verified, expiresAtUtc: '2026-12-01T00:00:00Z' }, false],
+        [{ ...verified, revoked: true }, false], [{ ...verified, evidenceStatus: 'UNVERIFIED_GRAY_AREA' }, false]]) {
+        const decision = evaluateQuotaPolicy({ provider, transport, planType, nowMilliseconds: fixtureTime,
+          registry: evidence ? [evidence] : [], optIn: true, allowSameProviderAutomaticRotation: true, jitter: true });
+        assert.equal(decision.allowed, planType === 'PRO' && permitted, JSON.stringify({ provider, transport, planType, evidence }));
+        if (planType !== 'PRO') assert.equal(decision.errorCode, 'ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN');
+      }
+    }
+  }
+
+  const settings = { sourceProvider: 'codex', nowMilliseconds: fixtureTime, registry: [{
+    policyKey: 'codex|official_cli|PAID|same_provider_quota_auto_rotation', status: 'ALLOWED',
+    evidenceStatus: 'VERIFIED_COMPLIANT', verifiedAtUtc: '2026-12-01T00:00:00Z', expiresAtUtc: '2027-01-01T00:00:00Z',
+  }] };
+  const candidates = [
+    ['free', 5, 99, 'FREE', true], ['floor', 4, 10, 'PRO', true], ['no-model', 3, 90, 'PRO', false],
+    ['first-paid', 2, 42, 'PRO', true], ['second-paid', 1, 99, 'PRO', true],
+  ].map(([identifier, priority, percentage, planType, modelSupported]) => ({
+    profile: { profile_id: identifier, provider: 'codex', priority, status: 'ACTIVE',
+      compliance_status: 'ALLOWED', workspace_type: 'PERSONAL' },
+    snapshot: { planType, probeStatus: 'LIVE', ordinaryUsageAllowed: true,
+      windows: { '5h': { remainingPct: percentage }, '7d': { remainingPct: percentage } } },
+    transport: 'official_cli', modelSupported,
+  }));
+  assert.equal(selectNextPaidProfileByPriority(candidates, settings).profile_id, 'first-paid');
+  assert.equal(selectNextPaidProfileByPriority(candidates, { ...settings, dataClassification: 'WORK_CONFIDENTIAL' }), null);
+});
+
+test('F-24 cập nhật phân loại bằng Owner và C1-A giữ approval SQLite cũ vô hiệu qua bốn route', async (testContext) => {
+  const { request, projectIdentifier, dataDirectory } = await createFixtureApplication(testContext);
+  const classificationPath = '/api/projects/' + projectIdentifier + '/data-classification';
+  assert.equal((await request(classificationPath, { authenticated: false })).status, 401);
+  assert.equal((await request(classificationPath)).body.dataClassification, 'STANDARD');
+  assert.equal((await request(classificationPath, { method: 'PUT', body: { dataClassification: 'OTHER' } })).status, 400);
+  assert.equal((await request(classificationPath, {
+    method: 'PUT', body: { dataClassification: 'WORK_CONFIDENTIAL' },
+  })).status, 200);
+  assert.equal((await request('/api/projects')).body.projects[0].dataClassification, 'WORK_CONFIDENTIAL');
+  assert.equal((await request('/api/workspace/switch', {
+    method: 'POST', body: { workspaceType: 'PERSONAL' },
+  })).status, 403);
+
+  const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  try {
+    database.exec(`INSERT INTO cross_provider_approvals (approval_id, project_id, session_id, from_provider,
+        to_provider, role, target_model, target_effort, reason, status, created_at_utc, expires_at_utc,
+        from_workspace_type, to_workspace_type, data_classification, capability_summary_json)
+      VALUES ('saved-approval', 'project', 'session', 'codex', 'antigravity', 'ORCHESTRATOR',
+        'fixture', 'high', 'fixture', 'APPROVED', '2026-12-01', '2030-01-01',
+        'BUSINESS', 'PERSONAL', 'STANDARD', '{}');`);
+    for (const [method, suffix] of [['GET', ''], ['POST', ''],
+      ['POST', '/saved-approval/decide'], ['POST', '/saved-approval/consume']]) {
+      const pathname = '/api/approvals/cross-provider' + suffix;
+      assert.equal((await request(pathname, { method, authenticated: false })).status, 401);
+      const result = await request(pathname, { method });
+      assert.equal(result.status, 410);
+      assert.equal(result.body.error, 'ERROR_CROSS_PROVIDER_HANDOFF_REMOVED');
+    }
+    assert.equal(database.prepare('SELECT status FROM cross_provider_approvals').get().status, 'APPROVED');
+  } finally {
+    database.close();
+  }
+});
+
+test('Watchdog gộp reset theo hồ sơ, giữ backoff UNKNOWN và bỏ callback đến sau close', async () => {
+  let now = fixtureTime;
+  const scheduled = new Map();
+  const updates = [];
+  const probes = [];
+  let releaseProbe;
+  const watchdog = createAdaptiveUsageWatchdog({
+    clock: () => now, randomSource: () => 0.5, checkAtReset: true,
+    scheduleTimer(callback, delay) {
+      const handle = Symbol();
+      scheduled.set(handle, { callback, delay });
+      return handle;
+    },
+    cancelTimer(handle) { scheduled.delete(handle); },
+    onSnapshotUpdated(update) { updates.push(update); },
+    async probeProfileSnapshot(profileIdentifier) {
+      probes.push(profileIdentifier);
+      if (profileIdentifier === 'auth') return { probeStatus: 'UNKNOWN', errorCategory: 'AUTH_REQUIRED' };
+      if (profileIdentifier === 'suspended') return { probeStatus: 'UNKNOWN', errorCategory: 'POLICY_SUSPENDED' };
+      if (profileIdentifier === 'network') return { probeStatus: 'UNKNOWN', errorCategory: 'NETWORK' };
+      return new Promise((resolve) => { releaseProbe = resolve; });
+    },
+  });
+  watchdog.trackProfileAt('shared', now + 5_000);
+  watchdog.trackProfileAt('shared', now + 5_000);
+  assert.equal(scheduled.size, 1);
+  const [handle, timer] = [...scheduled][0];
+  assert.equal(timer.delay, 5_000);
+  scheduled.delete(handle);
+  now += timer.delay;
+  timer.callback();
+  const coalesced = watchdog.triggerManualRefresh('shared', { force: true });
+  assert.deepEqual(probes, ['shared']);
+  await watchdog.refreshProfile('auth');
+  await watchdog.refreshProfile('suspended');
+  const network = await watchdog.refreshProfile('network');
+  assert.equal(network.schedule.recommendedAction, 'UNKNOWN_HOLD');
+  assert.equal(network.schedule.autoEnableCreditsAllowed, false);
+  assert.ok(network.schedule.nextCheckAtMilliseconds > now);
+  assert.equal(scheduled.size, 1);
+  watchdog.trackProfileAt('auth', now);
+  watchdog.trackProfileAt('suspended', now);
+  assert.equal(scheduled.size, 1);
+  watchdog.close();
+  assert.equal(scheduled.size, 0);
+  releaseProbe({ probeStatus: 'LIVE', ordinaryUsageAllowed: true });
+  await coalesced;
+  assert.ok(!updates.some((update) => update.profileKey === 'shared'));
+});
+
+test('Hai chat WAITING dùng một probe của A trong khi chat B hoàn tất độc lập', async (testContext) => {
+  let currentTime = fixtureTime;
+  const resetTime = currentTime + 10_000;
+  const timers = new Set();
+  const probes = [];
+  const runs = [];
+  const fixture = await createFixtureApplication(testContext, {
+    now: () => currentTime,
+    schedule(callback, milliseconds) {
+      const timer = { callback, deadline: currentTime + milliseconds };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    async probeProfileSnapshot(profile) {
+      probes.push(profile.profile_id);
+      return createUsageSnapshot(currentTime, 72);
+    },
+    async chatExecutor(input) {
+      runs.push(input.profileId);
+      return 'Đã hoàn tất fixture';
+    },
+  });
+  const { dataDirectory, projectIdentifier, request } = fixture;
+  for (const identifier of ['profile-alpha', 'profile-beta']) {
+    const response = await request('/api/account-profiles', { method: 'POST', body: {
+      ['profileId']: identifier, provider: 'codex', workspaceType: 'BUSINESS',
+      ['projectId']: projectIdentifier, ['autoCreateAuthDir']: true,
+    } });
+    assert.equal(response.status, 201, JSON.stringify(response));
+  }
+
+  const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  try {
+    const empty = createUsageSnapshot(currentTime, 0, resetTime);
+    database.prepare(`INSERT INTO usage_probe_snapshots (profile_id, probe_status, observed_at_utc, valid_until_utc, payload_json)
+      VALUES ('profile-alpha', 'LIVE', ?, ?, ?)`).run(empty.observedAtUtc, empty.validUntilUtc, JSON.stringify(empty));
+    /** Tạo một chat plan-only ở hồ sơ chỉ định. */
+    const send = (requestIdentifier, profileIdentifier) => request('/api/chat/stream', { method: 'POST', body: {
+      ['projectId']: projectIdentifier, ['requestId']: requestIdentifier,
+      ['profileId']: profileIdentifier, model: 'gpt-6.2-sol', mode: 'plan_only', effort: 'high', fast: false,
+      text: 'Kiểm chờ hạn mức trên hồ sơ ' + profileIdentifier,
+    } });
+    for (const identifier of ['waiting-alpha-first', 'waiting-alpha-second']) {
+      const pending = await send(identifier, 'profile-alpha');
+      assert.equal(pending.status, 202, JSON.stringify(pending));
+      assert.equal(pending.body.state, 'WAITING_USAGE');
+    }
+    assert.equal(timers.size, 1);
+    assert.equal([...timers][0].deadline, resetTime);
+    assert.equal((await send('independent-beta', 'profile-beta')).status, 202);
+    await waitForCompletedRuns(database, 1);
+    assert.deepEqual(runs, ['profile-beta']);
+    currentTime = resetTime;
+    const [timer] = timers;
+    timers.delete(timer);
+    timer.callback();
+    await waitForCompletedRuns(database, 3);
+    assert.deepEqual(probes, ['profile-alpha']);
+    assert.deepEqual(runs, ['profile-beta', 'profile-alpha', 'profile-alpha']);
+  } finally {
+    database.close();
+  }
+});
+
+test('Watchdog nạp lại MID_RUN_PAUSED sau restart bằng đúng thread Codex và nhận checkpoint một lần', {
+  skip: process.platform !== 'win32',
+}, async (testContext) => {
+  let currentTime = fixtureTime;
+  const refillTime = currentTime + 10_000;
+  const timers = new Set();
+  const launched = [];
+  const probes = [];
+  const threadIdentifier = randomUUID();
+  const authenticationDirectories = [];
+  const settings = {
+    now: () => currentTime,
+    policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)),
+    inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 91230 }),
+    executables: { codex: process.execPath },
+    windowsM4GuardPath: process.execPath,
+    workspaceAllowlist: { mode: 'SCOPED_PROJECT_ROOT', allowlist: [] },
+    schedule(callback, milliseconds) {
+      const timer = { callback, deadline: currentTime + milliseconds };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    async probeProfileSnapshot(profile) {
+      probes.push(profile.profile_id);
+      return createUsageSnapshot(currentTime, 77);
+    },
+    async windowsChatProcessRunner(launch) {
+      launched.push(launch.commandArguments);
+      if (launched.length === 1) {
+        launch.onProviderEvent?.({ type: 'thread.started', thread_id: threadIdentifier });
+        launch.onStandardOutput('Đã lưu checkpoint');
+        return { exitCode: 1, processExited: true, outputDrained: true, stopConfirmed: false, quotaFailure: 'PROVIDER_QUOTA' };
+      }
+      launch.onStandardOutput('Đã tiếp tục');
+      return { exitCode: 0, processExited: true, outputDrained: true, stopConfirmed: false, quotaFailure: null };
+    },
+  };
+  const fixture = await createFixtureApplication(testContext, settings);
+  const { application, dataDirectory, projectDirectory, projectIdentifier, request, fixturePasscode } = fixture;
+  authenticationDirectories.push(filePath.join(dataDirectory, 'profiles'));
+  const registration = await request('/api/account-profiles', { method: 'POST', body: {
+    ['profileId']: 'resume-profile', ['projectId']: projectIdentifier,
+    provider: 'codex', workspaceType: 'BUSINESS', ['autoCreateAuthDir']: true,
+  } });
+  assert.equal(registration.status, 201, JSON.stringify(registration));
+  const created = await request('/api/tasks', { method: 'POST', body: {
+    projectPath: projectDirectory, clientRequestId: randomUUID(),
+    title: 'Lượt có checkpoint', prompt: 'Kiểm tra khôi phục', taskType: 'UI_ONLY',
+  } });
+  assert.equal(created.status, 201, JSON.stringify(created));
+  const taskIdentifier = created.body.task.taskId;
+  const grant = await request('/api/orchestration/grants', { method: 'POST', body: {
+    taskId: taskIdentifier, ownerApprovalOlId: 'OL-stage32-fixture',
+    slots: [{ role: 'EXECUTOR', provider: 'codex', model: 'gpt-6.2-sol', effort: 'high', workerCount: 1 }],
+  } });
+  assert.equal(grant.status, 200, JSON.stringify(grant));
+
+  let database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  let reopened;
+  try {
+    database.prepare("UPDATE account_profiles SET compliance_status = 'UNRECOGNIZED' WHERE profile_id = 'resume-profile'").run();
+    const blockedChat = await request('/api/chat/stream', { method: 'POST', body: {
+      ['projectId']: projectIdentifier, taskId: taskIdentifier, ['requestId']: 'unknown-compliance-chat',
+      ['profileId']: 'resume-profile', mode: 'plan_only', model: 'gpt-6.2-sol', effort: 'high', fast: false,
+      text: 'Trạng thái tuân thủ cũ không hợp lệ',
+    } });
+    assert.equal(blockedChat.status, 403);
+    assert.equal(blockedChat.body.error, 'ERROR_COMPLIANCE_PROHIBITED');
+    const blockedWorker = await request('/api/workers/dispatch', { method: 'POST', body: {
+      orchestratorGeneration: 0, ['requestId']: 'unknown-compliance-worker', taskId: taskIdentifier,
+      laneId: 'blocked-worker', grantId: grant.body.grant.grantId, ['profileId']: 'resume-profile',
+      role: 'EXECUTOR', model: 'gpt-6.2-sol', effort: 'high',
+    } });
+    assert.equal(blockedWorker.status, 403);
+    assert.equal(blockedWorker.body.error, 'ERROR_COMPLIANCE_PROHIBITED');
+    database.prepare("UPDATE account_profiles SET compliance_status = 'ALLOWED' WHERE profile_id = 'resume-profile'").run();
+    database.prepare(`INSERT INTO lanes (lane_id, task_id, role, model, effort, worker_count, author_lineage_json,
+      candidate_revision, diff_summary, status, updated_at, dispatched_generation, project_context_json)
+      VALUES ('resume-lane', ?, 'EXECUTOR', 'gpt-6.2-sol', 'high', 1, '[]', '', '', 'OPEN', ?, 0, ?)`)
+      .run(taskIdentifier, new Date(currentTime).toISOString(), JSON.stringify({ projectPath: projectDirectory }));
+    const snapshot = createUsageSnapshot(currentTime, 64, refillTime);
+    database.prepare(`INSERT INTO usage_probe_snapshots
+      (profile_id, probe_status, observed_at_utc, valid_until_utc, payload_json)
+      VALUES ('resume-profile', 'LIVE', ?, ?, ?)`).run(snapshot.observedAtUtc, snapshot.validUntilUtc, JSON.stringify(snapshot));
+    const orchestrator = await request('/api/orchestration/start', { method: 'POST', body: {
+      ['projectId']: projectIdentifier, ['profileId']: 'resume-profile', orchestratorGeneration: 0,
+    } });
+    assert.equal(orchestrator.status, 200, JSON.stringify(orchestrator));
+    const started = await request('/api/chat/stream', { method: 'POST', body: {
+      ['projectId']: projectIdentifier, taskId: taskIdentifier, laneId: 'resume-lane',
+      ['requestId']: 'mid-run-fixture', ['profileId']: 'resume-profile',
+      mode: 'workspace_write', model: 'gpt-6.2-sol', effort: 'high', fast: false, text: 'Tạo checkpoint giữa lượt',
+    } });
+    assert.equal(started.status, 202, JSON.stringify(started));
+    const sourceIdentifier = started.body.runId;
+    const readWait = () => database.prepare('SELECT * FROM chat_usage_waits WHERE run_id = ?').get(sourceIdentifier);
+    for (let attempt = 0; attempt < 35 && readWait()?.state !== 'MID_RUN_PAUSED'; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(readWait()?.state, 'MID_RUN_PAUSED');
+    assert.equal(JSON.parse(readWait().chat_input_json).providerCheckpoint.threadId, threadIdentifier);
+    const ownerSession = database.prepare("SELECT session_id FROM sessions WHERE role = 'OWNER'").get();
+    const hibernated = await application.engine.orchestrationSignals.handleQuota429({
+      ['sessionId']: ownerSession.session_id, ['profileId']: 'resume-profile', orchestratorGeneration: 0,
+    });
+    assert.equal(hibernated.supervisorState, 'HIBERNATED_WAITING_RESET');
+    database.close();
+    database = null;
+    await application.close();
+    assert.equal(timers.size, 0);
+
+    reopened = createHarnessServer({ repoRoot: projectDirectory, ['dataDir']: dataDirectory,
+      expectedPassword: fixturePasscode, m32: { ...settings, authRoots: authenticationDirectories } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(timers.size, 1);
+    const [timer] = timers;
+    assert.equal(timer.deadline, refillTime);
+    currentTime = refillTime;
+    timers.delete(timer);
+    timer.callback();
+
+    database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+    await waitForCompletedRuns(database, 1);
+    assert.equal(launched.length, 2);
+    assert.deepEqual(launched[1].slice(-3), ['resume', threadIdentifier, '-']);
+    assert.equal(database.prepare("SELECT orchestrator_generation FROM sessions WHERE role = 'OWNER'").get().orchestrator_generation, 2);
+    assert.equal(readWait().state, 'DISPATCHED');
+    assert.ok(readWait().claim_id);
+    timer.callback();
+    assert.deepEqual(probes, ['resume-profile']);
+    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM chat_runs').get().count, 2);
+  } finally {
+    database?.close();
+    await reopened?.close();
+  }
+});
+
+test('Watchdog tiếp tục lượt chỉ đọc bằng ngữ cảnh đã lưu khi CLI không cấp thread', {
+  skip: process.platform !== 'win32',
+}, async (testContext) => {
+  let currentTime = fixtureTime;
+  const resetTime = currentTime + 10_000;
+  const timers = new Set();
+  const launches = [];
+  const fixture = await createFixtureApplication(testContext, {
+    now: () => currentTime, executables: { codex: process.execPath }, windowsM4GuardPath: process.execPath,
+    schedule(callback, milliseconds) {
+      const timer = { callback, milliseconds };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    async probeProfileSnapshot() { return createUsageSnapshot(currentTime, 75); },
+    async windowsChatProcessRunner(launch) {
+      launches.push(Buffer.from(launch.standardInput).toString('utf8'));
+      const exhausted = launches.length === 1;
+      launch.onStandardOutput(exhausted ? 'Đoạn trả lời đã lưu' : 'Đã hoàn tất');
+      return { exitCode: exhausted ? 1 : 0, processExited: true, outputDrained: true, stopConfirmed: false,
+        quotaFailure: exhausted ? 'PROVIDER_QUOTA' : null };
+    },
+  });
+  const { request, dataDirectory, projectIdentifier } = fixture;
+  assert.equal((await request('/api/account-profiles', { method: 'POST', body: {
+    ['profileId']: 'read-only-fixture', ['projectId']: projectIdentifier, provider: 'codex',
+    workspaceType: 'BUSINESS', ['autoCreateAuthDir']: true,
+  } })).status, 201);
+  const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  try {
+    const snapshot = createUsageSnapshot(currentTime, 65, resetTime);
+    database.prepare(`INSERT INTO usage_probe_snapshots
+      (profile_id, probe_status, observed_at_utc, valid_until_utc, payload_json)
+      VALUES ('read-only-fixture', 'LIVE', ?, ?, ?)`).run(snapshot.observedAtUtc, snapshot.validUntilUtc, JSON.stringify(snapshot));
+    const started = await request('/api/chat/stream', { method: 'POST', body: {
+      ['projectId']: projectIdentifier, ['profileId']: 'read-only-fixture', ['requestId']: 'read-only-fixture-turn',
+      mode: 'plan_only', model: 'gpt-6.2-sol', effort: 'high', fast: false, text: 'Yêu cầu fixture đầu tiên',
+    } });
+    assert.equal(started.status, 202);
+    const readWait = database.prepare('SELECT state FROM chat_usage_waits WHERE run_id = ?');
+    for (let attempt = 0; attempt < 35 && readWait.get(started.body.runId)?.state !== 'MID_RUN_PAUSED'; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(readWait.get(started.body.runId)?.state, 'MID_RUN_PAUSED');
+    const [timer] = timers;
+    assert.equal(timer.milliseconds, 10_000);
+    currentTime = resetTime;
+    timers.delete(timer);
+    timer.callback();
+    await waitForCompletedRuns(database, 1);
+    assert.equal(launches.length, 2);
+    assert.match(launches[1], /Yêu cầu fixture đầu tiên/u);
+    assert.match(launches[1], /Đoạn trả lời đã lưu/u);
+    assert.equal(readWait.get(started.body.runId).state, 'DISPATCHED');
+  } finally {
+    database.close();
+  }
+});
+
+/** Tạo snapshot hai cửa sổ đã xác minh cho đồng hồ fixture. */
+function createUsageSnapshot(currentTime, remainingPercentage, resetTime = currentTime + 120_000) {
+  const resetAtUtc = new Date(resetTime).toISOString();
+  return {
+    provider: 'codex', probeStatus: 'LIVE', workspaceType: 'BUSINESS', planType: 'PRO',
+    observedAtUtc: new Date(currentTime).toISOString(), validUntilUtc: new Date(currentTime + 60_000).toISOString(),
+    ordinaryUsageAllowed: remainingPercentage > 0,
+    windows: { '5h': { remainingPct: remainingPercentage, resetAtUtc }, '7d': { remainingPct: remainingPercentage, resetAtUtc } },
+  };
+}
+
+/** Chờ xử lý microtask SQLite trong fixture, giới hạn số lần đọc. */
+async function waitForCompletedRuns(database, expectedCount) {
+  const readCount = database.prepare("SELECT COUNT(*) AS count FROM chat_runs WHERE status = 'COMPLETED'");
+  for (let attempt = 0; attempt < 35; attempt += 1) {
+    if (readCount.get().count === expectedCount) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  assert.equal(readCount.get().count, expectedCount, JSON.stringify({
+    runs: database.prepare('SELECT status FROM chat_runs').all(),
+    audit: database.prepare("SELECT outcome FROM audit_events WHERE action = 'CHAT_QUOTA_RESUME_BLOCKED'").all(),
+  }));
+}
+
+/** Hạ fixture về schema nguồn rồi kiểm nội dung, bản sao VACUUM và lần mở v30 tiếp theo. */
+function verifyRemoteTokenMigration(previousVersion, testContext) {
+  const dataDirectory = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-stage32-'));
+  testContext.after(() => {
+    fileSystem.rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const initial = openHarnessDatabase({ ['dataDir']: dataDirectory });
+  try {
+    assert.equal(initial.db.prepare('PRAGMA user_version').get().user_version, 30);
+    assert.equal(initial.migrationBackup, null);
+    initial.db.exec(`
+      INSERT INTO projects (project_path, project_name, has_agents_md, has_claude_md,
+        rules_json, skills_json, auto_loaded_at) VALUES ('fixture', 'Fixture', 0, 0, '[]', '[]', '2026-12-02');
+      INSERT INTO cross_provider_approvals (approval_id, project_id, session_id, from_provider,
+        to_provider, role, target_model, target_effort, reason, status, created_at_utc, expires_at_utc,
+        from_workspace_type, to_workspace_type, data_classification, capability_summary_json)
+      VALUES ('old-approval', 'project', 'session', 'codex', 'antigravity', 'EXECUTOR',
+        'fixture', 'high', 'fixture', 'APPROVED', '2026-12-01', '2030-01-01',
+        'BUSINESS', 'PERSONAL', 'STANDARD', '{}');
+    `);
+    if (initial.db.prepare('PRAGMA table_info(projects)').all().some((column) => column.name === 'data_classification')) {
+      initial.db.exec('ALTER TABLE projects DROP COLUMN data_classification; DROP TABLE remote_access_tokens;');
+    }
+    if (previousVersion === 27) initial.db.exec('DROP TABLE chat_message_deltas;');
+    initial.db.exec('PRAGMA user_version = ' + previousVersion);
+  } finally {
+    initial.close();
+  }
+
+  const upgraded = openHarnessDatabase({ ['dataDir']: dataDirectory });
+  try {
+    assert.equal(upgraded.db.prepare('PRAGMA user_version').get().user_version, 30);
+    assert.equal(upgraded.db.prepare('SELECT data_classification FROM projects').get().data_classification, 'STANDARD');
+    assert.equal(upgraded.db.prepare('SELECT status FROM cross_provider_approvals').get().status, 'APPROVED');
+    assert.deepEqual(upgraded.db.prepare('PRAGMA table_info(remote_access_tokens)').all().map((column) => column.name), [
+      'token_id', 'token_sha256', 'label', 'created_at_utc', 'expires_at_utc', 'revoked_at_utc', 'last_used_at_utc',
+    ]);
+    const backup = new DatabaseSync(upgraded.migrationBackup.backupPath, { readOnly: true });
+    try {
+      assert.equal(upgraded.migrationBackup.integrityOk, true);
+      assert.equal(backup.prepare('PRAGMA user_version').get().user_version, previousVersion);
+      assert.equal(backup.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+      assert.equal(backup.prepare('SELECT status FROM cross_provider_approvals').get().status, 'APPROVED');
+    } finally {
+      backup.close();
+    }
+  } finally {
+    upgraded.close();
+  }
+
+  const reopened = openHarnessDatabase({ ['dataDir']: dataDirectory });
+  try {
+    assert.equal(reopened.migrationBackup, null);
+    assert.equal(reopened.db.prepare('PRAGMA user_version').get().user_version, 30);
+    assert.equal(reopened.db.prepare('SELECT COUNT(*) AS count FROM remote_access_tokens').get().count, 0);
+  } finally {
+    reopened.close();
+  }
+}
+
+for (const previousVersion of [27, 28]) {
+  test('v' + previousVersion + ' lên v30 giữ approval cũ và schema token Remote sau mở lại',
+    (testContext) => verifyRemoteTokenMigration(previousVersion, testContext));
+}
+
+/** Tạo thư mục cách ly cho SQLite, project và chứng thư chỉ dùng trong một ca kiểm. */
+function createHardeningFixture(testContext) {
+  const directory = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-hardening-'));
+  const dataDirectory = filePath.join(directory, 'data');
+  const projectDirectory = filePath.join(directory, 'project');
+  fileSystem.mkdirSync(projectDirectory);
+  testContext.after(() => fileSystem.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  return { directory, dataDirectory, projectDirectory };
+}
+
+/** Gửi yêu cầu trực tiếp đến listener fixture và giữ mã HTTP cùng body. */
+function requestRemoteListener(port, pathname, { host, bearer, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const headers = { ...(host ? { Host: host } : {}), ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}) };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    const request = sendPlainRequest({ hostname: '127.0.0.1', port, path: pathname, headers,
+      method: body === undefined ? 'GET' : 'POST' }, (response) => {
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        try { resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString()) }); }
+        catch (error) { reject(error); }
+      });
+    });
+    request.on('error', reject);
+    request.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
+/** Mở listener chính bằng cổng thử do hệ điều hành cấp. */
+async function listenForHardeningTest(application) {
+  const listening = once(application.server, 'listening');
+  application.server.listen(0, '127.0.0.1');
+  await listening;
+  return application.server.address().port;
+}
+
+/** Giữ luồng SSE đang mở và trả Promise để ca kiểm chờ listener thực sự ngắt kết nối. */
+function observeRemoteEventStream(port, projectIdentifier, bearer) {
+  return new Promise((resolve, reject) => {
+    const signal = AbortSignal.timeout(5_000);
+    const request = sendPlainRequest({ hostname: '127.0.0.1', port,
+      path: '/api/events/stream?projectId=' + projectIdentifier,
+      headers: { Authorization: 'Bearer ' + bearer }, signal }, (response) => {
+      const closed = new Promise((finish) => response.once('close', () => finish(!signal.aborted)));
+      response.on('error', () => {});
+      response.resume();
+      resolve({ status: response.statusCode, closed });
+    });
+    request.once('error', reject);
+    request.end();
+  });
+}
+
+/** Đọc từng nhóm byte SSE đến khi máy chủ báo danh sách phê duyệt thay đổi. */
+async function waitForApprovalChange(reader) {
+  const decoder = new TextDecoder();
+  let eventText = '';
+  while (true) {
+    const next = await reader.read();
+    if (next.done) assert.fail('SSE kết thúc trước thông báo đổi phê duyệt.');
+    eventText += decoder.decode(next.value, { stream: true });
+    if (eventText.includes('event: approvals-changed\n')) return;
+  }
+}
+
+test('3.2B phê duyệt gửi SSE từ phiên Owner khác sau khi tạo và từ chối bản nháp thật', async (testContext) => {
+  const { application, request, projectDirectory, projectIdentifier, fixturePasscode } = await createFixtureApplication(testContext);
+  const observer = application.engine.login({ username: 'owner', password: fixturePasscode });
+  const connection = new AbortController();
+  const deadline = AbortSignal.any([connection.signal, AbortSignal.timeout(5_000)]);
+  try {
+    const origin = 'http://127.0.0.1:' + application.server.address().port;
+    const stream = await fetch(origin + '/api/events/stream?projectId=' + projectIdentifier, {
+      headers: { Authorization: 'Bearer ' + observer.token }, signal: deadline,
+    });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.getReader();
+    const created = await request('/api/tickets/voice-draft', { method: 'POST', body: {
+      clientRequestId: randomUUID(), projectPath: projectDirectory, transcriptText: 'Yêu cầu phê duyệt thử qua SSE',
+    } });
+    assert.equal(created.status, 201);
+    await waitForApprovalChange(reader);
+    assert.equal((await request('/api/remote/pending-approvals')).body.draftVoiceTickets.length, 1);
+    const discarded = await request('/api/tickets/discard-draft', {
+      method: 'POST', body: { taskId: created.body.task.taskId },
+    });
+    assert.equal(discarded.status, 200);
+    await waitForApprovalChange(reader);
+    assert.equal((await request('/api/remote/pending-approvals')).body.draftVoiceTickets.length, 0);
+  } finally {
+    connection.abort();
+  }
+});
+
+test('3.2B Remote lưu digest, không ghi bearer vào SQLite/WAL, áp TTL và lưu thu hồi qua restart', async (testContext) => {
+  const { dataDirectory, projectDirectory } = createHardeningFixture(testContext);
+  const settings = {
+    ['repoRoot']: projectDirectory, ['dataDir']: dataDirectory, expectedPassword: randomUUID(),
+    remoteTokenLifetimeMilliseconds: 3_600_000, loginRateLimitMaximumAttempts: 3,
+    m32: { policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)) },
+    system: { networkInterfaces: () => ({ fixture: [{ address: '192.168.50.4', family: 'IPv4', internal: false }] }) },
+  };
+  let application = createHarnessServer(settings);
+  try {
+    let primaryPort = await listenForHardeningTest(application);
+    const owner = application.engine.login({ username: 'owner', password: settings.expectedPassword });
+    const webAccess = await requestRemoteListener(primaryPort, '/api/remote/web-access', { bearer: owner.token, body: { enabled: true } });
+    const address = new URL(webAccess.body.preferredUrl);
+    const remotePort = Number(address.port);
+    const loginPath = '/api/auth/login';
+    const remotePassword = fileSystem.readFileSync(filePath.join(dataDirectory, 'owner_local_secret.key'), 'utf8').trim();
+    const signInRemote = () => requestRemoteListener(remotePort, loginPath,
+      { host: address.host, body: { username: 'owner', password: remotePassword } });
+    const first = await signInRemote();
+    const second = await signInRemote();
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    const activeBearer = second.body.token;
+    const revokedBearer = first.body.token;
+    const listPath = '/api/remote-access/tokens';
+    const listed = await requestRemoteListener(primaryPort, listPath, { bearer: owner.token });
+    assert.equal(listed.status, 200);
+    assert.equal(listed.body.tokens.length, 2);
+    assert.equal(JSON.stringify(listed.body).includes(activeBearer), false);
+    assert.equal(JSON.stringify(listed.body).includes(revokedBearer), false);
+    assert.equal(listed.body.tokens.every((item) =>
+      Date.parse(item.expiresAtUtc) - Date.parse(item.createdAtUtc) === settings.remoteTokenLifetimeMilliseconds), true);
+
+    const databasePath = filePath.join(dataDirectory, 'harness_state.db');
+    const database = new DatabaseSync(databasePath);
+    try {
+      const digestOf = (bearer) => createHash('sha256').update(bearer).digest('hex');
+      const readToken = database.prepare('SELECT * FROM remote_access_tokens WHERE token_sha256 = ?');
+      const firstRow = readToken.get(digestOf(revokedBearer));
+      assert.ok(firstRow);
+      const projectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(projectDirectory));
+      const orchestrationPath = '/api/orchestration/status?projectId=' + projectIdentifier;
+      const statePath = '/api/state';
+      assert.equal((await requestRemoteListener(remotePort, statePath, { host: address.host, bearer: owner.token })).status, 401);
+      const storedSession = database.prepare('SELECT token FROM sessions WHERE token LIKE ?').get('%' + firstRow.token_id);
+      assert.ok(storedSession);
+      for (const storedValue of [storedSession.token, firstRow.token_sha256]) {
+        assert.equal((await requestRemoteListener(primaryPort, statePath, { bearer: storedValue })).status, 401);
+      }
+      assert.equal((await requestRemoteListener(remotePort, orchestrationPath, { host: address.host, bearer: activeBearer })).status, 200);
+      assert.ok(readToken.get(digestOf(activeBearer)).last_used_at_utc);
+      const revokedEventStream = await observeRemoteEventStream(remotePort, projectIdentifier, revokedBearer);
+      assert.equal(revokedEventStream.status, 200);
+      assert.equal((await requestRemoteListener(primaryPort, listPath + '/revoke', {
+        bearer: owner.token, body: { tokenIdentifier: firstRow.token_id },
+      })).status, 200);
+      assert.equal(await revokedEventStream.closed, true);
+      assert.ok(readToken.get(digestOf(revokedBearer)).revoked_at_utc);
+      assert.equal((await requestRemoteListener(remotePort, statePath, { host: address.host, bearer: revokedBearer })).status, 401);
+      for (const databaseFile of [databasePath, databasePath + '-wal']) {
+        const bytes = fileSystem.readFileSync(databaseFile);
+        assert.equal(bytes.includes(activeBearer), false);
+        assert.equal(bytes.includes(revokedBearer), false);
+      }
+      for (const expectedStatus of [401, 401, 401, 429]) {
+        const result = await requestRemoteListener(remotePort, loginPath,
+          { host: address.host, body: { username: 'owner', password: randomUUID() } });
+        assert.equal(result.status, expectedStatus);
+      }
+    } finally {
+      database.close();
+    }
+
+    await application.close();
+    application = createHarnessServer(settings);
+    primaryPort = await listenForHardeningTest(application);
+    const statePath = '/api/state';
+    assert.equal((await requestRemoteListener(primaryPort, statePath, { bearer: revokedBearer })).status, 401);
+    assert.equal((await requestRemoteListener(primaryPort, statePath, { bearer: activeBearer })).status, 200);
+    const reopened = new DatabaseSync(databasePath);
+    try {
+      reopened.prepare('UPDATE remote_access_tokens SET expires_at_utc = ? WHERE revoked_at_utc IS NULL').run(new Date().toISOString());
+    } finally { reopened.close(); }
+    assert.equal((await requestRemoteListener(primaryPort, statePath, { bearer: activeBearer })).status, 401);
+    const projectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(projectDirectory));
+    assert.equal((await requestRemoteListener(primaryPort, '/api/events/stream?projectId=' + projectIdentifier,
+      { bearer: activeBearer })).status, 401);
+  } finally {
+    await application.close();
+  }
+});
+
+test('3.2B TTL cấu hình ngắn ngắt SSE đang mở và Bearer hết hạn trả 401', async (testContext) => {
+  const { dataDirectory, projectDirectory } = createHardeningFixture(testContext);
+  const remoteTokenLifetimeMilliseconds = 600;
+  const application = createHarnessServer({ ['repoRoot']: projectDirectory, ['dataDir']: dataDirectory,
+    expectedPassword: randomUUID(), remoteTokenLifetimeMilliseconds,
+    m32: { policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)) },
+  });
+  try {
+    const primaryPort = await listenForHardeningTest(application);
+    application.engine.prepareRemoteLogin();
+    const password = fileSystem.readFileSync(filePath.join(dataDirectory, 'owner_local_secret.key'), 'utf8').trim();
+    const remoteLogin = application.engine.login({ username: 'owner', password }, { remote: true });
+    assert.equal(remoteLogin.ok, true);
+    const projectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(projectDirectory));
+    const stream = await observeRemoteEventStream(primaryPort, projectIdentifier, remoteLogin.token);
+    assert.equal(stream.status, 200);
+    assert.equal(await stream.closed, true);
+    assert.ok(Date.now() >= Date.parse(remoteLogin.createdAt) + remoteTokenLifetimeMilliseconds);
+    assert.equal((await requestRemoteListener(primaryPort, '/api/state', { bearer: remoteLogin.token })).status, 401);
+  } finally {
+    await application.close();
+  }
+});
+
+/** Đóng gói một giá trị DER cho chứng thư tự ký sinh mới trong ca TLS. */
+function encodeCertificateField(tag, ...children) {
+  const content = Buffer.concat(children);
+  const length = content.length;
+  const encodedLength = length < 128 ? [length] : length <= 255 ? [129, length] : [130, length >>> 8, length & 255];
+  return Buffer.concat([Buffer.from([tag, ...encodedLength]), content]);
+}
+
+/** Tạo cặp TLS tạm bằng Node crypto để ca kiểm không cần OpenSSL CLI hay khóa riêng cố định. */
+function createTestCertificate() {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const sequence = (...fields) => encodeCertificateField(48, ...fields);
+  const algorithm = sequence(Buffer.from('06092a864886f70d01010b0500', 'hex'));
+  const name = sequence(encodeCertificateField(49, sequence(Buffer.from('0603550403', 'hex'),
+    encodeCertificateField(12, Buffer.from('127.0.0.1')))));
+  const date = (value) => encodeCertificateField(24, Buffer.from(value.toISOString().replace(/[-:T]/gu, '').replace(/\.\d+Z$/u, 'Z')));
+  const certificateBody = sequence(Buffer.from('020101', 'hex'), algorithm, name,
+    sequence(date(new Date(Date.now() - 60_000)), date(new Date(Date.now() + 86_400_000))),
+    name, publicKey.export({ type: 'spki', format: 'der' }));
+  const signature = encodeCertificateField(3, Buffer.from([0]), sign('sha256', certificateBody, privateKey));
+  const certificateBytes = sequence(certificateBody, algorithm, signature);
+  return {
+    certificate: '-----BEGIN CERTIFICATE-----\n' + certificateBytes.toString('base64') + '\n-----END CERTIFICATE-----\n',
+    privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+  };
+}
+
+/** Đọc trang gốc của listener thật qua TLS với chứng thư fixture tự ký. */
+function readEncryptedPage(port, host) {
+  return new Promise((resolve, reject) => {
+    const request = getEncryptedResponse({ hostname: '127.0.0.1', port,
+      headers: { Host: host }, rejectUnauthorized: false }, (response) => {
+      response.resume();
+      response.once('end', () => resolve(response.statusCode));
+      response.once('error', reject);
+    });
+    request.once('error', reject);
+  });
+}
+
+test('3.2B TLS kiểm cấu hình trước khi tạo listener, phục vụ TLS tại listener chính và LAN', async (testContext) => {
+  const { directory, dataDirectory, projectDirectory } = createHardeningFixture(testContext);
+  const { certificate, privateKey } = createTestCertificate();
+  const certificatePath = filePath.join(directory, 'certificate.pem');
+  const privateKeyPath = filePath.join(directory, 'key.pem');
+  fileSystem.writeFileSync(certificatePath, certificate);
+  fileSystem.writeFileSync(privateKeyPath, privateKey);
+  const settings = { ['repoRoot']: projectDirectory, ['dataDir']: dataDirectory, expectedPassword: randomUUID(),
+    system: { networkInterfaces: () => ({ fixture: [{ address: '192.168.50.4', family: 'IPv4', internal: false }] }) } };
+  assert.throws(() => createHarnessServer({ ...settings, certificatePath }), { code: 'ERROR_TLS_CONFIGURATION_INVALID' });
+  assert.throws(() => createHarnessServer({ ...settings, privateKeyPath }), { code: 'ERROR_TLS_CONFIGURATION_INVALID' });
+  assert.throws(() => createHarnessServer({ ...settings, certificatePath, privateKeyPath: certificatePath }),
+    { code: 'ERROR_TLS_CONFIGURATION_INVALID' });
+  assert.throws(() => createHarnessServer({ ...settings, certificatePath, privateKeyPath: privateKeyPath + '.missing' }),
+    { code: 'ERROR_TLS_CONFIGURATION_INVALID' });
+  assert.equal(fileSystem.existsSync(dataDirectory), false);
+
+  const application = createHarnessServer({ ...settings, certificatePath, privateKeyPath });
+  try {
+    const primaryPort = await listenForHardeningTest(application);
+    assert.equal(await readEncryptedPage(primaryPort, '127.0.0.1:' + primaryPort), 200);
+    const owner = application.engine.login({ username: 'owner', password: settings.expectedPassword });
+    const enable = await new Promise((resolve, reject) => {
+      const request = sendEncryptedRequest({ hostname: '127.0.0.1', port: primaryPort, rejectUnauthorized: false,
+        path: '/api/remote/web-access', method: 'POST',
+        headers: { Authorization: 'Bearer ' + owner.token, 'Content-Type': 'application/json' } }, (response) => {
+        const chunks = [];
+        response.on('data', (chunk) => chunks.push(chunk));
+        response.once('error', reject);
+        response.once('end', () => {
+          try { resolve(JSON.parse(Buffer.concat(chunks).toString())); }
+          catch (error) { reject(error); }
+        });
+      });
+      request.once('error', reject);
+      request.end('{"enabled":true}');
+    });
+    assert.equal(enable.tlsEnabled, true);
+    const address = new URL(enable.preferredUrl);
+    assert.equal(address.protocol, 'https:');
+    assert.equal(new URL(enable.lanUrls[0]).protocol, 'https:');
+    assert.ok(enable.qrSvg.modules.length);
+    assert.equal(await readEncryptedPage(Number(address.port), address.host), 200);
+  } finally {
+    await application.close();
+  }
+});
+
+for (const mutation of ['replace', 'delete']) {
+  test('3.2B RK-032 giữ bản Owner sửa ngay trước ' + mutation + ' và mở lại được nhật ký', (testContext) => {
+    const { dataDirectory, projectDirectory } = createHardeningFixture(testContext);
+    const filename = 'owner-edit.txt';
+    const targetPath = filePath.join(projectDirectory, filename);
+    fileSystem.writeFileSync(targetPath, 'Nội dung trước đồng bộ');
+    const workspace = createIsolatedLaneWorkspace({ ['dataDir']: dataDirectory,
+      projectRoot: projectDirectory, ['laneId']: 'lane-hardening', allowlist: [filename] });
+    const candidatePath = filePath.join(workspace.laneDir, filename);
+    if (mutation === 'delete') fileSystem.unlinkSync(candidatePath);
+    else fileSystem.writeFileSync(candidatePath, 'Nội dung từ lane');
+    const options = { ['dataDir']: dataDirectory, ['mainDir']: projectDirectory, ['laneDir']: workspace.laneDir,
+      projectHash: hashProjectRoot(fileSystem.realpathSync.native(projectDirectory)), ['runId']: 'hardening-' + mutation };
+    const plan = computeThreeWayPlan({ ...options, baselineManifest: workspace.baselineManifest, allowlist: [filename] });
+    const ownerBytes = Buffer.from('Nội dung Owner lưu sát thời điểm đổi tệp');
+    let injected = false;
+    const result = executeThreeWayIntegration({ ...options, plan, beforeFileMutation(relativePath, operation) {
+      assert.equal(relativePath, filename);
+      assert.equal(operation, mutation);
+      assert.equal(fileSystem.readFileSync(targetPath, 'utf8'), 'Nội dung trước đồng bộ');
+      fileSystem.writeFileSync(targetPath, ownerBytes);
+      injected = true;
+    } });
+    assert.equal(injected, true);
+    assert.deepEqual(fileSystem.readFileSync(targetPath), ownerBytes);
+    assert.equal(result.results[0].status, 'SKIPPED_OWNER_MODIFIED');
+    const reopened = readIntegrationJournal(options);
+    assert.equal(reopened.records.filter((record) => record.type === 'CONFLICT_LATE_DRIFT').length, 1);
+    rollbackIntegrationRun(options);
+    assert.equal(readIntegrationJournal(options).rolledBack, true);
+    assert.deepEqual(fileSystem.readFileSync(targetPath), ownerBytes);
+  });
+}
+
+test('3.2B F-01 TLS CLI công bố và xác minh đúng khóa https:// trên loopback', async (testContext) => {
+  const { directory, dataDirectory, projectDirectory } = createHardeningFixture(testContext);
+  const { certificate, privateKey } = createTestCertificate();
+  const certificatePath = filePath.join(directory, 'lock-certificate.pem');
+  const privateKeyPath = filePath.join(directory, 'lock-key.pem');
+  fileSystem.writeFileSync(certificatePath, certificate);
+  fileSystem.writeFileSync(privateKeyPath, privateKey);
+  fileSystem.mkdirSync(dataDirectory, { recursive: true });
+  const lockHandle = await acquireSingleInstanceLock({ dataDir: dataDirectory, preferredPorts: [0] });
+  assert.equal(lockHandle.mode, 'NEW_INSTANCE');
+  const application = createHarnessServer(
+    {
+      repoRoot: projectDirectory,
+      ['dataDir']: dataDirectory,
+      expectedPassword: randomUUID(),
+      certificatePath,
+      privateKeyPath,
+    },
+    { ok: true, service: 'agent-harness', pid: lockHandle.pid, instanceId: lockHandle.instanceId },
+  );
+  try {
+    const binding = await listenOnDynamicPort(application.server, { ports: [0] });
+    assert.match(binding.url, /^https:\/\/127\.0\.0\.1:\d+$/u);
+    await lockHandle.publish(binding);
+    const secondAttempt = await acquireSingleInstanceLock({ dataDir: dataDirectory, preferredPorts: [0] });
+    assert.equal(secondAttempt.mode, 'EXISTING_INSTANCE');
+    assert.equal(secondAttempt.url, binding.url);
+  } finally {
+    await application.close();
+    await releaseSingleInstanceLock(lockHandle);
+  }
+});
+
+for (const mutation of ['replace', 'delete']) {
+  test('3.2B F-02 RK-032 nhánh guarded giữ nguyên byte Owner và rollback sạch sau ' + mutation, (testContext) => {
+    const { dataDirectory, projectDirectory } = createHardeningFixture(testContext);
+    const filename = 'owner-guarded-' + mutation + '.txt';
+    const targetPath = filePath.join(projectDirectory, filename);
+    fileSystem.writeFileSync(targetPath, 'Nội dung trước đồng bộ guarded');
+    const workspace = createIsolatedLaneWorkspace({ ['dataDir']: dataDirectory,
+      projectRoot: projectDirectory, ['laneId']: 'lane-hardening-guarded-' + mutation, allowlist: [filename] });
+    const candidatePath = filePath.join(workspace.laneDir, filename);
+    if (mutation === 'delete') fileSystem.unlinkSync(candidatePath);
+    else fileSystem.writeFileSync(candidatePath, 'Nội dung từ lane guarded');
+    const options = {
+      ['dataDir']: dataDirectory,
+      ['mainDir']: projectDirectory,
+      ['laneDir']: workspace.laneDir,
+      projectHash: hashProjectRoot(fileSystem.realpathSync.native(projectDirectory)),
+      ['runId']: 'hardening-guarded-' + mutation,
+      guardedFileMutation: true,
+    };
+    const plan = computeThreeWayPlan({ ...options, baselineManifest: workspace.baselineManifest, allowlist: [filename] });
+    const ownerBytes = Buffer.from('Nội dung Owner lưu ngay trước nhánh guarded ' + mutation);
+    let injected = false;
+    const result = executeThreeWayIntegration({
+      ...options,
+      plan,
+      beforeFileMutation(relativePath, operation) {
+        assert.equal(relativePath, filename);
+        assert.equal(operation, mutation);
+        fileSystem.writeFileSync(targetPath, ownerBytes);
+        injected = true;
+      },
+    });
+    assert.equal(injected, true);
+    assert.deepEqual(fileSystem.readFileSync(targetPath), ownerBytes);
+    assert.equal(result.results[0].status, 'SKIPPED_OWNER_MODIFIED');
+    const journalBeforeRollback = readIntegrationJournal(options);
+    assert.equal(journalBeforeRollback.records.filter((record) => record.type === 'CONFLICT_LATE_DRIFT').length, 1);
+    const rollbackSummary = rollbackIntegrationRun(options);
+    assert.equal(rollbackSummary.results[0].status, 'SKIPPED_OWNER_MODIFIED');
+    assert.equal(readIntegrationJournal(options).rolledBack, true);
+    assert.deepEqual(fileSystem.readFileSync(targetPath), ownerBytes);
+  });
+}
+
+test('3.2A CTO R3/R5 + QA R4 probe WSL2 cấp trần 15s và chặn POL-02 trước byte đọc đầu tiên trên cả 3 đường đọc', async (testContext) => {
+  let capturedTimeout = null;
+  let capturedScript = '';
+  const digest = 'a'.repeat(64);
+  const result = await probeAntigravityWindowsSubsystemDistributionIdentity(
+    { distributionName: 'Harness-ColdStart-Linux', linuxUser: 'pilot' },
+    {
+      async executeCommand(_executable, commandArguments, options) {
+        capturedTimeout = options.timeout;
+        capturedScript = commandArguments.at(-1) ?? '';
+        return { exitCode: 0, stdout: Buffer.from(JSON.stringify({ identity_digest: digest, source: 'credential-user-scope' })) };
+      },
+    },
+  );
+  assert.equal(result.accountDigest, digest);
+  assert.equal(capturedTimeout, 15_000);
+  assert.match(capturedScript, /O_NOFOLLOW/u);
+  assert.match(capturedScript, /os\.fstat/u);
+  assert.match(capturedScript, /os\.path\.samestat/u);
+  assert.doesNotMatch(capturedScript, /\.read_text\(/u);
+
+  const probeScriptPath = fileURLToPath(new URL('../scripts/wsl/harness_wsl_identity_probe.py', import.meta.url));
+  const pythonExecutable = process.platform === 'win32' ? 'python' : 'python3';
+  const temporaryRoot = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-wsl-probe-pol02-'));
+  testContext.after(() => fileSystem.rmSync(temporaryRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+
+  /** Tạo cấu trúc HOME giả lập đủ cả 3 thư mục ứng viên và thư mục OAuth. */
+  function createProbeHome(name) {
+    const home = filePath.join(temporaryRoot, name);
+    fileSystem.mkdirSync(filePath.join(home, '.gemini', 'antigravity-cli'), { recursive: true });
+    fileSystem.mkdirSync(filePath.join(home, '.gemini', 'antigravity'), { recursive: true });
+    fileSystem.mkdirSync(filePath.join(home, '.config', 'antigravity'), { recursive: true });
+    fileSystem.mkdirSync(filePath.join(home, '.local', 'state', 'harness-wsl-pilot'), { recursive: true });
+    return home;
+  }
+
+  /** Chạy trực tiếp script probe Python với HOME cô lập và trả mã thoát + đầu ra. */
+  function runProbeWithHome(home) {
+    return spawnSync(pythonExecutable, ['-B', probeScriptPath], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', HOME: home, USERPROFILE: home },
+    });
+  }
+
+  /** Xác minh trực tiếp trong Python rằng os.read không hề được gọi khi đường dẫn trỏ cùng tệp OAuth. */
+  function assertZeroDescriptorReadsOnForbiddenTarget(home) {
+    const spyProgram = [
+      'import importlib.util, os, sys',
+      'spec = importlib.util.spec_from_file_location("probe_mod", sys.argv[1])',
+      'module = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(module)',
+      'read_calls = 0',
+      'original_read = os.read',
+      'def tracked_read(fd, n):',
+      '    global read_calls',
+      '    read_calls += 1',
+      '    return original_read(fd, n)',
+      'os.read = tracked_read',
+      'outcome = module.read_declared_identity_metadata()',
+      'assert outcome is None, outcome',
+      'assert read_calls == 0, read_calls',
+      'print("ZERO_READ_VERIFIED")',
+    ].join('\n');
+    const spyRun = spawnSync(pythonExecutable, ['-B', '-c', spyProgram, probeScriptPath], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', HOME: home, USERPROFILE: home },
+    });
+    assert.equal(spyRun.status, 0, spyRun.stderr || spyRun.stdout);
+    assert.match(spyRun.stdout, /ZERO_READ_VERIFIED/u);
+  }
+
+  // 1. Tương thích đầy đủ với cả 3 nguồn hợp lệ: verified-account.json, account_metadata.json và credential-user-scope.
+  const validVerifiedHome = createProbeHome('valid-verified');
+  const verifiedDigest = 'b'.repeat(64);
+  fileSystem.writeFileSync(
+    filePath.join(validVerifiedHome, '.local', 'state', 'harness-wsl-pilot', 'verified-account.json'),
+    JSON.stringify({ identity_digest: verifiedDigest }),
+  );
+  const validVerifiedRun = runProbeWithHome(validVerifiedHome);
+  assert.equal(validVerifiedRun.status, 0, validVerifiedRun.stderr);
+  assert.deepEqual(JSON.parse(validVerifiedRun.stdout), { identity_digest: verifiedDigest, source: 'verified-account.json' });
+
+  const validMetadataHome = createProbeHome('valid-metadata');
+  fileSystem.writeFileSync(
+    filePath.join(validMetadataHome, '.gemini', 'antigravity', 'account_metadata.json'),
+    JSON.stringify({ email: 'Owner.Example@example.com' }),
+  );
+  const validMetadataRun = runProbeWithHome(validMetadataHome);
+  assert.equal(validMetadataRun.status, 0, validMetadataRun.stderr);
+  const expectedEmailDigest = createHash('sha256').update('owner.example@example.com', 'utf8').digest('hex');
+  assert.deepEqual(JSON.parse(validMetadataRun.stdout), { identity_digest: expectedEmailDigest, source: 'account_metadata.json' });
+  assert.doesNotMatch(validMetadataRun.stdout + validMetadataRun.stderr, /owner\.example@example\.com/iu);
+
+  const validScopeHome = createProbeHome('valid-scope');
+  fileSystem.writeFileSync(filePath.join(validScopeHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'fixture-token-value');
+  fileSystem.writeFileSync(filePath.join(validScopeHome, '.config', 'antigravity', 'credential-user-scope'), 'valid_scope_0123456\n');
+  const validScopeRun = runProbeWithHome(validScopeHome);
+  assert.equal(validScopeRun.status, 0, validScopeRun.stderr);
+  const expectedScopeDigest = createHash('sha256').update('agy-credential-user-scope:valid_scope_0123456', 'utf8').digest('hex');
+  assert.deepEqual(JSON.parse(validScopeRun.stdout), { identity_digest: expectedScopeDigest, source: 'credential-user-scope' });
+  assert.doesNotMatch(validScopeRun.stdout + validScopeRun.stderr, /fixture-token-value|valid_scope_0123456/u);
+
+  // 2. Hardlink + symlink trên cả 3 đường đọc trỏ vào tệp OAuth (chứa JSON hợp lệ để chắc chắn không vượt qua nếu có đọc).
+  const candidateRelativePaths = [
+    ['verified', ['.local', 'state', 'harness-wsl-pilot', 'verified-account.json']],
+    ['metadata', ['.gemini', 'antigravity', 'account_metadata.json']],
+    ['scope', ['.config', 'antigravity', 'credential-user-scope']],
+  ];
+  for (const [label, relativeSegments] of candidateRelativePaths) {
+    const hardlinkHome = createProbeHome('hardlink-' + label);
+    const oauthPath = filePath.join(hardlinkHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+    const targetPath = filePath.join(hardlinkHome, ...relativeSegments);
+    fileSystem.writeFileSync(oauthPath, label === 'scope' ? 'valid_shaped_token_12345' : JSON.stringify({ identity_digest: 'c'.repeat(64) }));
+    fileSystem.linkSync(oauthPath, targetPath);
+    const hardlinkRun = runProbeWithHome(hardlinkHome);
+    assert.equal(hardlinkRun.status, 78, `hardlink ${label} must exit 78`);
+    assert.equal(hardlinkRun.stdout.trim(), '');
+    assertZeroDescriptorReadsOnForbiddenTarget(hardlinkHome);
+
+    const symlinkHome = createProbeHome('symlink-' + label);
+    const symlinkOauth = filePath.join(symlinkHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+    const symlinkTarget = filePath.join(symlinkHome, ...relativeSegments);
+    fileSystem.writeFileSync(symlinkOauth, label === 'scope' ? 'valid_shaped_token_67890' : JSON.stringify({ identity_digest: 'd'.repeat(64) }));
+    let symlinkCreated = false;
+    try {
+      fileSystem.symlinkSync(symlinkOauth, symlinkTarget);
+      symlinkCreated = true;
+    } catch {
+      symlinkCreated = false;
+    }
+    if (symlinkCreated) {
+      const symlinkRun = runProbeWithHome(symlinkHome);
+      assert.equal(symlinkRun.status, 78, `symlink ${label} must exit 78`);
+      assert.equal(symlinkRun.stdout.trim(), '');
+      assertZeroDescriptorReadsOnForbiddenTarget(symlinkHome);
+    }
+  }
+
+  // 3. Thiếu tệp OAuth -> nhánh credential-user-scope bị chặn fail-closed mã 78.
+  const missingOauthHome = createProbeHome('missing-oauth');
+  fileSystem.writeFileSync(filePath.join(missingOauthHome, '.config', 'antigravity', 'credential-user-scope'), 'valid_scope_9999999\n');
+  const missingOauthRun = runProbeWithHome(missingOauthHome);
+  assert.equal(missingOauthRun.status, 78);
+  assert.equal(missingOauthRun.stdout.trim(), '');
+
+  // 4. QA R6: PermissionError/OSError khi tra lstat đường OAuth -> fail-closed và os.read == 0 cho cả hai đường JSON.
+  for (const [label, relativeSegments, payload] of [
+    ['verified', ['.local', 'state', 'harness-wsl-pilot', 'verified-account.json'], JSON.stringify({ identity_digest: 'e'.repeat(64) })],
+    ['metadata', ['.gemini', 'antigravity', 'account_metadata.json'], JSON.stringify({ email: 'blocked@example.com' })],
+  ]) {
+    const deniedHome = createProbeHome('oauth-lstat-denied-' + label);
+    fileSystem.writeFileSync(filePath.join(deniedHome, ...relativeSegments), payload);
+    const permissionDeniedProgram = [
+      'import importlib.util, os, sys',
+      'spec = importlib.util.spec_from_file_location("probe_mod", sys.argv[1])',
+      'module = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(module)',
+      'read_calls = 0',
+      'original_read = os.read',
+      'original_lstat = os.lstat',
+      'def tracked_read(fd, n):',
+      '    global read_calls',
+      '    read_calls += 1',
+      '    return original_read(fd, n)',
+      'def denied_lstat(path, *args, **kwargs):',
+      '    if str(path).endswith("antigravity-oauth-token"):',
+      '        raise PermissionError("simulated EACCES on oauth path")',
+      '    return original_lstat(path, *args, **kwargs)',
+      'os.read = tracked_read',
+      'os.lstat = denied_lstat',
+      'outcome = module.read_declared_identity_metadata()',
+      'assert outcome is None, outcome',
+      'assert read_calls == 0, read_calls',
+      'print("FAIL_CLOSED_ZERO_READ_VERIFIED")',
+    ].join('\n');
+    const deniedRun = spawnSync(pythonExecutable, ['-B', '-c', permissionDeniedProgram, probeScriptPath], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1', HOME: deniedHome, USERPROFILE: deniedHome },
+    });
+    assert.equal(deniedRun.status, 0, deniedRun.stderr || deniedRun.stdout);
+    assert.match(deniedRun.stdout, /FAIL_CLOSED_ZERO_READ_VERIFIED/u);
+  }
+  assert.equal(fileSystem.existsSync(filePath.join(filePath.dirname(probeScriptPath), '__pycache__')), false);
+});
+
+test('A1 kiểm tra chủ động WSL2 nhận diện Gmail, gói PRO/FREE, User Linux và gắn nhãn có @ (OL-2026-12-03-A04)', async (testContext) => {
+  const calls = [];
+  const fixture = await createFixtureApplication(testContext, {
+    async executeAntigravityWindowsSubsystemCommand(executable, argumentsList) {
+      calls.push(argumentsList);
+      if (argumentsList[0] === '--list') return { stdout: Buffer.from(distributionListing, 'utf16le') };
+      if (argumentsList.includes('/bin/ls') && argumentsList.includes('/home')) {
+        return { stdout: Buffer.from('lost+found\nharness-pilot\n') };
+      }
+      if (argumentsList.includes('/usr/bin/timeout')) {
+        const accountDigest = (argumentsList[1] === 'Work-Beta' ? 'b' : 'a').repeat(64);
+        return { stdout: Buffer.from(JSON.stringify({ identity_digest: accountDigest })) };
+      }
+      if (argumentsList[1] === 'Work-Alpha') {
+        return { stdout: Buffer.from(JSON.stringify({
+          ok: true,
+          email: 'owner.pro@gmail.com',
+          plan_tier: 'Google AI Pro',
+        })) };
+      }
+      return { stdout: Buffer.from(JSON.stringify({
+        ok: true,
+        email: 'owner.free@gmail.com',
+        plan_tier: 'Antigravity Starter Quota',
+      })) };
+    },
+    antigravityWindowsSubsystemChatFixture(registration) {
+      return {
+        async collect() { return { value: Buffer.from(JSON.stringify({ command: { data: { groups: [] } } })) }; },
+        async listModels() { return { value: Buffer.from('gemini-4-neon\t' + registration.distributionName + '\n') }; },
+        async resolveLinuxWorkingDirectory() { return { value: '/mnt/d/fixture-lane' }; },
+      };
+    },
+  });
+  const { request, projectIdentifier } = fixture;
+  const inspectPath = environmentsPath + '/inspect';
+
+  // Chưa bấm kiểm tra: GET chỉ liệt kê, không đánh thức distro Stopped.
+  const initialList = await request(environmentsPath);
+  assert.equal(initialList.status, 200);
+  assert.equal(initialList.body.environments[0].accountEmail, null);
+  assert.deepEqual(calls, [['--list', '--verbose']]);
+
+  // Chưa xác thực bị chặn 401.
+  assert.equal((await request(inspectPath, { method: 'POST', body: { distributionName: 'Work-Alpha' }, authenticated: false })).status, 401);
+
+  // Chủ động kiểm tra Work-Alpha (Pro) và Work-Beta (Free).
+  const inspectedPro = await request(inspectPath, {
+    method: 'POST',
+    body: { distributionName: 'Work-Alpha', ['projectId']: projectIdentifier },
+  });
+  assert.equal(inspectedPro.status, 200);
+  assert.equal(inspectedPro.body.environment.detectedLinuxUser, 'harness-pilot');
+  assert.equal(inspectedPro.body.environment.accountEmail, 'owner.pro@gmail.com');
+  assert.equal(inspectedPro.body.environment.planTier, 'Google AI Pro');
+  assert.equal(inspectedPro.body.environment.planBadge, 'PRO');
+
+  const inspectedFree = await request(inspectPath, {
+    method: 'POST',
+    body: { distributionName: 'Work-Beta', ['projectId']: projectIdentifier },
+  });
+  assert.equal(inspectedFree.status, 200);
+  assert.equal(inspectedFree.body.environment.accountEmail, 'owner.free@gmail.com');
+  assert.equal(inspectedFree.body.environment.planBadge, 'FREE');
+
+  // Lần GET kế tiếp trả lại metadata trong RAM mà không gọi lại python/ls.
+  const callsBeforeSecondList = calls.length;
+  const cachedList = await request(environmentsPath);
+  assert.equal(cachedList.status, 200);
+  assert.equal(calls.length, callsBeforeSecondList + 1);
+  const alphaEntry = cachedList.body.environments.find((entry) => entry.distributionName === 'Work-Alpha');
+  assert.equal(alphaEntry.accountEmail, 'owner.pro@gmail.com');
+  assert.equal(alphaEntry.planBadge, 'PRO');
+
+  // Liên kết distro với nhãn chứa Gmail có ký tự '@' thành công.
+  const bound = await request(bindingsPath, {
+    method: 'POST',
+    body: {
+      distributionName: 'Work-Alpha',
+      linuxUser: 'harness-pilot',
+      label: 'owner.pro@gmail.com (PRO)',
+      ['projectId']: projectIdentifier,
+    },
+  });
+  assert.equal(bound.status, 201);
+  assert.equal(bound.body.profile.displayLabel, 'owner.pro@gmail.com (PRO)');
+});
+
+test('UAT 3.2 tạo WSL2 qua tar loại credential trước import và dọn archive khi thành công hoặc lỗi', async (testContext) => {
+  const calls = [];
+  const createdDistributions = [];
+  const fixture = await createFixtureApplication(testContext, {
+    /** Ghi archive giả qua descriptor mà WSL thật sẽ dùng và kiểm thư mục đích tại ranh giới import. */
+    async executeAntigravityWindowsSubsystemCommand(executable, commandArguments, options) {
+      assert.match(executable, /wsl\.exe$/iu);
+      assert.equal(options.shell, false);
+      calls.push(commandArguments);
+      if (commandArguments[0] === '--list') {
+        const importedListing = createdDistributions.map((name) => `${name} Stopped 2\r\n`).join('');
+        return { stdout: Buffer.from(distributionListing + importedListing, 'utf16le') };
+      }
+      if (commandArguments.includes('/bin/tar')) {
+        fileSystem.writeSync(options.stdio[1], 'fixture clean root file system');
+        if (commandArguments[1] === 'Work-Gamma') return { exitCode: 2 };
+        return { exitCode: 0 };
+      }
+      assert.equal(commandArguments[0], '--import');
+      const [, distributionName, installDirectory, archivePath] = commandArguments;
+      assert.equal(filePath.dirname(installDirectory), filePath.join(fixture.dataDirectory, 'wsl-distros'));
+      assert.equal(filePath.dirname(filePath.dirname(archivePath)), filePath.join(fixture.dataDirectory, 'wsl-exports'));
+      assert.equal(fileSystem.readFileSync(archivePath, 'utf8'), 'fixture clean root file system');
+      assert.deepEqual(commandArguments.slice(4), ['--version', '2']);
+      if (distributionName === 'Import-Fails') return { exitCode: 1 };
+      createdDistributions.push(distributionName);
+      return { exitCode: 0 };
+    },
+  });
+  const createPath = environmentsPath + '/create';
+  const input = { sourceDistributionName: 'Work-Alpha', newDistributionName: 'Work-Fresh' };
+  assert.equal((await fixture.request(createPath, { method: 'POST', body: input, authenticated: false })).status, 401);
+  assert.equal((await fixture.request(createPath, { method: 'POST', body: input, authenticated: 'incorrect-bearer' })).status, 401);
+  assert.deepEqual(calls, []);
+
+  /** Gửi cấu hình tạo distro qua route đã xác thực. */
+  const create = (overrides = {}) => fixture.request(createPath, { method: 'POST', body: { ...input, ...overrides } });
+  assert.equal((await create({ newDistributionName: 'Docker-DesktopDemo' })).status, 400);
+  assert.equal((await create({ newDistributionName: '../not-a-name' })).status, 400);
+  assert.equal((await create({ sourceDistributionName: 'Legacy' })).status, 400);
+  assert.equal((await create({ newDistributionName: 'work-beta' })).status, 409);
+  const response = await create();
+  assert.equal(response.status, 200);
+  assert.equal(response.body.distributionName, 'Work-Fresh');
+  assert.ok(response.body.environments.some((environment) => environment.distributionName === 'Work-Fresh' && environment.isWsl2));
+
+  const archive = calls.find((commandArguments) => commandArguments.includes('/bin/tar'));
+  assert.deepEqual(archive.slice(0, 6), ['--distribution', 'Work-Alpha', '--user', 'root', '--cd', '/']);
+  assert.ok(archive.includes('--one-file-system'));
+  assert.ok(archive.includes('--file=-'));
+  assert.deepEqual(archive.filter((argument) => argument.startsWith('--exclude=')).slice(0, 12), [
+    '--exclude=./home/*/.gemini', '--exclude=./home/*/.config/antigravity', '--exclude=./home/*/.local/state/harness-wsl-pilot',
+    '--exclude=./root/.gemini', '--exclude=./root/.config/antigravity', '--exclude=./root/.local/state/harness-wsl-pilot',
+    '--exclude=./tmp/*', '--exclude=./proc/*', '--exclude=./sys/*', '--exclude=./dev/*', '--exclude=./run/*', '--exclude=./mnt/*',
+  ]);
+  assert.equal(calls.some((commandArguments) => commandArguments.includes('--export')), false);
+  assert.deepEqual(fileSystem.readdirSync(filePath.join(fixture.dataDirectory, 'wsl-exports')), []);
+  assert.equal((await create()).status, 409);
+  assert.equal((await create({ newDistributionName: 'Import-Fails' })).status, 502);
+  const previousImports = calls.filter((commandArguments) => commandArguments[0] === '--import').length;
+  assert.equal((await create({ sourceDistributionName: 'Work-Gamma', newDistributionName: 'Archive-Fails' })).status, 502);
+  assert.equal(calls.filter((commandArguments) => commandArguments[0] === '--import').length, previousImports);
+  assert.deepEqual(fileSystem.readdirSync(filePath.join(fixture.dataDirectory, 'wsl-exports')), []);
+  assert.equal(fileSystem.readdirSync(filePath.join(fixture.dataDirectory, 'wsl-distros')).length, 1);
+});
+
+test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và xác nhận xóa đúng distro WSL2', async (testContext) => {
+  const loginPath = environmentsPath + '/sign-in';
+  const authorizationUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=fixture';
+  const signedOutDistributions = new Set();
+  const removedDistributions = new Set();
+  const childProcesses = [];
+  const lifecycleEvents = [];
+  const receivedCodes = [];
+  let issueInvalidAuthorizationUrl = false;
+  const fixture = await createFixtureApplication(testContext, {
+    /** Lệnh fixture chỉ mô phỏng phản hồi WSL, việc gỡ binding vẫn đi qua SQLite và tệp cấu hình thật của fixture. */
+    async executeAntigravityWindowsSubsystemCommand(executable, commandArguments, options) {
+      assert.match(executable, /wsl\.exe$/iu);
+      assert.equal(options.shell, false);
+      const distributionName = commandArguments[1];
+      if (commandArguments[0] === '--list') {
+        const listing = distributionListing.split('\r\n').filter((line) =>
+          !removedDistributions.has(line.trim().split(/\s+/u).filter((word) => word !== '*')[0])).join('\r\n');
+        return { stdout: Buffer.from(listing, 'utf16le') };
+      }
+      if (commandArguments[0] === '--unregister') {
+        lifecycleEvents.push(['unregister', distributionName]);
+        removedDistributions.add(distributionName);
+        return { exitCode: 0 };
+      }
+      if (commandArguments.includes('/bin/ls')) return { stdout: Buffer.from('fixture-owner\n') };
+      if (commandArguments.includes('--sign-out')) {
+        assert.equal(commandArguments[3], 'fixture-owner');
+        assert.ok(commandArguments.includes('/usr/bin/python3'));
+        assert.ok(commandArguments.some((argument) => argument.includes('os.unlink') && argument.includes('credential-user-scope')));
+        lifecycleEvents.push(['unlink', distributionName]);
+        signedOutDistributions.add(distributionName);
+        return { exitCode: 0 };
+      }
+      if (commandArguments.includes('/usr/bin/timeout')) {
+        return { stdout: Buffer.from(JSON.stringify({ identity_digest: (distributionName === 'Work-Beta' ? 'b' : 'a').repeat(64) })) };
+      }
+      if (signedOutDistributions.has(distributionName)) {
+        return { stdout: Buffer.from(JSON.stringify({ reason: 'NOT_SIGNED_IN' })) };
+      }
+      return { stdout: Buffer.from(JSON.stringify({ email: 'fixture-wsl@example.test', plan_tier: 'Google AI Pro' })) };
+    },
+    /** Tạo tiến trình OAuth giả với stdin thật để kiểm mã được gửi qua pipe và EOF kết thúc đúng tiến trình. */
+    spawnAntigravityWindowsSubsystemSignIn(executable, commandArguments, options) {
+      assert.match(executable, /wsl\.exe$/iu);
+      assert.equal(options.shell, false);
+      const distributionName = commandArguments[1];
+      assert.deepEqual(commandArguments.slice(2, 10), ['--user', 'fixture-owner', '--cd', '/', '--exec', '/usr/bin/python3', '-B', '-c']);
+      assert.match(commandArguments[10], /TIOCSWINSZ/u);
+      lifecycleEvents.push(['spawn', distributionName]);
+      const childProcess = new EventEmitter();
+      childProcess.stdin = new PassThrough();
+      childProcess.stdout = new PassThrough();
+      let closed = false;
+      /** Mô phỏng tiến trình đóng sau khi đã gửi sự kiện cuối cùng qua stdout. */
+      function finish(exitCode) {
+        if (closed) return;
+        closed = true;
+        if (exitCode === 0) {
+          signedOutDistributions.delete(distributionName);
+          childProcess.stdout.write(JSON.stringify({ event: 'completed' }) + '\n');
+        }
+        childProcess.stdout.end();
+        lifecycleEvents.push(['stop', distributionName]);
+        childProcess.emit('close', exitCode);
+      }
+      childProcess.stdin.on('data', (chunk) => { receivedCodes.push(JSON.parse(chunk.toString('utf8'))); });
+      childProcess.stdin.once('finish', () => finish(1));
+      childProcess.kill = () => finish(1);
+      childProcesses.push({ finish });
+      queueMicrotask(() => childProcess.stdout.write(JSON.stringify({ event: 'auth_url',
+        url: issueInvalidAuthorizationUrl ? 'https://accounts.google.com.example.test/o/oauth2/auth' : authorizationUrl }) + '\n'));
+      return childProcess;
+    },
+    /** Trả quota và mẫu model cục bộ để việc gắn hồ sơ không gọi CLI hoặc OAuth thật. */
+    antigravityWindowsSubsystemChatFixture() {
+      return {
+        async collect() { return { value: Buffer.from(JSON.stringify({ command: { data: { groups: [] } } })) }; },
+        async listModels() { return { value: Buffer.from('gemini-4-neon\tFixture\n') }; },
+      };
+    },
+  });
+  const { application, request, dataDirectory, fixturePasscode } = fixture;
+  const signOutPath = environmentsPath + '/sign-out';
+  const deletePath = environmentsPath + '/delete-distribution';
+  const alpha = { distributionName: 'Work-Alpha' };
+  const beta = { distributionName: 'Work-Beta' };
+  const typedBeta = { ...beta, confirmDistributionName: beta.distributionName };
+  /** Gửi POST lifecycle với Bearer fixture hoặc Bearer đã chọn cho ca từ chối. */
+  const post = (pathname, body, authenticated = true) => request(pathname, { method: 'POST', body, authenticated });
+  /** Lấy loginId từ phiên đã mở để đọc trạng thái qua GET. */
+  const loginQuery = (loginIdentifier) => `${loginPath}?loginId=${loginIdentifier}`;
+  const deniedRequests = [[loginPath, alpha], [loginPath + '/submit-code', { loginId: 'missing', authorizationCode: 'fixture' }],
+    [loginPath + '/cancel', { loginId: 'missing' }], [signOutPath, alpha], [deletePath, typedBeta]];
+  for (const authenticated of [false, 'incorrect-bearer']) {
+    assert.equal((await request(loginQuery('missing'), { authenticated })).status, 401);
+    for (const [pathname, body] of deniedRequests) assert.equal((await post(pathname, body, authenticated)).status, 401);
+  }
+  assert.deepEqual(lifecycleEvents, []);
+
+  const inspected = await post(environmentsPath + '/inspect', alpha);
+  assert.equal(inspected.body.environment.accountEmail, 'fixture-wsl@example.test');
+  const started = await post(loginPath, alpha);
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  const { loginId: loginIdentifier } = started.body;
+  assert.equal(started.body.authorizationUrl, authorizationUrl);
+  assert.equal(started.body.linuxUser, 'fixture-owner');
+  assert.equal((await request(loginQuery(loginIdentifier))).body.state, 'WAITING_FOR_CODE');
+  const anotherOwner = application.engine.login({ username: 'owner', password: fixturePasscode });
+  assert.equal((await request(loginQuery(loginIdentifier), { authenticated: anotherOwner.token })).status, 404);
+  assert.equal((await post(loginPath, alpha)).status, 409);
+  const invalidCode = await post(loginPath + '/submit-code', { loginId: loginIdentifier, authorizationCode: 'code\r\n' });
+  assert.equal(invalidCode.status, 400);
+  assert.deepEqual(receivedCodes, []);
+  const authorizationCode = 'fixture/code+value';
+  const submitted = await post(loginPath + '/submit-code', { loginId: loginIdentifier, authorizationCode });
+  assert.equal(submitted.status, 200);
+  assert.equal(submitted.body.state, 'VERIFYING');
+  assert.equal(submitted.body.authorizationUrl, null);
+  assert.equal(submitted.body.environments.find((environment) => environment.distributionName === alpha.distributionName).accountEmail, null);
+  assert.deepEqual(receivedCodes, [{ code: authorizationCode }]);
+  assert.equal(JSON.stringify(submitted.body).includes(authorizationCode), false);
+  childProcesses[0].finish(0);
+  assert.equal((await request(loginQuery(loginIdentifier))).body.state, 'COMPLETED');
+
+  const cancelledAttempt = await post(loginPath, beta);
+  const cancelled = await post(loginPath + '/cancel', { loginId: cancelledAttempt.body.loginId });
+  assert.equal(cancelled.body.state, 'CANCELLED');
+  assert.equal(cancelled.body.authorizationUrl, null);
+  assert.deepEqual(lifecycleEvents.at(-1), ['stop', beta.distributionName]);
+  issueInvalidAuthorizationUrl = true;
+  assert.equal((await post(loginPath, beta)).status, 502);
+  issueInvalidAuthorizationUrl = false;
+
+  assert.equal((await post(bindingsPath, { ...alpha, linuxUser: 'fixture-owner' })).status, 201);
+  const signedOut = await post(signOutPath, alpha);
+  assert.equal(signedOut.status, 200);
+  assert.equal(signedOut.body.distributionName, alpha.distributionName);
+  assert.equal(signedOut.body.environments.find((environment) => environment.distributionName === alpha.distributionName).bindingId, null);
+  assert.deepEqual(lifecycleEvents.at(-1), ['unlink', alpha.distributionName]);
+  assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory), []);
+  assert.equal((await post(loginPath, alpha)).status, 200);
+  assert.equal((await post(signOutPath, alpha)).status, 200);
+  assert.deepEqual(lifecycleEvents.slice(-2), [['stop', alpha.distributionName], ['unlink', alpha.distributionName]]);
+
+  assert.equal((await post(bindingsPath, { ...beta, linuxUser: 'fixture-owner' })).status, 201);
+  const switchedAccount = await post(loginPath, { ...beta, replaceExisting: true });
+  assert.equal(switchedAccount.status, 200);
+  assert.deepEqual(lifecycleEvents.slice(-2), [['unlink', beta.distributionName], ['spawn', beta.distributionName]]);
+  assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory), []);
+  assert.equal((await post(deletePath, { ...beta, confirmDistributionName: 'Work-Alpha' })).status, 400);
+  assert.equal((await post(deletePath, { distributionName: 'docker-desktop-data', confirmDistributionName: 'docker-desktop-data' })).status, 400);
+  assert.equal(removedDistributions.size, 0);
+  const removed = await post(deletePath, typedBeta);
+  assert.equal(removed.body.removedDistribution, beta.distributionName);
+  assert.equal(removed.body.environments.some((environment) => environment.distributionName === beta.distributionName), false);
+  assert.deepEqual(lifecycleEvents.slice(-2), [['stop', beta.distributionName], ['unregister', beta.distributionName]]);
+
+  const gamma = { distributionName: 'Work-Gamma', linuxUser: 'fixture-owner' };
+  assert.equal((await post(bindingsPath, gamma)).status, 201);
+  assert.equal((await post(deletePath, { distributionName: gamma.distributionName, confirmDistributionName: gamma.distributionName })).status, 200);
+  assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory), []);
+  assert.equal((await post(loginPath, alpha)).status, 200);
+  await application.close();
+  assert.deepEqual(lifecycleEvents.at(-1), ['stop', alpha.distributionName]);
+});

@@ -1,65 +1,153 @@
 {
   "schemaVersion": 2,
-  "updatedAt": "2026-11-26T22:24:00+07:00",
-  "ownerApprovalOlId": "OL-2026-11-26-A32",
+  "updatedAt": "2026-12-03T09:20:00+07:00",
+  "ownerApprovalOlId": "OL-2026-12-03-A12",
   "assignmentTicketPolicies": {
     "m4-x23": {
       "policyId": "M4-X23",
       "approvalId": "OL-2026-11-28-X23",
       "provider": "codex",
       "serviceTier": "fast",
-      "readOnlyRoles": ["RESEARCHER", "TESTER", "CTO"],
-      "writerRoles": ["EXECUTOR"],
+      "readOnlyRoles": [
+        "RESEARCHER",
+        "TESTER",
+        "CTO"
+      ],
+      "writerRoles": [
+        "EXECUTOR"
+      ],
       "taskBundles": {
         "harness-m4-gate7": {
           "phase": "PHASE_1_DISCOVERY",
           "slots": {
-            "m4-r": { "role": "RESEARCHER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 1 }
+            "m4-r": {
+              "role": "RESEARCHER",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 1
+            }
           }
         },
         "harness-m4-1-2a": {
           "phase": "PHASE_2_EXECUTION",
           "branchSlug": "lane1-m4-1-2a",
           "slots": {
-            "m4-1-2a-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 61, "supplementalApprovalOlId": "OL-2026-11-30-X38" },
-            "m4-1-2a-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
-            "m4-1-2a-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+            "m4-1-2a-s3": {
+              "role": "EXECUTOR",
+              "model": "gpt-6-luna",
+              "effort": "max",
+              "maxTurns": 61,
+              "supplementalApprovalOlId": "OL-2026-11-30-X38"
+            },
+            "m4-1-2a-s4": {
+              "role": "TESTER",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            },
+            "m4-1-2a-s5": {
+              "role": "CTO",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            }
           }
         },
         "harness-m4-1-2b": {
           "phase": "PHASE_2_EXECUTION",
           "branchSlug": "lane2-m4-1-2b",
           "slots": {
-            "m4-1-2b-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 5 },
-            "m4-1-2b-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
-            "m4-1-2b-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+            "m4-1-2b-s3": {
+              "role": "EXECUTOR",
+              "model": "gpt-6-luna",
+              "effort": "max",
+              "maxTurns": 5
+            },
+            "m4-1-2b-s4": {
+              "role": "TESTER",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            },
+            "m4-1-2b-s5": {
+              "role": "CTO",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            }
           }
         },
         "harness-m4-1-quota-windows": {
           "phase": "PHASE_2_EXECUTION",
           "branchSlug": "lane5-m4-1-quota-windows",
           "slots": {
-            "m4-1-quota-windows-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 3, "supplementalApprovalOlId": "OL-2026-11-30-X38" },
-            "m4-1-quota-windows-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
-            "m4-1-quota-windows-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+            "m4-1-quota-windows-s3": {
+              "role": "EXECUTOR",
+              "model": "gpt-6-luna",
+              "effort": "max",
+              "maxTurns": 3,
+              "supplementalApprovalOlId": "OL-2026-11-30-X38"
+            },
+            "m4-1-quota-windows-s4": {
+              "role": "TESTER",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            },
+            "m4-1-quota-windows-s5": {
+              "role": "CTO",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            }
           }
         },
         "harness-m4-2-3a": {
           "phase": "PHASE_2_EXECUTION",
           "branchSlug": "lane3-m4-2-3a",
           "slots": {
-            "m4-2-3a-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 3 },
-            "m4-2-3a-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
-            "m4-2-3a-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+            "m4-2-3a-s3": {
+              "role": "EXECUTOR",
+              "model": "gpt-6-luna",
+              "effort": "max",
+              "maxTurns": 3
+            },
+            "m4-2-3a-s4": {
+              "role": "TESTER",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            },
+            "m4-2-3a-s5": {
+              "role": "CTO",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            }
           }
         },
         "harness-m4-2-3b": {
           "phase": "PHASE_2_EXECUTION",
           "branchSlug": "lane4-m4-2-3b",
           "slots": {
-            "m4-2-3b-s3": { "role": "EXECUTOR", "model": "gpt-6-luna", "effort": "max", "maxTurns": 3 },
-            "m4-2-3b-s4": { "role": "TESTER", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 },
-            "m4-2-3b-s5": { "role": "CTO", "model": "gpt-6.2-sol", "effort": "high", "maxTurns": 2 }
+            "m4-2-3b-s3": {
+              "role": "EXECUTOR",
+              "model": "gpt-6-luna",
+              "effort": "max",
+              "maxTurns": 3
+            },
+            "m4-2-3b-s4": {
+              "role": "TESTER",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            },
+            "m4-2-3b-s5": {
+              "role": "CTO",
+              "model": "gpt-6.2-sol",
+              "effort": "high",
+              "maxTurns": 2
+            }
           }
         }
       }
@@ -78,18 +166,32 @@
     "configKey": "service_tier",
     "configValue": "fast",
     "speedMultiplier": 1.5,
-    "promoFreeWorkspaces": ["BUSINESS"],
+    "promoFreeWorkspaces": [
+      "BUSINESS"
+    ],
     "promoFreeUntilLocal": "2026-12-31T23:59:59+07:00",
     "promoCutoffUtc": "2026-12-31T17:00:00Z",
-    "allowedProfileModes": ["auto_promo", "always_on", "off"],
+    "allowedProfileModes": [
+      "auto_promo",
+      "always_on",
+      "off"
+    ],
     "defaultProfileMode": "auto_promo",
     "evaluateAtDispatchTime": true
   },
   "banned": {
-    "models": ["gemini-3.8-flash", "gemini-flash", "gemini-flash-lite"],
-    "crossEcosystem": ["claude-inside-antigravity"],
+    "models": [
+      "gemini-3.8-flash",
+      "gemini-flash",
+      "gemini-flash-lite"
+    ],
+    "crossEcosystem": [
+      "claude-inside-antigravity"
+    ],
     "efforts": {
-      "claude": ["max"]
+      "claude": [
+        "max"
+      ]
     }
   },
   "providers": {
@@ -97,16 +199,80 @@
       "displayName": "Google Antigravity (Gemini 4)",
       "cli": "agy",
       "profileFlag": "--app-data-dir",
-      "usageCommand": ["agy", "--print", "/usage", "--output-format", "json"],
-      "modelsCommand": ["agy", "models"],
-      "efforts": ["low", "medium", "high", "xhigh"],
+      "usageCommand": [
+        "agy",
+        "--print",
+        "/usage",
+        "--output-format",
+        "json"
+      ],
+      "modelsCommand": [
+        "agy",
+        "models"
+      ],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "models": {
-        "gemini-pro-orchestrator-neon": { "label": "Orchestrator (Neon)", "roles": ["ORCHESTRATOR"] },
-        "gemini-pro-orchestrator-argon": { "label": "Orchestrator (Argon)", "roles": ["ORCHESTRATOR"], "sunsetAt": "2026-11-30T00:00:00+07:00", "fallbackModel": "gemini-pro-orchestrator-neon" },
-        "gemini-4-neon": { "label": "Gemini 4 Neon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO"] },
-        "gemini-4-argon": { "label": "Gemini 4 Argon", "roles": ["ORCHESTRATOR", "PLANNER", "CTO"], "sunsetAt": "2026-11-30T00:00:00+07:00", "fallbackModel": "gemini-4-neon", "fallbackEffort": "xhigh" },
-        "gemini-4-hydrogen": { "label": "Gemini 4 Hydrogen", "roles": ["COMMENTER"], "minEffort": "high" },
-        "gemini-4-carbon": { "label": "Gemini 4 Carbon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO"] }
+        "gemini-pro-orchestrator-neon": {
+          "label": "Orchestrator (Neon)",
+          "roles": [
+            "ORCHESTRATOR"
+          ]
+        },
+        "gemini-pro-orchestrator-argon": {
+          "label": "Orchestrator (Argon)",
+          "roles": [
+            "ORCHESTRATOR"
+          ],
+          "sunsetAt": "2026-11-30T00:00:00+07:00",
+          "fallbackModel": "gemini-pro-orchestrator-neon"
+        },
+        "gemini-4-neon": {
+          "label": "Gemini 4 Neon",
+          "roles": [
+            "ORCHESTRATOR",
+            "PLANNER",
+            "RESEARCHER",
+            "MAINTAINER",
+            "LEAD",
+            "EXECUTOR",
+            "TESTER",
+            "CTO",
+            "REVIEWER"
+          ]
+        },
+        "gemini-4-argon": {
+          "label": "Gemini 4 Argon",
+          "roles": [
+            "ORCHESTRATOR",
+            "PLANNER",
+            "CTO"
+          ],
+          "sunsetAt": "2026-11-30T00:00:00+07:00",
+          "fallbackModel": "gemini-4-neon",
+          "fallbackEffort": "xhigh"
+        },
+        "gemini-4-hydrogen": {
+          "label": "Gemini 4 Hydrogen",
+          "roles": [
+            "COMMENTER"
+          ],
+          "minEffort": "high"
+        },
+        "gemini-4-carbon": {
+          "label": "Gemini 4 Carbon",
+          "roles": [
+            "ORCHESTRATOR",
+            "PLANNER",
+            "RESEARCHER",
+            "MAINTAINER",
+            "CTO"
+          ]
+        }
       }
     },
     "codex": {
@@ -115,26 +281,93 @@
       "profileEnv": "CODEX_HOME",
       "supportsMultiWorkspaceDiscovery": true,
       "supportsFastMode": true,
-      "efforts": ["low", "medium", "high", "xhigh"],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "models": {
-        "gpt-6.2-sol": { "label": "GPT-6.2 Sol", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "EXECUTOR", "TESTER"] },
-        "gpt-6.2-astra": { "label": "GPT-6.2 Astra", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "CTO", "TESTER", "REVIEWER"] }
+        "gpt-6.2-sol": {
+          "label": "GPT-6.2 Sol",
+          "roles": [
+            "ORCHESTRATOR",
+            "PLANNER",
+            "RESEARCHER",
+            "MAINTAINER",
+            "LEAD",
+            "EXECUTOR",
+            "TESTER",
+            "CTO",
+            "REVIEWER"
+          ]
+        },
+        "gpt-6.2-astra": {
+          "label": "GPT-6.2 Astra",
+          "roles": [
+            "ORCHESTRATOR",
+            "PLANNER",
+            "RESEARCHER",
+            "MAINTAINER",
+            "LEAD",
+            "CTO",
+            "TESTER",
+            "REVIEWER"
+          ]
+        }
       }
     },
     "claude": {
       "displayName": "Anthropic Claude Code",
       "cli": "claude",
       "profileEnv": "CLAUDE_CONFIG_DIR",
-      "efforts": ["low", "medium", "high", "xhigh"],
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
       "models": {
-        "claude-opus-5.5": { "label": "Claude Opus 5.5", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO", "REVIEWER"] },
-        "claude-sonnet-5.5": { "label": "Claude Sonnet 5.5", "roles": ["PLANNER", "RESEARCHER", "MAINTAINER", "EXECUTOR", "TESTER", "LEAD"] }
+        "claude-opus-5.5": {
+          "label": "Claude Opus 5.5",
+          "roles": [
+            "ORCHESTRATOR",
+            "PLANNER",
+            "RESEARCHER",
+            "MAINTAINER",
+            "CTO",
+            "REVIEWER"
+          ]
+        },
+        "claude-sonnet-5.5": {
+          "label": "Claude Sonnet 5.5",
+          "roles": [
+            "PLANNER",
+            "RESEARCHER",
+            "MAINTAINER",
+            "EXECUTOR",
+            "TESTER",
+            "LEAD"
+          ]
+        }
       }
     }
   },
   "customProviderSchema": {
-    "requiredFields": ["id", "displayName", "cli", "modelFlag", "effortFlag", "models"],
-    "optionalFields": ["profileEnv", "profileFlag", "usageCommand", "supportsFastMode"]
+    "requiredFields": [
+      "id",
+      "displayName",
+      "cli",
+      "modelFlag",
+      "effortFlag",
+      "models"
+    ],
+    "optionalFields": [
+      "profileEnv",
+      "profileFlag",
+      "usageCommand",
+      "supportsFastMode"
+    ]
   },
   "defaultPreset": "harness-default",
   "presets": {
@@ -142,57 +375,193 @@
       "label": "Harness Default (Gemini + Codex)",
       "description": "Gemini điều phối và khảo sát. Codex thực thi và kiểm định. Harness định tuyến theo hạn mức còn lại.",
       "roles": {
-        "ORCHESTRATOR": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high", "userSelectableEffort": true },
-        "PLANNER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
-        "RESEARCHER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
-        "MAINTAINER": { "provider": "antigravity", "model": "gemini-4-neon", "effort": "high" },
-        "LEAD": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh" },
-        "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "TESTER": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "CTO": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
-        "COMMENTER": { "provider": "antigravity", "model": "gemini-4-hydrogen", "effort": "high" }
+        "ORCHESTRATOR": {
+          "provider": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high",
+          "userSelectableEffort": true
+        },
+        "PLANNER": {
+          "provider": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high"
+        },
+        "RESEARCHER": {
+          "provider": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high"
+        },
+        "MAINTAINER": {
+          "provider": "antigravity",
+          "model": "gemini-4-neon",
+          "effort": "high"
+        },
+        "LEAD": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "xhigh"
+        },
+        "EXECUTOR": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        },
+        "TESTER": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        },
+        "CTO": {
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "effort": "medium"
+        },
+        "COMMENTER": {
+          "provider": "antigravity",
+          "model": "gemini-4-hydrogen",
+          "effort": "high"
+        }
       }
     },
     "claude-codex-hybrid": {
       "label": "Claude Code + Codex Hybrid",
       "description": "Dành cho người dùng kết hợp Claude Code điều phối/review với Codex thực thi tốc độ cao.",
       "roles": {
-        "ORCHESTRATOR": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high", "userSelectableEffort": true },
-        "PLANNER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high" },
-        "RESEARCHER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
-        "MAINTAINER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
-        "LEAD": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh" },
-        "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "TESTER": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "CTO": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" }
+        "ORCHESTRATOR": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "high",
+          "userSelectableEffort": true
+        },
+        "PLANNER": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "high"
+        },
+        "RESEARCHER": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        },
+        "MAINTAINER": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        },
+        "LEAD": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "xhigh"
+        },
+        "EXECUTOR": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        },
+        "TESTER": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        },
+        "CTO": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        }
       }
     },
     "all-codex": {
       "label": "All-Codex Team",
       "description": "Dành cho người dùng chỉ sử dụng gói Codex Subscription.",
       "roles": {
-        "ORCHESTRATOR": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium", "userSelectableEffort": true },
-        "PLANNER": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
-        "RESEARCHER": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
-        "MAINTAINER": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" },
-        "LEAD": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "xhigh" },
-        "EXECUTOR": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "TESTER": { "provider": "codex", "model": "gpt-6.2-sol", "effort": "high" },
-        "CTO": { "provider": "codex", "model": "gpt-6.2-astra", "effort": "medium" }
+        "ORCHESTRATOR": {
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "effort": "medium",
+          "userSelectableEffort": true
+        },
+        "PLANNER": {
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "effort": "medium"
+        },
+        "RESEARCHER": {
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "effort": "medium"
+        },
+        "MAINTAINER": {
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "effort": "medium"
+        },
+        "LEAD": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "xhigh"
+        },
+        "EXECUTOR": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        },
+        "TESTER": {
+          "provider": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high"
+        },
+        "CTO": {
+          "provider": "codex",
+          "model": "gpt-6.2-astra",
+          "effort": "medium"
+        }
       }
     },
     "all-claude": {
       "label": "All-Claude Code Team",
       "description": "Dành cho người dùng chỉ sử dụng Claude Code.",
       "roles": {
-        "ORCHESTRATOR": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high", "userSelectableEffort": true },
-        "PLANNER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "high" },
-        "RESEARCHER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
-        "MAINTAINER": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
-        "LEAD": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" },
-        "EXECUTOR": { "provider": "claude", "model": "claude-sonnet-5.5", "effort": "high" },
-        "TESTER": { "provider": "claude", "model": "claude-sonnet-5.5", "effort": "high" },
-        "CTO": { "provider": "claude", "model": "claude-opus-5.5", "effort": "medium" }
+        "ORCHESTRATOR": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "high",
+          "userSelectableEffort": true
+        },
+        "PLANNER": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "high"
+        },
+        "RESEARCHER": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        },
+        "MAINTAINER": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        },
+        "LEAD": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        },
+        "EXECUTOR": {
+          "provider": "claude",
+          "model": "claude-sonnet-5.5",
+          "effort": "high"
+        },
+        "TESTER": {
+          "provider": "claude",
+          "model": "claude-sonnet-5.5",
+          "effort": "high"
+        },
+        "CTO": {
+          "provider": "claude",
+          "model": "claude-opus-5.5",
+          "effort": "medium"
+        }
       }
     }
   }

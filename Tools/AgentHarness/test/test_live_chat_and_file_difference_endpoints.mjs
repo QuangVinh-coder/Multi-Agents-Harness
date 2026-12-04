@@ -81,17 +81,18 @@ async function createChatHttpFixture(testContext, { chatExecutor, m32Options = {
   return { ...fixture, app, token, url, requestJson };
 }
 
-// Mô phỏng v24 không có bảng chat mới, rồi xác nhận migration lên v26, reopen và từ chối v27 trước khi ghi.
-test('M4.1 SQLite · v24 upgrades to v27 and v28 stays byte-identical', (t) => {
+// Mô phỏng v24 không có bảng chat mới, rồi xác nhận migration lên v30 và từ chối v31 trước khi ghi.
+test('M4.1 SQLite · v24 upgrades to v30 and v31 stays byte-identical', (t) => {
   const dataDirectory = fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'harness-m4-v25-'));
   t.after(() => fileSystem.rmSync(dataDirectory, { recursive: true, force: true, maxRetries: 5 }));
   const initialDatabase = openHarnessDatabase({ dataDir: dataDirectory });
-  assert.equal(initialDatabase.db.prepare('PRAGMA user_version').get().user_version, 27);
+  assert.equal(initialDatabase.db.prepare('PRAGMA user_version').get().user_version, 30);
   initialDatabase.close();
 
   const databasePath = filePath.join(dataDirectory, 'harness_state.db');
   const version24Database = new DatabaseSync(databasePath);
   version24Database.exec(`
+    DROP TABLE chat_message_deltas;
     DROP TABLE chat_attachments;
     DROP TABLE chat_messages;
     DROP INDEX idx_chat_runs_one_active_per_session;
@@ -101,7 +102,7 @@ test('M4.1 SQLite · v24 upgrades to v27 and v28 stays byte-identical', (t) => {
   version24Database.close();
 
   const migratedDatabase = openHarnessDatabase({ dataDir: dataDirectory });
-  assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 27);
+  assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 30);
   assert.equal(migratedDatabase.db.prepare('SELECT COUNT(*) AS count FROM account_pool').get().count, 2);
   assert.ok(migratedDatabase.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'").get());
   for (const tableName of ['chat_conversations', 'chat_message_retirements', 'chat_rewind_previews', 'chat_rewind_commits']) {
@@ -146,9 +147,9 @@ test('M4.1 SQLite · v24 upgrades to v27 and v28 stays byte-identical', (t) => {
   }
   normalizedDatabase.close();
 
-  const version28Database = new DatabaseSync(databasePath);
-  version28Database.exec('PRAGMA user_version = 28');
-  version28Database.close();
+  const version31Database = new DatabaseSync(databasePath);
+  version31Database.exec('PRAGMA user_version = 31');
+  version31Database.close();
   const beforeRejectedOpen = fileSystem.readFileSync(databasePath);
   assert.throws(() => openHarnessDatabase({ dataDir: dataDirectory }), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
   assert.deepEqual(fileSystem.readFileSync(databasePath), beforeRejectedOpen);
@@ -341,8 +342,8 @@ test('M4.1 Antigravity WSL chat · bound launch and confirmed unit stop', async 
     const wrongBinding = await fixture.requestJson('/api/chat/stream', { projectId, taskId,
       requestId: 'm4-wsl-chat-wrong-binding', text: 'must not reach Windows AGY', mode: 'plan_only',
       model: 'gemini-4-neon', effort: 'high', fast: false, profileId: 'antigravity-wsl-chat' });
-    assert.equal(wrongBinding.status, 409, JSON.stringify(wrongBinding.body));
-    assert.equal(wrongBinding.body.error, 'ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
+    assert.equal(wrongBinding.status, 403, JSON.stringify(wrongBinding.body));
+    assert.equal(wrongBinding.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
     assert.equal(processRequests.length, 0);
     assert.deepEqual(transportEvents, []);
     database.prepare('UPDATE account_profiles SET auth_dir=? WHERE profile_id=?')

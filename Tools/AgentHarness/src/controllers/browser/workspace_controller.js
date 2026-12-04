@@ -66,6 +66,8 @@ const FALLBACK_POLICY = {
   },
 };
 
+export { FALLBACK_POLICY as fallbackModelPolicy };
+
 /** Ghép đường dẫn API với các tham số query đã mã hóa. */
 const endpoint = (pathname, query) => pathname + '?' + new URLSearchParams(query);
 
@@ -765,12 +767,6 @@ export function createWorkspaceController(view) {
     pickFolder: (title, signal) => request('/api/system/pick-folder', { title }, signal),
     /** Liệt kê tài khoản CLI đã phát hiện, có thể yêu cầu máy chủ quét lại. */
     discoverAccounts: (refresh, signal) => request('/api/accounts/discovered' + (refresh ? '?refresh=1' : ''), undefined, signal),
-    /** Đọc danh sách phê duyệt chuyển khác hãng đang chờ Owner xác nhận (POL-06). */
-    loadCrossProviderApprovals: (signal) => request('/api/approvals/cross-provider?status=PENDING', undefined, signal),
-    /** Gửi quyết định phê duyệt hoặc từ chối chuyển khác hãng (POL-06). */
-    decideCrossProviderApproval: (approvalId, decision, signal) => request('/api/approvals/cross-provider/decide', {
-      approvalId, decision, decisionChannel: 'desktop',
-    }, signal),
     /** Khám phá đa workspace cho hồ sơ Codex (Phương án A có fallback Phương án B — ACC-02). */
     discoverCodexWorkspaces: (profileId, signal) => request('/api/account-profiles/discover-workspaces', { profileId }, signal),
     /** Tải Rules và Skills đã gộp cho đường dẫn dự án. */

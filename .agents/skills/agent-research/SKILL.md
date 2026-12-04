@@ -67,3 +67,7 @@ node .agents/skills/agent-research/scripts/run_research.mjs `
    - **Severity:** `BLOCKER` | `RISK` | `INFO`.
    - **Suggested Plan Change:** Đề xuất sửa plan (nếu có).
 2. Planner hoặc reviewer độc lập kiểm chứng từng mục `BLOCKER`/`RISK` bằng cách mở đoạn mã, kiểm nguồn ngoài theo đúng phiên bản, hoặc chạy phép thử phù hợp (`SG-05`, `EV-09`). Ghi kết luận `XÁC NHẬN` / `SAI` / `chưa kiểm chứng` vào mục `## Planner/reviewer kiểm chứng` ở cuối báo cáo.
+
+## Gate 7 hậu H1 — Thẩm định ngữ nghĩa AC liên miền
+
+Khi một AC được dùng chung cho từ 3 REQ trên ít nhất 2 miền, đối chiếu từng cặp REQ–AC với hành vi, bước kiểm và oracle có thể phân biệt sai lệch của từng miền. Rà thêm authorityEvidence nếu validator đánh dấu chưa đủ ngữ nghĩa. Báo cáo chỉ rõ REQ, miền và phần bao phủ còn thiếu. Chỉ xác nhận ca đủ bước kiểm trên đúng bản Plan. Ghi `plan_sha256` trong báo cáo và đối chiếu `finalSha256` của báo cáo với hồ sơ launcher chỉ đọc, cùng mã phiên. Orchestrator kiểm hai hash trước khi cấp Grant.

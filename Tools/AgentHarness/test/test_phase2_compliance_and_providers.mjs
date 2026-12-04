@@ -18,7 +18,7 @@ import {
   COMPLIANCE_STATUS,
   classifyProviderRuntimeError,
   evaluateComplianceOperation,
-  evaluateProfileTransitionPolicy,
+  evaluateDataBoundaryPolicy, evaluateQuotaPolicy,
 } from '../src/core/provider_compliance_gate.mjs';
 import {
   buildCanonicalAccountIdentityKey,
@@ -52,12 +52,11 @@ test('POL-01..06 / N12 · Cổng Tuân thủ fail-closed, Owner không ghi đè 
   const consumerRotation = evaluateComplianceOperation({
     provider: 'codex',
     transport: 'official_cli',
-    planScope: 'PERSONAL',
-    operation: 'same_provider_consumer_auto_rotation',
+    planScope: 'PAID', operation: 'same_provider_quota_auto_rotation',
     ownerApproved: true,
   });
   assert.equal(consumerRotation.allowed, false);
-  assert.equal(consumerRotation.errorCode, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED');
+  assert.equal(consumerRotation.errorCode, 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED');
   assert.equal(consumerRotation.ownerOverridePermitted, false);
 
   // POL-08: metadata hết hạn bị tạm dừng an toàn (EXPIRED).
@@ -72,64 +71,11 @@ test('POL-01..06 / N12 · Cổng Tuân thủ fail-closed, Owner không ghi đè 
   assert.equal(expiredDecision.status, COMPLIANCE_STATUS.EXPIRED);
   assert.equal(expiredDecision.errorCode, 'ERROR_COMPLIANCE_METADATA_EXPIRED');
 
-  // POL-06: chặn cứng BUSINESS / WORK_CONFIDENTIAL -> PERSONAL.
-  const businessToPersonal = evaluateProfileTransitionPolicy({
-    sourceProfile: { profileId: 'biz-1', provider: 'codex', workspaceType: 'BUSINESS' },
-    targetProfile: { profileId: 'pers-1', provider: 'antigravity', workspaceType: 'PERSONAL' },
-    dataClassification: 'WORK_CONFIDENTIAL',
-    crossProviderApproval: {
-      status: 'APPROVED',
-      fromProvider: 'codex',
-      toProvider: 'antigravity',
-      expiresAtUtc: '2027-01-01T00:00:00Z',
-    },
-  });
-  assert.equal(businessToPersonal.allowed, false);
-  assert.equal(businessToPersonal.errorCode, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
-
-  // POL-06: chuyển khác hãng PERSONAL -> PERSONAL yêu cầu phê duyệt còn hạn và khớp phạm vi.
-  const missingApproval = evaluateProfileTransitionPolicy({
-    sourceProfile: { profileId: 'codex-p1', provider: 'codex', workspaceType: 'PERSONAL' },
-    targetProfile: { profileId: 'agy-p1', provider: 'antigravity', workspaceType: 'PERSONAL' },
-    expectedProjectId: 'proj-1',
-    expectedSessionId: 'sess-1',
-  });
-  assert.equal(missingApproval.allowed, false);
-  assert.equal(missingApproval.errorCode, 'ERROR_CROSS_PROVIDER_APPROVAL_REQUIRED');
-
-  const mismatchedScopeApproval = evaluateProfileTransitionPolicy({
-    sourceProfile: { profileId: 'codex-p1', provider: 'codex', workspaceType: 'PERSONAL' },
-    targetProfile: { profileId: 'agy-p1', provider: 'antigravity', workspaceType: 'PERSONAL' },
-    expectedProjectId: 'proj-1',
-    expectedSessionId: 'sess-1',
-    crossProviderApproval: {
-      status: 'APPROVED',
-      fromProvider: 'codex',
-      toProvider: 'antigravity',
-      projectId: 'proj-other',
-      sessionId: 'sess-1',
-      expiresAtUtc: '2027-01-01T00:00:00Z',
-    },
-  });
-  assert.equal(mismatchedScopeApproval.allowed, false);
-  assert.equal(mismatchedScopeApproval.errorCode, 'ERROR_CROSS_PROVIDER_APPROVAL_SCOPE_MISMATCH');
-
-  const validApproval = evaluateProfileTransitionPolicy({
-    sourceProfile: { profileId: 'codex-p1', provider: 'codex', workspaceType: 'PERSONAL' },
-    targetProfile: { profileId: 'agy-p1', provider: 'antigravity', workspaceType: 'PERSONAL' },
-    expectedProjectId: 'proj-1',
-    expectedSessionId: 'sess-1',
-    nowMilliseconds: Date.parse('2026-12-02T10:00:00Z'),
-    crossProviderApproval: {
-      status: 'APPROVED',
-      fromProvider: 'codex',
-      toProvider: 'antigravity',
-      projectId: 'proj-1',
-      sessionId: 'sess-1',
-      expiresAtUtc: '2026-12-02T11:00:00Z',
-    },
-  });
-  assert.equal(validApproval.allowed, true);
+  assert.equal(evaluateDataBoundaryPolicy({ dataClassification: 'STANDARD', targetWorkspace: 'PERSONAL' }).allowed, true);
+  assert.equal(evaluateDataBoundaryPolicy({ dataClassification: 'WORK_CONFIDENTIAL', targetWorkspace: 'PERSONAL' }).errorCode,
+    'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
+  assert.equal(evaluateComplianceOperation({ provider: 'codex', operation: 'cross_provider_handoff',
+    ownerApproved: true }).errorCode, 'ERROR_CROSS_PROVIDER_HANDOFF_REMOVED');
 
   // POL-04: phân loại chuẩn lỗi runtime.
   assert.equal(classifyProviderRuntimeError('Error: out of credits', 1).nextState, 'PAUSED_QUOTA');
@@ -163,25 +109,16 @@ test('POL-08 · Thu hồi tuân thủ lưu bền vững trong SQLite và không 
     });
     assert.equal(decision.allowed, false);
     assert.equal(decision.errorCode, 'ERROR_COMPLIANCE_REVOKED');
-    // Kiểm tra F-03: thu hồi ANY|ANY|ANY|cross_provider_handoff chặn cả evaluateProfileTransitionPolicy dù có approval APPROVED.
-    reloadedService.revokeCompliancePolicy({
-      policyKey: 'ANY|ANY|ANY|cross_provider_handoff',
-      reason: 'Thu hồi chuyển khác hãng để kiểm định POL-05/POL-08.',
-    });
-    const handoffAfterRevoke = evaluateProfileTransitionPolicy({
-      sourceProfile: { profileId: 'codex-p1', provider: 'codex', workspaceType: 'PERSONAL' },
-      targetProfile: { profileId: 'agy-p1', provider: 'antigravity', workspaceType: 'PERSONAL' },
-      nowMilliseconds: Date.parse('2026-12-02T10:00:00Z'),
-      revocations: reloadedService.listComplianceRevocations(),
-      crossProviderApproval: {
-        status: 'APPROVED',
-        fromProvider: 'codex',
-        toProvider: 'antigravity',
-        expiresAtUtc: '2026-12-02T11:00:00Z',
-      },
-    });
-    assert.equal(handoffAfterRevoke.allowed, false);
-    assert.equal(handoffAfterRevoke.errorCode, 'ERROR_COMPLIANCE_REVOKED');
+    const quotaPolicyKey = 'codex|official_cli|PAID|same_provider_quota_auto_rotation';
+    reloadedService.revokeCompliancePolicy({ policyKey: quotaPolicyKey, reason: 'Thu hồi bằng chứng fixture.' });
+    const registry = [{ policyKey: quotaPolicyKey, status: 'ALLOWED', evidenceStatus: 'VERIFIED_COMPLIANT',
+      verifiedAtUtc: '2026-12-01T00:00:00Z', expiresAtUtc: '2027-01-01T00:00:00Z' }];
+    const decisionTime = Date.parse('2026-12-02T10:00:00Z');
+    const revokedQuota = evaluateQuotaPolicy({ provider: 'codex', transport: 'official_cli', planType: 'PRO',
+      nowMilliseconds: decisionTime, registry, revocations: reloadedService.listComplianceRevocations() });
+    assert.equal(revokedQuota.errorCode, 'ERROR_COMPLIANCE_REVOKED');
+    assert.equal(evaluateQuotaPolicy({ provider: 'antigravity', transport: 'wsl_isolated', planType: 'PRO',
+      nowMilliseconds: decisionTime, registry }).allowed, false);
 
     // Kiểm tra F-02 (CTO Escalation Cap): khóa cứng bất biến không cho thoát khỏi PROHIBITED / POLICY_BLOCKED / EXPIRED / UNKNOWN qua 1 hoặc 2 bước.
     openedDatabase.db.prepare(`

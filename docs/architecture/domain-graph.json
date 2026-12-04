@@ -7,7 +7,8 @@
       "modules": [
         "Tools/AgentHarness/src/models/orchestration/global_account_pool_service.mjs",
         "Tools/AgentHarness/src/core/provider_capability_discovery.mjs",
-        "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs"
+        "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs",
+        "Tools/AgentHarness/src/core/profile_broker.mjs"
       ]
     },
     {
@@ -20,7 +21,7 @@
     },
     {
       "id": "provider_compliance_and_wsl",
-      "title": "Provider Compliance Gate (POL-01..10) & Antigravity WSL Isolation",
+      "title": "Provider Compliance Gate (POL-01..10) & Antigravity WSL2 Multi-Account Isolation",
       "modules": [
         "Tools/AgentHarness/src/core/provider_compliance_gate.mjs",
         "Tools/AgentHarness/src/core/antigravity_windows_subsystem_transport.mjs",
@@ -29,25 +30,84 @@
     },
     {
       "id": "multi_session_continuity",
-      "title": "Multi-Session Authority, Task Ownership & Anti-Loop Ledger",
+      "title": "Multi-Session Authority, Delta SSE Persistence, Rollback & Anti-Loop Ledger",
       "modules": [
         "Tools/AgentHarness/src/core/session_authority_manager.mjs",
         "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
         "Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs",
+        "Tools/AgentHarness/src/core/rollback_journal.mjs",
+        "Tools/AgentHarness/src/core/three_way_synchronization.mjs",
         "Tools/AgentHarness/src/models/harness_database.mjs",
-        "Tools/AgentHarness/src/models/harness_engine.mjs"
+        "Tools/AgentHarness/src/models/harness_engine.mjs",
+        "Tools/AgentHarness/src/models/orchestration/orchestration_runtime.mjs",
+        "Tools/AgentHarness/src/models/orchestration/chat_message_deltas.mjs",
+        "Tools/AgentHarness/src/models/orchestration/chat_stream_runner.mjs",
+        "Tools/AgentHarness/src/models/workspace/diff_rollback_service.mjs"
       ]
     },
     {
-      "id": "browser_interface_and_http",
-      "title": "HTTP Controller & Browser MVC Workspace",
+      "id": "remote_access_and_http",
+      "title": "HTTP Controller, Static Frontend Distribution & Remote Web Access (TLS + Token Lifecycle)",
       "modules": [
         "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs",
+        "Tools/AgentHarness/src/controllers/frontend_distribution.mjs",
+        "Tools/AgentHarness/src/controllers/remote_access.mjs",
+        "Tools/AgentHarness/src/core/startup_doctor.mjs"
+      ]
+    },
+    {
+      "id": "react_desktop_and_mobile_frontend",
+      "title": "Phase 3 React + TypeScript Static Desktop & Mobile Companion Frontend",
+      "modules": [
+        "Tools/AgentHarness/frontend/src/application/control_center.tsx",
+        "Tools/AgentHarness/frontend/src/application/desktop_icons.tsx",
+        "Tools/AgentHarness/frontend/src/application/desktop_workspace.tsx",
+        "Tools/AgentHarness/frontend/src/application/login_screen.tsx",
+        "Tools/AgentHarness/frontend/src/application/project_sidebar.tsx",
+        "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx",
+        "Tools/AgentHarness/frontend/src/chat/chat_reducer.ts",
+        "Tools/AgentHarness/frontend/src/chat/chat_session.tsx",
+        "Tools/AgentHarness/frontend/src/chat/execution_timeline.tsx",
+        "Tools/AgentHarness/frontend/src/chat/orchestrator_response.tsx",
+        "Tools/AgentHarness/frontend/src/contracts/account_usage.ts",
+        "Tools/AgentHarness/frontend/src/contracts/chat_events.ts",
+        "Tools/AgentHarness/frontend/src/contracts/workspace_state.ts",
+        "Tools/AgentHarness/frontend/src/main.tsx",
+        "Tools/AgentHarness/frontend/src/panels/accounts_and_usage.tsx",
+        "Tools/AgentHarness/frontend/src/panels/antigravity_wsl_environments.tsx",
+        "Tools/AgentHarness/frontend/src/panels/approvals_panel.tsx",
+        "Tools/AgentHarness/frontend/src/panels/remote_access.tsx",
+        "Tools/AgentHarness/frontend/src/panels/role_routing_matrix.tsx",
+        "Tools/AgentHarness/frontend/src/panels/workspace_tools.tsx",
+        "Tools/AgentHarness/frontend/src/services/chat_event_stream.ts",
+        "Tools/AgentHarness/frontend/src/services/desktop_preferences.ts",
+        "Tools/AgentHarness/frontend/src/services/harness_client.ts"
+      ]
+    },
+    {
+      "id": "legacy_browser_mvc_views",
+      "title": "Legacy Browser MVC Controllers & Views (Compatibility Layer)",
+      "modules": [
         "Tools/AgentHarness/src/controllers/browser/workspace_controller.js",
         "Tools/AgentHarness/src/controllers/browser/chat_controller.js",
         "Tools/AgentHarness/src/views/workspace_view.js",
         "Tools/AgentHarness/src/views/panels.js",
-        "Tools/AgentHarness/src/views/harness_application.js"
+        "Tools/AgentHarness/src/views/harness_application.js",
+        "Tools/AgentHarness/src/views/format_display.js"
+      ]
+    },
+    {
+      "id": "ai_control_plane_gates",
+      "title": "AI Control Plane Scanners, Evidence Gate & Architecture Graph Maintainer",
+      "modules": [
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs",
+        "Tools/AIControlPlane/build_architecture_graph.mjs",
+        "Tools/AIControlPlane/log_owner_dialogue.mjs",
+        "Tools/AIControlPlane/reliability_analytics.mjs",
+        "Tools/AIControlPlane/remediation_attempt_ledger.mjs",
+        "Tools/AIControlPlane/scan_javascript_rules.mjs",
+        "Tools/AIControlPlane/scan_secrets.mjs",
+        "Tools/AIControlPlane/scan_typescript_declarations.mjs"
       ]
     }
   ]

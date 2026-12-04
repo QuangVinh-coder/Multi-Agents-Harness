@@ -2095,6 +2095,10 @@ function rollbackGuardedIntegrationStep(treeRootDirectory, stepIndex, rollbackSt
   if (rollbackStep.status) {
     return rollbackStep.status === 'ROLLED_BACK' ? 'ALREADY_ROLLED_BACK' : rollbackStep.status;
   }
+  if (rollbackStep.late && !rollbackStep.applied && !rollbackStep.guardedMutations?.length &&
+      !rollbackStep.late.caseState) {
+    return 'SKIPPED_OWNER_MODIFIED';
+  }
   const isReplay = Boolean(rollbackStep.guardedRollback);
   let guardedRollback = rollbackStep.guardedRollback;
   if (!guardedRollback) {
@@ -2290,7 +2294,11 @@ export function rollbackIntegrationRun(options) {
           });
         }
       }
-      if (!rollbackStep.status && !isGuardedApplyMutationSetComplete(rollbackStep)) {
+      const isSkippedLateDriftWithoutMutation = Boolean(
+        rollbackStep.late && !rollbackStep.applied && !rollbackStep.guardedMutations?.length &&
+        !rollbackStep.late.caseState,
+      );
+      if (!rollbackStep.status && !isSkippedLateDriftWithoutMutation && !isGuardedApplyMutationSetComplete(rollbackStep)) {
         throw createFileSystemError('ERR_GUARDED_ROLLBACK_RECOVERY_REQUIRED', {
           runId, journalPath, stepIndex, path: rollbackStep.path,
           recoveryConstraint: 'This rollback path is limited to a completed guarded apply.',

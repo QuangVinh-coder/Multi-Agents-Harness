@@ -12,6 +12,8 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { buildCapabilitySnapshotV2 } from '../src/core/provider_capability_discovery.mjs';
+
 const candidates = [
   'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -57,6 +59,9 @@ async function fixtureSourceRoot(repoRoot, fixtureDir) {
       await fileSystem.cp(candidate, filePath.join(sourceRoot, name), { recursive: true, force: true });
     }
   }
+  // Lấy đúng bản dựng của ứng viên. Thiếu dist ở nhánh đang kiểm phải báo lỗi.
+  await fileSystem.cp(filePath.join(branchRoot, 'frontend', 'dist'),
+    filePath.join(sourceRoot, 'frontend', 'dist'), { recursive: true });
   return sourceRoot;
 }
 
@@ -295,7 +300,12 @@ async function prepareFixture(base) {
       'for await (const line of cli) {',
       '  const req = JSON.parse(line);',
       '  const resetsAt = Math.floor(Date.now() / 1000) + 86400;',
-      '  const result = req.method === "account/read" ? { account: { planType: "team" } }',
+      '  const result = req.method === "account/read" ? { account: { id: "cdp-codex-fixture", planType: "team" } }',
+      '    : req.method === "model/list" ? { data: [',
+      '        { model: "gpt-6.2-sol", supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],',
+      '          defaultReasoningEffort: "high", serviceTiers: ["fast"] },',
+      '        { model: "gpt-6.2-astra", supportedReasoningEfforts: ["low", "medium", "high", "xhigh"] }',
+      '      ], nextCursor: null }',
       '    : req.method === "account/rateLimits/read" ? { rateLimits: {',
       '        primary: { usedPercent: 0, windowDurationMins: 300, resetsAt },',
       '        secondary: { usedPercent: 23, windowDurationMins: 10080, resetsAt } } } : {};',
@@ -359,6 +369,20 @@ function createFixtureServer(createHarnessServer, repoRoot, dataDir, fixture) {
         executables: { codex: process.execPath, agy: null, claude: null, git: null, cm: null },
         workspaceAllowlist: ['AGENTS.md'],
         probeExecutableArgs: { codex: [fixture.probeScript] },
+        /** Bật tự dò cho CLI chạy bằng Node và cung cấp danh mục fixture theo đúng danh tính hồ sơ. */
+        probeCodexCapabilities({ profile, identityRevision }) {
+          return buildCapabilitySnapshotV2({
+            profileId: profile.profileId,
+            provider: 'codex',
+            workspaceIdentifier: profile.workspaceId ?? null,
+            identityRevision,
+            catalogModels: [
+              { modelId: 'gpt-6.2-sol', supportedEfforts: ['low', 'medium', 'high', 'xhigh'],
+                defaultEffort: 'high', fastSupported: true, serviceTiers: ['fast'] },
+              { modelId: 'gpt-6.2-astra', supportedEfforts: ['low', 'medium', 'high', 'xhigh'] },
+            ],
+          });
+        },
         /** Phát một phần trả lời cố định để kiểm chat từ giao diện mà không dùng hạn mức thật. */
         async chatExecutor({ onOutput }) {
           onOutput('Fixture xác nhận đã nhận chat.');
@@ -375,6 +399,35 @@ function createFixtureServer(createHarnessServer, repoRoot, dataDir, fixture) {
         /** Hướng worker giả tới script chờ do fixture tạo. */
         resolveLaunchSpec({ spec }) {
           return { ...spec, args: [fixture.workerScript, fixture.release] };
+        },
+        /** Mô phỏng danh sách WSL2 và danh tính Antigravity cho ca kiểm DOM không mở WSL thật. */
+        async executeAntigravityWindowsSubsystemCommand(_executable, argumentsList) {
+          if (argumentsList[0] === '--list') {
+            return { stdout: Buffer.from('  NAME             STATE     VERSION\r\n* CDP-Work-Alpha   Stopped   2\r\n  CDP-Work-Beta    Stopped   2\r\n', 'utf16le') };
+          }
+          const digest = argumentsList[1] === 'CDP-Work-Beta' ? 'b'.repeat(64) : 'a'.repeat(64);
+          return { stdout: Buffer.from(JSON.stringify({ identity_digest: digest })) };
+        },
+        /** Trả quota và danh sách model Antigravity WSL cố định trong kiểm thử DOM. */
+        antigravityWindowsSubsystemChatFixture() {
+          return {
+            async collect() {
+              const buckets = [
+                { ['id']: 'gemini-5h', remaining_fraction: 0.78, reset_time: '2030-01-01T00:00:00Z' },
+                { ['id']: 'gemini-weekly', remaining_fraction: 0.64, reset_time: '2030-01-08T00:00:00Z' },
+              ];
+              const description = 'Gemini 4 Neon, Gemini 4 Carbon';
+              return { value: Buffer.from(JSON.stringify({ command: { data: { groups: [{ description, buckets }] } } })) };
+            },
+            async listModels() {
+              return { value: Buffer.from(
+                'gemini-4-neon-low\tGemini 4 Neon (Low)\n' +
+                'gemini-4-neon-medium\tGemini 4 Neon (Medium)\n' +
+                'gemini-4-neon-high\tGemini 4 Neon (High)\n' +
+                'gemini-4-carbon-high\tGemini 4 Carbon (High)\n',
+              ) };
+            },
+          };
         },
       },
     });
@@ -457,10 +510,30 @@ async function compilePortableChatFixture(directory) {
 using System;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 internal static class PortableChatFixture {
+  // Trả danh tính và danh mục app-server khi server Portable xác minh hồ sơ fixture.
+  private static int RunCapabilityProbe() {
+    string line;
+    while ((line = Console.ReadLine()) != null) {
+      Match identifier = Regex.Match(line, @"""id""\s*:\s*(\d+)");
+      if (!identifier.Success) continue;
+      string result = "{}";
+      if (line.Contains("\"account/read\"")) {
+        result = "{\"account\":{\"id\":\"portable-codex-fixture\",\"planType\":\"team\"}}";
+      } else if (line.Contains("\"model/list\"")) {
+        result = "{\"data\":[{\"model\":\"gpt-6.2-sol\",\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"high\"}]}],\"nextCursor\":null}";
+      }
+      Console.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":" + identifier.Groups[1].Value + ",\"result\":" + result + "}");
+      Console.Out.Flush();
+    }
+    return 0;
+  }
+
   private static int Main(string[] arguments) {
+    if (Array.IndexOf(arguments, "app-server") >= 0) return RunCapabilityProbe();
     string prompt = Console.In.ReadToEnd();
     int imageArgument = Array.IndexOf(arguments, "--image");
     string imageDigest = "NO_IMAGE";
@@ -680,9 +753,9 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       assert.equal(await page.evaluate(selector => document.querySelector(selector).disabled, byId('composer-model')), true);
       assert.equal(await page.evaluate(selector => document.querySelector(selector).disabled, byId('btn-send-chat')), true);
 
-      // Đăng ký 1 hồ sơ Antigravity và 1 hồ sơ Codex Business để kiểm chứng model/effort/Fast động không chứa Claude (ACC-05 / ACC-10).
-      await api('/api/account-profiles', {
-        profileId: 'cdp-preview-agy', provider: 'antigravity', autoCreateAuthDir: true, workspaceType: 'PERSONAL',
+      // Đăng ký 1 hồ sơ Antigravity qua WSL2 binding xác minh (POL-03) và 1 hồ sơ Codex Business (ACC-05 / ACC-10).
+      const boundPreview = await api('/api/account-profiles/antigravity/wsl-bindings', {
+        distributionName: 'CDP-Work-Alpha', linuxUser: 'owner', label: 'cdp-preview-agy',
       });
       await api('/api/account-profiles', {
         profileId: 'cdp-preview-codex', provider: 'codex', autoCreateAuthDir: true, workspaceType: 'BUSINESS',
@@ -718,7 +791,10 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         return Boolean(carbon) && !carbon.disabled && !carbon.textContent.includes('OWNER-LOCKED');
       }, model), true);
       await api('/api/account-profiles/delete', { profileId: 'cdp-preview-codex' });
-      await api('/api/account-profiles/delete', { profileId: 'cdp-preview-agy' });
+      const unbindPreview = await fetch(url + '/api/account-profiles/antigravity/wsl-bindings/' + boundPreview.bindingId, {
+        method: 'DELETE', headers: { Authorization: bearer }, signal: AbortSignal.timeout(12_000),
+      });
+      assert.equal(unbindPreview.status, 200);
       await page.click(byId('nav-accounts-usage'));
       await page.wait(selector => document.querySelector(selector)?.disabled === true, 'khóa lại composer khi xóa tài khoản thử', byId('composer-model'));
       await page.click(byId('nav-accounts-usage'));
@@ -728,18 +804,6 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
     await t.test('Ca 20b.3 · Preset động, dự án đa VCS/stack và profile Codex', async () => {
       await eventually(() => streams[0]?.authenticated, 'SSE đã xác thực');
       const livePolicy = await api('/api/model-policy');
-      await page.click(byId('nav-role-routing'));
-      const selector = byId('preset-selector');
-      const presetIds = await page.evaluate(selector =>
-        [...document.querySelector(selector).options].map(option => option.value), selector);
-      assert.deepEqual(presetIds, [...Object.keys(livePolicy.presets), 'custom']);
-      for (const id of ['harness-default', 'claude-codex-hybrid', 'all-codex', 'all-claude']) assert.ok(presetIds.includes(id));
-      await page.change(selector, 'all-codex');
-      assert.equal(await page.evaluate(selector => document.querySelector(selector).value,
-        byId('routing-model-ORCHESTRATOR')), 'gpt-6.2-astra');
-      await page.change('[aria-label="Orchestrator Effort"]', 'xhigh');
-      assert.equal(await page.evaluate(selector => document.querySelector(selector).value, selector), 'custom');
-      await page.click(byId('nav-role-routing'));
 
       const sidebar = byId('sidebar-projects');
       /** Chờ dự án hiển thị đúng badge VCS và stack mà fixture mong đợi. */
@@ -807,6 +871,20 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         const progress = [...document.querySelectorAll(selector + ' progress')];
         return progress.length === 2 && progress[0].value === 0 && progress[1].value === 23;
       }, 'quota 5h/7d live đã hiển thị', accountPanel);
+
+      // Danh sách effort của Astra được lấy từ hồ sơ Codex vừa làm mới.
+      await page.click(byId('nav-role-routing'));
+      const selector = byId('preset-selector');
+      const presetIds = await page.evaluate(selector =>
+        [...document.querySelector(selector).options].map(option => option.value), selector);
+      assert.deepEqual(presetIds, [...Object.keys(livePolicy.presets), 'custom']);
+      for (const id of ['harness-default', 'claude-codex-hybrid', 'all-codex', 'all-claude']) assert.ok(presetIds.includes(id));
+      await page.change(selector, 'all-codex');
+      assert.equal(await page.evaluate(selector => document.querySelector(selector).value,
+        byId('routing-model-ORCHESTRATOR')), 'gpt-6.2-astra');
+      await page.change('[aria-label="Orchestrator Effort"]', 'xhigh');
+      assert.equal(await page.evaluate(selector => document.querySelector(selector).value, selector), 'custom');
+      await page.click(byId('nav-role-routing'));
     });
 
     await t.test('EC-MVC-06 · Đổi dự án hủy request cũ và tiếp nhận SSE của dự án mới', async () => {
@@ -949,8 +1027,8 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const strip = byId('lanes-realtime-strip');
       await page.wait(selector => document.querySelector(selector)?.textContent.includes('cdp-worker · RUNNING'),
         'worker RUNNING qua SSE', strip);
-      await api('/api/account-profiles', {
-        profileId: 'cdp-agy-fast-check', provider: 'antigravity', autoCreateAuthDir: true, workspaceType: 'PERSONAL',
+      await api('/api/account-profiles/antigravity/wsl-bindings', {
+        distributionName: 'CDP-Work-Beta', linuxUser: 'owner', label: 'cdp-agy-fast-check',
       });
       await page.wait(selector => Boolean(document.querySelector(selector + ' option[value="gemini-4-neon"]')),
         'model Antigravity động hiện trong composer', byId('composer-model'));
@@ -964,6 +1042,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const steeringText = 'Bổ sung yêu cầu kiểm tra.';
       await page.change(byId('composer-model'), 'gpt-6.2-sol');
       await page.change(byId('composer-effort'), 'high');
+      await page.click(fastToggle); assert.equal(await page.evaluate(selector => document.querySelector(selector).getAttribute('aria-pressed'), fastToggle), 'true');
       const steeringBody = '[orchestrator mode=auto_orchestrate model=gpt-6.2-sol effort=high fast=on]\n' + steeringText;
       await page.evaluate(value => {
         const text = document.querySelector('#composer-prompt');
@@ -1006,6 +1085,8 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         'giữ phiên đang chạy và hiện lỗi 409', activeThread);
       await domPresent(page, activeThread);
       await page.click(activeThread + ' .thread-confirm button:last-child');
+      await domAbsent(page, activeThread + ' .thread-confirm');
+      await domAbsent(page, activeThread + ' .error');
       await page.click(byId('btn-conflict-finish'));
       await eventually(() => conflictDecision, 'POST resolve thành công');
       assert.deepEqual(conflictDecision, { decision: 'FINISH_THEN_PATCH', status: 200 });
@@ -1087,6 +1168,27 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         assert.equal(result.status, 201);
         assert.equal(result.data.profile.profileId, 'portable-codex');
         assert.equal(result.data.profile.provider, 'codex');
+        // Tiến trình CLI Portable chạy riêng. Ghi snapshot vào cơ sở dữ liệu tạm của chính tiến trình đó.
+        const capabilityModule = filePath.join(cleanOutDir, 'src', 'core', 'provider_capability_discovery.mjs');
+        const { buildCapabilitySnapshotV2 } = await import(pathToFileURL(capabilityModule).href);
+        const capabilityDatabase = new DatabaseSync(filePath.join(cleanDataDir, 'harness_state.db'));
+        try {
+          const profileIdentifier = result.data.profile.profileId;
+          const profile = capabilityDatabase.prepare(
+            'SELECT physical_dir_key, workspace_id, canonical_user_id FROM account_profiles WHERE profile_id = ?',
+          ).get(profileIdentifier);
+          const identityRevision = createHash('sha256').update([
+            'codex', 'official_cli', profile.physical_dir_key, profile.workspace_id ?? '', profile.canonical_user_id ?? '',
+          ].join('\0')).digest('hex');
+          const capability = buildCapabilitySnapshotV2({
+            profileId: profileIdentifier, provider: 'codex', identityRevision, workspaceIdentifier: profile.workspace_id,
+            catalogModels: [{ modelId: 'gpt-6.2-sol', supportedEfforts: ['high'] }],
+          });
+          capabilityDatabase.prepare('UPDATE account_profiles SET capabilities_json = ? WHERE profile_id = ?')
+            .run(JSON.stringify(capability), profileIdentifier);
+        } finally {
+          capabilityDatabase.close();
+        }
         await page.wait(selector => document.querySelector(selector)?.textContent.includes('portable-codex'),
           'hiển thị profile Codex vừa thêm trên Portable', byId('account-quota-panel'));
       } finally {
@@ -1111,9 +1213,9 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         'form đăng nhập fixture UX', url);
       const passcode = (await fileSystem.readFile(filePath.join(runtime, 'owner_local_secret.key'), 'utf8')).trim();
       assert.equal(await page.evaluate(() => globalThis.crypto.subtle === undefined), true);
+      assert.equal(await page.evaluate(() => document.title), 'Agent Harness');
       await fillForm(page, '#login-form', { password: passcode });
       await domPresent(page, byId('chat-composer'));
-      assert.equal(await page.evaluate(() => document.title), 'Agent Harness');
       assert.deepEqual(await page.evaluate(names => names.map(name =>
         document.querySelector('meta[name="' + name + '"]')?.content), [
         'theme-color', 'mobile-web-app-capable', 'apple-mobile-web-app-capable', 'apple-mobile-web-app-title',
@@ -1150,14 +1252,18 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       }
       await selectProject(fixture.root);
       await page.wait(() => document.querySelector('.connection')?.textContent === 'Live', 'SSE Live khi thiếu Web Crypto digest');
+      const projectAId = await fixtureProjectId(fixture.root);
       const liveWithoutDigest = await eventually(() => streams.find(stream =>
-        !previousStreams.has(stream) && stream.open && stream.authenticated), 'stream HTTP có Bearer khi thiếu digest');
+        !previousStreams.has(stream) && stream.open && stream.authenticated && stream.url.searchParams.get('projectId') === projectAId),
+      'stream HTTP dự án A có Bearer khi thiếu digest');
       assert.equal(liveWithoutDigest.url.searchParams.get('projectId'), (await api('/api/model-policy')).projectId);
 
+      await page.click(byId('btn-new-session'));
+      await page.wait(selector => document.querySelector(selector)?.disabled === false,
+        'composer sẵn sàng cho phiên mới', byId('btn-send-chat'));
       await page.change(byId('composer-mode'), 'plan_only');
       await page.change(byId('composer-model'), 'gpt-6.2-sol');
       await page.change(byId('composer-effort'), 'high');
-      await page.click(byId('btn-new-session'));
       const firstTurn = 'Phiên CDP kiểm tra lịch sử nhiều lượt';
       const nextTurn = 'Lượt steering tiếng Việt ' + xssText;
       await sendChat(firstTurn);
@@ -1196,6 +1302,8 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const liveOutgoing = await readOutgoing();
       assert.deepEqual(liveOutgoing.map(([text]) => text), [firstTurn, nextTurn]);
       await fileSystem.writeFile(fixture.release, '', 'utf8');
+      await page.wait((selector, lane) => new RegExp(lane + ' · (?:EXITED|COMMITTED)').test(document.querySelector(selector)?.textContent),
+        'worker của ca này kết thúc', byId('lanes-realtime-strip'), laneId);
       await page.wait(() => /^\(\d+\) Worker đã kết thúc · Agent Harness$/.test(document.title),
         'worker kết thúc cập nhật tiêu đề qua SSE khi thiếu digest');
       workerPid = null;
@@ -1298,8 +1406,9 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         const microphone = byId('voice-recognition');
         assert.equal(await page.evaluate(selector => document.querySelector(selector).textContent, microphone), '🎙 Nói tiếng Việt');
         await page.click(microphone);
-        assert.deepEqual(await page.evaluate(() => [window.__voiceLang,
-          document.querySelector('textarea[name="transcriptText"]').value]), ['vi-VN', 'Bản nháp CDP phiên thứ hai']);
+        await page.wait(() => document.querySelector('textarea[name="transcriptText"]').value === 'Bản nháp CDP phiên thứ hai',
+          'hiện bản chép lời từ SpeechRecognition');
+        assert.equal(await page.evaluate(() => window.__voiceLang), 'vi-VN');
         await page.click('[aria-label="Automation & Remote"] form button[type=submit]');
         await page.wait(route => window.__cdpResponses[route].some(response => response.status === 201),
           'tạo nháp giọng nói', voiceRoute);
@@ -1358,17 +1467,22 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       }, groups);
       assert.deepEqual(usage.titles, ['Codex', 'Antigravity', 'Claude Code', 'Custom CLI']);
       assert.doesNotMatch(usage.text, /LOCAL_CLI_DEFAULT|ACCOUNT_POOL/);
-      const nullWindows = await page.evaluate(route => window.__cdpResponses[route][0].data.agents.flatMap(agent =>
-        agent.registeredProfiles.flatMap((account, index) =>
+      const nullWindows = await page.wait(route => window.__cdpResponses[route][0]?.data.agents.flatMap(agent =>
+        agent.registeredProfiles.flatMap(account =>
           ['5h', '7d'].flatMap((label, position) => account.windows[label] === null
-            ? [{ provider: agent.provider, index, label, position }] : []))), discoveryRoute);
-      const renderedNullWindows = await page.evaluate((selector, windows) => windows.map(({ provider, index, position }) => {
-        const group = document.querySelector(selector + ' section[data-provider="' + provider + '"]');
-        const card = group.querySelectorAll('.account-card')[index];
-        const quota = card?.querySelectorAll('.quota-window')[position];
-        return { label: quota?.querySelector('.row span')?.textContent, text: quota?.textContent,
-          progress: quota?.querySelectorAll('progress').length };
-      }), groups, nullWindows);
+            ? [{ provider: agent.provider, profileId: account.profileId, label, position }] : []))),
+      'phản hồi khám phá hồ sơ tài khoản', discoveryRoute);
+      const renderedNullWindows = await page.wait((selector, windows) => {
+        const quotas = windows.map(({ provider, profileId, position }) => {
+          const group = document.querySelector(selector + ' section[data-provider="' + provider + '"]');
+          const card = group?.querySelector('.account-card[data-profile-id="' + CSS.escape(profileId) + '"]');
+          return card?.querySelectorAll('.quota-window')[position];
+        });
+        return quotas.every(quota => quota?.textContent.includes('Chưa có số liệu live')) && quotas.map(quota => ({
+          label: quota.querySelector('.row span')?.textContent, text: quota.textContent,
+          progress: quota.querySelectorAll('progress').length,
+        }));
+      }, 'hiện cửa sổ chưa có số liệu theo từng hồ sơ', groups, nullWindows);
       for (const [index, window] of renderedNullWindows.entries()) {
         const { provider, label } = nullWindows[index];
         assert.equal(window.label, label, provider);
@@ -1381,14 +1495,13 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       await page.click(addAccount + '[data-provider="codex"]');
       await domPresent(page, byId('btn-sign-in-account'));
       await page.click('.panel-heading button');
-      const pool = await api('/api/account-profiles', { projectId, profileId: 'cdp-ux-auto',
+      const pool = await api('/api/account-profiles', { profileId: 'cdp-ux-auto',
         provider: 'codex', autoCreateAuthDir: true, workspaceType: 'BUSINESS' });
       assert.equal(pool.profile.profileId, 'cdp-ux-auto');
-      assert.equal(pool.profile.projectId, projectId);
+      assert.equal(pool.profile.isGlobal, true);
       await page.click(usageNav);
       assert.ok((await fileSystem.stat(filePath.join(runtime, 'profiles', 'codex-cdp-ux-auto'))).isDirectory());
-      await page.wait(selector => document.querySelector(selector)?.textContent.includes('cdp-ux-auto'),
-        'profile mới trên trang Accounts & Usage', groups);
+      await domPresent(page, groups + ' .account-card[data-profile-id="cdp-ux-auto"]');
       await page.click(usageNav);
 
       const rulesNav = byId('nav-rules-skills');
@@ -1427,7 +1540,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       assert.match(comparisonPrompt, /core\/secure-coding\.md/);
       assert.match(comparisonPrompt, /\.agents\/rules\/secure-coding\.md/);
       await page.click(byId('rules-go-to-chat'));
-      assert.equal(await page.evaluate(() => document.activeElement.id), 'composer-prompt');
+      await page.wait(() => document.activeElement.id === 'composer-prompt', 'trả focus về composer');
       assert.equal(await page.evaluate(route => window.__cdpResponses[route].length, steeringRoute), beforeComparison);
 
       const composer = '.composer textarea';
@@ -1446,10 +1559,13 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       assert.deepEqual([start.resize, start.role, start.orientation, start.cursor], ['none', 'separator', 'horizontal', 'ns-resize']);
       assert.ok(start.edge <= 1);
       assert.ok(start.height >= 56 && start.height <= start.max);
-      await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: start.x, y: start.y, button: 'left', clickCount: 1 });
-      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start.x, y: Math.max(0, start.y - 110), buttons: 1 });
-      await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: start.x, y: Math.max(0, start.y - 110),
-        button: 'left', clickCount: 1 });
+      /** Kéo tay nắm thật để pointer capture hoạt động cho cả hai hướng. */
+      async function dragComposer(x, fromY, toY) {
+        await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y: fromY, button: 'left', clickCount: 1 });
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: toY, buttons: 1 });
+        await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: toY, button: 'left', clickCount: 1 });
+      }
+      await dragComposer(start.x, start.y, Math.max(0, start.y - 110));
       const dragged = await composerHeight();
       assert.ok(dragged > start.height && dragged <= start.max);
       await page.evaluate(selector => {
@@ -1459,15 +1575,20 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       }, composer);
       const grown = await composerHeight();
       assert.ok(grown > dragged && grown <= start.max);
-      await page.evaluate((input, handle) => {
-        const textarea = document.querySelector(input);
+      await page.evaluate(selector => {
+        const textarea = document.querySelector(selector);
         textarea.value = '';
         textarea.dispatchEvent(new Event('input', { bubbles: true }));
-        document.querySelector(handle).dispatchEvent(new MouseEvent('mousedown', { clientY: 100, bubbles: true }));
-        window.dispatchEvent(new MouseEvent('mousemove', { clientY: 100 + innerHeight }));
-        window.dispatchEvent(new MouseEvent('mouseup', { clientY: 100 + innerHeight }));
-      }, composer, resizer);
-      assert.equal(await composerHeight(), 56);
+      }, composer);
+      await page.wait((selector, height) => document.querySelector(selector).getBoundingClientRect().height === height,
+        'xóa nội dung đưa ô soạn về chiều cao đã kéo', composer, dragged);
+      const secondDrag = await page.evaluate(selector => {
+        const rect = document.querySelector(selector).getBoundingClientRect();
+        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, bottom: innerHeight - 1 };
+      }, resizer);
+      await dragComposer(secondDrag.x, secondDrag.y, secondDrag.bottom);
+      await page.wait(selector => document.querySelector(selector).getBoundingClientRect().height === 56,
+        'kéo xuống đến chiều cao tối thiểu 56 px', composer);
 
       const search = byId('chat-history-search');
       const draft = await page.evaluate(route => window.__cdpResponses[route].find(response => response.status === 201).data.task,
@@ -1493,8 +1614,8 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       await page.click(draftRow + ' .thread-button');
       assert.equal(await page.evaluate(selector => document.querySelector(selector).getAttribute('aria-current'),
         draftRow + ' .thread-button'), 'true');
-      assert.match(await page.evaluate(selector => document.querySelector(selector).textContent, byId('chat-stream')),
-        /Bản nháp CDP phiên thứ hai/);
+      await page.wait(selector => document.querySelector(selector)?.textContent.includes('Bản nháp CDP phiên thứ hai'),
+        'tải tin nhắn của bản nháp đã chọn', chat);
       await page.click(draftRow + ' .thread-delete');
       await page.click(draftRow + ' .thread-confirm button');
       await domAbsent(page, draftRow);
@@ -1507,6 +1628,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const typedDraft = await page.evaluate((route, transcript) => window.__cdpResponses[route]
         .find(response => response.data.task?.draftMetadata?.transcriptText === transcript).data.task, voiceRoute, manualTranscript);
       const typedDraftRow = threadRow(typedDraft.taskId);
+      await domPresent(page, typedDraftRow);
       await page.click(typedDraftRow + ' .thread-button');
       // Mở hồ sơ B trước bằng một phiên fixture độc lập. Phiên đang giữ A vẫn giữ nguyên binding.
       const projectBId = await fixtureProjectId(fixture.ux);
@@ -1520,6 +1642,8 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         provider: 'codex', autoCreateAuthDir: true, workspaceType: 'BUSINESS' }) });
       assert.equal(addedB.status, 201);
       const standbyTurn = 'Lượt tiếp theo khi dự án đang Standby';
+      await page.wait(selector => document.querySelector(selector)?.disabled === false,
+        'composer nhận model khi dự án đang Standby', byId('btn-send-chat'));
       await page.change(byId('composer-mode'), 'plan_only');
       await page.change(byId('composer-model'), 'gpt-6.2-sol');
       await page.change(byId('composer-effort'), 'high');
@@ -1551,9 +1675,9 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       await domPresent(page, byId('chat-composer'));
       await selectProject(fixture.ux);
       await page.click(typedDraftRow + ' .thread-button');
-      assert.deepEqual(await readOutgoing(), standbyOutgoing);
       await page.wait(selector => document.querySelector(selector)?.textContent.includes('Fixture xác nhận đã nhận chat.'),
         'phản hồi CLI vẫn hiện sau F5', chat);
+      assert.deepEqual(await readOutgoing(), standbyOutgoing);
 
       await selectProject(fixture.root);
       await page.click(threadRow(thread.taskId) + ' .thread-button');
@@ -1631,8 +1755,29 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         }, { loginRoute, profileDirectory });
         assert.equal(account, 201);
         await page.wait(() => document.body.textContent.includes('ca-21b-profile'), 'hồ sơ fixture hoạt động');
+        // Hồ sơ có thể hiện trên trang trước khi probe xác minh quyền dùng model.
+        await page.wait(async loginRoute => {
+          const token = window.__cdpResponses[loginRoute][0].data.token;
+          const response = await fetch('/api/account-profiles', { headers: { Authorization: 'Bearer ' + token } });
+          if (!response.ok) return false;
+          const { profiles } = await response.json();
+          const profile = profiles.find(profile => profile.profileId === 'ca-21b-profile');
+          return profile?.modelChoices?.some(choice => choice.modelId === 'gpt-6.2-sol' && choice.status === 'AVAILABLE');
+        }, 'API xác minh quyền dùng Sol của ca-21b-profile', loginRoute);
+        await page.evaluate(selector => [...document.querySelectorAll(selector + ' button')]
+          .find(button => button.textContent === 'Làm mới').click(), byId('account-quota-panel'));
         await page.change(byId('composer-mode'), 'plan_only');
+        await page.wait(selector => {
+          const select = document.querySelector(selector);
+          return Boolean(select) && !select.disabled &&
+            [...select.options].some(option => option.value === 'gpt-6.2-sol' && !option.disabled);
+        }, 'model Sol khả dụng sau khi xác minh hồ sơ Portable', byId('composer-model'));
         await page.change(byId('composer-model'), 'gpt-6.2-sol');
+        await page.wait(selector => {
+          const select = document.querySelector(selector);
+          return Boolean(select) && !select.disabled &&
+            [...select.options].some(option => option.value === 'high' && !option.disabled);
+        }, 'effort High khả dụng cho model Sol trên Portable', byId('composer-effort'));
         await page.change(byId('composer-effort'), 'high');
         const encodedPng = await page.evaluate(selector => {
           const input = document.querySelector(selector);
@@ -1695,9 +1840,7 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
       const portableDirectory = filePath.join(tmpDataDir, 'ca_21b_portable');
       const companyRoot = filePath.join(tmpDataDir, 'ca_21b_company');
       const companyModuleRelativePath = '.agents/skills/agent-orchestrate/scripts/company_merge.mjs';
-      const assignmentGrantRelativePath = '.agents/skills/agent-orchestrate/scripts/assignment_grant.mjs';
       const modulePath = filePath.join(companyRoot, companyModuleRelativePath);
-      const assignmentGrantPath = filePath.join(companyRoot, assignmentGrantRelativePath);
       const branch = 'agents/branches/feature/lane2-m4-browser-diff/codex-gpt-6-luna-max';
       const ticket = 'ca-21b-company-diff';
       const laneId = 'ca-21b-lane-diff';
@@ -1711,8 +1854,11 @@ test('Ca 20b · Kiểm DOM thật của Agent Harness qua CDP native', { timeout
         fileSystem.mkdir(filePath.join(companyRoot, 'Tools'), { recursive: true })]);
       // Company và máy chủ dùng cùng mã Portable, nhưng chạy với thư mục fixture tách khỏi dự án thật.
       await fileSystem.cp(portableDirectory, filePath.join(companyRoot, 'Tools/AgentHarness'), { recursive: true });
-      await fileSystem.copyFile(filePath.join(repoRoot, companyModuleRelativePath), modulePath);
-      await fileSystem.copyFile(filePath.join(repoRoot, assignmentGrantRelativePath), assignmentGrantPath);
+      await fileSystem.cp(filePath.join(repoRoot, '.agents/skills/agent-orchestrate/scripts'),
+        filePath.join(companyRoot, '.agents/skills/agent-orchestrate/scripts'), { recursive: true });
+      const fingerprintModuleRelativePath = '.agents/skills/agent-research/scripts/workspace_fingerprint.mjs';
+      await fileSystem.cp(filePath.join(repoRoot, fingerprintModuleRelativePath),
+        filePath.join(companyRoot, fingerprintModuleRelativePath));
       await fileSystem.writeFile(targetFile, originalText);
       const grantPath = filePath.join(tmpDataDir, 'ca_21b_diff_grant.json');
       await fileSystem.writeFile(grantPath, JSON.stringify({ ticket, author: 'fixture-diff-author', qa: 'fixture-diff-qa',

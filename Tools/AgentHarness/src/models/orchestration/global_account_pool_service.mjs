@@ -1,26 +1,146 @@
 /**
- * Dịch vụ Global Account Pool, Capability Discovery, Cross-Provider Approval và Compliance Revocation (Phase 2).
+ * Dịch vụ Global Account Pool, danh mục model, thu hồi tuân thủ và lịch đo quota.
  * Tách hoàn toàn danh mục tài khoản khỏi `projectId` (hoạt động cả ở Standby / 0 dự án mở — ACC-01..10),
  * đồng thời áp dụng đồng nhất Cổng Tuân thủ (POL-01..10) và Adaptive Watchdog (Q5).
  */
 import { randomUUID } from 'node:crypto';
+import fileSystem from 'node:fs';
+import filePath from 'node:path';
 import { withImmediateTransaction } from '../harness_database.mjs';
-import { createFileSystemError, isSafeId } from '../../core/safe_file_system_operation.mjs';
+import { createFileSystemError, isSafeId, pathKey, readRegularFile,
+  requirePhysicalDirectory, sha256 } from '../../core/safe_file_system_operation.mjs';
 import {
   COMPLIANCE_STATUS,
   evaluateComplianceOperation,
-  evaluateProfileTransitionPolicy,
+  isRunnableAccountComplianceStatus,
 } from '../../core/provider_compliance_gate.mjs';
 import {
+  computeAntigravityIdentityRevision,
+  resolveAccountProfileTransport,
+} from '../../core/antigravity_windows_subsystem_transport.mjs';
+import {
+  buildCapabilitySnapshotV2,
+  canHydrateAfterUsageRefreshFailure,
+  hasValidAntigravityEntitlementFreshness,
+  hydrateAntigravitySnapshotEntitlement,
+  isAntigravityEntitlementExpired,
   probeAntigravityCapabilitiesLive,
   probeCodexCapabilitiesLive,
+  projectProfileModelChoices,
   synthesizeGlobalPoolCapabilities,
 } from '../../core/provider_capability_discovery.mjs';
 import { discoverCodexWorkspacesSafe } from '../../core/codex_workspace_discovery.mjs';
 import { createAdaptiveUsageWatchdog } from '../../core/adaptive_usage_watchdog.mjs';
 
 export const GLOBAL_ACCOUNT_POOL_PROJECT_ID = 'global-account-pool';
-const DEFAULT_CROSS_PROVIDER_APPROVAL_TTL_MILLISECONDS = 15 * 60_000;
+const sharedInFlightCapabilityRefreshes = new Map();
+const sharedFallbackProbeQueues = new Map();
+const databaseInstanceKeys = new WeakMap();
+let nextDatabaseInstanceIdentifier = 1;
+
+/** Tuần tự hóa một khóa trên hàng đợi cấp module, luôn nhả lượt và dọn Map khi hàng đợi trống. */
+async function acquireModuleFallbackQueueSlot(queueKey) {
+  const previousQueueTail = sharedFallbackProbeQueues.get(queueKey) ?? Promise.resolve();
+  let releaseCurrentSlot = null;
+  const currentSlotCompleted = new Promise((resolve) => {
+    releaseCurrentSlot = resolve;
+  });
+  const nextQueueTail = previousQueueTail.then(() => currentSlotCompleted);
+  sharedFallbackProbeQueues.set(queueKey, nextQueueTail);
+  await previousQueueTail;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    releaseCurrentSlot();
+    if (sharedFallbackProbeQueues.get(queueKey) === nextQueueTail) {
+      sharedFallbackProbeQueues.delete(queueKey);
+    }
+  };
+}
+
+/** Cấp lease tuần tự ở cấp module khi không có broker để bảo vệ phép đo đồng thời xuyên instance và rebind. */
+async function withModuleFallbackProbeLease(profileRow, runProbe) {
+  const queueKeys = [];
+  if (typeof profileRow?.physical_dir_key === 'string' && profileRow.physical_dir_key.trim()) {
+    queueKeys.push(`dir:${profileRow.physical_dir_key.trim()}`);
+  }
+  if (typeof profileRow?.profile_id === 'string' && profileRow.profile_id.trim()) {
+    queueKeys.push(`profile:${profileRow.profile_id.trim()}`);
+  }
+  if (queueKeys.length === 0) {
+    queueKeys.push('profile:unknown');
+  }
+  const releaseHandlers = [];
+  try {
+    for (const queueKey of queueKeys) {
+      const releaseSlot = await acquireModuleFallbackQueueSlot(queueKey);
+      releaseHandlers.push(releaseSlot);
+    }
+    const fallbackLeaseToken = {
+      leaseType: 'MODULE_FALLBACK_PROBE_LEASE',
+      profileId: profileRow.profile_id,
+      claimId: randomUUID(),
+    };
+    return await runProbe(fallbackLeaseToken);
+  } finally {
+    for (let handlerIndex = releaseHandlers.length - 1; handlerIndex >= 0; handlerIndex -= 1) {
+      releaseHandlers[handlerIndex]();
+    }
+  }
+}
+
+/** Xác định khóa ổn định cho kết nối SQLite để single-flight bảo vệ xuyên nhiều instance dịch vụ cùng CSDL. */
+function resolveDatabaseKey(database) {
+  try {
+    if (typeof database?.prepare === 'function') {
+      const attachedDatabases = database.prepare('PRAGMA database_list').all();
+      const mainDatabase = Array.isArray(attachedDatabases)
+        ? attachedDatabases.find((entry) => entry?.name === 'main')
+        : null;
+      if (typeof mainDatabase?.file === 'string' && mainDatabase.file.trim()) {
+        return 'file:' + pathKey(filePath.resolve(mainDatabase.file.trim()));
+      }
+    }
+  } catch {
+    // Kết nối giả lập trong kiểm thử có thể không hỗ trợ PRAGMA database_list; chuyển sang định danh theo thuộc tính hoặc tham chiếu.
+  }
+  const explicitFilePath = typeof database?.filename === 'string' && database.filename.trim() && database.filename !== ':memory:'
+    ? database.filename.trim()
+    : (typeof database?.name === 'string' && database.name.trim() && database.name !== ':memory:'
+      ? database.name.trim()
+      : null);
+  if (explicitFilePath) {
+    return 'file:' + pathKey(filePath.resolve(explicitFilePath));
+  }
+  let instanceIdentifier = databaseInstanceKeys.get(database);
+  if (!instanceIdentifier) {
+    instanceIdentifier = `instance:${nextDatabaseInstanceIdentifier}`;
+    nextDatabaseInstanceIdentifier += 1;
+    databaseInstanceKeys.set(database, instanceIdentifier);
+  }
+  return instanceIdentifier;
+}
+
+/** Giải phóng lease đã mượn cho phép đo năng lực trong khối finally theo đúng giao diện broker hoặc callback trả về. */
+async function releaseAcquiredProbeLease(acquiredLease, effectiveBroker) {
+  if (!acquiredLease) return;
+  if (typeof acquiredLease === 'function') {
+    await acquiredLease();
+    return;
+  }
+  if (typeof acquiredLease.release === 'function') {
+    await acquiredLease.release({ cleanupVerified: true });
+    return;
+  }
+  if (typeof effectiveBroker?.releaseProbeLease === 'function') {
+    await effectiveBroker.releaseProbeLease(acquiredLease);
+    return;
+  }
+  if (typeof effectiveBroker?.releaseLease === 'function') {
+    await effectiveBroker.releaseLease({ ...acquiredLease, cleanupVerified: true });
+  }
+}
 
 /** Giải mã JSON an toàn, trả giá trị mặc định nếu chuỗi rỗng hoặc hỏng. */
 function parseJsonSafely(rawText, fallbackValue = null) {
@@ -30,6 +150,40 @@ function parseJsonSafely(rawText, fallbackValue = null) {
   } catch {
     return fallbackValue;
   }
+}
+
+/** Đọc định danh hiển thị từ hồ sơ Codex cho phản hồi Owner. Tệp thiếu, chuyển hướng hoặc lỗi trả về hai giá trị null. */
+export function readCodexProfileEmailFields(row) {
+  let accountEmail = null;
+  try {
+    const directory = requirePhysicalDirectory(row.auth_dir);
+    const credentialPath = filePath.join(directory, 'auth.json');
+    const fileInformation = fileSystem.lstatSync(credentialPath, { bigint: true });
+    if (!fileInformation.isFile() || fileInformation.size > 1_048_576n) {
+      return { accountEmail: null, emailMasked: null };
+    }
+    /** Xác nhận thư mục vật lý và tệp cùng tên vẫn trực tiếp chứa hồ sơ khi đọc qua descriptor. */
+    function verifyCredentialPath() {
+      requirePhysicalDirectory(directory);
+      if (fileSystem.lstatSync(credentialPath).isSymbolicLink() ||
+        pathKey(fileSystem.realpathSync.native(credentialPath)) !== pathKey(credentialPath)) {
+        throw createFileSystemError('ERR_FS_UNSAFE_PATH');
+      }
+    }
+    const authentication = JSON.parse(readRegularFile(credentialPath, fileInformation, verifyCredentialPath).toString('utf8'));
+    const identityToken = authentication?.tokens?.id_token ?? authentication?.id_token;
+    const tokenParts = typeof identityToken === 'string' ? identityToken.split('.') : [];
+    // Payload chỉ dùng để trình bày email, không tham gia xác thực hay cấp quyền.
+    const claims = tokenParts.length === 3 && /^[A-Za-z0-9_-]+$/u.test(tokenParts[1])
+      ? parseJsonSafely(Buffer.from(tokenParts[1], 'base64url').toString('utf8'))
+      : null;
+    accountEmail = [claims?.email, authentication?.email, authentication?.account?.email]
+      .find((value) => typeof value === 'string' && value.length <= 254 &&
+        /^[^\s@\u0000-\u001f\u007f]+@[^\s@\u0000-\u001f\u007f]+\.[^\s@\u0000-\u001f\u007f]+$/u.test(value)) ?? null;
+  } catch {
+    // Nội dung và lỗi đọc tệp xác thực chỉ tồn tại trong phạm vi hàm này.
+  }
+  return { accountEmail, emailMasked: accountEmail?.replace(/^(.).*@/u, '$1***@') ?? null };
 }
 
 /**
@@ -43,16 +197,215 @@ export function createGlobalAccountPoolService({
   probeProfileUsage,
   antigravityWslProfiles = new Map(),
   selectAntigravityWslUsage = null,
+  withVerifiedAntigravityCapabilityProbe = null,
+  broker = null,
+  acquireProbeLease = null,
+  ownerIdentity = null,
+  onUsageSnapshot = null,
+  watchdogOptions = {},
   audit = () => {},
   publish = () => {},
 } = {}) {
   if (!database) throw createFileSystemError('ERROR_GLOBAL_POOL_DATABASE_REQUIRED');
 
+  const databaseKey = resolveDatabaseKey(database);
   const readProfileById = database.prepare('SELECT * FROM account_profiles WHERE profile_id = ?');
+  let closed = false;
   const readLatestUsageSnapshot = database.prepare(`
     SELECT payload_json FROM usage_probe_snapshots
     WHERE profile_id = ? ORDER BY snapshot_id DESC LIMIT 1
   `);
+
+  /** Bọc phép đo năng lực Codex và Native Antigravity qua lease của broker hoặc acquireProbeLease, luôn trả lease trong finally. */
+  async function withProbeLease(profileRow, transportKind, overrideBroker, overrideAcquireProbeLease, runProbe) {
+    const effectiveBroker = overrideBroker ?? broker ?? null;
+    const effectiveAcquireLease = typeof overrideAcquireProbeLease === 'function'
+      ? overrideAcquireProbeLease
+      : (typeof acquireProbeLease === 'function' ? acquireProbeLease : null);
+    const leaseRequest = {
+      profileId: profileRow.profile_id,
+      profile: profileRow,
+      provider: profileRow.provider,
+      transportKind,
+      authDir: profileRow.auth_dir,
+      projectId: profileRow.project_id,
+      physicalDirKey: profileRow.physical_dir_key,
+    };
+    if (effectiveAcquireLease) {
+      const acquiredLease = await effectiveAcquireLease(leaseRequest);
+      try {
+        return await runProbe(acquiredLease);
+      } finally {
+        await releaseAcquiredProbeLease(acquiredLease, effectiveBroker);
+      }
+    }
+    if (typeof effectiveBroker?.acquireProbeLease === 'function') {
+      const acquiredLease = await effectiveBroker.acquireProbeLease(leaseRequest);
+      try {
+        return await runProbe(acquiredLease);
+      } finally {
+        await releaseAcquiredProbeLease(acquiredLease, effectiveBroker);
+      }
+    }
+    if (typeof effectiveBroker?.acquireLease === 'function') {
+      const resolvedProcessIdentity = typeof ownerIdentity === 'function'
+        ? ownerIdentity()
+        : effectiveBroker.inspectProcess?.(process.pid);
+      const leaseOwner = {
+        projectId: profileRow.project_id,
+        ownerPid: process.pid,
+        ownerProcessStartMs: Number.isSafeInteger(resolvedProcessIdentity?.startTimeMs)
+          ? resolvedProcessIdentity.startTimeMs
+          : 0,
+        claimId: randomUUID(),
+      };
+      const acquiredLease = await effectiveBroker.acquireLease({ ...leaseOwner, authDir: profileRow.auth_dir });
+      const claim = {
+        ...leaseOwner,
+        physicalDirKey: acquiredLease?.physicalDirKey ?? profileRow.physical_dir_key,
+        leaseVersion: acquiredLease?.leaseVersion,
+      };
+      try {
+        if (acquiredLease?.physicalDirKey && profileRow.physical_dir_key &&
+          acquiredLease.physicalDirKey !== profileRow.physical_dir_key) {
+          throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
+        }
+        if (typeof effectiveBroker.renewLease === 'function') {
+          effectiveBroker.renewLease({ ...claim, claim: { claimId: claim.claimId, phase: 'PROBING' } });
+        }
+        return await runProbe(acquiredLease);
+      } finally {
+        if (typeof acquiredLease?.release === 'function') {
+          await acquiredLease.release({ cleanupVerified: true });
+        } else if (typeof effectiveBroker.releaseLease === 'function') {
+          await effectiveBroker.releaseLease({ ...claim, cleanupVerified: true });
+        }
+      }
+    }
+    return withModuleFallbackProbeLease(profileRow, runProbe);
+  }
+
+  /** Tính trạng thái tài nguyên quota riêng biệt khỏi ModelChoice.status theo Hợp đồng v1 Mục 1.5. */
+  function computeProfileQuotaStatus(row, latestUsage, quotaState, nowMilliseconds) {
+    const inCooldown = typeof row.cooldown_until_utc === 'string' &&
+      Number.isFinite(Date.parse(row.cooldown_until_utc)) &&
+      Date.parse(row.cooldown_until_utc) > nowMilliseconds;
+    const remainingPercentages = Array.isArray(latestUsage?.buckets)
+      ? latestUsage.buckets
+        .map((bucketItem) => Number(bucketItem?.remainingPct))
+        .filter((value) => Number.isFinite(value))
+      : [];
+    const minimumRemainingPercentage = remainingPercentages.length > 0
+      ? Math.min(...remainingPercentages)
+      : null;
+    if (
+      inCooldown ||
+      latestUsage?.ordinaryUsageAllowed === false ||
+      latestUsage?.spendControlReached === true ||
+      quotaState === 'EXHAUSTED' ||
+      quotaState === 'SPEND_CONTROL_REACHED' ||
+      quotaState === 'CREDITS_EXHAUSTED' ||
+      (minimumRemainingPercentage !== null && minimumRemainingPercentage <= 0)
+    ) {
+      return 'WAIT_RESOURCE';
+    }
+    const circuitBreakerThreshold = policy?.routingPolicy?.circuitBreakerThresholdPct;
+    if (
+      minimumRemainingPercentage !== null &&
+      Number.isFinite(circuitBreakerThreshold) &&
+      minimumRemainingPercentage < circuitBreakerThreshold
+    ) {
+      return 'QUOTA_THRESHOLD_BLOCKED';
+    }
+    return 'QUOTA_OK';
+  }
+
+  /** Xác định trạng thái xác minh CapabilitySnapshot của hồ sơ tài khoản mà không tự coi null là khả dụng. */
+  function resolveCapabilityVerificationState(capabilities, nowMilliseconds, expectedProfileIdentifier = null) {
+    if (!capabilities) {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: 'CAPABILITY_SNAPSHOT_MISSING',
+      };
+    }
+    if (capabilities.schemaVersion !== 2) {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: 'CAPABILITY_SNAPSHOT_LEGACY',
+      };
+    }
+    if (
+      typeof capabilities.profileId === 'string' &&
+      capabilities.profileId.trim() &&
+      expectedProfileIdentifier &&
+      capabilities.profileId.trim() !== expectedProfileIdentifier
+    ) {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: 'SNAPSHOT_PROFILE_MISMATCH',
+      };
+    }
+    if (!Number.isFinite(Date.parse(capabilities.validUntilUtc)) || nowMilliseconds >= Date.parse(capabilities.validUntilUtc)) {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: 'SNAPSHOT_STALE',
+      };
+    }
+    if (capabilities.catalog?.completeness !== 'COMPLETE') {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: capabilities.entitlement?.reasonCode ?? 'PARTIAL_CATALOG',
+      };
+    }
+    if (capabilities.entitlement?.status !== 'VERIFIED') {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: capabilities.entitlement?.reasonCode ?? 'ENTITLEMENT_SOURCE_UNVERIFIED',
+      };
+    }
+    if (capabilities.provider === 'antigravity' && isAntigravityEntitlementExpired(capabilities.entitlement, nowMilliseconds)) {
+      return {
+        capabilityVerificationState: 'ENTITLEMENT_UNVERIFIED',
+        capabilityReasonCode: 'ENTITLEMENT_SNAPSHOT_EXPIRED',
+      };
+    }
+    return {
+      capabilityVerificationState: 'VERIFIED',
+      capabilityReasonCode: null,
+    };
+  }
+
+  /** Tính khóa danh tính và khóa fencing hiện hành của hồ sơ để phát hiện rebind hoặc xóa trong lúc probe đang chạy. */
+  function resolveProfileIdentityFencing(profileRow) {
+    const transportKind = resolveAccountProfileTransport(antigravityWslProfiles, profileRow);
+    const antigravityUsageTransport = profileRow.provider === 'antigravity' && selectAntigravityWslUsage
+      ? selectAntigravityWslUsage(antigravityWslProfiles, profileRow.auth_dir, profileRow)
+      : null;
+    const identityRevision = profileRow.provider === 'antigravity' && transportKind === 'wsl_isolated'
+      ? computeAntigravityIdentityRevision(antigravityUsageTransport?.registration ?? null)
+      : sha256([
+        profileRow.provider ?? '',
+        transportKind,
+        profileRow.physical_dir_key ?? '',
+        profileRow.workspace_id ?? '',
+        profileRow.canonical_user_id ?? '',
+      ].join('\0'));
+    const fencingKey = sha256([
+      profileRow.provider ?? '',
+      transportKind,
+      profileRow.physical_dir_key ?? '',
+      profileRow.auth_dir ?? '',
+      profileRow.workspace_id ?? '',
+      profileRow.canonical_user_id ?? '',
+      identityRevision,
+    ].join('\0'));
+    return {
+      transportKind,
+      antigravityUsageTransport,
+      identityRevision,
+      fencingKey,
+    };
+  }
 
   /** Đọc toàn bộ lệnh thu hồi tuân thủ đang lưu trong SQLite (POL-08). */
   function listComplianceRevocations() {
@@ -84,26 +437,30 @@ export function createGlobalAccountPoolService({
     return { policyKey: policyKey.trim(), status: COMPLIANCE_STATUS.PROHIBITED, reason: reason.trim(), revokedAtUtc };
   }
 
-  /** Chuyển một hàng `account_profiles` kèm snapshot mới nhất và trạng thái tuân thủ (ACC-09) thành dữ liệu API không lộ `authDir`. */
-  function formatGlobalProfileView(row) {
+  /** Tạo dữ liệu hồ sơ và quota. Chỉ caller đang trả phản hồi Owner được yêu cầu thêm email Codex. */
+  function formatGlobalProfileView(
+    row,
+    { includeAccountEmail = false, projectSecurityClassification = 'STANDARD', role = null } = {},
+  ) {
     if (!row) return null;
+    const nowMilliseconds = now();
     const latestUsage = parseJsonSafely(readLatestUsageSnapshot.get(row.profile_id)?.payload_json, null);
     const capabilities = parseJsonSafely(row.capabilities_json, null);
     const revocations = listComplianceRevocations();
-    const transportKind = row.provider === 'antigravity' && antigravityWslProfiles.size > 0
-      ? 'wsl_isolated'
-      : 'official_cli';
+    const transportKind = resolveAccountProfileTransport(antigravityWslProfiles, row);
+    const missingBinding = transportKind === 'wsl_isolated' &&
+      !selectAntigravityWslUsage?.(antigravityWslProfiles, row.auth_dir, row)?.registration;
     const complianceDecision = evaluateComplianceOperation({
       provider: row.provider,
-      transport: transportKind,
+      transport: transportKind === 'windows_native' ? 'official_cli' : transportKind,
       planScope: row.workspace_type === 'BUSINESS' ? 'BUSINESS' : 'PERSONAL',
       operation: 'interactive_chat',
-      nowMilliseconds: now(),
+      nowMilliseconds,
       revocations,
     });
 
-    const storedComplianceStatus = String(row.compliance_status ?? 'ALLOWED').trim().toUpperCase();
-    const policyGateBlockedStatus = complianceDecision.allowed
+    const storedComplianceStatus = row.compliance_status;
+    const policyGateBlockedStatus = missingBinding ? 'POLICY_BLOCKED' : complianceDecision.allowed
       ? null
       : complianceDecision.status === COMPLIANCE_STATUS.EXPIRED
         ? 'EXPIRED'
@@ -120,12 +477,17 @@ export function createGlobalAccountPoolService({
         ? 'EXPIRED'
         : (
           storedComplianceStatus === 'UNKNOWN' ||
-          !['ALLOWED', 'CONDITIONAL'].includes(storedComplianceStatus) ||
+          !isRunnableAccountComplianceStatus(storedComplianceStatus) ||
           policyGateBlockedStatus === 'UNKNOWN'
         )
           ? 'UNKNOWN'
           : complianceDecision.status;
     const isComplianceBlocked = ['PROHIBITED', 'POLICY_BLOCKED', 'EXPIRED', 'UNKNOWN'].includes(effectiveComplianceStatus);
+    const complianceReason = !isComplianceBlocked
+      ? null
+      : (!complianceDecision.allowed && complianceDecision.reason
+        ? complianceDecision.reason
+        : `Hồ sơ bị chặn theo trạng thái tuân thủ ${storedComplianceStatus || effectiveComplianceStatus} (fail-closed).`);
 
     const authenticationState = latestUsage?.errorCategory === 'AUTH_REQUIRED'
       ? 'AUTH_REQUIRED'
@@ -135,18 +497,71 @@ export function createGlobalAccountPoolService({
       : latestUsage?.staleSnapshot?.probeStatus === 'LIVE'
         ? 'STALE'
         : 'UNKNOWN';
+    const quotaStatus = computeProfileQuotaStatus(row, latestUsage, quotaState, nowMilliseconds);
+    const isAntigravityRefreshFailed = capabilities?.entitlement?.reasonCode === 'USAGE_ENTITLEMENT_REFRESH_FAILED';
+    const isAntigravityUsageHydrationAllowed = row.provider === 'antigravity' &&
+      Boolean(latestUsage?.entitlementGroups) &&
+      (
+        !isAntigravityRefreshFailed ||
+        canHydrateAfterUsageRefreshFailure(capabilities, latestUsage.entitlementGroups, latestUsage, nowMilliseconds)
+      );
+    const antigravityEntitlementGroupsForView = isAntigravityUsageHydrationAllowed
+      ? latestUsage.entitlementGroups
+      : null;
+    const antigravityUsageSnapshotForView = isAntigravityUsageHydrationAllowed
+      ? latestUsage
+      : null;
+    const effectiveCapabilities = capabilities?.schemaVersion === 2
+      ? (hydrateAntigravitySnapshotEntitlement(
+        capabilities,
+        antigravityEntitlementGroupsForView,
+        row.profile_id,
+        {
+          nowUtcMs: nowMilliseconds,
+          usageSnapshot: antigravityUsageSnapshotForView,
+        },
+      ) ?? capabilities)
+      : capabilities;
+    const {
+      capabilityVerificationState,
+      capabilityReasonCode,
+    } = resolveCapabilityVerificationState(effectiveCapabilities, nowMilliseconds, row.profile_id);
+    const modelChoices = projectProfileModelChoices({
+      profile: {
+        profileId: row.profile_id,
+        provider: row.provider,
+        workspaceType: row.workspace_type,
+        fastMode: row.fast_mode,
+        status: row.status,
+        authState: authenticationState,
+        complianceStatus: effectiveComplianceStatus,
+        complianceReason,
+        capabilities: effectiveCapabilities,
+        usageSnapshot: antigravityUsageSnapshotForView,
+      },
+      policy,
+      projectSecurityClassification,
+      role,
+      nowUtcMs: nowMilliseconds,
+      entitlementGroups: antigravityEntitlementGroupsForView,
+    });
+    const hasVerifiedAvailableModel = modelChoices.some((choice) => choice.status === 'AVAILABLE');
     const capable = row.status === 'ACTIVE' &&
       authenticationState === 'AUTHENTICATED' &&
       !isComplianceBlocked &&
-      (capabilities ? Boolean(capabilities.capable) : true);
+      (capabilities?.schemaVersion === 2 || row.provider === 'antigravity'
+        ? hasVerifiedAvailableModel
+        : Boolean(capabilities && capabilities.capable));
 
     return {
       profileId: row.profile_id,
       projectId: row.project_id,
       isGlobal: row.project_id === GLOBAL_ACCOUNT_POOL_PROJECT_ID,
       provider: row.provider,
+      transportMode: transportKind,
       workspaceType: row.workspace_type,
       workspaceName: row.workspace_name ?? null,
+      ...(includeAccountEmail && row.provider === 'codex' ? readCodexProfileEmailFields(row) : {}),
       canonicalUserId: row.canonical_user_id ?? null,
       workspaceId: row.workspace_id ?? null,
       planType: row.plan_type ?? latestUsage?.planType ?? null,
@@ -161,40 +576,51 @@ export function createGlobalAccountPoolService({
       authenticated: authenticationState === 'AUTHENTICATED',
       authState: authenticationState,
       capable,
+      capabilityVerificationState,
+      capabilityReasonCode,
       quotaState,
+      quotaStatus,
       policyStatus: effectiveComplianceStatus,
       complianceStatus: effectiveComplianceStatus,
-      complianceReason: !isComplianceBlocked
-        ? null
-        : (!complianceDecision.allowed && complianceDecision.reason
-          ? complianceDecision.reason
-          : `Hồ sơ bị chặn theo trạng thái tuân thủ ${storedComplianceStatus || effectiveComplianceStatus} (fail-closed).`),
+      complianceReason,
       ordinaryUsageAllowed: latestUsage?.ordinaryUsageAllowed ?? null,
       buckets: Array.isArray(latestUsage?.buckets) ? latestUsage.buckets : [],
       windows: latestUsage?.windows ?? { '5h': null, '7d': null },
-      capabilities,
+      capabilities: effectiveCapabilities,
+      modelChoices,
       usageSnapshot: latestUsage,
     };
   }
 
-  /** Liệt kê toàn bộ hồ sơ trong Global Account Pool dùng chung giữa mọi dự án và phiên (ACC-07). */
-  function listGlobalProfiles() {
+  /** Liệt kê hồ sơ dùng chung và tùy chọn thêm email khi đang trả danh sách cho Owner. */
+  function listGlobalProfiles({
+    includeAccountEmail = false,
+    projectSecurityClassification = 'STANDARD',
+    role = null,
+  } = {}) {
     const rows = database.prepare(`
       SELECT * FROM account_profiles
+      WHERE COALESCE(auth_state, 'AUTHENTICATED') <> 'UNBOUND'
       ORDER BY priority DESC, profile_id ASC
     `).all();
-    return rows.map(formatGlobalProfileView);
+    return rows.map((row) => formatGlobalProfileView(row, {
+      includeAccountEmail,
+      projectSecurityClassification,
+      role,
+    }));
   }
 
   const adaptiveWatchdog = createAdaptiveUsageWatchdog({
+    ...watchdogOptions,
     probeProfileSnapshot: async (profileId) => {
       const profileRow = readProfileById.get(profileId);
       if (!profileRow || profileRow.status !== 'ACTIVE') {
-        return { probeStatus: 'UNKNOWN', quotaState: 'UNKNOWN', reason: 'PROFILE_INACTIVE', errorCategory: 'PROFILE_INACTIVE' };
+        return { probeStatus: 'UNKNOWN', quotaState: 'UNKNOWN', reason: 'PROFILE_INACTIVE',
+          errorCategory: 'POLICY_SUSPENDED' };
       }
       const probeResult = await probeProfileUsage(profileRow, { forceRefresh: true });
       const usageSnapshot = probeResult?.usage ?? null;
-      if (usageSnapshot) {
+      if (usageSnapshot && !closed) {
         withImmediateTransaction(database, () => {
           database.prepare(`
             UPDATE account_profiles
@@ -204,7 +630,7 @@ export function createGlobalAccountPoolService({
                 auth_state = ?,
                 last_error_code = ?,
                 updated_at_utc = ?
-            WHERE profile_id = ?
+            WHERE profile_id = ? AND status = 'ACTIVE'
           `).run(
             usageSnapshot.planType ?? null,
             usageSnapshot.workspaceName ?? null,
@@ -225,6 +651,7 @@ export function createGlobalAccountPoolService({
         type: 'profile-usage',
         data: { profileId: profileKey, ...snapshot, watchdogSchedule: schedule },
       });
+      onUsageSnapshot?.(profileKey, snapshot, schedule);
     },
   });
 
@@ -238,6 +665,9 @@ export function createGlobalAccountPoolService({
     if (!['ACTIVE', 'DISABLED'].includes(nextStatus)) {
       throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
     }
+    if (existing.auth_state === 'UNBOUND' && nextStatus === 'ACTIVE') {
+      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
+    }
     const nextFastMode = patch.fastMode !== undefined ? String(patch.fastMode) : existing.fast_mode;
     if (!policy.fastModePolicy.allowedProfileModes.includes(nextFastMode)) {
       throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
@@ -249,22 +679,21 @@ export function createGlobalAccountPoolService({
     const nextDisplayLabel = patch.displayLabel !== undefined
       ? String(patch.displayLabel).trim().slice(0, 120) || existing.profile_id
       : existing.display_label;
-    const existingComplianceStatus = String(existing.compliance_status ?? 'ALLOWED').trim().toUpperCase();
+    const existingComplianceStatus = existing.compliance_status;
     const nextComplianceStatus = patch.complianceStatus !== undefined
-      ? String(patch.complianceStatus).trim().toUpperCase()
+      ? patch.complianceStatus
       : existingComplianceStatus;
-    if (!['ALLOWED', 'CONDITIONAL', 'POLICY_BLOCKED', 'PROHIBITED', 'EXPIRED', 'UNKNOWN'].includes(nextComplianceStatus)) {
+    if (!Object.values(COMPLIANCE_STATUS).includes(nextComplianceStatus)) {
       throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
     }
     // Bất biến POL-05: khóa cứng hồ sơ PROHIBITED / POLICY_BLOCKED (không cho thoát sang trạng thái khác)
     // và chặn mọi đường nâng ngược từ trạng thái bị chặn (kể cả EXPIRED / UNKNOWN) lên ALLOWED / CONDITIONAL.
     const immutableBlockedStates = new Set(['PROHIBITED', 'POLICY_BLOCKED']);
-    const permissiveComplianceStates = new Set(['ALLOWED', 'CONDITIONAL']);
     if (patch.complianceStatus !== undefined) {
       if (immutableBlockedStates.has(existingComplianceStatus) && nextComplianceStatus !== existingComplianceStatus) {
         throw createFileSystemError('ERROR_COMPLIANCE_PROHIBITED');
       }
-      if (!permissiveComplianceStates.has(existingComplianceStatus) && permissiveComplianceStates.has(nextComplianceStatus)) {
+      if (!isRunnableAccountComplianceStatus(existingComplianceStatus) && isRunnableAccountComplianceStatus(nextComplianceStatus)) {
         throw createFileSystemError('ERROR_COMPLIANCE_PROHIBITED');
       }
     }
@@ -294,7 +723,7 @@ export function createGlobalAccountPoolService({
 
     const activeWorker = database.prepare(`
       SELECT run_id FROM worker_runs
-      WHERE profile_id = ? AND state IN ('RESERVED', 'RUNNING', 'START_UNKNOWN')
+      WHERE profile_id = ? AND state IN ('RESERVED', 'RUNNING', 'START_UNKNOWN', 'STOP_UNVERIFIED')
       LIMIT 1
     `).get(profileId);
     if (activeWorker) {
@@ -339,56 +768,341 @@ export function createGlobalAccountPoolService({
     return listGlobalProfiles();
   }
 
-  /** Làm mới danh sách model, effort và Fast 1.5x thực tế của một hồ sơ (ACC-05). */
-  async function refreshProfileCapabilities(profileId, { executableOverride = null, executableArgs = [] } = {}) {
+  /** Làm mới danh sách model, effort và quyền sử dụng thực tế của một hồ sơ với single-flight toàn CSDL và conditional write fencing. */
+  async function refreshProfileCapabilities(
+    profileId,
+    {
+      executableOverride = null,
+      executableArgs = [],
+      broker: overrideBroker = null,
+      acquireProbeLease: overrideAcquireProbeLease = null,
+    } = {},
+  ) {
     if (!isSafeId(profileId)) throw createFileSystemError('ERR_INVALID_PROFILE_ID');
     const profileRow = readProfileById.get(profileId);
     if (!profileRow) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
 
-    let capabilitySnapshot;
-    if (profileRow.provider === 'codex') {
-      capabilitySnapshot = await probeCodexCapabilitiesLive({
-        authDir: profileRow.auth_dir,
-        executable: executableOverride ?? resolveToolExecutable?.('codex'),
-        executableArgs,
-        now,
-      });
-    } else if (profileRow.provider === 'antigravity') {
-      const antigravityUsageTransport = selectAntigravityWslUsage
-        ? selectAntigravityWslUsage(antigravityWslProfiles, profileRow.auth_dir)
-        : null;
-      capabilitySnapshot = await probeAntigravityCapabilitiesLive({
-        authDir: profileRow.auth_dir,
-        executable: executableOverride ?? resolveToolExecutable?.('antigravity'),
-        executableArgs,
-        now,
-        antigravityUsageTransport,
-      });
-    } else {
-      capabilitySnapshot = {
-        provider: profileRow.provider,
-        capable: false,
-        discoveredAtUtc: new Date(now()).toISOString(),
-        reason: 'PROVIDER_NOT_ACTIVE',
-        fastSupported: false,
-        models: [],
-      };
+    const startedFencing = resolveProfileIdentityFencing(profileRow);
+    const refreshKey = `${databaseKey}\0${profileId}`;
+    const existingInflight = sharedInFlightCapabilityRefreshes.get(refreshKey);
+    if (existingInflight && existingInflight.fencingKey === startedFencing.fencingKey) {
+      return existingInflight.promise;
     }
 
-    withImmediateTransaction(database, () => {
-      database.prepare(`
-        UPDATE account_profiles
-        SET capabilities_json = ?, updated_at_utc = ?
-        WHERE profile_id = ?
-      `).run(JSON.stringify(capabilitySnapshot), new Date(now()).toISOString(), profileId);
+    /** Chạy phép đo theo đúng provider, đối chiếu lại danh tính trong giao dịch trước khi lưu snapshot mới. */
+    const executeRefresh = async () => {
+      let capabilitySnapshot;
+      if (profileRow.provider === 'codex') {
+        capabilitySnapshot = await withProbeLease(
+          profileRow,
+          startedFencing.transportKind,
+          overrideBroker,
+          overrideAcquireProbeLease,
+          () => probeCodexCapabilitiesLive({
+            authDir: profileRow.auth_dir,
+            executable: executableOverride ?? resolveToolExecutable?.('codex'),
+            executableArgs,
+            now,
+            profileId,
+            workspaceIdentifier: profileRow.workspace_id ?? null,
+            expectedWorkspaceId: profileRow.workspace_id ?? null,
+            identityRevision: startedFencing.identityRevision,
+          }),
+        );
+      } else if (profileRow.provider === 'antigravity') {
+        const antigravityUsageTransport = startedFencing.antigravityUsageTransport;
+        if (startedFencing.transportKind === 'wsl_isolated' && !antigravityUsageTransport?.registration) {
+          throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
+        }
+        const latestUsage = parseJsonSafely(readLatestUsageSnapshot.get(profileId)?.payload_json, null);
+        const nowBeforeUsageCheck = now();
+        const hasFreshEntitlementGroups = latestUsage?.probeStatus === 'LIVE' &&
+          latestUsage?.entitlementGroups?.status === 'VERIFIED' &&
+          Number.isFinite(Date.parse(latestUsage?.validUntilUtc)) &&
+          Date.parse(latestUsage.validUntilUtc) > nowBeforeUsageCheck &&
+          !isAntigravityEntitlementExpired(latestUsage, nowBeforeUsageCheck) &&
+          !isAntigravityEntitlementExpired(latestUsage.entitlementGroups, nowBeforeUsageCheck);
+        let entitlementGroups = hasFreshEntitlementGroups
+          ? {
+            ...latestUsage.entitlementGroups,
+            validUntilUtc: latestUsage.entitlementGroups.validUntilUtc ?? latestUsage.validUntilUtc,
+            ...(latestUsage.entitlementGroups.entitlementObservedAtUtc ??
+              latestUsage.entitlementGroups.observedAtUtc ??
+              latestUsage.observedAtUtc
+              ? {
+                entitlementObservedAtUtc: latestUsage.entitlementGroups.entitlementObservedAtUtc ??
+                  latestUsage.entitlementGroups.observedAtUtc ??
+                  latestUsage.observedAtUtc,
+              }
+              : {}),
+          }
+          : null;
+        let usageEntitlementRefreshFailed = false;
+        if (!hasFreshEntitlementGroups && typeof probeProfileUsage === 'function') {
+          try {
+            const usageProbeResult = await probeProfileUsage(profileRow, { forceRefresh: false });
+            const probedUsageSnapshot = usageProbeResult?.usage ?? usageProbeResult ?? null;
+            const nowAfterUsageProbe = now();
+            const usageRefreshSucceeded = probedUsageSnapshot?.probeStatus === 'LIVE' &&
+              probedUsageSnapshot?.entitlementGroups?.status === 'VERIFIED' &&
+              (
+                hasValidAntigravityEntitlementFreshness(probedUsageSnapshot, nowAfterUsageProbe) ||
+                hasValidAntigravityEntitlementFreshness(probedUsageSnapshot.entitlementGroups, nowAfterUsageProbe)
+              ) &&
+              !isAntigravityEntitlementExpired(probedUsageSnapshot, nowAfterUsageProbe) &&
+              !isAntigravityEntitlementExpired(probedUsageSnapshot.entitlementGroups, nowAfterUsageProbe);
+            if (usageRefreshSucceeded) {
+              entitlementGroups = {
+                ...probedUsageSnapshot.entitlementGroups,
+                ...(probedUsageSnapshot.entitlementGroups.validUntilUtc ?? probedUsageSnapshot.validUntilUtc
+                  ? {
+                    validUntilUtc: probedUsageSnapshot.entitlementGroups.validUntilUtc ??
+                      probedUsageSnapshot.validUntilUtc,
+                  }
+                  : {}),
+                ...(probedUsageSnapshot.entitlementGroups.entitlementObservedAtUtc ??
+                  probedUsageSnapshot.entitlementGroups.observedAtUtc ??
+                  probedUsageSnapshot.observedAtUtc
+                  ? {
+                    entitlementObservedAtUtc: probedUsageSnapshot.entitlementGroups.entitlementObservedAtUtc ??
+                      probedUsageSnapshot.entitlementGroups.observedAtUtc ??
+                      probedUsageSnapshot.observedAtUtc,
+                  }
+                  : {}),
+              };
+            } else {
+              usageEntitlementRefreshFailed = true;
+              entitlementGroups = {
+                source: 'AGY_USAGE_GROUPS',
+                status: 'UNVERIFIED',
+                verifiedGroupDescriptions: [],
+                normalizedModelLabels: [],
+                reasonCode: 'USAGE_ENTITLEMENT_REFRESH_FAILED',
+              };
+            }
+          } catch {
+            // Lỗi đọc usage không được tái chế nhóm quyền cũ; đánh dấu UNVERIFIED fail-closed.
+            usageEntitlementRefreshFailed = true;
+            entitlementGroups = {
+              source: 'AGY_USAGE_GROUPS',
+              status: 'UNVERIFIED',
+              verifiedGroupDescriptions: [],
+              normalizedModelLabels: [],
+              reasonCode: 'USAGE_ENTITLEMENT_REFRESH_FAILED',
+            };
+          }
+        } else if (!hasFreshEntitlementGroups && latestUsage?.entitlementGroups) {
+          entitlementGroups = {
+            source: 'AGY_USAGE_GROUPS',
+            status: 'UNVERIFIED',
+            verifiedGroupDescriptions: [],
+            normalizedModelLabels: [],
+            reasonCode: 'ENTITLEMENT_SNAPSHOT_EXPIRED',
+          };
+        }
+        /** Gọi probe danh mục model Antigravity trên đúng transport đã phân giải. */
+        const collectCapabilities = (transport) => probeAntigravityCapabilitiesLive({
+          authDir: profileRow.auth_dir,
+          executable: executableOverride ?? resolveToolExecutable?.('agy') ?? resolveToolExecutable?.('antigravity'),
+          executableArgs,
+          now,
+          antigravityUsageTransport: transport,
+          profileId,
+          identityRevision: startedFencing.identityRevision,
+          entitlementGroups,
+        });
+        const usesVerifiedWslLeaseWrapper = Boolean(
+          antigravityUsageTransport?.registration && typeof withVerifiedAntigravityCapabilityProbe === 'function',
+        );
+        const rawSnapshot = usesVerifiedWslLeaseWrapper
+          ? await withVerifiedAntigravityCapabilityProbe(profileRow, antigravityUsageTransport, collectCapabilities)
+          : await withProbeLease(
+            profileRow,
+            startedFencing.transportKind,
+            overrideBroker,
+            overrideAcquireProbeLease,
+            () => (typeof withVerifiedAntigravityCapabilityProbe === 'function'
+              ? withVerifiedAntigravityCapabilityProbe(profileRow, antigravityUsageTransport, collectCapabilities)
+              : collectCapabilities(antigravityUsageTransport)),
+          );
+        if (rawSnapshot?.schemaVersion === 2) {
+          const shouldRehydrateFromEntitlementGroups = rawSnapshot.catalog?.completeness === 'COMPLETE' && (
+            (rawSnapshot.entitlement?.status !== 'VERIFIED' && entitlementGroups?.status === 'VERIFIED') ||
+            (usageEntitlementRefreshFailed &&
+              (rawSnapshot.entitlement?.status !== 'UNVERIFIED' ||
+                rawSnapshot.entitlement?.reasonCode !== 'USAGE_ENTITLEMENT_REFRESH_FAILED'))
+          );
+          if (shouldRehydrateFromEntitlementGroups) {
+            const observedMilliseconds = Date.parse(rawSnapshot.observedAtUtc);
+            const validUntilMilliseconds = Date.parse(rawSnapshot.validUntilUtc);
+            const hydratedSnapshot = buildCapabilitySnapshotV2({
+              profileId: rawSnapshot.profileId ?? profileId,
+              provider: 'antigravity',
+              transportKind: rawSnapshot.transportKind,
+              workspaceIdentifier: rawSnapshot.workspaceIdentifier ?? null,
+              identityRevision: rawSnapshot.identityRevision ?? startedFencing.identityRevision,
+              observedAtUtc: rawSnapshot.observedAtUtc,
+              ttlMs: Number.isFinite(observedMilliseconds) && Number.isFinite(validUntilMilliseconds) && validUntilMilliseconds > observedMilliseconds
+                ? validUntilMilliseconds - observedMilliseconds
+                : undefined,
+              catalogSource: rawSnapshot.catalog.source,
+              catalogScope: rawSnapshot.catalog.scope,
+              catalogCompleteness: rawSnapshot.catalog.completeness,
+              catalogModels: rawSnapshot.catalog.models,
+              entitlementGroups,
+              explicitlyRejectedModels: rawSnapshot.entitlement?.explicitlyRejectedModels,
+            });
+            capabilitySnapshot = {
+              ...rawSnapshot,
+              ...hydratedSnapshot,
+            };
+          } else {
+            capabilitySnapshot = rawSnapshot;
+          }
+        } else {
+          const legacyModels = Array.isArray(rawSnapshot?.models) ? rawSnapshot.models : [];
+          const upgradedSnapshot = buildCapabilitySnapshotV2({
+            profileId,
+            provider: 'antigravity',
+            transportKind: startedFencing.transportKind === 'wsl_isolated' ? 'windows_subsystem_linux' : 'native',
+            workspaceIdentifier: null,
+            identityRevision: startedFencing.identityRevision,
+            observedAtUtc: rawSnapshot?.discoveredAtUtc ?? new Date(now()).toISOString(),
+            catalogSource: 'AGY_MODELS',
+            catalogScope: 'PROFILE_TRANSPORT',
+            catalogCompleteness: legacyModels.length > 0 ? 'COMPLETE' : 'FAILED',
+            catalogModels: legacyModels,
+            entitlementGroups,
+            reasonCode: rawSnapshot?.reason ?? (legacyModels.length > 0 ? null : 'NO_MODELS_DISCOVERED'),
+          });
+          capabilitySnapshot = {
+            ...(rawSnapshot ?? {}),
+            ...upgradedSnapshot,
+          };
+        }
+      } else {
+        const snapshot = buildCapabilitySnapshotV2({
+          profileId,
+          provider: profileRow.provider,
+          transportKind: 'native',
+          workspaceIdentifier: profileRow.workspace_id ?? null,
+          identityRevision: startedFencing.identityRevision,
+          observedAtMilliseconds: now(),
+          catalogSource: 'UNSUPPORTED_PROVIDER',
+          catalogScope: 'PROFILE_ACCOUNT',
+          catalogCompleteness: 'FAILED',
+          catalogModels: [],
+          reasonCode: 'PROVIDER_NOT_ACTIVE',
+        });
+        capabilitySnapshot = {
+          ...snapshot,
+          capable: false,
+          discoveredAtUtc: snapshot.observedAtUtc,
+          reason: 'PROVIDER_NOT_ACTIVE',
+          fastSupported: false,
+          models: [],
+        };
+      }
+
+      if (closed) {
+        return {
+          discardedStaleProbe: true,
+          status: 'STALE_PROBE_DISCARDED',
+          profile: null,
+          capabilities: capabilitySnapshot,
+        };
+      }
+
+      let discardedStaleProbe = false;
+      withImmediateTransaction(database, () => {
+        const currentRow = readProfileById.get(profileId);
+        if (!currentRow) {
+          discardedStaleProbe = true;
+          return;
+        }
+        const currentFencing = resolveProfileIdentityFencing(currentRow);
+        if (currentFencing.fencingKey !== startedFencing.fencingKey ||
+          currentFencing.identityRevision !== startedFencing.identityRevision) {
+          discardedStaleProbe = true;
+          return;
+        }
+        const existingCapabilities = parseJsonSafely(currentRow.capabilities_json, null);
+        const existingObservedMilliseconds = Date.parse(
+          existingCapabilities?.observedAtUtc ?? existingCapabilities?.discoveredAtUtc ?? '',
+        );
+        const nextObservedMilliseconds = Date.parse(
+          capabilitySnapshot?.observedAtUtc ?? capabilitySnapshot?.discoveredAtUtc ?? '',
+        );
+        if (
+          Number.isFinite(existingObservedMilliseconds) &&
+          Number.isFinite(nextObservedMilliseconds) &&
+          nextObservedMilliseconds < existingObservedMilliseconds
+        ) {
+          discardedStaleProbe = true;
+          return;
+        }
+        database.prepare(`
+          UPDATE account_profiles
+          SET capabilities_json = ?, updated_at_utc = ?
+          WHERE profile_id = ?
+        `).run(JSON.stringify(capabilitySnapshot), new Date(now()).toISOString(), profileId);
+      });
+
+      if (discardedStaleProbe) {
+        audit('CAPABILITY_PROBE_DISCARDED_STALE', 'system', profileId, {
+          provider: profileRow.provider,
+          startedIdentityRevision: startedFencing.identityRevision,
+        });
+        const latestRow = readProfileById.get(profileId);
+        return {
+          discardedStaleProbe: true,
+          status: 'STALE_PROBE_DISCARDED',
+          profile: latestRow ? formatGlobalProfileView(latestRow) : null,
+          capabilities: capabilitySnapshot,
+        };
+      }
+
+      const formattedProfile = formatGlobalProfileView(readProfileById.get(profileId));
+      return {
+        discardedStaleProbe: false,
+        status: 'UPDATED',
+        profile: formattedProfile,
+        capabilities: formattedProfile?.capabilities ?? capabilitySnapshot,
+      };
+    };
+
+    const refreshPromise = executeRefresh().finally(() => {
+      if (sharedInFlightCapabilityRefreshes.get(refreshKey)?.promise === refreshPromise) {
+        sharedInFlightCapabilityRefreshes.delete(refreshKey);
+      }
     });
-    return { profile: formatGlobalProfileView(readProfileById.get(profileId)), capabilities: capabilitySnapshot };
+    sharedInFlightCapabilityRefreshes.set(refreshKey, {
+      identityRevision: startedFencing.identityRevision,
+      fencingKey: startedFencing.fencingKey,
+      promise: refreshPromise,
+    });
+    return refreshPromise;
   }
 
-  /** Tổng hợp danh sách model/effort/Fast khả dụng trên toàn Global Account Pool (ACC-05 / ACC-10). */
-  function getPoolCapabilities(optionalProjectId = null) {
-    const profiles = listGlobalProfiles(optionalProjectId);
-    return synthesizeGlobalPoolCapabilities(profiles, policy);
+  /** Tổng hợp danh sách model/effort/Fast khả dụng trên toàn Global Account Pool theo ngữ cảnh dự án và vai trò. */
+  function getPoolCapabilities(projectOrOptions = null) {
+    let projectId = null;
+    let projectSecurityClassification = 'STANDARD';
+    let role = null;
+    if (typeof projectOrOptions === 'string') {
+      projectId = projectOrOptions;
+    } else if (projectOrOptions && typeof projectOrOptions === 'object') {
+      projectId = projectOrOptions.projectId ?? null;
+      projectSecurityClassification = projectOrOptions.projectSecurityClassification ?? 'STANDARD';
+      role = projectOrOptions.role ?? null;
+    }
+    const profiles = listGlobalProfiles({ projectSecurityClassification, role });
+    return synthesizeGlobalPoolCapabilities(profiles, policy, {
+      projectId,
+      projectSecurityClassification,
+      role,
+      nowUtcMs: now(),
+    });
   }
 
   /** Khám phá đa workspace cho một hồ sơ Codex theo Phương án A có fallback Phương án B minh bạch (ACC-02 / RSK-07). */
@@ -411,179 +1125,6 @@ export function createGlobalAccountPoolService({
     });
   }
 
-  /** Tạo yêu cầu xác nhận chuyển khác hãng chờ Owner duyệt (POL-06), chặn cứng BUSINESS/WORK_CONFIDENTIAL -> PERSONAL. */
-  function requestCrossProviderApproval({
-    projectId = GLOBAL_ACCOUNT_POOL_PROJECT_ID,
-    sessionId,
-    taskId = null,
-    fromProfileId = null,
-    toProfileId = null,
-    fromProvider,
-    toProvider,
-    fromWorkspaceType = 'PERSONAL',
-    toWorkspaceType = 'PERSONAL',
-    dataClassification = 'STANDARD',
-    role = 'ORCHESTRATOR',
-    targetModel,
-    targetEffort = 'high',
-    reason,
-    capabilitySummary = {},
-    ttlMilliseconds = DEFAULT_CROSS_PROVIDER_APPROVAL_TTL_MILLISECONDS,
-    actor = 'owner',
-  } = {}) {
-    if (!isSafeId(sessionId) || typeof fromProvider !== 'string' || typeof toProvider !== 'string' ||
-      fromProvider === toProvider || typeof targetModel !== 'string' || !targetModel.trim() ||
-      typeof reason !== 'string' || !reason.trim()) {
-      throw createFileSystemError('ERROR_CROSS_PROVIDER_APPROVAL_INVALID_INPUT');
-    }
-
-    const normalizedFromWorkspace = String(fromWorkspaceType).toUpperCase();
-    const normalizedToWorkspace = String(toWorkspaceType).toUpperCase();
-    const normalizedDataClass = String(dataClassification).toUpperCase();
-
-    // Chặn cứng từ sớm trường hợp rò dữ liệu BUSINESS / WORK_CONFIDENTIAL sang PERSONAL (POL-06).
-    if ((normalizedFromWorkspace === 'BUSINESS' || normalizedDataClass === 'WORK_CONFIDENTIAL') &&
-      normalizedToWorkspace !== 'BUSINESS') {
-      audit('CROSS_PROVIDER_BOUNDARY_BLOCKED', actor, sessionId, {
-        fromProvider, toProvider, fromWorkspaceType: normalizedFromWorkspace,
-        toWorkspaceType: normalizedToWorkspace, dataClassification: normalizedDataClass,
-      }, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
-      throw createFileSystemError('ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
-    }
-
-    const approvalId = randomUUID();
-    const createdAtMilliseconds = now();
-    const createdAtUtc = new Date(createdAtMilliseconds).toISOString();
-    const expiresAtUtc = new Date(createdAtMilliseconds + ttlMilliseconds).toISOString();
-
-    withImmediateTransaction(database, () => {
-      database.prepare(`
-        INSERT INTO cross_provider_approvals
-          (approval_id, project_id, session_id, task_id, from_provider, to_provider, from_profile_id, to_profile_id,
-           from_workspace_type, to_workspace_type, data_classification, role, target_model, target_effort,
-           reason, capability_summary_json, status, expires_at_utc, created_at_utc)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
-      `).run(
-        approvalId, projectId, sessionId, taskId, fromProvider, toProvider, fromProfileId, toProfileId,
-        normalizedFromWorkspace, normalizedToWorkspace, normalizedDataClass, role, targetModel.trim(),
-        targetEffort, reason.trim(), JSON.stringify(capabilitySummary ?? {}), expiresAtUtc, createdAtUtc,
-      );
-    });
-    const record = getCrossProviderApproval(approvalId);
-    publish({ projectId, type: 'cross-provider-approval-requested', data: record });
-    return record;
-  }
-
-  /** Định dạng bản ghi phê duyệt chuyển khác hãng. */
-  function formatCrossProviderApprovalRow(row) {
-    if (!row) return null;
-    return {
-      approvalId: row.approval_id,
-      projectId: row.project_id,
-      sessionId: row.session_id,
-      taskId: row.task_id,
-      fromProvider: row.from_provider,
-      toProvider: row.to_provider,
-      fromProfileId: row.from_profile_id,
-      toProfileId: row.to_profile_id,
-      fromWorkspaceType: row.from_workspace_type,
-      toWorkspaceType: row.to_workspace_type,
-      dataClassification: row.data_classification,
-      role: row.role,
-      targetModel: row.target_model,
-      targetEffort: row.target_effort,
-      reason: row.reason,
-      capabilitySummary: parseJsonSafely(row.capability_summary_json, {}),
-      status: row.status,
-      expiresAtUtc: row.expires_at_utc,
-      createdAtUtc: row.created_at_utc,
-      decidedAtUtc: row.decided_at_utc,
-      decisionChannel: row.decision_channel,
-    };
-  }
-
-  /** Đọc một bản ghi phê duyệt chuyển khác hãng theo mã. */
-  function getCrossProviderApproval(approvalId) {
-    return formatCrossProviderApprovalRow(
-      database.prepare('SELECT * FROM cross_provider_approvals WHERE approval_id = ?').get(approvalId),
-    );
-  }
-
-  /** Liệt kê các yêu cầu chuyển khác hãng (mặc định trả các bản đang PENDING hoặc tất cả nếu cần). */
-  function listCrossProviderApprovals({ status = null } = {}) {
-    const rows = status
-      ? database.prepare('SELECT * FROM cross_provider_approvals WHERE status = ? ORDER BY created_at_utc DESC').all(status)
-      : database.prepare('SELECT * FROM cross_provider_approvals ORDER BY created_at_utc DESC LIMIT 50').all();
-    return rows.map(formatCrossProviderApprovalRow);
-  }
-
-  /** Ghi nhận quyết định phê duyệt hoặc từ chối chuyển khác hãng từ Desktop hoặc Mobile (POL-06). */
-  function decideCrossProviderApproval({ approvalId, decision, decisionChannel = 'desktop', actor = 'owner' } = {}) {
-    if (!isSafeId(approvalId) || !['APPROVED', 'REJECTED'].includes(String(decision).toUpperCase())) {
-      throw createFileSystemError('ERROR_CROSS_PROVIDER_DECISION_INVALID');
-    }
-    const normalizedDecision = String(decision).toUpperCase();
-    return withImmediateTransaction(database, () => {
-      const existing = database.prepare('SELECT * FROM cross_provider_approvals WHERE approval_id = ?').get(approvalId);
-      if (!existing) throw createFileSystemError('ERROR_CROSS_PROVIDER_APPROVAL_NOT_FOUND');
-      if (existing.status !== 'PENDING') {
-        throw createFileSystemError('ERROR_CROSS_PROVIDER_APPROVAL_ALREADY_DECIDED');
-      }
-      if (Date.parse(existing.expires_at_utc) <= now()) {
-        database.prepare("UPDATE cross_provider_approvals SET status = 'EXPIRED' WHERE approval_id = ?").run(approvalId);
-        throw createFileSystemError('ERROR_CROSS_PROVIDER_APPROVAL_EXPIRED');
-      }
-      const decidedAtUtc = new Date(now()).toISOString();
-      database.prepare(`
-        UPDATE cross_provider_approvals
-        SET status = ?, decided_at_utc = ?, decision_channel = ?
-        WHERE approval_id = ?
-      `).run(normalizedDecision, decidedAtUtc, decisionChannel, approvalId);
-      audit('CROSS_PROVIDER_APPROVAL_DECIDED', actor, approvalId, {
-        decision: normalizedDecision, decisionChannel, fromProvider: existing.from_provider, toProvider: existing.to_provider,
-      });
-      const updated = formatCrossProviderApprovalRow(
-        database.prepare('SELECT * FROM cross_provider_approvals WHERE approval_id = ?').get(approvalId),
-      );
-      publish({ projectId: existing.project_id, type: 'cross-provider-approval-decided', data: updated });
-      return updated;
-    });
-  }
-
-  /** Xác minh qua Cổng Tuân thủ và đánh dấu đã tiêu thụ phê duyệt chuyển khác hãng (POL-05 / POL-06). */
-  function consumeCrossProviderApproval({
-    approvalId,
-    sourceProfile,
-    targetProfile,
-    expectedProjectId = null,
-    expectedSessionId = null,
-    dataClassification = 'STANDARD',
-  } = {}) {
-    return withImmediateTransaction(database, () => {
-      const approvalRecord = approvalId
-        ? formatCrossProviderApprovalRow(database.prepare('SELECT * FROM cross_provider_approvals WHERE approval_id = ?').get(approvalId))
-        : null;
-      const decision = evaluateProfileTransitionPolicy({
-        sourceProfile,
-        targetProfile,
-        dataClassification,
-        crossProviderApproval: approvalRecord,
-        expectedProjectId,
-        expectedSessionId,
-        nowMilliseconds: now(),
-        revocations: listComplianceRevocations(),
-      });
-      if (!decision.allowed) {
-        throw createFileSystemError(decision.errorCode ?? 'ERROR_COMPLIANCE_PROHIBITED', { reason: decision.reason });
-      }
-      if (approvalRecord) {
-        database.prepare("UPDATE cross_provider_approvals SET status = 'CONSUMED' WHERE approval_id = ? AND status = 'APPROVED'")
-          .run(approvalRecord.approvalId);
-      }
-      return { allowed: true, approvalId: approvalRecord?.approvalId ?? null, reason: decision.reason };
-    });
-  }
-
   return {
     watchdog: adaptiveWatchdog,
     listGlobalProfiles,
@@ -596,11 +1137,9 @@ export function createGlobalAccountPoolService({
     discoverWorkspacesForProfile,
     listComplianceRevocations,
     revokeCompliancePolicy,
-    requestCrossProviderApproval,
-    getCrossProviderApproval,
-    listCrossProviderApprovals,
-    decideCrossProviderApproval,
-    consumeCrossProviderApproval,
-    close: () => adaptiveWatchdog.close(),
+    close() {
+      closed = true;
+      adaptiveWatchdog.close();
+    },
   };
 }

@@ -1,0 +1,3 @@
+<!-- model: Codex gpt-6.2-sol (xhigh, service_tier=fast); account: Ctuet BUSINESS (bito148pro@gmail.com); conversation: 01a239aa-bd0d-7300-871e-c190abcfe0aa; plan_sha256: bdd3b3625fc8c2dbc9051a49ddc0bbd3a758b55f9fcf1789aa8fa3126f5bb296; read_only_verified: true; duration_seconds: 173 -->
+
+**`GATE_7_VERDICT: GATE_7_PASS_WITH_AMENDMENTS`** — R6 đã đóng trọn **6/8** điều kiện (`A12-1, 3, 5, 6, 7, 8`); chỉ còn đúng 2 chi tiết nhỏ ở `A12-2` (gắn cột `evidenceClass` tường minh cho toàn bộ 16 dòng AC ở Gate 5) và `A12-4` (bổ sung kiểm chặn cả `/mnt/c` và ranh giới WSL interop `/run/WSL` + thực thi PE `.exe` vào điều kiện thoát Wave 0 và `AC-REF-07`), kèm đồng bộ con số `+45–55 phút` ở lời dẫn §6.2.

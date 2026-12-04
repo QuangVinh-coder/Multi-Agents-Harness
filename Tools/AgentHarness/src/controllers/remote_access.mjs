@@ -2,7 +2,7 @@
  * Quản lý truy cập Remote từ Tailscale và LAN, lọc Host và cung cấp dữ liệu mã QR.
  * Khi máy chủ chính chỉ lắng nghe trên máy Owner, mở máy chủ phụ để nhận kết nối Remote.
  */
-import http from 'node:http';
+import plainTransport from 'node:http';
 import { isIPv4 } from 'node:net';
 import os from 'node:os';
 
@@ -12,9 +12,12 @@ import os from 'node:os';
  * @param {object} options.engine Xác thực Owner và chuẩn bị đăng nhập Remote.
  * @param {Function} options.serveRequest Handler dùng chung, listener phụ truyền `true` ở đối số thứ ba.
  * @param {object} [options.system] Cung cấp hộp thoại và danh sách card mạng.
+ * @param {Function} options.createListener Tạo listener theo cấu hình TLS chung.
+ * @param {boolean} options.tlsEnabled Cho biết cả hai listener dùng HTTPS.
  * @returns {object} Trạng thái và thao tác quản lý Remote.
  */
-export function createRemoteAccessController({ server, engine, serveRequest, system }) {
+export function createRemoteAccessController({ server, engine, serveRequest, system,
+  createListener = (handler) => plainTransport.createServer(handler), tlsEnabled = false }) {
   const remoteWebAccess = { enabled: false, companion: null };
   let remoteChange = Promise.resolve();
   let shuttingDown = false;
@@ -25,15 +28,16 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
   function getStatus() {
     const primary = server.address();
     const companion = remoteWebAccess.companion?.address();
-    const localUrl = primary?.port ? 'http://127.0.0.1:' + primary.port : null;
+    const scheme = tlsEnabled ? 'https://' : 'http://';
+    const localUrl = primary?.port ? scheme + '127.0.0.1:' + primary.port : null;
     const remotePort = companion?.port ?? primary?.port;
     const urls = remoteWebAccess.enabled && remotePort ? discoverRemoteUrls({
-      port: remotePort, networkInterfaces: system?.networkInterfaces?.(),
+      port: remotePort, networkInterfaces: system?.networkInterfaces?.(), tlsEnabled,
     }) : { preferredUrl: null, tailscaleUrls: [], lanUrls: [] };
     const { preferredUrl, tailscaleUrls, lanUrls } = urls;
     const bindScope = isCompanionActive() || ['0.0.0.0', '::'].includes(primary?.address) ? 'all_interfaces' : 'loopback_only';
     return {
-      ok: true, enabled: remoteWebAccess.enabled, bindScope, preferredUrl, tailscaleUrls, lanUrls, localUrl,
+      ok: true, enabled: remoteWebAccess.enabled, bindScope, preferredUrl, tailscaleUrls, lanUrls, localUrl, tlsEnabled,
       qrSvg: preferredUrl ? buildQrSvgModel(preferredUrl) : null,
       pwaInstructions: 'Kết nối điện thoại với Tailscale hoặc mạng LAN tin cậy, quét mã QR và đăng nhập bằng khóa Owner trong tệp owner_local_secret.key. Khi đã vào Harness, chọn “Thêm vào màn hình chính” trong menu trình duyệt.',
     };
@@ -49,7 +53,7 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
     remoteWebAccess.companion = null;
     if (!companion) return Promise.resolve();
     const requestSocket = response?.req.socket;
-    const onCompanion = companion.sockets.has(requestSocket);
+    const onCompanion = requestSocket && companion.sockets.get(socketIdentity(requestSocket)) === requestSocket;
     const closed = new Promise((resolve, reject) => {
       companion.close((error) => error ? reject(error) : resolve());
     });
@@ -57,7 +61,7 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
       // Harness gửi hết phản hồi tắt Remote trước khi kết thúc socket của yêu cầu này.
       response.setHeader('Connection', 'close');
       // Đóng các socket khác, nhưng giữ socket đang gửi phản hồi tắt Remote.
-      for (const socket of companion.sockets) {
+      for (const socket of companion.sockets.values()) {
         if (socket !== requestSocket) socket.destroy();
       }
       response.once('finish', () => requestSocket.end());
@@ -66,20 +70,31 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
       return Promise.resolve();
     }
     // Đóng mọi socket còn lại để companion.close có thể hoàn tất.
-    for (const socket of companion.sockets) socket.destroy();
+    for (const socket of companion.sockets.values()) socket.destroy();
     return closed;
   }
 
-  /** Tạo listener phụ dùng chung handler HTTP và theo dõi các socket đang kết nối.
+  /** Ghép socket TCP ban đầu với socket TLS bao ngoài trên cùng kết nối. */
+  function socketIdentity(socket) {
+    return socket.remoteAddress + ':' + socket.remotePort;
+  }
+
+  /** Tạo listener phụ dùng chung handler và theo dõi các kết nối kể cả trước khi bắt tay TLS.
    * @returns {import('node:http').Server} Máy chủ phụ chưa bắt đầu lắng nghe.
    */
   function createCompanion() {
-    const companion = http.createServer((request, reply) => serveRequest(request, reply, true));
-    companion.sockets = new Set();
-    companion.on('connection', (socket) => {
-      companion.sockets.add(socket);
-      socket.once('close', () => companion.sockets.delete(socket));
-    });
+    const companion = createListener((request, reply) => serveRequest(request, reply, true));
+    companion.sockets = new Map();
+    /** Sau khi bắt tay, giữ socket TLS để phản hồi yêu cầu tắt Remote trước khi đóng. */
+    function trackSocket(socket) {
+      const identity = socketIdentity(socket);
+      companion.sockets.set(identity, socket);
+      socket.once('close', () => {
+        if (companion.sockets.get(identity) === socket) companion.sockets.delete(identity);
+      });
+    }
+    companion.on('connection', trackSocket);
+    if (tlsEnabled) companion.on('secureConnection', trackSocket);
     return companion;
   }
 
@@ -173,7 +188,6 @@ export function createRemoteAccessController({ server, engine, serveRequest, sys
     shuttingDown = true;
     closing ??= remoteChange.then(() => {
       remoteWebAccess.enabled = false;
-      engine.revokeRemoteSessions?.({ actorUsername: 'system' });
       return stopCompanion();
     });
     return closing;
@@ -440,7 +454,8 @@ export function isAllowedRemoteHostHeader(hostHeader, { remoteEnabled = false } 
 }
 
 /** Quét các card mạng IPv4 hiện có để gom URL Tailscale và LAN riêng cho QR đăng nhập từ điện thoại. */
-export function discoverRemoteUrls({ port, networkInterfaces = os.networkInterfaces() }) {
+export function discoverRemoteUrls({ port, networkInterfaces = os.networkInterfaces(), tlsEnabled = false }) {
+  const scheme = tlsEnabled ? 'https://' : 'http://';
   const tailscale = new Set();
   const lan = new Set();
   // Xét địa chỉ của từng card mạng để tìm URL Remote thuộc Tailscale hoặc LAN riêng.
@@ -449,12 +464,12 @@ export function discoverRemoteUrls({ port, networkInterfaces = os.networkInterfa
     for (const entry of records ?? []) {
       if (entry.internal || entry.family !== 'IPv4') continue;
       const scope = ipv4Scope(entry.address);
-      if (scope) (scope === 'tailscale' ? tailscale : lan).add('http://' + entry.address + ':' + port);
+      if (scope) (scope === 'tailscale' ? tailscale : lan).add(scheme + entry.address + ':' + port);
     }
   }
   const tailscaleUrls = [...tailscale];
   const lanUrls = [...lan];
   // Ưu tiên Tailscale khi máy có cả hai loại địa chỉ. Loopback dùng khi không có địa chỉ Remote.
-  const localUrl = 'http://127.0.0.1:' + port;
+  const localUrl = scheme + '127.0.0.1:' + port;
   return { preferredUrl: tailscaleUrls[0] ?? lanUrls[0] ?? localUrl, tailscaleUrls, lanUrls, localUrl };
 }

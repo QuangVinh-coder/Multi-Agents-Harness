@@ -313,13 +313,14 @@ test('Ca 17 · native AGY and Codex argv, isolated workspace, zero quota, single
   assert.notEqual(refreshed.observedAtUtc, results[0].observedAtUtc);
   const observations = fileSystem.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(observations.length, 3);
-  assert.deepEqual(observations.filter((entry) => entry.args[0] === '--app-data-dir').map((entry) => entry.args),
-    Array(2).fill(['--app-data-dir', dirs['agy tiếng Việt'], '--print', '/usage', '--output-format', 'json']));
+  const antigravity = observations.filter((entry) => entry.args[0] === 'usage');
+  assert.deepEqual(antigravity.map((entry) => entry.args), Array(2).fill(['usage', '--output-format', 'json']));
+  assert.deepEqual(antigravity.map((entry) => canon(entry.cwd)), Array(2).fill(dirs['agy tiếng Việt']));
   const codex = observations.find((entry) => entry.args[0] === 'app-server');
   assert.equal(canon(codex.cwd), dirs['codex tiếng Việt']);
   assert.equal(codex.codexHome, dirs['codex tiếng Việt']);
   assert.equal(codex.claudeDir, undefined);
-  assert.equal(observations.find((entry) => entry.args[0] === '--app-data-dir').codexHome, undefined);
+  assert.equal(antigravity[0].codexHome, undefined);
 });
 
 test('Ca 17 · malformed, timeout, exit and combined output cap return UNKNOWN', async (t) => {
@@ -664,7 +665,7 @@ test('M4.1 X28 · sequential probe PIDs rotate after exit and quarantine retains
   } finally { ownerBroker.close(); replacementBroker.close(); }
 });
 
-test('M4.1 · populated v23 migrates to v26 twice and refuses v27 unchanged', (t) => {
+test('M4.1 · populated v23 migrates to v30, reopens and refuses v31 unchanged', (t) => {
   const dataDir = fixtureRoot(t);
   const first = openHarnessDatabase({ dataDir });
   try {
@@ -683,10 +684,10 @@ test('M4.1 · populated v23 migrates to v26 twice and refuses v27 unchanged', (t
   } finally {
     first.close();
   }
-  // Mở lại v23 hai lần để xác nhận migration sang v27 chỉ áp dụng ở lần đầu.
+  // Mở lại v23 hai lần để xác nhận migration sang v30 chỉ áp dụng ở lần đầu.
   for (let i = 0; i < 2; i++) {
     const migratedDatabase = openHarnessDatabase({ dataDir });
-    assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 27);
+    assert.equal(migratedDatabase.db.prepare('PRAGMA user_version').get().user_version, 30);
     assert.equal(migratedDatabase.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
     assert.equal(migratedDatabase.db.prepare('SELECT supervisor_state FROM sessions').get().supervisor_state, 'IDLE');
     assert.ok(migratedDatabase.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_messages'").get());
@@ -694,7 +695,7 @@ test('M4.1 · populated v23 migrates to v26 twice and refuses v27 unchanged', (t
   }
   const file = filePath.join(dataDir, 'harness_state.db');
   const newerDatabase = new DatabaseSync(file);
-  newerDatabase.exec('PRAGMA user_version=28');
+  newerDatabase.exec('PRAGMA user_version=31');
   newerDatabase.close();
   const before = sha256(fileSystem.readFileSync(file));
   assert.throws(() => openHarnessDatabase({ dataDir }), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
@@ -742,9 +743,14 @@ test('Ca 19 · active HTTP facade scopes owner/profile/grant and excludes canary
     if (previous === undefined) delete process.env[envName];
     else process.env[envName] = previous;
   });
-  const fixture = await httpFixture(t, ({ base }) => httpSettings({ base }, {
-    executables: { agy: process.execPath },
-  }));
+  const fixture = await httpFixture(t, ({ base }) => {
+    const settings = httpSettings({ base }, { executables: { agy: process.execPath } });
+    const { personal } = createAuth(settings.auth, 'personal');
+    fileSystem.writeFileSync(filePath.join(personal, 'fixture-account.txt'), 'fixture');
+    settings.m32.defaultAgyAuthDir = personal;
+    settings.m32.antigravityNativeVerifier = async () => true;
+    return settings;
+  });
   const { base, root, route, url, token, dataDir } = fixture;
   const authRoot = filePath.join(base, 'auth');
   const { personal } = createAuth(authRoot, 'personal');
@@ -778,18 +784,25 @@ test('Ca 19 · active HTTP facade scopes owner/profile/grant and excludes canary
   assert.equal(stream.status, 200);
   assert.equal(stream.headers.get('cache-control'), 'no-store');
   const reader = stream.body.getReader();
-  const register = { projectId, profileId: 'agy-profile', authDir: personal, provider: 'antigravity', workspaceType: 'UNKNOWN' };
+  const register = { projectId, profileId: 'antigravity-windows-local', provider: 'antigravity', workspaceType: 'PERSONAL' };
   const created = await route('/api/account-profiles', register);
   assert.equal(created.status, 201, JSON.stringify(created.body));
   assert.equal((await route('/api/account-profiles', register)).status, 200);
-  assert.equal((await route('/api/account-profiles', { ...register, priority: 1 })).status, 409);
+  assert.equal((await route('/api/account-profiles', { ...register, profileId: 'another-native' })).status, 409);
   assert.equal((await route('/api/account-profiles', { ...register, command: canary })).status, 400);
-  const usage = await route('/api/account-profiles/usage?projectId=' + projectId + '&profileId=agy-profile');
+  const usage = await route('/api/account-profiles/usage?projectId=' + projectId + '&profileId=antigravity-windows-local');
   assert.equal(usage.body.probeStatus, 'LIVE', JSON.stringify(usage.body));
   assert.equal(usage.body.windows['5h'].remainingPct, 0);
   assert.equal(observed.length, 1);
   assert.equal(observed[0].shell, false);
-  assert.deepEqual(observed[0].args, ['--app-data-dir', personal, '--print', '/usage', '--output-format', 'json']);
+  assert.deepEqual(observed[0].args, ['usage', '--output-format', 'json']);
+  assert.equal(canon(observed[0].cwd), personal);
+  if (process.platform === 'win32') {
+    // Đối chiếu đúng các biến dùng để tìm kho đăng nhập Windows, kể cả biến không được cấu hình trên máy kiểm.
+    for (const key of ['USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'HOMEDRIVE', 'HOMEPATH']) {
+      assert.equal(observed[0].env[key], process.env[key]);
+    }
+  }
   const task = await route('/api/tasks', { clientRequestId: 'm32-task', title: 'Fixture', prompt: 'Local change', taskType: 'UI_ONLY' });
   const grant = await route('/api/orchestration/grants', { taskId: task.body.task.taskId, ownerApprovalOlId: 'OL-fixture',
     slots: [{ role: 'EXECUTOR', model: 'gpt-6.2-sol', effort: 'high', provider: 'codex' }] });
@@ -845,7 +858,7 @@ test('F-05 · native detached workers keep two PIDs through runtime quota failov
     cliFixture(probe);
     return httpSettings({ base }, {
       // Mặc định production tắt xoay tự động (POL-04, kiểm ở test_phase0_provider_containment.mjs); fixture này bật tường minh để kiểm cơ chế checkpoint + worker tách nền trên BUSINESS.
-      allowSameProviderAutomaticRotation: true,
+      quotaComplianceRegistry: verifiedQuotaRegistry,
       executables: { codex: process.execPath }, inspectProcess: inspectProcessIdentity,
       probeExecutableArgs: { codex: [probe, 'codex', 'rate-limit', filePath.join(base, 'quota-trace.jsonl')] },
       /* Gắn PID/release fixture vào spec và lưu spec để assertion đọc. */ resolveLaunchSpec({ spec, laneId }) {
@@ -986,10 +999,16 @@ function suppliedUsage(now, pct, { provider = 'codex', workspaceType = 'BUSINESS
   validityMs = now + 60000 } = {}) {
   const observedAtUtc = new Date(now).toISOString();
   const resetAtUtc = new Date(resetMs).toISOString();
-  return { provider, workspaceType, probeStatus: 'LIVE', observedAtUtc,
+  return { provider, workspaceType, probeStatus: 'LIVE', observedAtUtc, planType: 'PRO', ordinaryUsageAllowed: pct > 0,
     validUntilUtc: new Date(validityMs).toISOString(),
     windows: { '5h': { remainingPct: pct, resetAtUtc }, '7d': { remainingPct: pct, resetAtUtc } }, reason: null, staleSnapshot: null };
 }
+
+const verifiedQuotaRegistry = [{
+  policyKey: 'codex|official_cli|PAID|same_provider_quota_auto_rotation',
+  status: 'ALLOWED', evidenceStatus: 'VERIFIED_COMPLIANT',
+  verifiedAtUtc: '2026-11-01T00:00:00Z', expiresAtUtc: '2030-01-01T00:00:00Z',
+}];
 
 test('Ca 21 · quota floor, failure before commit, same-provider checkpoint, hibernate and wake after reopen', async (t) => {
   const root = fixtureRoot(t);
@@ -1027,7 +1046,7 @@ test('Ca 21 · quota floor, failure before commit, same-provider checkpoint, hib
   const make = (brokerRef = broker) => createHarnessSupervisor({ db, broker: brokerRef, workers: { /* Trả hai worker giả đang chạy để checkpoint lưu đúng ID. */ listWorkers: () => workerTrace },
     /* Đọc snapshot quota theo profile từ Map fixture. */ probes: async ({ profile_id: id }) => snapshots.get(id), now, schedule,
     // Mặc định production là false (POL-04); ca cơ học này bật tường minh để kiểm rollback SQLite, checkpoint và wake sau mở lại trên BUSINESS.
-    allowSameProviderAutomaticRotation: true });
+    quotaComplianceRegistry: verifiedQuotaRegistry, supportsCheckpointModel: () => true });
   // Ghi snapshot usage vào SQLite để supervisor đọc như dữ liệu đã lưu.
   const insertSample = (id, snapshot) => db.prepare('INSERT INTO usage_probe_snapshots(profile_id,probe_status,observed_at_utc,valid_until_utc,payload_json) VALUES (?,?,?,?,?)')
     .run(id, snapshot.probeStatus, snapshot.observedAtUtc, snapshot.validUntilUtc, JSON.stringify(snapshot));
@@ -1073,28 +1092,28 @@ test('Ca 21 · quota floor, failure before commit, same-provider checkpoint, hib
     const sleep = await supervisor.handleQuota429({ sessionId, orchestratorGeneration: 1, profileId: 'to', contextCursor: 'chat:13' });
     assert.equal(sleep.supervisorState, 'HIBERNATED_WAITING_RESET');
     assert.equal(sleep.activeProfileId, null);
-    assert.equal(sleep.hibernateUntilUtc, new Date(now() + 2000).toISOString());
+    assert.equal(sleep.hibernateUntilUtc, new Date(now() + 4000).toISOString());
     assert.equal(plan.at(-1).unrefCalled, true);
     supervisor.close();
     broker.close();
     broker = openProfileBroker({ brokerDir: filePath.join(root, 'broker'), authRoots: [auth], now, inspectProcess: alwaysAlive });
     supervisor = make();
     const wake = plan.at(-1);
-    assert.equal(wake.delay, 2000);
-    clock += 2000;
+    assert.equal(wake.delay, 4000);
+    clock += 4000;
     snapshots.set('from', suppliedUsage(now(), 41));
-    snapshots.set('to', suppliedUsage(now(), 14));
+    snapshots.set('to', suppliedUsage(now(), 64));
     wake.run();
-    await eventually(() => supervisor.status(args), (result) => result.activeProfileId === 'from');
+    await eventually(() => supervisor.status(args), (result) => result.activeProfileId === 'to');
     const resumed = supervisor.status(args);
     assert.equal(resumed.orchestratorGeneration, 3);
     assert.equal(resumed.hibernateUntilUtc, null);
     db.exec('DELETE FROM usage_probe_snapshots');
     snapshots.clear();
-    const noReset = await supervisor.handleQuota429({ sessionId, orchestratorGeneration: 3, profileId: 'from', contextCursor: 'chat:14' });
+    const noReset = await supervisor.handleQuota429({ sessionId, orchestratorGeneration: 3, profileId: 'to', contextCursor: 'chat:14' });
     assert.equal(noReset.supervisorState, 'HIBERNATED_WAITING_RESET');
-    assert.equal(noReset.hibernateUntilUtc, null);
-    assert.equal(plan.at(-1), wake);
+    assert.equal(noReset.hibernateUntilUtc, new Date(now() + 60_000).toISOString());
+    assert.equal(plan.at(-1).delay, 60_000);
   } finally {
     supervisor?.close();
     await supervisor?.waitForIdle();
@@ -1257,7 +1276,9 @@ test('F-07 · permanent drift and abandoned temp do not stall later archive batc
       .run('task-a', 'request-a', sha256('fixture'), 'Archive test', old);
     db.prepare("INSERT INTO lanes (lane_id,task_id,role,model,effort,worker_count,author_lineage_json,candidate_revision,diff_summary,status,integrated_receipt_json,updated_at) VALUES ('lane-a','task-a','EXECUTOR','gpt-6.2-sol','high',1,'[]','rev','', 'INTEGRATED',?,?)")
       .run(JSON.stringify({ integratedAt: old }), old);
-    db.prepare("INSERT INTO timeline_events VALUES ('step-1','task-a','lane-a',1,'EXECUTOR','agent','gpt-6.2-sol','high',1,0,'[]','NORMAL','rev','api',?)").run(old);
+    db.prepare(`INSERT INTO timeline_events (step_id, task_id, lane_id, step_index, role, actor_id, model, effort, duration_ms, tokens_used,
+      tools_called_json, event_marker, candidate_revision, source_ref, created_at)
+      VALUES ('step-1','task-a','lane-a',1,'EXECUTOR','agent','gpt-6.2-sol','high',1,0,'[]','NORMAL','rev','api',?)`).run(old);
     const eligibleRow = db.prepare('SELECT rowid,* FROM timeline_events').get();
     const bytes = Buffer.from(JSON.stringify(eligibleRow) + '\n');
     const hash = sha256(bytes);
@@ -1285,7 +1306,9 @@ test('F-07 · permanent drift and abandoned temp do not stall later archive batc
     db.exec("INSERT INTO tasks SELECT 'task-b','request-b',payload_sha256,title,prompt,task_type,status,recommended_slots_json,required_cto_domains_json,project_context_json,draft_metadata_json,created_at FROM tasks WHERE task_id='task-a'");
     db.prepare("INSERT INTO lanes (lane_id,task_id,role,model,effort,worker_count,author_lineage_json,candidate_revision,diff_summary,status,integrated_receipt_json,updated_at) VALUES ('lane-b','task-b','EXECUTOR','gpt-6.2-sol','high',1,'[]','rev','','INTEGRATED',?,?)")
       .run(JSON.stringify({ integratedAt: old }), old);
-    db.prepare("INSERT INTO timeline_events VALUES ('step-2','task-b','lane-b',1,'EXECUTOR','agent','gpt-6.2-sol','high',1,0,'[]','NORMAL','rev','api',?)").run(old);
+    db.prepare(`INSERT INTO timeline_events (step_id, task_id, lane_id, step_index, role, actor_id, model, effort, duration_ms, tokens_used,
+      tools_called_json, event_marker, candidate_revision, source_ref, created_at)
+      VALUES ('step-2','task-b','lane-b',1,'EXECUTOR','agent','gpt-6.2-sol','high',1,0,'[]','NORMAL','rev','api',?)`).run(old);
     const second = db.prepare("SELECT rowid,* FROM timeline_events WHERE task_id='task-b'").get();
     const secondHash = sha256(JSON.stringify(second) + '\n');
     const abandoned = filePath.join(archiveDir, second.rowid + '-' + secondHash + '.jsonl.tmp');
@@ -1841,7 +1864,7 @@ test('F-09 · Owner HTTP verdict labels cannot approve a physical receipt', asyn
 test('F-05 · facade consumes a trusted RPC quota notification and delivers ready steering once', async (t) => {
   // Mặc định production tắt xoay tự động (POL-04); fixture này bật tường minh để kiểm đường truyền RPC 429 và phát steering một lần trên BUSINESS.
   const f = await httpFixture(t, ({ base }) => httpSettings({ base }, {
-    executables: { codex: process.execPath }, allowSameProviderAutomaticRotation: true,
+    executables: { codex: process.execPath }, quotaComplianceRegistry: verifiedQuotaRegistry,
   }));
   const projectId = hashProjectRoot(canon(f.root));
   const { source, destination } = createAuth(filePath.join(f.base, 'auth'), 'source', 'destination');
@@ -1883,6 +1906,8 @@ test('F-05 · facade consumes a trusted RPC quota notification and delivers read
     }
     const sample = suppliedUsage(Date.now(), 50);
     db.prepare("INSERT INTO usage_probe_snapshots (profile_id,probe_status,observed_at_utc,valid_until_utc,payload_json) VALUES ('destination','LIVE',?,?,?)")
+      .run(sample.observedAtUtc, sample.validUntilUtc, JSON.stringify(sample));
+    db.prepare("INSERT INTO usage_probe_snapshots (profile_id,probe_status,observed_at_utc,valid_until_utc,payload_json) VALUES ('source','LIVE',?,?,?)")
       .run(sample.observedAtUtc, sample.validUntilUtc, JSON.stringify(sample));
     const conflict = (await f.route('/api/steering', { ...gen, taskId: task.taskId, requestId: 'conflict',
       kind: 'SCOPE_CONFLICT', laneIds: ['lane-0'], body: 'Next task' })).body;
@@ -1970,7 +1995,7 @@ test('R1 · Self-hosting rebinds an IDLE session from Portable A to project B', 
   assert.equal(policy.body.projectId, projectB);
 
   const registered = await f.route('/api/account-profiles', {
-    projectId: projectB, profileId: 'self-host-b', authDir: personal, provider: 'antigravity', workspaceType: 'UNKNOWN',
+    projectId: projectB, profileId: 'self-host-b', authDir: personal, provider: 'codex', workspaceType: 'PERSONAL',
   });
   assert.equal(registered.status, 201, JSON.stringify(registered.body));
   assert.equal(registered.body.profile.projectId, projectB);
@@ -1986,7 +2011,7 @@ test('R1 · Self-hosting rebinds an IDLE session from Portable A to project B', 
 
   // Sidebar gửi projectId của A ngay khi chọn lại dự án, trong khi B vẫn là dự án đang mở trên server.
   const sidebarProfile = await f.route('/api/account-profiles', {
-    projectId: projectA, profileId: 'self-host-a', authDir: personal, provider: 'antigravity', workspaceType: 'UNKNOWN',
+    projectId: projectA, profileId: 'self-host-a', authDir: personal, provider: 'codex', workspaceType: 'PERSONAL',
   });
   assert.equal(sidebarProfile.status, 201, JSON.stringify(sidebarProfile.body));
   assert.equal(sidebarProfile.body.profile.projectId, projectA);
@@ -2079,7 +2104,7 @@ test('R1 · Self-hosting keeps the ACTIVE session bound to Portable A', async (t
   const { personal } = createAuth(filePath.join(f.base, 'auth'), 'personal');
   const profileId = 'self-host-a';
   const registered = await f.route('/api/account-profiles', {
-    projectId: projectA, profileId, authDir: personal, provider: 'antigravity', workspaceType: 'UNKNOWN',
+    projectId: projectA, profileId, authDir: personal, provider: 'codex', workspaceType: 'PERSONAL',
   });
   assert.equal(registered.status, 201, JSON.stringify(registered.body));
   const start = await f.route('/api/orchestration/start', { projectId: projectA, profileId, orchestratorGeneration: 0 });
@@ -2161,7 +2186,7 @@ test('R1 F-01 · pins the opened project to its physical directory', async (t) =
 
   const { personal } = createAuth(filePath.join(f.base, 'auth'), 'personal');
   const registered = await f.route('/api/account-profiles', {
-    projectId: projectB, profileId: 'physical-b', authDir: personal, provider: 'antigravity', workspaceType: 'UNKNOWN',
+    projectId: projectB, profileId: 'physical-b', authDir: personal, provider: 'codex', workspaceType: 'PERSONAL',
   });
   assert.equal(registered.status, 201, JSON.stringify(registered.body));
   const decoder = new TextDecoder();
@@ -2251,7 +2276,7 @@ test('M4.1 Chat history · legacy IDs, v25 seed dedupe, task binding and Owner-o
     assert.equal(firstFrame.done, false);
     assert.match(Buffer.from(firstFrame.value).toString('utf8'), /event: cursor/);
 
-    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 27);
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 30);
     assert.ok(database.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_chat_runs_one_active_per_session'").get());
   } finally {
     database.close();

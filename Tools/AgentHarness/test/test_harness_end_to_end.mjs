@@ -7,11 +7,13 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createHarnessServer } from '../src/server.mjs';
+import { hashProjectRoot } from '../src/core/workspace_isolation.mjs';
 import { buildWorkspaceViewModel } from '../src/views/harness_application.js';
 import { runCleanRoomSmokeTest } from '../scripts/clean_room_smoke_test.mjs';
 
 const credentials = { username: 'owner', password: ['harness', 'fixture', 'owner'].join('-') };
 const executor = { role: 'EXECUTOR', model: 'gpt-6.2-sol', effort: 'high', workerCount: 1 };
+const expectedLiveAntigravityModelCount = 11;
 
 // Ca E2E giữ cùng thư mục dữ liệu khi đóng rồi mở server để kiểm tra dữ liệu qua lần khởi động lại.
 async function withHarness(run) {
@@ -47,12 +49,12 @@ async function withHarness(run) {
    * @returns {Promise<Object>} Nội dung JSON của phản hồi.
    * @throws {AssertionError} Nếu mã HTTP hoặc trường ok không đúng.
    */
-  async function request(endpoint, { body, status = 200, authToken = token } = {}) {
+  async function request(endpoint, { body, status = 200, authToken = token,
+    method = body === undefined ? 'GET' : 'POST' } = {}) {
     const headers = { Accept: 'application/json' };
     if (authToken) headers.Authorization = 'Bearer ' + authToken;
     const hasBody = body !== undefined;
     if (hasBody) headers['Content-Type'] = 'application/json';
-    const method = hasBody ? 'POST' : 'GET';
     const requestBody = hasBody ? JSON.stringify(body) : undefined;
     const response = await fetch(baseUrl + endpoint, {
       method,
@@ -319,12 +321,16 @@ test('Ca 4 · EC-M2-04 · reply, Finding F-01, thu hồi theo lane và tích h�
 
 test('Ca 5 · EC-M2-05 & F-24 · chặn xoay chéo BUSINESS->PERSONAL, chặn tự ký và reset cooldown', () => withHarness(async ({ request, login }) => {
   await login();
+  const { activeProject } = await request('/api/state');
+  const classificationPath = '/api/projects/' + hashProjectRoot(fileSystem.realpathSync.native(activeProject.projectPath)) +
+    '/data-classification';
+  await request(classificationPath, { method: 'PUT', body: { dataClassification: 'WORK_CONFIDENTIAL' } });
   const { taskId } = await createTask(request);
   await approve(request, taskId);
   const laneId = 'failover-lane';
   const original = await dispatch(request, taskId, laneId);
   const { candidateRevision } = original;
-  const blocked = await expectError(request, '/api/agent/simulate-429', 429, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', { laneId });
+  const blocked = await expectError(request, '/api/agent/simulate-429', 403, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', { laneId });
   assert.equal(blocked.activeSlotId, null);
   assert.equal(blocked.activeWorkspace, 'NONE');
   const lineage = ['acc1-business'];
@@ -342,6 +348,8 @@ test('Ca 5 · EC-M2-05 & F-24 · chặn xoay chéo BUSINESS->PERSONAL, chặn t�
   assert.equal(reset.activeSlotId, 'acc1-business');
   const stateAfterReset = await request('/api/state');
   assert.deepEqual(stateAfterReset.usage.codex.workspaces.map(({ usedPct }) => usedPct), [45, 18]);
+  await expectError(request, '/api/workspace/switch', 403, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', { targetWorkspace: 'PERSONAL' });
+  await request(classificationPath, { method: 'PUT', body: { dataClassification: 'STANDARD' } });
   const switched = await request('/api/workspace/switch', { body: { targetWorkspace: 'PERSONAL' } });
   assert.equal(switched.activeSlotId, 'acc1-personal');
   const { lanes, auditEvents } = await request('/api/state');
@@ -387,10 +395,14 @@ test('Ca 6 · EC-M2-06 và G5 · năm tab, Usage riêng, Antigravity LIVE_MODELS
   assert.equal(state.usage.codex.workspaces[0].usedPct, 45);
   assert.equal(live.codex.sourceStatus, 'LIVE');
   assert.equal(live.codex.liveProbe.liveVerified, true);
-  assert.equal(sameSlot[0].quotaSource, 'LIVE_CODEX_APP_SERVER');
-  assert.equal(sameSlot[0].usedPct, live.codex.liveProbe.effectiveUsedPct);
+  const liveWorkspace = live.codex.liveProbe.mappedWorkspaceType;
+  const liveSlot = liveWorkspace === 'BUSINESS' ? sameSlot[0]
+    : live.codex.workspaces.find((slot) => slot.workspaceType === liveWorkspace);
+  assert.ok(liveSlot, 'Phải có slot Codex tương ứng với workspace của probe live.');
+  assert.equal(liveSlot.quotaSource, 'LIVE_CODEX_APP_SERVER');
+  assert.equal(liveSlot.usedPct, live.codex.liveProbe.effectiveUsedPct);
   assert.equal(live.antigravity.sourceStatus, 'LIVE_MODELS_ONLY');
-  assert.equal(live.antigravity.liveModelsCount, 14);
+  assert.equal(live.antigravity.liveModelsCount, expectedLiveAntigravityModelCount);
   assert.ok(live.antigravity.liveGemini4Models.includes('gemini-4-neon-high'));
   assert.equal(live.antigravity.models.length, 4);
   assert.ok(live.antigravity.models.every((m) => m.usedPct === null));
@@ -401,7 +413,11 @@ test('Ca 6 · EC-M2-06 và G5 · năm tab, Usage riêng, Antigravity LIVE_MODELS
   assert.equal(antigravityDown.antigravity.statusNote, 'Chưa có số liệu — xem /usage chính thức');
   assert.ok(antigravityDown.antigravity.models.every((model) => model.usedPct === null));
   assert.equal(antigravityDown.codex.sourceStatus, 'LIVE');
-  assert.equal(antigravityDown.codex.workspaces[0].usedPct, antigravityDown.codex.liveProbe.effectiveUsedPct);
+  const fallbackWorkspace = antigravityDown.codex.liveProbe.mappedWorkspaceType;
+  const fallbackCodexSlot = antigravityDown.codex.workspaces.find((slot) =>
+    fallbackWorkspace === 'BUSINESS' ? slot.slotId === 'acc1-business' : slot.workspaceType === fallbackWorkspace);
+  assert.ok(fallbackCodexSlot, 'Slot Codex của probe live vẫn phải xuất hiện khi Antigravity offline.');
+  assert.equal(fallbackCodexSlot.usedPct, antigravityDown.codex.liveProbe.effectiveUsedPct);
   const codexDown = await request('/api/usage?offline=codex');
   assert.equal(codexDown.codex.sourceStatus, 'SOURCE_OFFLINE');
   assert.ok(codexDown.codex.workspaces.every((slot) => slot.usedPct === null));
@@ -438,7 +454,7 @@ test('Ca 7 · EC-M2-07 · snapshot và token tồn tại sau khi đóng WAL', ()
     taskId, laneId, candidateRevision, fromActor: 'LEAD_UI', toActor: 'EXECUTOR', body: 'Persist F-01',
     dataPayload: { scoreZero: 0, scoreUnset: null },
   } });
-  await expectError(request, '/api/agent/simulate-429', 429, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', { laneId });
+  await expectError(request, '/api/agent/simulate-429', 429, 'ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN', { laneId });
   const { newRevision } = await request('/api/lanes/mutate-diff', { body: {
     laneId, newDiffSummary: 'Diff lưu qua restart', actorSlotId: 'acc1-business',
   } });
@@ -1145,7 +1161,7 @@ test('Ca 11 · EC-M2-10 · Probe Usage thật từ codex.exe app-server và agy.
   const agyLive = probeAgyModelsLive({ timeoutMs: 8000 });
   assert.equal(agyLive.liveVerified, true);
   assert.equal(agyLive.source, 'AGY_MODELS_LIVE');
-  assert.equal(agyLive.availableModelsCount, 14);
+  assert.equal(agyLive.availableModelsCount, expectedLiveAntigravityModelCount);
   assert.ok(agyLive.gemini4Models.includes('gemini-4-neon-high'));
 });
 
@@ -1203,7 +1219,7 @@ test('Ca 12 · EC-M2-11 & R-04 · Chặng M2.1 #2 Replay & Usage Timeline Debugg
   assert.equal(revBComp.tokenDeltaFromPrevious, -400);
 }));
 
-test('Ca 13 · EC-M2-12 & R-01 · Chặng M2.1 #3 Budget Circuit-Breaker & Auto-Throttle (<15% quota, SKIPPED_UNKNOWN_QUOTA, AUTO_ROTATE nối authorLineage, THROTTLE_EFFORT, bảo vệ Hard Pins & nối Live Probe)', () => withHarness(async ({ request, login }) => {
+test('Ca 13 · EC-M2-12 & R-01 · Chặng M2.1 #3 Budget Circuit-Breaker & Auto-Throttle (<15% quota, SKIPPED_UNKNOWN_QUOTA, AUTO_ROTATE nối authorLineage, THROTTLE_EFFORT, bảo vệ Hard Pins & nối Live Probe)', (testContext) => withHarness(async ({ request, login }) => {
   await login();
   const { taskId } = await createTask(request, 'UI_ONLY', 'circuit-breaker-task');
   const researchSlot = { role: 'RESEARCHER', model: 'Gemini 4 Neon (High)', effort: 'high', workerCount: 1 };
@@ -1265,6 +1281,7 @@ test('Ca 13 · EC-M2-12 & R-01 · Chặng M2.1 #3 Budget Circuit-Breaker & Auto-
 
   // 5. Nối kết quả probe live từ codex.exe app-server trực tiếp vào quyết định dispatch và đối chiếu đúng workspace nguồn
   const { mapCodexPlanToWorkspaceType, setLiveCodexProbeCacheForTest } = await import('../src/models/harness_engine.mjs');
+  testContext.after(() => setLiveCodexProbeCacheForTest(null, 0));
   assert.strictEqual(mapCodexPlanToWorkspaceType(null), null);
   assert.strictEqual(mapCodexPlanToWorkspaceType('unknown'), null);
   assert.strictEqual(mapCodexPlanToWorkspaceType('team'), 'BUSINESS');
@@ -1318,41 +1335,60 @@ test('Ca 13 · EC-M2-12 & R-01 · Chặng M2.1 #3 Budget Circuit-Breaker & Auto-
   });
 
   setLiveCodexProbeCacheForTest(null, 0);
+  if (process.env.HARNESS_TEST_OFFLINE === '1') {
+    setLiveCodexProbeCacheForTest({
+      liveVerified: true,
+      source: 'CODEX_APP_SERVER_LIVE',
+      mappedWorkspaceType: 'BUSINESS',
+      primaryWindow: { usedPct: 20, remainingPct: 80 },
+      secondaryWindow: { usedPct: 30, remainingPct: 70 },
+      effectiveUsedPct: 30,
+    });
+  }
+
   const liveProbe = await request('/api/live/codex');
   assert.equal(liveProbe.liveVerified, true);
-  assert.equal(liveProbe.mappedWorkspaceType, 'BUSINESS');
-
-  // Đang ở PERSONAL (do bước rotated ở trên) mà dùng probe của BUSINESS -> chặn 409 ERR_LIVE_PROBE_WORKSPACE_MISMATCH
-  await expectError(request, '/api/lanes/dispatch', 409, 'ERR_LIVE_PROBE_WORKSPACE_MISMATCH', {
+  const liveWorkspace = liveProbe.mappedWorkspaceType;
+  assert.ok(['BUSINESS', 'PERSONAL'].includes(liveWorkspace));
+  const otherWorkspace = liveWorkspace === 'BUSINESS' ? 'PERSONAL' : 'BUSINESS';
+  const effectiveRemainingPercentage = Math.min(
+    liveProbe.primaryWindow?.remainingPct ?? 100,
+    liveProbe.secondaryWindow?.remainingPct ?? 100,
+  );
+  const liveDispatchRequest = {
     taskId,
-    laneId: 'lane-cb-mismatch-ws',
+    laneId: 'lane-cb-from-live-probe',
     role: 'EXECUTOR',
     model: 'gpt-6.2-sol',
     effort: 'high',
     useLiveCodexProbe: true,
     safeRemainingThresholdPct: 15,
+  };
+  const isBelowQuotaThreshold = effectiveRemainingPercentage < liveDispatchRequest.safeRemainingThresholdPct;
+  // Backend xác minh workspace trước khi tính quota. Slot lệch phải trả 409 ở cả hai mức quota.
+  await request('/api/workspace/switch', { body: { targetWorkspace: otherWorkspace } });
+  await expectError(request, '/api/lanes/dispatch', 409, 'ERR_LIVE_PROBE_WORKSPACE_MISMATCH', {
+    ...liveDispatchRequest, laneId: 'lane-cb-mismatch-ws',
   });
 
-  // Chuyển về đúng workspace BUSINESS khớp với liveProbe -> dispatch thành công và cập nhật đúng usedPct của acc1-business
-  await request('/api/workspace/switch', { body: { targetWorkspace: 'BUSINESS' } });
+  await request('/api/workspace/switch', { body: { targetWorkspace: liveWorkspace } });
+  if (isBelowQuotaThreshold) {
+    const blocked = await expectError(request, '/api/lanes/dispatch', 429,
+      'ERR_CIRCUIT_BREAKER_TRIPPED', liveDispatchRequest);
+    assert.equal(blocked.hardPinProtected, true);
+    return;
+  }
   const liveDispatched = await request('/api/lanes/dispatch', {
     status: 201,
-    body: {
-      taskId,
-      laneId: 'lane-cb-from-live-probe',
-      role: 'EXECUTOR',
-      model: 'gpt-6.2-sol',
-      effort: 'high',
-      useLiveCodexProbe: true,
-      safeRemainingThresholdPct: 15,
-    },
+    body: liveDispatchRequest,
   });
   assert.equal(liveDispatched.circuitBreaker.quotaSource, 'LIVE_CODEX_APP_SERVER');
   assert.equal(liveDispatched.circuitBreaker.action, 'ALLOW');
   const expectedUsed = Math.round(100 - liveDispatched.circuitBreaker.effectiveRemainingPct);
   const usageAfterLive = await request('/api/usage');
-  assert.equal(usageAfterLive.codex.workspaces.find((s) => s.slotId === 'acc1-business').usedPct, expectedUsed);
-  assert.equal(usageAfterLive.codex.workspaces.find((s) => s.slotId === 'acc1-personal').usedPct, 18);
+  assert.equal(usageAfterLive.codex.workspaces.find((slot) => slot.workspaceType === liveWorkspace).usedPct, expectedUsed);
+  assert.equal(usageAfterLive.codex.workspaces.find((slot) => slot.workspaceType === otherWorkspace).usedPct,
+    otherWorkspace === 'BUSINESS' ? 45 : 18);
 }));
 
 test('Ca 14 · EC-M2-13 & R-05 · Chặng M2.1 #4 A-B Shadow Diff 2 cột Gemini vs Codex (outer-join OMITTED, adjudicate, STALE_BY_DIFF và chặn duyệt lại bản đã stale)', () => withHarness(async ({ request, login }) => {

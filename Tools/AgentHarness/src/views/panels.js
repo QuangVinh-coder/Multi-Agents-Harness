@@ -210,57 +210,13 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
     if (feedback) feedback.textContent = message;
   }
 
-  /** Dựng panel Global Account Pool, phê duyệt chuyển khác hãng (POL-06) và số liệu sử dụng (ACC-01..10). */
+  /** Dựng panel Global Account Pool và số liệu sử dụng (ACC-01..10). */
   function drawAccountsUsage(body) {
-    const approvalsContainer = createHtmlElement('section', {
-      class: 'panel-card stack',
-      hidden: true,
-      ...testId('cross-provider-approvals-section'),
-    });
     const groups = createHtmlElement('div', { class: 'stack', ...testId('discovered-accounts') });
     const feedback = createHtmlElement('p', { class: 'muted', role: 'status' });
     const signal = panelLifetime.signal;
     const refresh = button('Làm mới tất cả', () => load(true), testId('refresh-discovered-accounts'));
-    body.append(refresh, feedback, approvalsContainer, groups);
-
-    /** Dựng danh sách yêu cầu chuyển khác hãng đang chờ xác nhận Owner (POL-06). */
-    async function loadPendingCrossProviderApprovals() {
-      try {
-        const result = await actions.loadCrossProviderApprovals(signal);
-        const approvals = Array.isArray(result?.approvals) ? result.approvals : [];
-        approvalsContainer.hidden = approvals.length === 0;
-        if (approvals.length === 0) {
-          approvalsContainer.replaceChildren();
-          return;
-        }
-        approvalsContainer.replaceChildren(
-          createHtmlElement('h3', {}, 'Phê duyệt chuyển khác hãng (POL-06)'),
-          ...approvals.map((approval) => createHtmlElement('article', {
-            class: 'account-card',
-            ...testId('cross-provider-approval-' + approval.approvalId),
-          },
-            row(
-              createHtmlElement('strong', {}, `${approval.fromProvider} → ${approval.toProvider}`),
-              badge(approval.role),
-              badge(approval.dataClassification),
-            ),
-            muted(`Model đích: ${approval.targetModel} (${approval.targetEffort}) · Lý do: ${approval.reason}`),
-            row(
-              button('Phê duyệt chuyển hãng', async () => {
-                await actions.decideCrossProviderApproval(approval.approvalId, 'APPROVED', signal);
-                await loadPendingCrossProviderApprovals();
-              }, { class: 'primary', ...testId('approve-cross-provider-' + approval.approvalId) }),
-              button('Từ chối', async () => {
-                await actions.decideCrossProviderApproval(approval.approvalId, 'REJECTED', signal);
-                await loadPendingCrossProviderApprovals();
-              }, { class: 'quiet', ...testId('reject-cross-provider-' + approval.approvalId) }),
-            ))),
-        );
-      } catch {
-        // Khi m32 chưa bật ở chế độ thuần legacy, giữ ẩn khu vực phê duyệt chuyển khác hãng.
-        approvalsContainer.hidden = true;
-      }
-    }
+    body.append(refresh, feedback, groups);
 
     /** Dựng thẻ có nguồn, trạng thái ACC-09, quota động và nút quản trị ACC-06 của một tài khoản. */
     function card(account, allProfiles) {
@@ -312,7 +268,6 @@ export function createPanels({ getUi, getProject, getPolicy, getRouting, getAcco
           return accountProviderGroup(provider, label, mergedProfiles.map((profile) =>
             card(profile, globalProfiles)), true);
         }));
-        await loadPendingCrossProviderApprovals();
         feedback.textContent = '';
       } catch (error) {
         if (!signal.aborted) feedback.textContent = error.message;

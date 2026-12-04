@@ -40,8 +40,8 @@ Lập bảng `### Edge cases`:
 - **Khai báo Threat Tier và Track** cho từng lát hoặc luồng dữ liệu. Ghi căn cứ theo [mức ảnh hưởng](../../rules/company-workflow.md#phạm-vi-áp-dụng--hai-đường-chạy-r-v2-06-ol-2026-11-26-a22-a32) và quy tắc ưu tiên khi có trade-off để QA/CTO kiểm theo đúng phạm vi (`OL-2026-11-27-A12`).
 - Với task liên mảng hoặc có dữ liệu đa trạng thái (`0` vs `null` vs `""`, thứ tự sắp xếp khi phân trang, mã có số `0` đầu, quy đổi tiền tệ...), bắt buộc lập **Bảng Chân Trị Dữ Liệu Biên (`Data Edge-Case Truth Table`)** và định nghĩa **Khung Hợp đồng Liên mảng (`API/Data Contract`)** để các Tech Lead đồng ký trước khi mở lane code.
 
-### Gate 5 — Old tests & New tests (cặp Đỏ → Xanh)
-Tìm test hiện có theo symbol, điểm vào và hành vi bị chạm. Ghi ca giữ hành vi đang có cùng ca tái hiện lỗi trước/sau bản sửa. Chốt mốc, ca kiểm và bằng chứng cho từng tiêu chí theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được), gồm hành trình giao diện đến kết quả cuối và phần cần Owner thao tác.
+### Gate 5 — Old tests & New tests (cặp Đỏ → Xanh) & AC đa dự án (`CE-09`, `OL-2026-12-02-A23`)
+Tìm test hiện có theo symbol, điểm vào và hành vi bị chạm. Khảo sát rõ dependency, CLI/binary và môi trường thực tế trước khi thiết kế giải pháp. Ghi ca giữ hành vi đang có cùng ca tái hiện lỗi trước/sau bản sửa, bao gồm cả **trường hợp biên, trạng thái lỗi, phục hồi, bền vững qua F5/restart và đồng thời** (không chỉ Happy Path), cộng thêm **Smoke Test toàn ứng dụng** sau thay đổi chức năng và **Regression** trên đúng candidate trước khi chốt Phase/Release. Chốt từng AC bắt buộc theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được) kèm `requiredEnvironment` (`REAL_RUNTIME` / `MOCK_ALLOWED`), `requiredVerifierKinds` phù hợp dự án đích (Web, Unity EditMode/PlayMode/ClientBuild/DedicatedServer/Multiplayer, Desktop, CLI, Backend — không hardcode Playwright), và tách bạch mục `UAT_PENDING` cần Owner thao tác thật. Mọi AC bắt buộc áp dụng thống nhất cho mọi Track (`Auto`/`Fast`/`Standard`/`Full Company`), provider, model và Custom Role.
 
 ### Gate 6 — Plan fix consistency (Bắt buộc khi viết `## Plan fix N`)
 Khi thêm mục `## Plan fix N` vào một plan, bắt buộc có mục con `### Plan fix consistency` rà soát lại toàn bộ các mục Decisions, Scope, Allowed Files, và bảng Acceptance Criteria trước đó.
@@ -54,3 +54,7 @@ Planner soạn Plan từ kết quả khảo sát đã được Orchestrator chuy
 Trong `## Recommended model/effort per milestone (Delegation Briefs)`, ghi vai, độ khó, cấu hình mẫu đang dùng và đề xuất provider, model, effort theo [CPG-02](../../rules/control-plane-governance.md) và [cấu hình model](../../config/model-policy.json). Ghi các lượt phụ thuộc nhau và nguồn hạn mức dự kiến khi lập phân công. Orchestrator dùng [chốt hạn mức khi điều phối](../../rules/control-plane-governance.md#chốt-hạn-mức-khi-điều-phối) và điều kiện fan-out của TW-11 trước khi gọi. Nếu Plan giao riêng COMMENTER, ghi phạm vi và cách kiểm phần mã thực thi theo TW-10.
 
 Sau khi tạo hoặc cập nhật Plan, đồng bộ chỉ mục `docs/plans/README.md` và đối chiếu Gate, liên kết, mã quyết định với handoff.
+
+## Bao phủ nghiệp vụ trước Grant
+
+Chạy `node Tools/AIControlPlane/build_architecture_graph.mjs --impact <plannedFiles>` và dùng Context Manifest để khóa tập REQ, OL, ràng buộc tương lai và đường thực thi anh em. Ghi `businessGraphSha256` và khối `json plan-coverage` ở cấp ngoài cùng trong Plan. Mỗi dòng ghi `reqId`, disposition và AC hoặc bằng chứng bảo toàn tương ứng. Chạy `node Tools/AIControlPlane/build_architecture_graph.mjs --verify-plan <plan>` trước khi cấp Grant. Nếu có `NEEDS_SEMANTIC_GATE7_AUDIT`, lấy báo cáo độc lập trên đúng SHA-256 của Plan rồi kiểm lại với `--gate7-audit-ref`.

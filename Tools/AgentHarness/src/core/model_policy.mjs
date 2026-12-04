@@ -10,8 +10,8 @@ import { createFileSystemError, isSafeId, pathKey, windows } from './safe_file_s
 /** Policy dự phòng khi bản Portable khởi động ở thư mục chưa có policy của dự án. */
 export const BUNDLED_DEFAULT_POLICY = {
   "schemaVersion": 2,
-  "updatedAt": "2026-11-26T22:24:00+07:00",
-  "ownerApprovalOlId": "OL-2026-11-26-A32",
+  "updatedAt": "2026-12-03T09:20:00+07:00",
+  "ownerApprovalOlId": "OL-2026-12-03-A12",
   "routingPolicy": {
     "mode": "live_usage_dynamic",
     "replacesFixedRatio": "70_30_removed_per_outsider_audit",
@@ -50,7 +50,7 @@ export const BUNDLED_DEFAULT_POLICY = {
       "models": {
         "gemini-pro-orchestrator-neon": { "label": "Orchestrator (Neon)", "roles": ["ORCHESTRATOR"] },
         "gemini-pro-orchestrator-argon": { "label": "Orchestrator (Argon)", "roles": ["ORCHESTRATOR"], "sunsetAt": "2026-11-30T00:00:00+07:00", "fallbackModel": "gemini-pro-orchestrator-neon" },
-        "gemini-4-neon": { "label": "Gemini 4 Neon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO"] },
+        "gemini-4-neon": { "label": "Gemini 4 Neon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "EXECUTOR", "TESTER", "CTO", "REVIEWER"] },
         "gemini-4-argon": { "label": "Gemini 4 Argon", "roles": ["ORCHESTRATOR", "PLANNER", "CTO"], "sunsetAt": "2026-11-30T00:00:00+07:00", "fallbackModel": "gemini-4-neon", "fallbackEffort": "xhigh" },
         "gemini-4-hydrogen": { "label": "Gemini 4 Hydrogen", "roles": ["COMMENTER"], "minEffort": "high" },
         "gemini-4-carbon": { "label": "Gemini 4 Carbon", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "CTO"] }
@@ -64,7 +64,7 @@ export const BUNDLED_DEFAULT_POLICY = {
       "supportsFastMode": true,
       "efforts": ["low", "medium", "high", "xhigh"],
       "models": {
-        "gpt-6.2-sol": { "label": "GPT-6.2 Sol", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "EXECUTOR", "TESTER"] },
+        "gpt-6.2-sol": { "label": "GPT-6.2 Sol", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "EXECUTOR", "TESTER", "CTO", "REVIEWER"] },
         "gpt-6.2-astra": { "label": "GPT-6.2 Astra", "roles": ["ORCHESTRATOR", "PLANNER", "RESEARCHER", "MAINTAINER", "LEAD", "CTO", "TESTER", "REVIEWER"] }
       }
     },
@@ -154,6 +154,7 @@ const roles = ['ORCHESTRATOR', 'PLANNER', 'RESEARCHER', 'MAINTAINER', 'LEAD', 'E
 const modes = ['auto_promo', 'always_on', 'off'];
 const workspaces = ['BUSINESS', 'PERSONAL', 'UNKNOWN'];
 const cutoff = '2026-12-31T17:00:00Z';
+const antigravityArgonSunset = Date.parse('2026-11-30T00:00:00+07:00');
 // Nhận object thường, không nhận null hoặc mảng.
 const record = (value) => value && typeof value === 'object' && !Array.isArray(value);
 // Chỉ nhận chuỗi không rỗng.
@@ -232,17 +233,42 @@ export function nativeExecutable(file) {
   }
 }
 
-/** Tìm tệp CLI trên PATH. Nếu đã truyền đường dẫn cấu hình, chỉ kiểm đường dẫn đó. */
+/** Tìm bản Codex native do npm cài; các shim chỉ đánh dấu vị trí gói. */
+function resolveWindowsCodexPackage(pathDirectories) {
+  const packageDirectories = pathDirectories.filter((directory) => filePath.isAbsolute(directory) &&
+    ['codex.cmd', 'codex.ps1'].some((shimName) => fileSystem.existsSync(filePath.join(directory, shimName))));
+  const roamingDirectory = process.env.APPDATA;
+  if (roamingDirectory && filePath.isAbsolute(roamingDirectory)) {
+    packageDirectories.push(filePath.join(roamingDirectory, 'npm'));
+  }
+  const targets = [
+    ['x64', 'x86_64-pc-windows-msvc'],
+    ['arm64', 'aarch64-pc-windows-msvc'],
+  ];
+  if (process.arch === 'arm64') targets.reverse();
+  // Ưu tiên kiến trúc của Node trong từng thư mục npm theo thứ tự PATH.
+  for (const directory of new Set(packageDirectories)) {
+    for (const [architecture, target] of targets) {
+      const executable = nativeExecutable(filePath.join(directory, 'node_modules', '@openai', 'codex',
+        'node_modules', '@openai', `codex-win32-${architecture}`, 'vendor', target, 'bin', 'codex.exe'));
+      if (executable) return executable;
+    }
+  }
+  return null;
+}
+
+/** Tìm CLI theo PATH rồi thử gói npm Codex trên Windows khi không có đường dẫn cấu hình. */
 export function resolveNativeTool(name, configured) {
   if (configured !== undefined) return nativeExecutable(configured);
   const suffix = windows ? '.exe' : '';
+  const pathDirectories = (process.env.PATH ?? '').split(filePath.delimiter);
   // Thử các thư mục theo thứ tự PATH; bỏ đường dẫn tương đối và trả CLI hợp lệ đầu tiên.
-  for (const dir of (process.env.PATH ?? '').split(filePath.delimiter)) {
-    if (!filePath.isAbsolute(dir)) continue;
-    const executable = nativeExecutable(filePath.join(dir, name + suffix));
+  for (const directory of pathDirectories) {
+    if (!filePath.isAbsolute(directory)) continue;
+    const executable = nativeExecutable(filePath.join(directory, name + suffix));
     if (executable) return executable;
   }
-  return null;
+  return windows && name === 'codex' ? resolveWindowsCodexPackage(pathDirectories) : null;
 }
 
 // Kiểm tuple có trỏ tới provider, model và effort đã khai báo hay không.
@@ -386,10 +412,11 @@ export function loadModelPolicy({ policyPath, customProviders = [], customAllowl
  * @param options.slot Vai, provider, model, effort và số Worker cần chạy.
  * @param options.nowUtcMs Thời điểm kiểm, tính bằng mili giây Unix.
  * @param [options.autoFallbackSunset] Cho phép dùng model thay thế đã khai báo sau khi model cũ hết hạn.
+ * @param [options.liveModelObservation] Bằng chứng từ danh mục, quyền và effort của model mới trên tài khoản đang dùng.
  * @returns Phân công chuẩn hóa, có dấu `sunsetFallbackApplied` nếu đã dùng model thay thế.
  */
 export function validateSlotWithPolicy({ policy, presetId = policy?.defaultPreset, slot, nowUtcMs,
-  autoFallbackSunset = false, scope = null } = {}) {
+  autoFallbackSunset = false, scope = null, liveModelObservation = null } = {}) {
   const resolvedPresetId = normalizePresetId(presetId);
   if (!record(slot) || !has(policy?.presets ?? {}, resolvedPresetId) || !roles.includes(roleKey(slot.role)) ||
     ![slot.provider, slot.model, slot.effort].every(string) || !Number.isFinite(nowUtcMs) ||
@@ -402,7 +429,20 @@ export function validateSlotWithPolicy({ policy, presetId = policy?.defaultPrese
   if (banned.models.includes(model) || banned.crossEcosystem.includes(model) ||
     (provider === 'antigravity' && model.startsWith('claude-') && banned.crossEcosystem.includes('claude-inside-antigravity')) ||
     (has(banned.efforts, provider) && banned.efforts[provider].includes(effort))) throw createFileSystemError('ERR_POLICY_BANNED');
-  const definition = configured && has(configured.models, model) ? configured.models[model] : null;
+  const staticDefinition = configured && has(configured.models, model) ? configured.models[model] : null;
+  let definition = staticDefinition;
+  if (!staticDefinition && liveModelObservation?.verifiedInCatalog === true && liveModelObservation.entitlementStatus === 'AVAILABLE') {
+    if (/flash/i.test(model) || provider === 'antigravity' && /^claude-/i.test(model)) {
+      throw createFileSystemError('ERR_POLICY_BANNED');
+    }
+    if (provider === 'antigravity' && /argon/i.test(model) && nowUtcMs >= antigravityArgonSunset) {
+      throw createFileSystemError('ERR_POLICY_MODEL_SUNSET');
+    }
+    if (configured && builtins.includes(provider) && isModelId(model)) {
+      definition = { roles: liveModelRoles(provider, model), efforts: liveModelObservation.supportedEfforts };
+      if (!strings(definition.efforts)) throw createFileSystemError('ERR_POLICY_EFFORT_FORBIDDEN');
+    }
+  }
   if (!definition) throw createFileSystemError('ERR_PROVIDER_MODEL_MISMATCH');
   if (definition.ownerLocked) throw createFileSystemError('ERR_POLICY_OWNER_LOCKED');
   if (definition.sunsetAt && nowUtcMs >= Date.parse(definition.sunsetAt)) {
@@ -431,6 +471,81 @@ export function validateSlotWithPolicy({ policy, presetId = policy?.defaultPrese
     throw createFileSystemError('ERR_FANOUT_REQUIRES_SOL_HIGH');
   }
   return normalized;
+}
+
+/** Giới hạn riêng model điều phối của Antigravity khi policy chưa khai báo vai trò theo model. */
+function liveModelRoles(provider, model) {
+  return provider === 'antigravity' && /orchestrator/i.test(model) ? ['ORCHESTRATOR'] : roles;
+}
+
+/**
+ * Kiểm chính sách trước khi dùng snapshot của hồ sơ để kết luận quyền chọn model.
+ * @param evaluationInput Provider, model, vai, effort, cấu hình Fast và snapshot cần đối chiếu tại thời điểm chọn.
+ * @returns ModelChoice có lý do theo từng model và effort để API dùng chung với trình chọn model.
+ */
+export function evaluateModelAvailability(evaluationInput = {}) {
+  const { policy = BUNDLED_DEFAULT_POLICY, provider, modelId: modelIdentifier, modelLabel = null, role = null, effort = null,
+    fastRequested = false, workspaceType = 'UNKNOWN', profileFastMode, projectSecurityClassification = 'STANDARD',
+    capabilitySnapshot = null, nowUtcMs = Date.now() } = evaluationInput;
+  const configured = has(policy.providers, provider) ? policy.providers[provider] : null;
+  const definition = configured && has(configured.models, modelIdentifier) ? configured.models[modelIdentifier] : null;
+  const { catalog, entitlement } = capabilitySnapshot ?? {};
+  const catalogModel = Array.isArray(catalog?.models) && catalog.models.find((candidate) =>
+    (candidate?.modelId ?? candidate?.id ?? candidate) === modelIdentifier);
+  const effortList = Array.isArray(catalogModel?.supportedEfforts) ? catalogModel.supportedEfforts : [];
+  const allowedRoles = definition?.roles ?? (builtins.includes(provider) ? liveModelRoles(provider, modelIdentifier) : []);
+  const banned = policy.banned;
+  /** Áp giới hạn effort tường minh và chỉ dùng danh sách CLI để xác nhận effort mở thêm. */
+  function effortAllowed(value) {
+    return !(banned.efforts[provider]?.includes(value)) && (definition?.efforts?.includes(value) ?? true) &&
+      (!definition?.minEffort || configured.efforts.indexOf(value) >= configured.efforts.indexOf(definition.minEffort));
+  }
+  const choice = {
+    profileId: capabilitySnapshot?.profileId ?? null, provider, providerLabel: configured?.displayName ?? provider,
+    modelId: modelIdentifier, label: modelLabel ?? catalogModel?.label ?? catalogModel?.displayName ?? definition?.label ?? modelIdentifier,
+    efforts: [], defaultEffort: null, policyRevision: policy.updatedAt, snapshotRevision: capabilitySnapshot?.snapshotRevision ?? null,
+  };
+  /** Giữ cùng mã từ chối khi giao diện hiển thị model và lựa chọn Fast của model đó. */
+  function unavailable(status, reasonCode, reasonMessage = 'Chưa xác minh được quyền, hãy làm mới hồ sơ') {
+    return { ...choice, status, reasonCode, reasonMessage, fastStatus: status, fastReasonCode: reasonCode };
+  }
+  const blocked = 'POLICY_BLOCKED', unverified = 'ENTITLEMENT_UNVERIFIED', unsupported = 'UNSUPPORTED_BY_ACCOUNT';
+  const accountMessage = 'Tài khoản này chưa được mở model';
+  if (banned.models.includes(modelIdentifier) || /flash/i.test(modelIdentifier)) return unavailable(blocked, 'MODEL_BANNED', 'Chính sách cấm model này');
+  if (banned.crossEcosystem.includes(modelIdentifier) || provider === 'antigravity' && /^claude-/i.test(modelIdentifier) &&
+    banned.crossEcosystem.includes('claude-inside-antigravity')) return unavailable(blocked, 'CROSS_ECOSYSTEM_BLOCKED', 'Chính sách cấm chạy model này trên nhà cung cấp đã chọn');
+  if (nowUtcMs >= Date.parse(definition?.sunsetAt) || provider === 'antigravity' && /argon/i.test(modelIdentifier) &&
+    nowUtcMs >= antigravityArgonSunset) return unavailable(blocked, 'MODEL_SUNSET', 'Model đã ngừng sử dụng');
+  if (projectSecurityClassification === 'WORK_CONFIDENTIAL' && workspaceType === 'PERSONAL') return unavailable(blocked, 'WORK_CONFIDENTIAL_BLOCKED', 'Dự án mật cần không gian làm việc được phép');
+  if (!configured || definition?.ownerLocked) return unavailable(blocked, 'MODEL_POLICY_LOCKED', 'Model chưa được chính sách cho phép');
+  if (role !== null && !allowedRoles.includes(roleKey(role))) return unavailable(blocked, 'ROLE_FORBIDDEN', 'Vai này không được dùng model');
+  if (effort !== null && (!effortAllowed(effort) || catalogModel && !effortList.includes(effort))) return unavailable(blocked, 'EFFORT_FORBIDDEN', 'Model không hỗ trợ mức effort đã chọn');
+
+  if (!capabilitySnapshot) return unavailable(unverified, 'CAPABILITY_SNAPSHOT_MISSING');
+  if (capabilitySnapshot.provider && capabilitySnapshot.provider !== provider) return unavailable(unverified, 'CAPABILITY_SNAPSHOT_PROVIDER_MISMATCH');
+  if (!instant(capabilitySnapshot.validUntilUtc) || nowUtcMs >= Date.parse(capabilitySnapshot.validUntilUtc)) {
+    return unavailable(unverified, 'SNAPSHOT_STALE', 'Dữ liệu quyền model đã quá hạn, hãy làm mới hồ sơ');
+  }
+  if (catalog?.completeness !== 'COMPLETE' || !Array.isArray(catalog.models)) {
+    return unavailable(unverified, 'PARTIAL_CATALOG', 'Danh mục model chưa tải trọn vẹn, hãy làm mới hồ sơ');
+  }
+  if (!catalogModel) return provider === 'codex' && catalog.scope === 'PROFILE_WORKSPACE' && catalog.source === 'CODEX_MODEL_LIST'
+    ? unavailable(unsupported, 'NOT_IN_AUTHENTICATED_CATALOG', accountMessage) : unavailable(unverified, 'NOT_IN_CATALOG');
+  if (Array.isArray(entitlement?.explicitlyRejectedModels) && entitlement.explicitlyRejectedModels.includes(modelIdentifier)) return unavailable(unsupported, 'EXPLICIT_ENTITLEMENT_REJECTED', accountMessage);
+  if (entitlement?.status !== 'VERIFIED') return unavailable(unverified, 'ENTITLEMENT_SOURCE_UNVERIFIED');
+  if (provider === 'antigravity' && !(Array.isArray(entitlement.verifiedModelIdentifiers) &&
+    entitlement.verifiedModelIdentifiers.includes(modelIdentifier))) {
+    return unavailable(unverified, 'MISSING_FROM_USAGE_QUOTA_GROUP', 'Chưa xác minh được quyền trên nhóm hạn mức, hãy kiểm tra hoặc làm mới hồ sơ');
+  }
+
+  const fast = resolveDispatchFastMode({ provider, workspaceType, profileFastMode, policy, nowUtcMs });
+  const fastStatus = fast.enabled && catalogModel.fastSupported === true ? 'AVAILABLE' : blocked;
+  const fastReasonCode = fast.enabled && catalogModel.fastSupported !== true ? 'MODEL_FAST_UNSUPPORTED' : fast.reason;
+  const values = [...new Set(effortList.filter((value) => string(value) && effortAllowed(value)))];
+  const defaultEffort = values.includes(catalogModel.defaultEffort) ? catalogModel.defaultEffort : values[0] ?? null;
+  const efforts = values.map((value) => ({ value, status: 'AVAILABLE', reasonCode: 'VERIFIED_AVAILABLE', fastStatus, fastReasonCode }));
+  return { ...choice, status: 'AVAILABLE', reasonCode: 'VERIFIED_AVAILABLE', reasonMessage: null, efforts, defaultEffort,
+    fastStatus, fastReasonCode, ...(fastRequested && fastStatus !== 'AVAILABLE' ? { reasonMessage: 'Không thể bật Fast cho lựa chọn này' } : {}) };
 }
 
 /** Xét lại Fast Mode tại lúc giao việc và trả cấu hình cùng lý do áp dụng hoặc bỏ qua. */

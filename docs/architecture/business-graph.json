@@ -1,0 +1,3453 @@
+{
+  "schemaVersion": 1,
+  "contractRevision": "v1",
+  "specPath": "docs/architecture/BUSINESS_SPECIFICATION.md",
+  "specSha256": "a74ccea2b199ff1eab986779f2ba74d5a506133d288ccf98db33a685d08dcbbe",
+  "vcsKind": "git",
+  "projectProfile": "multi-agents-harness",
+  "workflows": {
+    "CURRENT": "Hành vi sản phẩm và cổng quản trị đang chạy thực tế trên cây chính, cần bảo toàn hồi quy.",
+    "DESTINATION": "Kiến trúc đích đã phê duyệt cho các chặng tương lai (R5-R9, Stage 3.3, Stage 3.4, Đồ án 4 Unity).",
+    "TRANSITION": "Các yêu cầu cải tổ quản trị Agent, khả dụng model động 3 tầng và độ tin cậy đang triển khai trong Wave 0-3."
+  },
+  "sourceInventory": [
+    {
+      "path": "AGENTS.md",
+      "sha256Prefix": "ffcea602133c3986",
+      "title": "AGENTS.md — Hợp đồng dự án Multi-Agents-Harness"
+    },
+    {
+      "path": "docs/CONTEXT_CONTINUITY.md",
+      "sha256Prefix": "58e4bd6dd21aa831",
+      "title": "CONTEXT_CONTINUITY — Hồ sơ kế thừa ngữ cảnh liên tục"
+    },
+    {
+      "path": "docs/RISK_REGISTER.md",
+      "sha256Prefix": "bce319c3eb8c3879",
+      "title": "Sổ rủi ro — Multi-Agents-Harness"
+    },
+    {
+      "path": "docs/owner-log/2026-11.md",
+      "sha256Prefix": "1c4fc3224c54e8a8",
+      "title": "docs/owner-log/2026-11.md"
+    },
+    {
+      "path": "docs/owner-log/2026-12.md",
+      "sha256Prefix": "60a5400c0af600da",
+      "title": "Owner dialogue log — 2026-12"
+    },
+    {
+      "path": "docs/plans/README.md",
+      "sha256Prefix": "344d7b82e2b58d88",
+      "title": "Mục lục Plan — Multi-Agents-Harness"
+    },
+    {
+      "path": "docs/plans/2026-11-26-plan-for-harness.md",
+      "sha256Prefix": "4ec242ecdabfa963",
+      "title": "Plan M3.1-3.3 Harness Foundation"
+    },
+    {
+      "path": "docs/plans/2026-11-26-quy-trinh-cong-ty-va-harness-m2.md",
+      "sha256Prefix": "f0ea074cc600c967",
+      "title": "Quy trình công ty đa-agent phân tầng (M1.5) và ứng dụng Agent Harness (M2)"
+    },
+    {
+      "path": "docs/plans/2026-11-27-plan-fix-harness-m3-3-ux.md",
+      "sha256Prefix": "d5eb69b415c8ca0b",
+      "title": "Plan Fix Harness M3.3 UX"
+    },
+    {
+      "path": "docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md",
+      "sha256Prefix": "3fc5d4b30bd50805",
+      "title": "Plan M4 — Đợt 2 (M4.1) & Đợt 3 (M4.2)"
+    },
+    {
+      "path": "docs/plans/2026-11-28-codex-readable-harness.md",
+      "sha256Prefix": "ea4ffc3c218b5eac",
+      "title": "Code và comment dễ đọc cho toàn bộ Harness"
+    },
+    {
+      "path": "docs/plans/2026-11-28-plan-harness-mvc-refactor-r0-r4.md",
+      "sha256Prefix": "4d40e3431bfa1625",
+      "title": "Plan Chuẩn hóa Coding/Comment & Refactor Cây 3 Gốc MVC (R0-R4)"
+    },
+    {
+      "path": "docs/plans/2026-12-01-plan-harness-acceptance-retest.md",
+      "sha256Prefix": "52cffcf751b76516",
+      "title": "Plan kiểm thử lại các chức năng Harness"
+    },
+    {
+      "path": "docs/plans/2026-12-01-plan-harness-architecture-graph.md",
+      "sha256Prefix": "e0a5d9ff1b82ce47",
+      "title": "Plan đồ thị kiến trúc hiện hành của Harness"
+    },
+    {
+      "path": "docs/plans/2026-12-01-plan-harness-reform-master-plan.md",
+      "sha256Prefix": "a3d3cb9abdd2b4fe",
+      "title": "MASTER PLAN CẢI TỔ TOÀN DIỆN MULTI-AGENTS-HARNESS (HỆ THỐNG A & B)"
+    },
+    {
+      "path": "docs/plans/2026-12-01-plan-harness-roles-and-conflicts.md",
+      "sha256Prefix": "c2094dc2788f25dc",
+      "title": "Plan cập nhật phân vai và quy trình xử lý xung đột"
+    },
+    {
+      "path": "docs/plans/2026-12-02-plan-phase3-stage-3-1-hybrid-desktop-and-delta-sse.md",
+      "sha256Prefix": "2984c55487dc3267",
+      "title": "Plan Chặng 3.1 — Hybrid Desktop và Delta SSE"
+    },
+    {
+      "path": "docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md",
+      "sha256Prefix": "3f4b3a29ff0c100b",
+      "title": "Plan Phase 3 — Chặng 3.2: Đa tài khoản Antigravity (A1), Mobile & Hardening"
+    },
+    {
+      "path": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "sha256Prefix": "43c0ac65d823dc8d",
+      "title": "Kế hoạch Cải tổ Quản trị Hệ thống Agent & Khả dụng Model Động Ba Tầng"
+    },
+    {
+      "path": ".agents/rules/INDEX.md",
+      "sha256Prefix": "62c83edddcf6fdc7",
+      "title": "INDEX — Mục lục luật Multi-Agents-Harness"
+    },
+    {
+      "path": ".agents/rules/code-audit.md",
+      "sha256Prefix": "db6cccd1d1df56cf",
+      "title": "Code Audit Rule"
+    },
+    {
+      "path": ".agents/rules/codex-execution-contract.md",
+      "sha256Prefix": "41c79639af5463fc",
+      "title": "Hợp đồng thực thi của Codex và mọi EXECUTOR"
+    },
+    {
+      "path": ".agents/rules/coding-convention.md",
+      "sha256Prefix": "61cb7689256fc35e",
+      "title": "Chuẩn viết mã JavaScript của Agent Harness"
+    },
+    {
+      "path": ".agents/rules/company-workflow.md",
+      "sha256Prefix": "f62cf8ebcd218139",
+      "title": "Quy trình công ty agent"
+    },
+    {
+      "path": ".agents/rules/control-plane-governance.md",
+      "sha256Prefix": "3dd337c71ac286db",
+      "title": "Quản trị control-plane — ai quyết định gì"
+    },
+    {
+      "path": ".agents/rules/control-plane-security.md",
+      "sha256Prefix": "9f44067e319406ff",
+      "title": "An toàn control-plane"
+    },
+    {
+      "path": ".agents/rules/documentation-cleanup.md",
+      "sha256Prefix": "952413aa886e284b",
+      "title": "Bảo trì luật, skill và tài liệu Harness"
+    },
+    {
+      "path": ".agents/rules/error-ledger.md",
+      "sha256Prefix": "c77cd9804f98e674",
+      "title": "Cổng trước khi báo done và sổ lỗi dùng chung"
+    },
+    {
+      "path": ".agents/rules/evidence-and-claims.md",
+      "sha256Prefix": "46cb61c06e892f76",
+      "title": "Kỷ luật bằng chứng và cách phát biểu claim"
+    },
+    {
+      "path": ".agents/rules/executor-ide-safety.md",
+      "sha256Prefix": "e6b528f3292cec10",
+      "title": "An toàn cho executor và orchestrator"
+    },
+    {
+      "path": ".agents/rules/owner-dialogue-log.md",
+      "sha256Prefix": "0cbf229a551614a4",
+      "title": "Sổ ghi nguyên văn lời owner"
+    },
+    {
+      "path": ".agents/rules/review-scorecard.md",
+      "sha256Prefix": "ad2d15c91a226944",
+      "title": "Bảng chấm review G1-G10"
+    },
+    {
+      "path": ".agents/rules/risk-register.md",
+      "sha256Prefix": "ee462c7abbf4db66",
+      "title": "Sổ rủi ro sống (RK-01..05)"
+    },
+    {
+      "path": ".agents/rules/secure-coding.md",
+      "sha256Prefix": "c0e97c3c6b1d71ff",
+      "title": "Viết code an toàn (SC-01..16)"
+    },
+    {
+      "path": ".agents/rules/team-workflow.md",
+      "sha256Prefix": "2ea08813081375fe",
+      "title": "Phối hợp nhiều agent — vai, khóa ghi, nhánh ảo, Gates 0-7"
+    },
+    {
+      "path": ".agents/rules/vietnamese-comment-standard.md",
+      "sha256Prefix": "309daee676a9c85c",
+      "title": "Chuẩn comment tiếng Việt (VCS-01..10)"
+    }
+  ],
+  "lessonIndex": [
+    {
+      "lessonId": "EL-001",
+      "recordedAt": "2026-11-26 / nhóm M1",
+      "symptom": "Helper integrate cũ có thể ghi cả file ngoài brief hoặc ghi đè đích đã đổi. Research wrapper có thể tính fallback local là phản hồi provider",
+      "rootCause": "Đường Company khóa scope, baseline, QA và CTO theo hash. Runner yêu cầu lượt thật thành công",
+      "prevention": "Giữ các ca từ chối và recovery trong bộ hồi quy",
+      "verification": "`node --test Tools/AIControlPlane/test-*.mjs`, biên nhận M1-CAPACITY và báo cáo research-02",
+      "keywords": [
+        "baseline",
+        "brief",
+        "company",
+        "fallback",
+        "file",
+        "hash.",
+        "helper",
+        "integrate",
+        "local",
+        "provider",
+        "recovery",
+        "research",
+        "runner",
+        "scope",
+        "theo",
+        "trong",
+        "wrapper"
+      ]
+    },
+    {
+      "lessonId": "EL-002",
+      "recordedAt": "2026-11-30 / Codex (X44)",
+      "symptom": "Lượt Researcher trên kho Git bị chặn khi lấy baseline",
+      "rootCause": "Script gọi một công cụ trạng thái cố định cho mọi loại dự án",
+      "prevention": "Dò VCS và đối chiếu chỉ mục, trạng thái, nội dung tệp thay đổi hoặc danh mục thư mục thường",
+      "verification": "Ca Researcher fingerprints trong `test_orchestration.mjs` và thử chụp trên gốc Main",
+      "keywords": [
+        "baseline",
+        "danh",
+        "dung",
+        "researcher",
+        "script",
+        "thay"
+      ]
+    },
+    {
+      "lessonId": "EL-003",
+      "recordedAt": "2026-11-30 / Codex (X51)",
+      "symptom": "Luật và skill gán việc tìm nguồn cho Orchestrator",
+      "rootCause": "Lấy giới hạn truy cập web của một script làm quy định phân vai",
+      "prevention": "Chốt quyền và trách nhiệm theo luồng Company, ghi giới hạn công cụ trong phần chạy script",
+      "verification": "So hai lượt với X51, rà lại dẫn chiếu phân vai và kiểm điều kiện khóa web trong `run_research.mjs`",
+      "keywords": [
+        "company",
+        "orchestrator",
+        "script",
+        "skill",
+        "theo",
+        "trong",
+        "truy"
+      ]
+    },
+    {
+      "lessonId": "EL-004",
+      "recordedAt": "2026-11-30 / Codex (OL-2026-11-30-X53)",
+      "symptom": "Agent có thể xin duyệt Pha 1 dù Company cho tự giao các lượt chỉ đọc",
+      "rootCause": "Team Workflow và hai skill giữ điều kiện cũ trái luật Company",
+      "prevention": "Dẫn quyền giao việc về một mục trong luật Company",
+      "verification": "Rà câu bắt duyệt Pha 1 trong luật và skill, đối chiếu cổng duyệt Pha 2",
+      "keywords": [
+        "agent",
+        "company",
+        "giao",
+        "skill",
+        "team",
+        "trong",
+        "workflow"
+      ]
+    },
+    {
+      "lessonId": "EL-005",
+      "recordedAt": "2026-11-30 / Codex (OL-2026-11-30-X53)",
+      "symptom": "TW-08 yêu cầu đi qua tệp quản trị skill vắng mặt",
+      "rootCause": "Dẫn chiếu bằng tên tệp chưa có đích trong checkout",
+      "prevention": "Dẫn trực tiếp đến luật bảo trì và kiểm được cả tệp lẫn tiêu đề",
+      "verification": "Mở đích liên kết từ TW-08, rà lại tên tệp và nhãn cũ trong hướng dẫn",
+      "keywords": [
+        "checkout",
+        "skill",
+        "trong",
+        "tw-08"
+      ]
+    },
+    {
+      "lessonId": "EL-006",
+      "recordedAt": "2026-12-01 / Codex (X11)",
+      "symptom": "Bấm nút chọn thư mục và không thấy hộp thoại trên laptop",
+      "rootCause": "Tiến trình picker đã tạo cửa sổ Browse For Folder nhưng hộp thoại không ở tiền cảnh, web không báo đang đợi",
+      "prevention": "Cho hộp thoại có cửa sổ chủ hiển thị ưu tiên và báo chờ trong giao diện",
+      "verification": "Bấm nút trên Windows, thấy hộp thoại trước trình duyệt, chọn thư mục và đối chiếu ô đường dẫn. Kiểm Hủy và mở lại",
+      "keywords": [
+        "browse",
+        "folder",
+        "giao",
+        "laptop",
+        "picker",
+        "trong"
+      ]
+    },
+    {
+      "lessonId": "EL-007",
+      "recordedAt": "2026-12-01 / Codex (X31)",
+      "symptom": "Quy trình cũ có thể tiếp tục gọi worker khi nguồn hạn mức chung với Orchestrator đã sát sàn, hoặc tự đổi hồ sơ sau lỗi quota",
+      "rootCause": "Luật chỉ nêu sàn 20% mà chưa đưa vào bước quyết định mở từng lượt. Skill vẫn hướng dẫn tự đổi hồ sơ, trái quyết định gác cơ chế xoay tài khoản",
+      "prevention": "Áp dụng [chốt hạn mức](control-plane-governance.md#chốt-hạn-mức-khi-điều-phối) trước khi mở, nối hoặc thử lại",
+      "verification": "Đối chiếu lượt mở mới và nối phiên với các ca cùng nguồn, 5 giờ và 7 ngày lệch nhau, thiếu số đo, và 429 trước hoặc sau mốc hồi. Kiểm kết quả gọi hay chờ trong hồ sơ điều phối",
+      "keywords": [
+        "c-khi-",
+        "chung",
+        "control-plane-governance.md",
+        "orchestrator",
+        "quota",
+        "skill",
+        "u-ph",
+        "worker",
+        "xoay"
+      ]
+    },
+    {
+      "lessonId": "EL-008",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A05`)",
+      "symptom": "Dropdown `Orchestrator Model` hiển thị toàn `\"undefined\"` dù bộ test Playwright đã PASS",
+      "rootCause": "`workspace_view.js` (`modelChoices`) đọc `model.label` trong khi `provider_capability_discovery.mjs` trả `displayName`; test Playwright chỉ kiểm `option.value`, không kiểm `option.textContent` hiển thị cho người dùng",
+      "prevention": "Đồng bộ hợp đồng trường hiển thị (`label` + `displayName` + fallback `id`) và bắt buộc mọi test Playwright cho `<select>` kiểm cả `value` lẫn `textContent` (khác rỗng, không chứa `undefined`/`null`/`NaN`/`[object Object]`)",
+      "verification": "Chạy `node --test Tools/AgentHarness/test/test_phase2_global_pool_and_playwright_ui.mjs` kiểm `renderedModelLabels` trên DOM thật",
+      "keywords": [
+        "displayname",
+        "dropdown",
+        "fallback",
+        "label",
+        "model",
+        "model.label",
+        "modelchoices",
+        "null",
+        "object",
+        "option.textcontent",
+        "option.value",
+        "orchestrator",
+        "pass",
+        "playwright",
+        "provider_capability_discovery.mjs",
+        "select",
+        "test",
+        "textcontent",
+        "trong",
+        "undefined"
+      ]
+    },
+    {
+      "lessonId": "EL-009",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A05`)",
+      "symptom": "Bấm nút `↑ / ↓` đổi thứ tự ưu tiên tài khoản nhưng trên giao diện không thấy thay đổi khi mỗi hãng chỉ có 1 thẻ",
+      "rootCause": "Panel gom thẻ theo nhóm hãng cố định trong khi nút `↑ / ↓` đổi thứ tự toàn cục (`allProfiles`), thẻ chưa hiển thị số thứ hạng (`Ưu tiên #N`), và Playwright chưa bấm thật nút `↑ / ↓`",
+      "prevention": "Mọi thao tác đổi thứ tự phải có chỉ báo trực quan ngay trên thẻ (badge `Ưu tiên #N`), bấm chuột thật trong Playwright và có `>= 2` mục cùng nhóm trong kịch bản UAT",
+      "verification": "Chạy `node --test Tools/AgentHarness/test/test_phase2_global_pool_and_playwright_ui.mjs` bấm `profile-move-down-*` và xác nhận `profile-priority-rank-*` đổi `Ưu tiên #1 <-> #2`",
+      "keywords": [
+        "allprofiles",
+        "badge",
+        "giao",
+        "ngay",
+        "panel",
+        "playwright",
+        "quan",
+        "thao",
+        "thay",
+        "theo",
+        "trong"
+      ]
+    },
+    {
+      "lessonId": "EL-010",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A05`)",
+      "symptom": "Lệnh PowerShell trong Hướng dẫn UAT Phase 2 trả `404` (`/api/approvals/cross-provider/request`), `400` (`/api/remediation/ledger` thiếu `taskId`) và khóa `PROHIBITED` đè lên chính hồ sơ đang kiểm UI (`uat-codex-biz`)",
+      "rootCause": "Viết lệnh hướng dẫn UAT theo trí nhớ mà không chạy kiểm chứng trực tiếp trên `createHarnessServer`, và dùng chung `profileId` giữa ca kiểm UI bình thường với ca phá hủy (`PROHIBITED`)",
+      "prevention": "Bắt buộc chạy smoke test trực tiếp 100% lệnh HTTP/CLI trong mọi tệp `docs/owner_review/*-huong-dan-nghiem-thu-*.md` trên server cục bộ tạm trước khi bàn giao, và tách riêng dữ liệu/hồ sơ cho ca phá hủy",
+      "verification": "Chạy script gọi đúng các route/payload trong hướng dẫn UAT trên `createHarnessServer` cổng `0` và đối chiếu khớp 100% mã HTTP (`201`/`403`/`400`/`200`) với tiêu chí PASS ghi trong tài liệu",
+      "keywords": [
+        "-huong-dan-nghiem-thu-",
+        "approvals",
+        "chung",
+        "createharnessserver",
+        "cross-provider",
+        "docs",
+        "giao",
+        "http",
+        "ledger",
+        "owner_review",
+        "phase",
+        "powershell",
+        "profileid",
+        "prohibited",
+        "remediation",
+        "request",
+        "server",
+        "smoke",
+        "taskid",
+        "test"
+      ]
+    },
+    {
+      "lessonId": "EL-011",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A07`)",
+      "symptom": "Lệnh kiểm SQLite trong Hướng dẫn UAT Phase 2 (`B.1 #1`) in `SQLite user_version = 0` và tạo thêm tệp rỗng `harness.db`",
+      "rootCause": "Ghi nhầm tên tệp `harness.db` thay vì `harness_state.db` và mở `DatabaseSync` không có `{ readOnly: true }`; lượt smoke test trước chỉ chạy các lệnh HTTP mà bỏ qua đoạn lệnh `node -e` đọc DB",
+      "prevention": "Mọi lệnh đọc kiểm tra SQLite trong tài liệu UAT/handoff bắt buộc dùng `{ readOnly: true }` (fail-fast `SQLITE_CANTOPEN` nếu sai tên tệp, không âm thầm tạo tệp rỗng `user_version = 0`), và smoke test trước bàn giao phải chạy cả các đoạn lệnh đọc DB/CLI chứ không chỉ route HTTP",
+      "verification": "Chạy `node -e \"import('node:sqlite').then(({DatabaseSync})=>{const d=new DatabaseSync(dbPath,{readOnly:true}); ...})\"` xác nhận đúng `user_version` thực trên `harness_state.db`",
+      "keywords": [
+        "databasesync",
+        "fail-fast",
+        "giao",
+        "handoff",
+        "harness_state.db",
+        "harness.db",
+        "http",
+        "node",
+        "phase",
+        "readonly",
+        "route",
+        "smoke",
+        "sqlite",
+        "sqlite_cantopen",
+        "test",
+        "thay",
+        "trong",
+        "true",
+        "user_version"
+      ]
+    },
+    {
+      "lessonId": "EL-012",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A15`)",
+      "symptom": "Cửa sổ popup Windows `msedge.exe - Application Error (0x80000003)` bật lên màn hình Owner khi Codex Executor chạy trong sandbox Windows",
+      "rootCause": "Codex Executor chạy bên trong Windows sandbox bị giới hạn quyền đã tự khởi chạy `msedge.exe` / Playwright CDP để tự kiểm tra HTML, khiến Chromium va chạm sandbox Windows",
+      "prevention": "Trong mọi prompt giao Codex (`codex exec --sandbox workspace-write` / `read-only` trên Windows), ghi rõ cấm tự mở `msedge.exe`, `chrome.exe`, `firefox.exe`, Playwright hoặc WSL; Codex chỉ chạy kiểm cú pháp/unit/typecheck, còn Playwright Microsoft Edge thật luôn do Orchestrator chạy bằng script ngoài sandbox",
+      "verification": "Chạy `codex exec` có điều khoản cấm mở trình duyệt + xác nhận 0 popup Edge trong suốt lượt chạy, sau đó chạy Playwright `channel: 'msedge'` từ host ngoài sandbox đạt PASS",
+      "keywords": [
+        "--sandbox",
+        "0x80000003",
+        "application",
+        "chrome.exe",
+        "chromium",
+        "codex",
+        "edge",
+        "error",
+        "exec",
+        "executor",
+        "firefox.exe",
+        "giao",
+        "html",
+        "microsoft",
+        "msedge.exe",
+        "orchestrator",
+        "owner",
+        "playwright",
+        "popup",
+        "prompt"
+      ]
+    },
+    {
+      "lessonId": "EL-013",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A17`)",
+      "symptom": "Cài `typescript@latest` kéo `typescript@7.0.2` (native compiler ngoài qua named pipe) khiến AST scanner bị `EPERM` trên Windows sandbox",
+      "rootCause": "`typescript@7.0.2` bỏ API in-process `ts.createSourceFile` và gọi compiler ngoài qua named pipe, bị sandbox Windows chặn `EPERM`",
+      "prevention": "Giữ khóa chính xác `typescript@5.9.3` trong root `devDependencies` cho in-process AST (`typescript.createSourceFile`) và `tsc --noEmit` trước khi nâng phiên bản major TypeScript",
+      "verification": "Chạy `node --test Tools/AgentHarness/test/test_javascript_rules_scanner.mjs` (`19/19` PASS) và `npm run typecheck:frontend` (`exit 0`)",
+      "keywords": [
+        "--noemit",
+        "5.9.3",
+        "7.0.2",
+        "compiler",
+        "devdependencies",
+        "eperm",
+        "in-process",
+        "latest",
+        "major",
+        "named",
+        "native",
+        "pipe",
+        "root",
+        "sandbox",
+        "scanner",
+        "trong",
+        "ts.createsourcefile",
+        "typescript",
+        "typescript.createsourcefile",
+        "windows"
+      ]
+    },
+    {
+      "lessonId": "EL-014",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A17`)",
+      "symptom": "`clean_room_smoke_test.mjs` thoát mã `13` (`Detected unsettled top-level await`) khi dừng server con bằng `child.disconnect()` trên Node 24 Windows",
+      "rootCause": "`child.disconnect()` làm event loop tiến trình cha rỗng sớm trước khi `once(child, 'close')` hoàn tất trên Windows Node 24",
+      "prevention": "Dùng thông điệp IPC tường minh `{ type: 'shutdown' }` để tiến trình con đóng server/DB rồi `process.exit(0)`, chờ `once(child, 'exit')` ở tiến trình cha và giữ đủ retry cho `removeTempDir` trên Windows",
+      "verification": "Chạy trực tiếp `node Tools/AgentHarness/scripts/clean_room_smoke_test.mjs` xác nhận `exit 0` và JSON `{ ok: true, manifestVerified: true, cleanRoomE2ePassed: true }`",
+      "keywords": [
+        "await",
+        "child",
+        "child.disconnect",
+        "clean_room_smoke_test.mjs",
+        "close",
+        "detected",
+        "event",
+        "exit",
+        "loop",
+        "minh",
+        "node",
+        "once",
+        "process.exit",
+        "removetempdir",
+        "retry",
+        "server",
+        "shutdown",
+        "top-level",
+        "type",
+        "unsettled"
+      ]
+    },
+    {
+      "lessonId": "EL-015",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A18`)",
+      "symptom": "Vite build tạo thư mục thừa `Tools/AgentHarness/node_modules/.vite` và `.vite-temp`, còn Clean-Room truyền `repoRoot = cleanAppDir` làm lệch số tệp `verifyManifest` (`61 -> 66`)",
+      "rootCause": "Vite mặc định đặt `cacheDir` theo `root` và bundle config tạo `.vite-temp`; Clean-Room trước đó chạy E2E ghi tệp ngay trong chính thư mục gói Portable",
+      "prevention": "Khóa `cacheDir` trong `vite.config.ts` trỏ về root `node_modules/.vite` + dùng `vite build --configLoader native`; tách riêng `cleanProjectDir` khỏi `cleanAppDir` trong `clean_room_smoke_test.mjs` và kiểm `verifyManifest` cả trước lẫn sau E2E + restart trên cùng `packageSha256` với Edge Portable",
+      "verification": "Chạy `npm run build:frontend` xác nhận `!Test-Path Tools/AgentHarness/node_modules` và chạy `clean_room_smoke_test.mjs` -> `test_phase3_desktop_playwright.mjs` xác nhận trùng 1 `packageSha256`",
+      "keywords": [
+        "--configloader",
+        ".vite",
+        ".vite-temp",
+        "agentharness",
+        "build",
+        "bundle",
+        "cachedir",
+        "clean_room_smoke_test.mjs",
+        "clean-room",
+        "cleanappdir",
+        "cleanprojectdir",
+        "config",
+        "edge",
+        "native",
+        "ngay",
+        "node_modules",
+        "packagesha256",
+        "portable",
+        "reporoot",
+        "restart"
+      ]
+    },
+    {
+      "lessonId": "EL-016",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A18`)",
+      "symptom": "CTO R2 phát hiện nút *Tiếp tục lượt tạm dừng* (`F-01`) ẩn mất trên lượt `PAUSED_QUOTA` nâng cấp từ DB SQLite `v27 -> v28`",
+      "rootCause": "Cột mới `chat_runs.model/effort/provider` nhận `NULL` ở hàng `v27` cũ và `readPausedChatResumeOptions` từ chối sớm trước khi đọc `chat_usage_waits.chat_input_json`",
+      "prevention": "Mọi migration SQLite thêm cột metadata cho tiến trình đang dở phải vừa backfill an toàn trong migration vừa có nhánh fallback đọc JSON đã lưu + xác thực, kèm ca hồi quy dựng đúng DB phiên bản cũ (`v27`) có tiến trình đang tạm dừng rồi nâng cấp qua bản mới",
+      "verification": "Chạy `node --test Tools/AgentHarness/test/test_phase3_chat_message_deltas.mjs` (ca nâng cấp `v27 -> v28` có `MID_RUN_PAUSED` + ca từ chối checkpoint hỏng `409`) và `test_phase3_desktop_playwright.mjs` (`2/2` PASS)",
+      "keywords": [
+        "backfill",
+        "chat_runs.model",
+        "chat_usage_waits.chat_input_json",
+        "effort",
+        "f-01",
+        "fallback",
+        "json",
+        "metadata",
+        "migration",
+        "null",
+        "paused_quota",
+        "provider",
+        "readpausedchatresumeoptions",
+        "sqlite",
+        "trong"
+      ]
+    },
+    {
+      "lessonId": "EL-017",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A19`)",
+      "symptom": "Giao diện React Chặng 3.1 chạy thật trên trình duyệt khác xa prototype HTML đã duyệt (`2026-12-02-phase3-hybrid-ux-prototype.html`), khung chat rối và khó nhìn dù `266/266` test tự động và QA/CTO đều PASS",
+      "rootCause": "Executor chỉ chép 50 dòng biến màu `:root` sang `theme.css` rồi viết `desktop.css` tối giản 107 dòng dạng khung thô (thiếu bố cục chat căn giữa `max-width: 840px`, thẻ `.composer` nổi hiện đại, nút đính kèm tùy biến thay `<input type=\"file\">` mặc định, `.execution-bar` tách thành badge riêng, `.nav-button` không viền hộp, `.control-tabs` 1 hàng 3 cột và thanh cuộn tối); bộ test Playwright chỉ kiểm giá trị `getComputedStyle` & tương tác chức năng mà không chụp ảnh màn hình thật để soi thị giác đối chiếu với prototype",
+      "prevention": "Trước khi chuyển QA/CTO hoặc trình Owner bất kỳ chặng UI nào, Orchestrator bắt buộc dùng Playwright Microsoft Edge ngoài sandbox chụp ảnh thật các trạng thái chính (Desktop Dark/Light, Chat + Composer, Accounts & Usage, Mobile khi tới Chặng 3.2), trực tiếp mở soi từng ảnh PNG đối chiếu 1:1 với prototype HTML đã duyệt và chỉ bàn giao khi bố cục/thẩm mỹ đạt tương đương",
+      "verification": "Chạy script Playwright Edge ngoài sandbox chụp PNG `1440×900` (Dark/Light, Chat + Composer, Accounts) và đối chiếu trực tiếp các ảnh PNG với `docs/owner_review/2026-12-02-phase3-hybrid-ux-prototype.html` (kiểm đồng thời `0` tràn hàng `.control-tabs`, ẩn `<input type=\"file\">` thô, `max-width: 840px` khung chat)",
+      "keywords": [
+        ".composer",
+        ".control-tabs",
+        ".execution-bar",
+        ".nav-button",
+        "2026-12-02-phase3-hybrid-ux-prototype.html",
+        "840px",
+        "accounts",
+        "badge",
+        "chat",
+        "chuy",
+        "composer",
+        "dark",
+        "desktop",
+        "desktop.css",
+        "edge",
+        "executor",
+        "file",
+        "getcomputedstyle",
+        "giao",
+        "html"
+      ]
+    },
+    {
+      "lessonId": "EL-018",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A20`)",
+      "symptom": "Bấm `Thêm tài khoản -> Codex -> Đăng nhập tài khoản` trả `503 ERROR_ACCOUNT_SIGN_IN_UNAVAILABLE` trên Windows dù đã cài Codex CLI; bấm `Thêm tài khoản -> Antigravity` luôn báo `Chưa tìm thấy môi trường Antigravity đã đăng nhập` dù `agy.exe` đã cài sẵn trên Windows",
+      "rootCause": "(1) `resolveNativeTool('codex')` trong `model_policy.mjs` chỉ tìm `codex.exe` ngay trong `PATH`, bỏ sót `codex.exe` native nằm trong `%APPDATA%\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe` khi cài qua `npm` (các test tự động trước đó luôn tiêm mock `executables.codex`); (2) hộp thoại `Thêm tài khoản Antigravity` trong `accounts_and_usage.tsx` chỉ đọc `antigravityBindings` (WSL2 `antigravity-wsl-profiles.json`), chưa có luồng liên kết 1 tài khoản `agy.exe` native trên Windows",
+      "prevention": "Mở rộng `resolveNativeTool('codex')` trên Windows tự tìm đúng `codex.exe` native trong vendor `@openai/codex` (vẫn qua `nativeExecutable`, cấm `.cmd`/`.ps1`), thêm luồng liên kết 1 tài khoản Antigravity native Windows (`agy.exe`) tách biệt rõ với chế độ nhiều tài khoản WSL2, và bổ sung test thực nghiệm không mock `executables` trên Windows",
+      "verification": "Kiểm `resolveNativeTool('codex')` trả đường dẫn `.exe` thật khi `PATH` chỉ chứa `npm/codex.cmd` + test `POST /api/account-profiles/sign-in` (Codex) và luồng liên kết 1 hồ sơ Antigravity native trên UI thật",
+      "keywords": [
+        ".cmd",
+        ".ps1",
+        "accounts_and_usage.tsx",
+        "agy.exe",
+        "antigravity",
+        "antigravity-wsl-profiles.json",
+        "antigravitybindings",
+        "appdata",
+        "codex",
+        "codex-win32-x64",
+        "codex.exe",
+        "error_account_sign_in_unavailable",
+        "executables",
+        "executables.codex",
+        "mock",
+        "model_policy.mjs",
+        "native",
+        "nativeexecutable",
+        "ngay",
+        "nghi"
+      ]
+    },
+    {
+      "lessonId": "EL-019",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A21`)",
+      "symptom": "Rà toàn bộ 8 luồng UI trên `server.mjs` thực (không mock) phát hiện thêm: `Startup Doctor` báo `codex MISSING` và `git ERROR` dù máy đã cài cả hai, `AccountsAndUsage` không hiển thị `discoveredAccounts` (dù API trả Codex `LIVE 100%/85%`), `RoleRoutingMatrix` mất cấu hình khi F5, và console có `404 /favicon.ico`",
+      "rootCause": "(1) `startup_doctor.mjs:27` dùng regex phiên bản không chấp nhận hậu tố `.windows.<N>` của `git --version` trên Git for Windows (`2.x.y.windows.z`) và gọi `resolveNativeTool('codex')` chưa tìm đường dẫn npm vendor; (2) `accounts_and_usage.tsx:69` chỉ đọc `result.registeredProfiles`, bỏ qua `result.discoveredAccounts`; (3) `desktop_workspace.tsx:124` chỉ lưu `routingByProject` trong React state RAM; (4) bộ test trước chỉ chạy trên `createHarnessServer` tiêm mock, thiếu bài kiểm UI đầu-cuối chạy trực tiếp trên tiến trình `server.mjs` thực theo `CE-09`",
+      "prevention": "Bắt buộc bổ sung bài kiểm UI đầu-cuối chạy trên tiến trình `server.mjs` thực (không mock `executables`, không fixture giả) vào bộ kiểm chứng chuẩn của mọi chặng UI theo `CE-09`, đồng thời sửa dứt điểm 4 lỗi thực nghiệm trên",
+      "verification": "Chạy Playwright Microsoft Edge trên tiến trình `node Tools/AgentHarness/src/server.mjs` thực xác nhận `Startup Doctor` báo `git OK` + `codex OK` + `agy OK`, `AccountsAndUsage` hiển thị tài khoản phát hiện/liên kết được, `RoleRoutingMatrix` bền vững qua F5, `0` lỗi 5xx và `0` 404 tĩnh",
+      "keywords": [
+        "--version",
+        ".windows.",
+        "2.x.y.windows.z",
+        "accounts_and_usage.tsx",
+        "accountsandusage",
+        "ce-09",
+        "codex",
+        "console",
+        "createharnessserver",
+        "desktop_workspace.tsx",
+        "discoveredaccounts",
+        "doctor",
+        "error",
+        "executables",
+        "favicon.ico",
+        "fixture",
+        "live",
+        "missing",
+        "mock",
+        "nghi"
+      ]
+    },
+    {
+      "lessonId": "EL-020",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A22`)",
+      "symptom": "Liên kết Antigravity native Windows trả oan `409 ERROR_ANTIGRAVITY_NATIVE_SIGN_IN_REQUIRED` khi kiểm cứng sự tồn tại của `antigravity-oauth-token` trên Windows dù `agy.exe models` vẫn trả `LIVE` 8 dòng model",
+      "rootCause": "`agy.exe 1.5.22` trên Windows lưu phiên bền vững qua Windows Credential Manager và có thể tự dọn tệp tạm `antigravity-oauth-token` khi không giữ daemon",
+      "prevention": "Không phụ thuộc cứng tên tệp tạm của CLI khi xác thực phiên Windows native: chỉ từ chối thư mục rỗng rồi xác minh trực tiếp bằng `probeAntigravityCapabilitiesLive` (`agy.exe models` trả `LIVE` có model, hoặc verifier xác nhận trong unit test) mới ghi `AUTHENTICATED`",
+      "verification": "Chạy `test_phase3_desktop_contracts.mjs` (đủ 4 nhánh: thư mục rỗng `409`, phiên hết hạn `409`, phiên hợp lệ `201 AUTHENTICATED` + `200 deduplicated`, ID thứ hai bị chặn) và chạy strict audit không mock trên `server.mjs` thực (`POST /api/account-profiles` -> `201 AUTHENTICATED`)",
+      "keywords": [
+        "1.5.22",
+        "agy.exe",
+        "antigravity",
+        "antigravity-oauth-token",
+        "authenticated",
+        "credential",
+        "daemon",
+        "error_antigravity_native_sign_in_required",
+        "live",
+        "manager",
+        "minh",
+        "model",
+        "models",
+        "native",
+        "probeantigravitycapabilitieslive",
+        "test",
+        "trong",
+        "unit",
+        "verifier",
+        "windows"
+      ]
+    },
+    {
+      "lessonId": "EL-021",
+      "recordedAt": "2026-12-02 / Antigravity & Codex (`OL-2026-12-02-A23`)",
+      "symptom": "(1) `Antigravity Windows (agy.exe)` hiển thị `Chưa có số liệu live` dù đã liên kết `AUTHENTICATED`; (2) 6 lỗi chức năng Chặng 3.1 R3 lọt qua Phase 1A (`CE-09` + `AC/Evidence Gate` + QA/CTO)",
+      "rootCause": "(1) `agy.exe 1.5.22` không hỗ trợ cờ `--app-data-dir` (dùng `agy.exe usage --output-format json`), cần 5 biến môi trường vị trí hồ sơ Windows, và trả `reset_time: \"1970-01-01T00:00:00Z\"` cho bucket `100%` chưa chạm khiến bộ kiểm freshness loại cả phản hồi; đồng thời `listRegisteredProfiles` trả `profileView(row)` cũ trước khi `probeProfile` cập nhật `quota_state`; (2) `acceptance_evidence_gate.mjs` chỉ gắn trong đường Company System A/B (bị bỏ qua ở Direct/Workspace Mode), chưa phân biệt `REAL_RUNTIME` vs `MOCK_ALLOWED` / verifier theo stack và chưa đối chiếu SHA-256 byte tệp log thật trên đĩa",
+      "prevention": "(1) Dùng `agy.exe usage --output-format json` với 5 biến vị trí Windows, chỉ chuẩn hóa epoch-0 sang `resetAtUtc: null` khi `remaining_fraction === 1` (vẫn từ chối bucket `< 1` có reset quá khứ), đồng bộ `quotaState` ngay sau probe đầu tiên; (2) Gọi bắt buộc `Tools/AIControlPlane/acceptance_evidence_gate.mjs --verify-artifacts` trong cả Direct Mode lẫn System A/B, khóa rõ `requiredEnvironment`, `requiredVerifierKinds` đa stack và kiểm đủ trạng thái/cờ ở cả cấp gói lẫn cấp AC",
+      "verification": "Chạy `test_phase1a_gate_research_preflight.mjs`, `test_phase2_usage_parser_and_watchdog.mjs`, `node Tools/AIControlPlane/acceptance_evidence_gate.mjs --verify-artifacts` (3 ca RED `exit 1` + GREEN `exit 0` khớp log thật) và `audit_r7_strict_and_shots.mjs` xác nhận thẻ chính + `ACC-09` `QUOTA:OK` + thanh bên trái hiện ngay `%` sống của Antigravity",
+      "keywords": [
+        "--app-data-dir",
+        "--output-format",
+        "--verify-artifacts",
+        "1.5.22",
+        "1970-01-01t00",
+        "acceptance_evidence_gate.mjs",
+        "agy.exe",
+        "aicontrolplane",
+        "antigravity",
+        "authenticated",
+        "bucket",
+        "byte",
+        "ce-09",
+        "company",
+        "direct",
+        "epoch-0",
+        "evidence",
+        "freshness",
+        "gate",
+        "json"
+      ]
+    },
+    {
+      "lessonId": "EL-022",
+      "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A28`)",
+      "symptom": "Trình đề xuất ngưỡng xoay tài khoản như \"ví dụ\" và tự loại tài khoản Free, nhầm gói Pro sang Plus dù nghiệp vụ chi tiết đã chốt sẵn trong Plan M4 đang `ACTIVE`",
+      "rootCause": "Chưa đọc đầy đủ toàn bộ các Plan `ACTIVE` liên quan trong `docs/plans/README.md` (`2026-11-27-plan-harness-m4-wave2-wave3.md` mục `AC-M4-12`, `AC-M4-16`, `AC-M4-18` và `OL-2026-11-30-X06..X11`) trước khi đề xuất phương án nghiệp vụ mới",
+      "prevention": "Trước mọi đề xuất thay đổi nghiệp vụ/chính sách, bắt buộc rà toàn bộ các Plan `ACTIVE`/`DRAFT` liệt kê trong `docs/plans/README.md` và đối chiếu từng AC còn mở kèm bảng xung đột rõ ràng theo `AGENTS.md` §1",
+      "verification": "Kiểm danh sách `docs/plans/README.md` và trích dẫn trực tiếp đường dẫn + số dòng AC (`AC-M4-12`, `AC-M4-16`, `AC-M4-18`) trong báo cáo nghiên cứu trước khi trình Owner",
+      "keywords": [
+        "2026-11-27-plan-harness-m4-wave2-wave3.md",
+        "ac-m4-12",
+        "ac-m4-16",
+        "ac-m4-18",
+        "active",
+        "agents.md",
+        "docs",
+        "draft",
+        "free",
+        "nghi",
+        "ol-2026-11-30-x06..x11",
+        "plan",
+        "plans",
+        "plus",
+        "quan",
+        "readme.md",
+        "sang",
+        "thay",
+        "theo",
+        "trong"
+      ]
+    },
+    {
+      "lessonId": "EL-023",
+      "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-02-A32`)",
+      "symptom": "`watchdog_runner.mjs` cắt nhầm phiên Codex Executor 3.2A đang ghi mã tốt với `STALLED_MID_TASK`, và Playwright `.check()`/`.uncheck()` trên công tắc `remote-web-access` báo lỗi bất định *\"Clicking the checkbox did not change its state\"*",
+      "rootCause": "(1) Wrapper chuyển hướng toàn bộ stdout/stderr tiến trình con ra tệp log riêng mà không in dòng heartbeat ra `stdout` mà `watchdog_runner.mjs` đang theo dõi; (2) Công tắc `remote-web-access` là controlled React checkbox cập nhật bất đồng bộ sau `POST /api/remote/web-access`, còn Playwright `.check()`/`.uncheck()` đòi thuộc tính `.checked` đổi đồng bộ ngay trong tick click",
+      "prevention": "(1) Mọi wrapper bọc tiến trình dài dưới `watchdog_runner.mjs` phải in dòng heartbeat tiến độ ra `stdout` mỗi ~5s khi có byte mới từ tiến trình con; (2) Với mọi controlled checkbox/switch cập nhật bất đồng bộ qua API trong Playwright, luôn dùng `.click()` kết hợp chờ phản hồi HTTP hoặc `expect(...).toBeChecked()` / `waitFor` thay vì `.check()`/`.uncheck()`",
+      "verification": "Chạy `watchdog_runner.mjs` với lượt Codex dài xác nhận log tăng nhịp đều và thoát `EXITED_NORMALLY`; chạy `test_phase3_desktop_playwright.mjs` và `test_phase3_mobile_and_approval_banner_playwright.mjs` xác nhận `2/2` PASS trên cả `source` và `portable`",
+      "keywords": [
+        ".check",
+        ".checked",
+        ".click",
+        ".tobechecked",
+        ".uncheck",
+        "3.2a",
+        "byte",
+        "change",
+        "checkbox",
+        "chuy",
+        "click",
+        "clicking",
+        "codex",
+        "controlled",
+        "executor",
+        "expect",
+        "heartbeat",
+        "http",
+        "ngay",
+        "playwright"
+      ]
+    },
+    {
+      "lessonId": "EL-024",
+      "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A01`, CTO R7)",
+      "symptom": "CTO R7 chặn `G6` dù 9/9 AC và 7/7 finding đã đóng do tệp untracked `Tools/AgentHarness/scripts/wsl/__pycache__/harness_wsl_identity_probe.cpython-312.pyc` lọt vào candidate manifest và có nguy cơ bị `package_windows.mjs` chép vào `RELEASE_MANIFEST.json`",
+      "rootCause": "Lệnh `spawnSync('python', ['-c', ...])` nạp trực tiếp module `.py` trong cây nguồn bằng `importlib.util.spec_from_file_location` mà không truyền cờ `-B` / `PYTHONDONTWRITEBYTECODE=1`",
+      "prevention": "Mọi lệnh test nạp hoặc chạy tệp `.py` nằm trong cây nguồn bắt buộc truyền `-B` và `PYTHONDONTWRITEBYTECODE=1`, đồng thời kiểm khẳng định không tồn tại `__pycache__`/`.pyc` sau hồi quy và trong `RELEASE_MANIFEST.json` gói Portable",
+      "verification": "Chạy `test_phase3_stage32_multi_account_watchdog_and_hardening.mjs` xác nhận `existsSync('Tools/AgentHarness/scripts/wsl/__pycache__') === false` và kiểm `RELEASE_MANIFEST.json` + candidate manifest có `0` mục `.pyc`/`__pycache__`",
+      "keywords": [
+        "__pycache__",
+        ".pyc",
+        "agentharness",
+        "candidate",
+        "finding",
+        "harness_wsl_identity_probe.cpython-312.pyc",
+        "importlib.util.spec_from_file_location",
+        "manifest",
+        "module",
+        "nguy",
+        "package_windows.mjs",
+        "portable",
+        "python",
+        "pythondontwritebytecode",
+        "release_manifest.json",
+        "scripts",
+        "spawnsync",
+        "test",
+        "tools",
+        "trong"
+      ]
+    },
+    {
+      "lessonId": "EL-025",
+      "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A01`, QA R4, CTO R5 & QA R6)",
+      "symptom": "QA R4, CTO R5 và QA R6 lần lượt bắt đủ 3 lớp lỗ hổng `POL-02` trong `harness_wsl_identity_probe.py`: nhánh `credential-user-scope`, hai nhánh JSON `.read_text()`, và nuốt `PermissionError` thành `forbidden_stats = []` khi tra `lstat` đường OAuth",
+      "rootCause": "Sửa cục bộ từng nhánh và dùng `except Exception: pass` khi tra danh tính tệp cần chặn thay vì phân tách rạch ròi `FileNotFoundError`/`NotADirectoryError` (vắng mặt thật) với `OSError`/`PermissionError` (fail-closed)",
+      "prevention": "Mọi helper bảo vệ bí mật (`POL-02`) phải gom toàn bộ đường đọc qua một hàm duy nhất (`lstat` + `O_NOFOLLOW` + `fstat` + `samestat` + trần dung lượng trước `os.read`), chỉ coi tệp vắng mặt khi `FileNotFoundError`/`NotADirectoryError` và fail-closed ngay với mọi `OSError` khác, khóa bằng test `os.read == 0` cho symlink, hardlink và `PermissionError`/`chmod 000`",
+      "verification": "Chạy `test_phase3_stage32_multi_account_watchdog_and_hardening.mjs` (ca `3.2A CTO R3/R5 + QA R4`) và ca Linux WSL2 `REAL_WSL2_POL02_ALL_THREE_PATHS_ZERO_READ` xác nhận `valid=0`, hardlink/symlink cả 3 đường và `chmod 000` đều `exit 78` & `read_calls=0`",
+      "keywords": [
+        ".read_text",
+        "chmod",
+        "credential-user-scope",
+        "danh",
+        "dung",
+        "except",
+        "exception",
+        "fail-closed",
+        "filenotfounderror",
+        "forbidden_stats",
+        "fstat",
+        "hardlink",
+        "harness_wsl_identity_probe.py",
+        "helper",
+        "json",
+        "lstat",
+        "ngay",
+        "notadirectoryerror",
+        "o_nofollow",
+        "oauth"
+      ]
+    },
+    {
+      "lessonId": "EL-026",
+      "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A01`, CTO R3)",
+      "symptom": "CTO R3 chặn `G5`/`G10` (`AC-3.2-01`) và `G8` dù 5/5 finding QA đã đóng: lượt audit server thật chỉ mở modal WSL2 rồi bấm Hủy thay vì liên kết 2 distro thật; khi chạy thật trên `Test-A`/`Test-B` đã đăng nhập thì phát hiện liền 2 lỗi thật trên Windows: (a) `harness_wsl_identity_probe.py` trả mã `78` (`SIGN_IN_REQUIRED`) và (b) `orchestration_runtime.mjs` (`onSpawn`) ném `ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED`; đồng thời `docs/plans/README.md`, `STATUS.md`, `CONTEXT_CONTINUITY.md` giữ nhãn cũ",
+      "rootCause": "(1) `harness_wsl_identity_probe.py` chỉ đọc `verified-account.json`/`account_metadata.json`, bỏ sót cặp tệp đăng nhập thật của `agy` CLI trên WSL2 (`~/.config/antigravity/credential-user-scope` + kiểm tồn tại không đọc nội dung `~/.gemini/antigravity-cli/antigravity-oauth-token`); (2) Khi `wsl.exe` chạy probe nhanh (~150ms trên distro đã ấm) thoát trước khi `powershell.exe Get-Process` (~323ms) đọc kịp `startTimeMs`, `onSpawn` truyền `{ pid, startTimeMs: undefined }` vào `broker.renewLease` làm broker từ chối (`SPAWN_FAILED`); (3) Quên đồng bộ `docs/plans/README.md`/`STATUS.md`/`CONTEXT_CONTINUITY.md` trước khi băm manifest",
+      "prevention": "(1) Mọi probe CLI thật phải đối chiếu trực tiếp layout thật của CLI và kiểm chạy thật không mock; (2) Guard `onSpawn` chỉ gọi `renewLease` kèm `{ pid, startTimeMs }` khi cả hai là số nguyên hợp lệ (giữ nguyên claim `PROBING` fail-closed khi tiến trình ngắn đã thoát); (3) Đồng bộ đủ `docs/plans/README.md`, `STATUS.md`, `CONTEXT_CONTINUITY.md` trước khi băm manifest gửi QA/CTO",
+      "verification": "Chạy audit `server.mjs` thật (0 mock) bấm `Liên kết WSL2` cho `Harness-Antigravity-Test-A` (`201`, `capable=true`) và `Test-B` (`201`, `capable=true`) → kiểm Accounts/Sidebar/Composer → F5 → restart server thật → gỡ Beta + xác nhận `Test-C` bị chặn `409 SIGN_IN_REQUIRED`",
+      "keywords": [
+        ".config",
+        ".gemini",
+        "150ms",
+        "323ms",
+        "ac-3.2-01",
+        "account_metadata.json",
+        "antigravity",
+        "antigravity-cli",
+        "antigravity-oauth-token",
+        "audit",
+        "broker",
+        "broker.renewlease",
+        "claim",
+        "context_continuity.md",
+        "credential-user-scope",
+        "distro",
+        "docs",
+        "dung",
+        "err_antigravity_binding_identity_not_verified",
+        "fail-closed"
+      ]
+    },
+    {
+      "lessonId": "EL-027",
+      "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A05`)",
+      "symptom": "3 tệp đồ thị `docs/architecture/{code-graph,domain-graph,source-catalog}.json` bị đóng băng từ mốc Phase 2 (`2026-12-02 10:33`) suốt các chặng 3.0–3.2 mà không được Maintainer cập nhật, dù QA/CTO R8 và toàn bộ bộ test đều PASS",
+      "rootCause": "4 lỗ hổng quy trình & kiểm thử cộng hưởng: (1) `company-workflow.md` và `documentation-cleanup.md` đặt `MAINTAINER` ở dạng tùy chọn (\"khi có phần bảo trì\"), vắng mặt trong chuỗi Track 2 và không gắn vào `Pre-CTO Sync Gate`; (2) `review-scorecard.md` (`G8`) không yêu cầu kiểm đồ thị kiến trúc; (3) `build_architecture_graph.mjs` chưa quét frontend React/TypeScript (`Tools/AgentHarness/frontend/src`) và chưa có chế độ `--check`; (4) `test_phase2_architecture_graph.mjs` chỉ kiểm `existsSync` + `schemaVersion === 1`, không đối chiếu nội dung đĩa với mã nguồn thật",
+      "prevention": "Đưa `MAINTAINER` thành bước **bắt buộc** trong Track 2 và trước `Pre-CTO Sync Gate` (`company-workflow.md`, `documentation-cleanup.md`, `agent-documentation-cleanup/SKILL.md`), bổ sung `--check` và quét frontend vào `build_architecture_graph.mjs`, khóa cứng `G8` (`review-scorecard.md`) phải chạy `--check` (`exit 0`) và nâng `test_phase2_architecture_graph.mjs` thành cổng `0`-drift ở `G3`",
+      "verification": "Chạy `node Tools/AIControlPlane/build_architecture_graph.mjs --check` (`exit 0`, `driftedArtifacts: []`) và `node --test Tools/AgentHarness/test/test_phase2_architecture_graph.mjs` (gồm cả ca RED giả lập tệp stale và ca GREEN khớp 100% 3 tệp `docs/architecture/*.json` trên đĩa)",
+      "keywords": [
+        "--check",
+        "-drift",
+        ".json",
+        "2026-12-02",
+        "agent-documentation-cleanup",
+        "agentharness",
+        "architecture",
+        "build_architecture_graph.mjs",
+        "code-graph",
+        "company-workflow.md",
+        "docs",
+        "documentation-cleanup.md",
+        "domain-graph",
+        "dung",
+        "existssync",
+        "exit",
+        "frontend",
+        "gate",
+        "maintainer",
+        "pass"
+      ]
+    },
+    {
+      "lessonId": "EL-028",
+      "recordedAt": "2026-12-03 / Antigravity & Codex (`OL-2026-12-03-A07`)",
+      "symptom": "Bấm **Liên kết WSL2** lại trên distro đã từng gắn rồi gỡ (`Harness-Antigravity-Test-A`) trả lỗi `ERR_PROFILE_ALREADY_EXISTS` trên DB thật `AH-Stage32-UAT`",
+      "rootCause": "(1) Khi gỡ/đăng xuất binding WSL2, hàng SQLite `account_profiles` giữ trạng thái `DISABLED / UNBOUND` cùng `physical_dir_key` gắn theo tên distro; khi đổi nick (đổi `accountDigest`/`profile_id`) hoặc gắn lại từ dự án/ưu tiên khác, `persistAccountProfile` đụng ràng buộc `UNIQUE(project_id, physical_dir_key, workspace_type)` hoặc `ERR_IDEMPOTENCY_PAYLOAD_MISMATCH`; (2) `POST /api/account-profiles/delete` chỉ xóa SQLite mà không gỡ binding khỏi `antigravity-wsl-profiles.json` và RAM",
+      "prevention": "Giải phóng hoặc tái kích hoạt sạch hàng `UNBOUND` cũ (xóa khi chưa có lịch sử, đổi `physical_dir_key = 'unbound:' + profile_id` khi còn lịch sử để không vỡ khóa ngoại), đồng bộ gỡ JSON/RAM khi xóa hồ sơ WSL2, hiển thị thông báo lỗi tiếng Việt rõ nghĩa và khóa đủ 3 ca hồi quy `A07(a/b/c)`",
+      "verification": "Chạy `node --test Tools/AgentHarness/test/test_phase3_stage32_multi_account_watchdog_and_hardening.mjs` (3 ca `A07(a/b/c)` đạt `201`) và kiểm thực tế gắn → gỡ → gắn lại → xóa → gắn lại trên `server.mjs` thật với `Harness-Antigravity-Test-A` đạt `201`",
+      "keywords": [
+        "account_profiles",
+        "account-profiles",
+        "accountdigest",
+        "ah-stage32-uat",
+        "antigravity-wsl-profiles.json",
+        "binding",
+        "delete",
+        "disabled",
+        "distro",
+        "err_idempotency_payload_mismatch",
+        "err_profile_already_exists",
+        "harness-antigravity-test-a",
+        "json",
+        "nick",
+        "persistaccountprofile",
+        "physical_dir_key",
+        "post",
+        "profile_id",
+        "project_id",
+        "sqlite"
+      ]
+    },
+    {
+      "lessonId": "EL-029",
+      "recordedAt": "2026-12-03 / FP-WSL-MOUNT-MASK-DNS-SYMLINK",
+      "symptom": "WSL mount làm mất đích `/etc/resolv.conf`",
+      "rootCause": "DNS symlink trỏ sang đích đã bị mask",
+      "prevention": "Kiểm đích DNS trước và sau cô lập trong `gemini_turn.mjs`",
+      "verification": "So đường dẫn thật và kiểm phân giải trong sandbox",
+      "keywords": [
+        "gemini_turn.mjs",
+        "mask",
+        "mount",
+        "resolv.conf",
+        "sang",
+        "symlink",
+        "trong"
+      ]
+    },
+    {
+      "lessonId": "EL-030",
+      "recordedAt": "2026-12-03 / FP-CLI-VARIANT-VS-SEPARATE-EFFORT-FLAG",
+      "symptom": "CLI model variant và effort flag có hợp đồng khác nhau",
+      "rootCause": "Adapter dùng chung dạng argv",
+      "prevention": "Đối chiếu `provider_capability_discovery.mjs` và model/effort được CLI xác nhận",
+      "verification": "Kiểm ID biến thể và trường effort theo từng CLI",
+      "keywords": [
+        "adapter",
+        "argv",
+        "chung",
+        "effort",
+        "flag",
+        "model",
+        "nhau",
+        "provider_capability_discovery.mjs",
+        "variant"
+      ]
+    },
+    {
+      "lessonId": "EL-031",
+      "recordedAt": "2026-12-03 / FP-ACCOUNT-VS-MODEL-INDEPENDENCE-CONFLATION",
+      "symptom": "Đổi account vẫn dùng cùng model reviewer",
+      "rootCause": "Đồng nhất danh tính tài khoản với độc lập theo model",
+      "prevention": "Đối chiếu `authorLineage` và `actorId` ở `company_merge.mjs` và `assignment_grant.mjs`",
+      "verification": "A14 có đối chứng cùng model, khác model và khác hãng",
+      "keywords": [
+        "account",
+        "actorid",
+        "assignment_grant.mjs",
+        "authorlineage",
+        "company_merge.mjs",
+        "danh",
+        "model",
+        "reviewer",
+        "theo"
+      ]
+    },
+    {
+      "lessonId": "EL-032",
+      "recordedAt": "2026-12-04 / FP-PARTIAL-FIX-BYPASSING-STATE-MACHINE",
+      "symptom": "`verifyPlanCompleteness` sót đường Markdown đi vòng fence",
+      "rootCause": "Regex và fallback áp invariant khác nhau",
+      "prevention": "Kiểm kê đường anh em trong `build_architecture_graph.mjs`",
+      "verification": "A05 RED R7 rồi GREEN R8 với fence thật, fence lồng và đối chứng hợp lệ",
+      "keywords": [
+        "build_architecture_graph.mjs",
+        "fallback",
+        "fence",
+        "invariant",
+        "markdown",
+        "nhau",
+        "regex",
+        "trong",
+        "verifyplancompleteness"
+      ]
+    }
+  ],
+  "nodeCount": 36,
+  "edgeCount": 96,
+  "nodes": [
+    {
+      "reqId": "REQ-ARCH-01",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Bộ sinh và cổng chống lệch đồ thị kiến trúc bắt buộc ở G3 và G8",
+      "summary": "Sinh tất định code-graph.json, domain-graph.json, source-catalog.json và business-graph.json bao phủ cả backend ESM, frontend React/TypeScript và control plane; cổng --check khóa 0-drift bắt buộc trước G8/Pre-CTO Sync Gate.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-03-A05",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-architecture-graph.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase2_architecture_graph.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/documentation-cleanup.md",
+        ".agents/rules/review-scorecard.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-GOV-04",
+          "REQ-GOV-05"
+        ],
+        "sharedContracts": [
+          "contract-v1-business-graph"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Giữ tương thích ngược 100% cho GRAPH-01..05 kể cả thư mục tạm tối giản không có business-graph."
+      ]
+    },
+    {
+      "reqId": "REQ-CORE-CHAT",
+      "workflow": "CURRENT",
+      "domain": "multi_session_continuity",
+      "title": "Lõi Live Chat: Delta SSE bền vững, Stop Job Object, Rewind/Edit và Rollback RK-032",
+      "summary": "Bảo toàn toàn bộ luồng chat trực tiếp gồm lưu bền vững delta SSE qua tải lại trang, dừng tiến trình sạch bằng Job Object, chỉnh sửa/tua lại hội thoại, nút thu gọn phản hồi Orchestrator và khôi phục diff RK-032.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-02-A16",
+        "OL-2026-12-02-A18"
+      ],
+      "planRef": "docs/plans/2026-12-02-plan-phase3-stage-3-1-hybrid-desktop-and-delta-sse.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/models/orchestration/chat_message_deltas.mjs",
+        "Tools/AgentHarness/src/models/orchestration/chat_stream_runner.mjs",
+        "Tools/AgentHarness/src/models/workspace/diff_rollback_service.mjs",
+        "Tools/AgentHarness/src/core/session_authority_manager.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/models/orchestration/chat_message_deltas.mjs",
+        "Tools/AgentHarness/src/models/orchestration/chat_stream_runner.mjs",
+        "Tools/AgentHarness/src/models/workspace/diff_rollback_service.mjs",
+        "Tools/AgentHarness/src/core/session_authority_manager.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_chat_message_deltas.mjs",
+        "Tools/AgentHarness/test/test_phase3_desktop_contracts.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-02-plan-phase3-stage-3-1-hybrid-desktop-and-delta-sse.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-M3-FOUNDATION"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-remote-and-chat"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Mọi migration SQLite phải bảo toàn phiên PAUSED_QUOTA và khả năng tiếp tục lượt tạm dừng."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-01",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Thẩm quyền Company Mode, khóa ghi chính, nhánh ảo và 3 chốt chống vòng lặp",
+      "summary": "Owner quyết định sản phẩm và git push; Orchestrator giữ duy nhất 1 khóa ghi cây chính; chia lane theo module/chức năng, giới hạn lý do CTO trả lại bản đã QA_PASS và chặn vượt phạm vi ghi qua assignment_grant và company_merge.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-27-A19",
+        "OL-2026-11-27-A21",
+        "OL-2026-11-30-X46"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-reform-master-plan.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        ".agents/skills/agent-orchestrate/scripts/assignment_grant.mjs",
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs",
+        ".agents/skills/agent-orchestrate/scripts/manage_virtual_branch.mjs"
+      ],
+      "codeRefs": [
+        ".agents/skills/agent-orchestrate/scripts/assignment_grant.mjs",
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs",
+        ".agents/skills/agent-orchestrate/scripts/manage_virtual_branch.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_grant_and_antiloop.mjs"
+      ],
+      "evidenceRefs": [
+        "AGENTS.md",
+        ".agents/rules/company-workflow.md",
+        ".agents/rules/team-workflow.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-QA-01",
+          "REQ-QA-02"
+        ],
+        "sharedContracts": [
+          "contract-v1-company-grant"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Mọi tệp thay đổi trên nhánh ảo phải nằm trong Allowed Files đã ký grant.",
+        "Không tích hợp lên cây chính khi thiếu chữ ký QA và CTO đúng revision."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-02",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Khôi phục ngữ cảnh liên tục, sổ lời Owner append-only, rà xung đột và dọn tài liệu",
+      "summary": "Ghi nguyên văn chỉ đạo Owner vào docs/owner-log bằng log_owner_dialogue.mjs; rà toàn bộ mã nguồn, luật và Plan đang hiệu lực khi Owner đổi yêu cầu; hoàn tất bước dọn nội dung lỗi thời trước khi báo xong và tự học 5 bước sau mỗi sai lầm.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-30-X32",
+        "OL-2026-11-30-X45",
+        "OL-2026-11-30-X48",
+        "OL-2026-11-30-X51",
+        "OL-2026-12-02-A06"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-roles-and-conflicts.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/log_owner_dialogue.mjs",
+        ".agents/skills/agent-research/scripts/run_research.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/log_owner_dialogue.mjs",
+        ".agents/skills/agent-research/scripts/run_research.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "AGENTS.md",
+        "docs/CONTEXT_CONTINUITY.md",
+        ".agents/rules/documentation-cleanup.md",
+        ".agents/rules/error-ledger.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-GOV-04"
+        ],
+        "sharedContracts": [
+          "contract-v1-owner-authority"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "docs/owner-log/*.md chỉ append-only, không sửa hoặc xóa mục lịch sử.",
+        "Phát hiện xung đột nghiệp vụ phải dừng trình Owner quyết định trước khi sửa."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-03",
+      "workflow": "CURRENT",
+      "domain": "usage_and_watchdog",
+      "title": "Chốt hạn mức trước điều phối CPG-02, chính sách model banned/sunset và không tự hạ cấp",
+      "summary": "Áp dụng chốt hạn mức sàn >= 20% trên nguồn dùng chung trước mỗi lượt mở mới/nối phiên/thử lại; phủ quyết tuyệt đối model đã sunset (Argon 2026-11-30), bị cấm (Gemini 3.8 Flash, Claude trong Antigravity) và không tự hạ model hoặc effort.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-01-X31",
+        "OL-2026-12-03-A08",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/model_policy.mjs",
+        "Tools/AgentHarness/src/core/adaptive_usage_watchdog.mjs",
+        "Tools/AgentHarness/src/core/usage_probes.mjs",
+        ".agents/skills/agent-orchestrate/scripts/codex_turn.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/model_policy.mjs",
+        "Tools/AgentHarness/src/core/adaptive_usage_watchdog.mjs",
+        "Tools/AgentHarness/src/core/usage_probes.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase2_usage_parser_and_watchdog.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/control-plane-governance.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-M4-14",
+          "REQ-M4-12"
+        ],
+        "sharedContracts": [
+          "contract-v1-model-choice"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Layer 2 policy luôn phủ quyết trước Layer 3 entitlement và trước quota.",
+        "Không bao giờ nới lỏng Argon sunset 2026-11-30 hay cross-ecosystem Claude trong Antigravity."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-04",
+      "workflow": "TRANSITION",
+      "domain": "ai_control_plane_gates",
+      "title": "Đặc tả nghiệp vụ 3 Workflow, kiểm ngữ nghĩa authorityEvidence và phân tích tác động đa hop",
+      "summary": "Khởi tạo BUSINESS_SPECIFICATION.md kiểm kê toàn bộ nguồn lịch sử dự án, sinh business-graph.json có lessonIndex trích từ error-ledger.md, xác minh ngữ nghĩa đầy đủ mọi mục DEFERRED/SUPERSEDED và cung cấp lệnh --impact đa hop xuất Context Manifest.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A09",
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "plannedCodeRefs": [
+        "docs/architecture/BUSINESS_SPECIFICATION.md",
+        "docs/architecture/business-graph.json",
+        "Tools/AgentHarness/test/test_governance_business_graph_and_verify_plan.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase2_architecture_graph.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-ARCH-01",
+          "REQ-GOV-02"
+        ],
+        "constrains": [
+          "REQ-GOV-05",
+          "REQ-UNITY-READY"
+        ],
+        "sharedContracts": [
+          "contract-v1-business-graph"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Mọi mục DEFERRED/SUPERSEDED phải vượt qua đối chiếu OL thật, decisionKind hợp lệ, SHA-256 trích đoạn nguyên văn và khớp đối tượng/động từ xử lý."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-05",
+      "workflow": "TRANSITION",
+      "domain": "ai_control_plane_gates",
+      "title": "Cổng --verify-plan 6 chốt cứng trước grant, đối chiếu ngược actualDiff và niêm phong Pre-H1",
+      "summary": "Chạy đồng bộ verifyPlanCompleteness trước mọi lệnh cấp assignment grant để chặn drift đồ thị, thiếu REQ, scope creep FUTURE_PHASE, giả OL, thiếu kế hoạch hồi quy PRESERVED_UNCHANGED và gắn cờ NEEDS_SEMANTIC_GATE7_AUDIT; khóa vĩnh viễn bootstrapMode sau H1 và kiểm ngược actualDiff khi nghiệm thu.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A09",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs",
+        ".agents/skills/agent-orchestrate/scripts/assignment_grant.mjs",
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs",
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs",
+        ".agents/skills/agent-orchestrate/scripts/assignment_grant.mjs",
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs",
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/test/test_governance_business_graph_and_verify_plan.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-04",
+          "REQ-GOV-01"
+        ],
+        "constrains": [
+          "REQ-GOV-10"
+        ],
+        "sharedContracts": [
+          "contract-v1-business-graph"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "verifyPlanCompleteness phải là hàm đồng bộ và tương thích cả chữ ký 2 tham số lẫn 3 tham số."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-06",
+      "workflow": "TRANSITION",
+      "domain": "multi_session_continuity",
+      "title": "Artifact Collaboration Envelope trên bảng messages và kênh tranh luận tối đa 2 vòng",
+      "summary": "Mở rộng trực tiếp bảng messages với envelope_version, authority_level do runtime ký, content_sha256, business_graph_sha256 và canonical_issue_id để chặn prompt injection giả mạo thẩm quyền; tách kênh COLLABORATION_DISPUTE giới hạn 2 vòng khỏi kênh sửa QA.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
+        "Tools/AgentHarness/src/core/steering_router.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
+        "Tools/AgentHarness/src/core/steering_router.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/test/test_agent_behavior_reliability_40_cases.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_grant_and_antiloop.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-01"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-sqlite-v30"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không tạo bảng trùng; mọi văn bản trong artifact đều là untrusted text, chỉ tin authority_level do runtime ký."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-07",
+      "workflow": "TRANSITION",
+      "domain": "multi_session_continuity",
+      "title": "Nhật ký sự kiện 2 pha JSON-SQLite PREPARED-COMMITTED và phục hồi crash idempotent",
+      "summary": "Ghi append-only qa_verdict_events và remediation_attempt_events bằng eventId và sync_intent_id qua 2 pha PREPARED -> SQLite COMMIT -> JSON COMMITTED; reconcileCrossStoreLedger hợp nhất sự kiện không mất dữ liệu, tính lại consecutiveQaFails từ đuôi chuỗi nhân quả và chặn tiêu kép rcaCheckpointId.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        ".agents/skills/agent-orchestrate/scripts/assignment_grant.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
+        "Tools/AgentHarness/src/models/harness_database.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/test/test_agent_behavior_reliability_40_cases.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_grant_and_antiloop.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-QA-02"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-sqlite-v30"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Payload mâu thuẫn cùng eventId hoặc xung đột consumedByGrantId phải trả ERR_LEDGER_DIVERGENCE."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-08",
+      "workflow": "TRANSITION",
+      "domain": "ai_control_plane_gates",
+      "title": "Quản trị quyết định CTO dựa trên bằng chứng và bảng decision_records",
+      "summary": "Bổ sung bảng decision_records ở SQLite v30 lưu predeclared_criteria_json, provenance_summary_json, verdict_kind (APPROVE | REJECT_BOTH | ABSTAIN | ESCALATE), residual_risk và dissent_note, tái sử dụng verdicts và shadow_diffs cho đối chứng chống thiên lệch.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/test/test_agent_behavior_reliability_40_cases.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1b_sqlite_performance_portable.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md",
+        ".agents/rules/review-scorecard.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-QA-01"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-sqlite-v30"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Tái sử dụng verdicts và shadow_diffs hiện hữu, không tạo subsystem lưu vết song song."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-09",
+      "workflow": "TRANSITION",
+      "domain": "multi_session_continuity",
+      "title": "Nâng cấp SQLite v29-v30 có sao lưu toàn vẹn, WAIT_DEPENDENCY và atomic resume",
+      "summary": "Chạy VACUUM INTO và PRAGMA integrity_check trước BEGIN IMMEDIATE khi nâng cấp SQLite v29->v30; tạo lane_dependency_edges và lane_resume_intents; recordIntegration cập nhật cạnh và sinh intent trong 1 giao dịch nguyên tử, chặn chu trình ERR_DEPENDENCY_CYCLE_DETECTED và chỉ spawn sau khi thắng CLAIM + worker_runs.RESERVED.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/core/integration_receipt_bridge.mjs",
+        "Tools/AgentHarness/src/core/worker_supervisor.mjs",
+        "Tools/AgentHarness/frontend/src/contracts/workspace_state.ts"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/core/integration_receipt_bridge.mjs",
+        "Tools/AgentHarness/src/core/worker_supervisor.mjs",
+        "Tools/AgentHarness/frontend/src/contracts/workspace_state.ts"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/src/core/dependency_readiness_coordinator.mjs",
+        "Tools/AgentHarness/test/test_dynamic_model_entitlement_and_dispatch.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1b_sqlite_performance_portable.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-M3-FOUNDATION",
+          "REQ-GOV-01"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-sqlite-v30"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Giữ alias ERR_WORKFLOW_DEPENDENCY_CYCLE cho caller cũ bên cạnh mã chuẩn ERR_DEPENDENCY_CYCLE_DETECTED."
+      ]
+    },
+    {
+      "reqId": "REQ-GOV-10",
+      "workflow": "TRANSITION",
+      "domain": "ai_control_plane_gates",
+      "title": "Phân lớp 5 evidenceClass trung thực, 40 ca BEHAVIOR-01..40 và báo cáo độ tin cậy không ngoại suy",
+      "summary": "Gói bằng chứng schema v2 bắt buộc gắn evidenceClass cho từng AC và từ chối ERROR_EVIDENCE_CLASS_MISMATCH khi nộp sai lớp; triển khai trọn bộ 40 ca kiểm định hành vi tất định BEHAVIOR-01..40 tách riêng khỏi 9 lượt LLM k=3 (BOUNDED_SCENARIO_SAMPLE_ONLY) và báo NOT_MEASURED khi tokens_used IS NULL.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs",
+        "Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs",
+        "Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AIControlPlane/reliability_analytics.mjs",
+        "Tools/AgentHarness/test/test_agent_behavior_reliability_40_cases.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-05",
+          "REQ-QA-01"
+        ],
+        "constrains": [
+          "REQ-LEARN-PROACTIVE"
+        ],
+        "sharedContracts": [
+          "contract-v1-evidence-class"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không ép tokens_used IS NULL thành 0; không ngoại suy unit test thành phần trăm độ tin cậy toàn cục của LLM."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-JSCC-BR026",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Chuẩn mã hóa JSCC, chú thích tiếng Việt VCS và 0 vi phạm BR-026 mới",
+      "summary": "Mọi mã nguồn JavaScript/TypeScript mới hoặc sửa đổi phải viết đầy đủ từ tiếng Anh (0 viết tắt BR-026 mới trên baseline 608), tuân thủ chuẩn chú thích tiếng Việt VCS-01..10 và vượt qua scan_javascript_rules.mjs.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-28-X05",
+        "OL-2026-11-28-X06",
+        "OL-2026-11-28-X07",
+        "OL-2026-11-28-X09",
+        "OL-2026-11-28-X12"
+      ],
+      "planRef": "docs/plans/2026-11-28-codex-readable-harness.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/scan_javascript_rules.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/scan_javascript_rules.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_javascript_rules_scanner.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/coding-convention.md",
+        ".agents/rules/vietnamese-comment-standard.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-MP-34"
+        ],
+        "sharedContracts": [
+          "contract-v1-mvc-boundaries"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Giữ nguyên SHA-256 tệp br026_legacy_baseline.json và duy trì 0 nợ BR-026 mới."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-M2",
+      "workflow": "CURRENT",
+      "domain": "multi_session_continuity",
+      "title": "Bảo toàn lõi điều phối M2 và nguyên tắc bọc CLI chính chủ không viết lại LLM loop",
+      "summary": "Harness điều phối các worker bằng cách gọi trực tiếp CLI chính chủ (codex, agy) trong quy trình công ty phân tầng, tuyệt đối không viết lại vòng suy luận LLM nội bộ và giữ tách bạch vai trò điều phối.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-26-A10",
+        "OL-2026-11-27-A28"
+      ],
+      "planRef": "docs/plans/2026-11-26-quy-trinh-cong-ty-va-harness-m2.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/worker_supervisor.mjs",
+        "Tools/AgentHarness/src/models/harness_engine.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/worker_supervisor.mjs",
+        "Tools/AgentHarness/src/models/harness_engine.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_desktop_contracts.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-11-26-quy-trinh-cong-ty-va-harness-m2.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-portable-release"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Luôn gọi binary native hợp lệ với shell: false, cấm .cmd/.ps1 và cấm tự viết lại agentic inference loop."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-M3-FOUNDATION",
+      "workflow": "CURRENT",
+      "domain": "multi_session_continuity",
+      "title": "Bảo toàn nền tảng M3.1-3.3: SQLite WAL, 3-way sync, rollback journal và Startup Doctor",
+      "summary": "Duy trì lưu trữ SQLite WAL tại HARNESS_DATA_DIR/%LOCALAPPDATA%\\AH ngoài cây nguồn, đồng bộ 3 chiều, nhật ký khôi phục nguyên tử và kiểm tra môi trường Startup Doctor lúc khởi chạy.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-27-A03",
+        "OL-2026-11-27-A12",
+        "OL-2026-11-27-A20"
+      ],
+      "planRef": "docs/plans/2026-11-26-plan-for-harness.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/core/three_way_synchronization.mjs",
+        "Tools/AgentHarness/src/core/rollback_journal.mjs",
+        "Tools/AgentHarness/src/core/startup_doctor.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/models/harness_database.mjs",
+        "Tools/AgentHarness/src/core/three_way_synchronization.mjs",
+        "Tools/AgentHarness/src/core/rollback_journal.mjs",
+        "Tools/AgentHarness/src/core/startup_doctor.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1b_sqlite_performance_portable.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-11-26-plan-for-harness.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-GOV-09"
+        ],
+        "sharedContracts": [
+          "contract-v1-portable-release"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không ghi tệp runtime, SQLite hay secret vào cây mã nguồn; mọi lệnh đọc kiểm tra DB dùng readOnly: true."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-M3-UX",
+      "workflow": "CURRENT",
+      "domain": "react_desktop_and_mobile_frontend",
+      "title": "Bảo toàn cải tiến trải nghiệm M3.3 UX và hộp thoại chọn thư mục tiền cảnh",
+      "summary": "Giữ nguyên các sửa lỗi trải nghiệm người dùng của M3.3 gồm hộp thoại chọn thư mục luôn hiện tiền cảnh có báo trạng thái chờ, không ẩn phía sau trình duyệt, và phản hồi rõ lỗi trên UI.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-27-A20",
+        "OL-2026-12-01-X11"
+      ],
+      "planRef": "docs/plans/2026-11-27-plan-fix-harness-m3-3-ux.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs",
+        "Tools/AgentHarness/frontend/src/application/desktop_workspace.tsx"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs",
+        "Tools/AgentHarness/frontend/src/application/desktop_workspace.tsx"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_desktop_playwright.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-11-27-plan-fix-harness-m3-3-ux.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-M3-FOUNDATION"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-remote-and-chat"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Tránh tạo trải nghiệm treo không phản hồi khi gọi hộp thoại hệ điều hành từ giao diện web."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-MERGE-RULES",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Hợp nhất chỉ đọc Global Core và Project-Local Rules cho đa dự án và đa VCS",
+      "summary": "Harness nhận diện tự động stack và công cụ VCS khi mở dự án đích; luật chuyên môn được đọc từ chính dự án đích và hợp nhất chỉ đọc với bộ luật chung mà không ghi đè luật của dự án đích.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-27-A26",
+        "OL-2026-11-27-A30"
+      ],
+      "planRef": "docs/plans/2026-11-26-plan-for-harness.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/models/harness_engine.mjs",
+        "Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/models/harness_engine.mjs",
+        "Tools/AgentHarness/src/core/acceptance_evidence_gate.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "AGENTS.md",
+        ".agents/rules/control-plane-governance.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-UNITY-READY"
+        ],
+        "sharedContracts": [
+          "contract-v1-unity-profile"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không ghi đè tệp luật của dự án đích; hỗ trợ đa stack Unity/Node/Python/Native."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-MVC-R0R4",
+      "workflow": "CURRENT",
+      "domain": "legacy_browser_mvc_views",
+      "title": "Bảo toàn kiến trúc Passive MVC 3 gốc đã hoàn tất ở chặng R0-R4",
+      "summary": "Duy trì phân tầng 3 gốc models/, controllers/ và views/ cùng chiều phụ thuộc nghiêm ngặt giữa máy chủ và lớp tương thích trình duyệt MVC cũ, được khóa tự động bởi bộ quét quy tắc JavaScript.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-28-A01",
+        "OL-2026-11-28-A03"
+      ],
+      "planRef": "docs/plans/2026-11-28-plan-harness-mvc-refactor-r0-r4.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/controllers/browser/workspace_controller.js",
+        "Tools/AgentHarness/src/controllers/browser/chat_controller.js",
+        "Tools/AgentHarness/src/views/workspace_view.js",
+        "Tools/AgentHarness/src/views/panels.js",
+        "Tools/AgentHarness/src/views/harness_application.js",
+        "Tools/AgentHarness/src/views/format_display.js"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/controllers/browser/workspace_controller.js",
+        "Tools/AgentHarness/src/controllers/browser/chat_controller.js",
+        "Tools/AgentHarness/src/views/workspace_view.js",
+        "Tools/AgentHarness/src/views/panels.js"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_javascript_rules_scanner.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/coding-convention.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-HIST-MVC-R5R9"
+        ],
+        "sharedContracts": [
+          "contract-v1-mvc-boundaries"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Mã trình duyệt cấm import node:*, models/, core/; models/ cấm import views/ và controllers/."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-MVC-R5R9",
+      "workflow": "DESTINATION",
+      "domain": "legacy_browser_mvc_views",
+      "title": "Hoàn thiện chặng refactor MVC R5-R9 sau mốc M4.1",
+      "summary": "Các bước refactor cấu trúc MVC R5-R9 còn lại được xếp lịch thực hiện sau khi M4.1 ổn định theo Plan MVC và quyết định OL-2026-11-28-A03; không kéo sớm vào đợt cải tổ hiện hành.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "FUTURE_PHASE",
+      "implementationStatus": "NOT_STARTED",
+      "integrationStatus": "UNWIRED",
+      "verificationStatus": "UNVERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-28-A03",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-11-28-plan-harness-mvc-refactor-r0-r4.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/views/workspace_view.js",
+        "Tools/AgentHarness/src/views/harness_application.js"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/views/workspace_view.js",
+        "Tools/AgentHarness/src/views/harness_application.js"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_javascript_rules_scanner.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-11-28-plan-harness-mvc-refactor-r0-r4.md",
+        "docs/plans/README.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-MVC-R0R4"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-mvc-boundaries"
+        ]
+      },
+      "scheduledAfter": "M4.1",
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Giữ sạch ranh giới Passive MVC giữa models/, controllers/ và views/ để R5-R9 tiếp nối không gãy."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-RATIO-70-30",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Tỷ lệ phân bổ cố định 70/30 cũ đã được thay thế khi phê duyệt Master Plan",
+      "summary": "Quy ước chia cố định 70/30 trước đây đã bị thay thế khi Owner chính thức phê duyệt Master Plan bản hiệu chỉnh mới nhất tại OL-2026-12-01-A01, chuyển sang phân vai linh hoạt theo năng lực và hạn mức thực tế.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "SUPERSEDED",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "DEPRECATED",
+      "integrationStatus": "RETIRED",
+      "verificationStatus": "RETIRED",
+      "decisionRefs": [
+        "OL-2026-12-01-A01"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-reform-master-plan.md",
+      "authorityEvidence": {
+        "olId": "OL-2026-12-01-A01",
+        "decisionKind": "APPROVAL",
+        "verbatimExcerpt": "Tôi chính thức phê duyệt Master Plan bản hiệu chỉnh mới nhất và cấp quyền bắt đầu thực thi Phase 0, bao gồm toàn bộ Slice 0A → 0B → 0C.",
+        "excerptSha256": "14435339130c6900ff30827ac05a5a9d33b00e5cff90e9f47d3db1d1df358095",
+        "targetKeywords": [
+          "Master Plan",
+          "phê duyệt"
+        ],
+        "dispositionVerb": "phê duyệt"
+      },
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/model_policy.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/model_policy.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/owner-log/2026-12.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-retired-ratio"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": "REQ-GOV-03",
+      "supersedingOlId": "OL-2026-12-01-A01",
+      "designConstraintsToPreserve": []
+    },
+    {
+      "reqId": "REQ-HIST-X28-ROLES",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Định nghĩa phân vai cũ lỗi thời trước X28 đã được yêu cầu sửa TOÀN BỘ",
+      "summary": "Các định nghĩa phân vai cũ đã lỗi thời trước mốc X28 được Owner yêu cầu sửa TOÀN BỘ theo mô hình phân vai Researcher, Planner, Maintainer thống nhất trong Company Mode tại OL-2026-12-01-X28.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "SUPERSEDED",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "DEPRECATED",
+      "integrationStatus": "RETIRED",
+      "verificationStatus": "RETIRED",
+      "decisionRefs": [
+        "OL-2026-12-01-X28"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-roles-and-conflicts.md",
+      "authorityEvidence": {
+        "olId": "OL-2026-12-01-X28",
+        "decisionKind": "CORRECTION",
+        "verbatimExcerpt": "cái tôi cần là sửa TOÀN BỘ những cái đã cũ, đã lỗi thời theo cái mới đã bàn hôm qua",
+        "excerptSha256": "3b6e048921d6982cc113f4ff0a35abe3e12f5f432dc692fb4f86b4ba33093183",
+        "targetKeywords": [
+          "sửa TOÀN BỘ",
+          "lỗi thời"
+        ],
+        "dispositionVerb": "sửa"
+      },
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        ".agents/skills/agent-research/scripts/run_research.mjs"
+      ],
+      "codeRefs": [
+        ".agents/skills/agent-research/scripts/run_research.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/owner-log/2026-12.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-retired-roles"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": "REQ-GOV-01",
+      "supersedingOlId": "OL-2026-12-01-X28",
+      "designConstraintsToPreserve": [
+        "Không khôi phục hướng dẫn phân vai cũ trái luật Company Mode."
+      ]
+    },
+    {
+      "reqId": "REQ-HIST-X29A",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Bảo toàn chính sách Researcher chỉ đọc X29-A và hồ sơ kiểm toán bất biến",
+      "summary": "Researcher thực thi chỉ đọc trước khi lập Plan và rà độc lập ở Gate 7; giữ nguyên toàn vẹn byte cho hồ sơ nghiệm thu X29-A đã đóng băng SHA-256 trong danh mục cam kết DEC-01.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-30-X51",
+        "OL-2026-12-01-X29",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-roles-and-conflicts.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        ".agents/skills/agent-research/scripts/run_research.mjs"
+      ],
+      "codeRefs": [
+        ".agents/skills/agent-research/scripts/run_research.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-01-plan-harness-roles-and-conflicts.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-01"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-company-grant"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không sửa hoặc xóa nhánh lịch sử lane1-x29a-researcher-policy và grant company-x29-a-researcher-policy.json."
+      ]
+    },
+    {
+      "reqId": "REQ-LEARN-PROACTIVE",
+      "workflow": "TRANSITION",
+      "domain": "ai_control_plane_gates",
+      "title": "Khám phá chủ động mẫu sai sót chưa từng biết và vòng đời 5 bước kiểm định độc lập",
+      "summary": "Quét trực tiếp các bảng trace thực tế (--discover-unknown-patterns) để phát hiện bất thường và sự cố suýt xảy ra chưa có canonical_failure_pattern_id, lập chỉ mục bài học tổng quát trong business-graph.json và hoàn tất vòng đời DISCOVERED -> VERIFIED -> GENERALIZED -> HARDENED -> INDEPENDENTLY_VALIDATED_ON_NOVEL_CASE.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-02-A06",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AIControlPlane/reliability_analytics.mjs",
+        "Tools/AgentHarness/test/test_agent_behavior_reliability_40_cases.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase2_architecture_graph.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/error-ledger.md",
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-10",
+          "REQ-GOV-02"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-evidence-class"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Bước cuối cùng bắt buộc kiểm định độc lập ngoài authorLineage trên tình huống mới kèm positive control đạt 0 overblock."
+      ]
+    },
+    {
+      "reqId": "REQ-M4-12",
+      "workflow": "CURRENT",
+      "domain": "usage_and_watchdog",
+      "title": "Sàn bảo vệ Orchestrator >= 20%, loại tài khoản Free khỏi auto-rotation và ngưỡng Pro <= 10%",
+      "summary": "Giữ sàn dự trữ >= 20% trên nguồn dùng chung Orchestrator; tài khoản Free chỉ dùng khi chọn tay và bị loại tuyệt đối khỏi mọi vòng tự xoay; Pro dừng tự xoay ở <= 10% và giữ khóa fail-closed auto-rotation trừ khi VERIFIED_COMPLIANT.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-30-X06",
+        "OL-2026-11-30-X11",
+        "OL-2026-12-02-A31"
+      ],
+      "planRef": "docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/adaptive_usage_watchdog.mjs",
+        "Tools/AgentHarness/src/core/provider_compliance_gate.mjs",
+        "Tools/AgentHarness/src/models/orchestration/global_account_pool_service.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/adaptive_usage_watchdog.mjs",
+        "Tools/AgentHarness/src/core/provider_compliance_gate.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase2_usage_parser_and_watchdog.mjs",
+        "Tools/AgentHarness/test/test_phase3_stage32_multi_account_watchdog_and_hardening.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-03",
+          "REQ-M4-18"
+        ],
+        "constrains": [
+          "REQ-M4-14"
+        ],
+        "sharedContracts": [
+          "contract-v1-model-choice"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Tài khoản Free không bao giờ lọt vào vòng auto-rotation; trạng thái quota độc lập với ModelChoice.status."
+      ]
+    },
+    {
+      "reqId": "REQ-M4-14",
+      "workflow": "TRANSITION",
+      "domain": "react_desktop_and_mobile_frontend",
+      "title": "Khả dụng model động 3 tầng, nhóm optgroup theo hãng và đồng bộ 2 chiều theo profileId",
+      "summary": "Thay thế hoàn toàn bảng quyền gói cố định bằng cơ chế đánh giá 3 tầng (Catalog CLI -> Policy Harness -> Entitlement thực tế từ agy usage command.data.groups và Codex model/list); hiển thị live models trên cả thẻ Codex và Antigravity; gom nhóm <optgroup> theo provider, đồng bộ 2 chiều Account-Model-Effort-Fast 1.5x theo profileId và che xám disabled kèm lý do trung thực.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-12-02-A22",
+        "OL-2026-12-02-A23",
+        "OL-2026-12-03-A08",
+        "OL-2026-12-03-A10",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/provider_capability_discovery.mjs",
+        "Tools/AgentHarness/src/core/usage_probes.mjs",
+        "Tools/AgentHarness/src/models/orchestration/global_account_pool_service.mjs",
+        "Tools/AgentHarness/src/models/orchestration/orchestration_runtime.mjs",
+        "Tools/AgentHarness/frontend/src/panels/accounts_and_usage.tsx",
+        "Tools/AgentHarness/frontend/src/panels/role_routing_matrix.tsx",
+        "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/provider_capability_discovery.mjs",
+        "Tools/AgentHarness/src/core/usage_probes.mjs",
+        "Tools/AgentHarness/src/models/orchestration/global_account_pool_service.mjs",
+        "Tools/AgentHarness/frontend/src/contracts/account_usage.ts",
+        "Tools/AgentHarness/frontend/src/panels/accounts_and_usage.tsx",
+        "Tools/AgentHarness/frontend/src/panels/role_routing_matrix.tsx",
+        "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/src/core/account_capability_coordinator.mjs",
+        "Tools/AgentHarness/test/test_dynamic_model_entitlement_and_dispatch.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase2_global_pool_and_playwright_ui.mjs",
+        "Tools/AgentHarness/test/test_phase2_usage_parser_and_watchdog.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/architecture/contracts/2026-12-03-reform-integration-contract.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-03"
+        ],
+        "constrains": [
+          "REQ-MP-33"
+        ],
+        "sharedContracts": [
+          "contract-v1-model-choice"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Cấm suy diễn quyền model từ tên gói Free/Pro/Ultra; giữ ModelChoice.status độc lập hoàn toàn với quotaStatus.",
+        "Model vắng trong agy usage groups trả ENTITLEMENT_UNVERIFIED (MISSING_FROM_USAGE_QUOTA_GROUP), không kết luận quá mức UNSUPPORTED_BY_ACCOUNT."
+      ]
+    },
+    {
+      "reqId": "REQ-M4-16",
+      "workflow": "CURRENT",
+      "domain": "provider_compliance_and_wsl",
+      "title": "Xoay tài khoản khác hãng khi hết quota (C1-A đã thay thế, giữ điều phối đa provider)",
+      "summary": "Cơ chế tự động xoay sang nhà cung cấp khác khi cạn quota đã bị thay thế bởi quyết định chốt C1-A tại OL-2026-12-02-A31 (route /api/approvals/cross-provider* trả 410), nhưng giữ nguyên 100% khả năng phân vai và điều phối đa provider.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "SUPERSEDED",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "DEPRECATED",
+      "integrationStatus": "RETIRED",
+      "verificationStatus": "RETIRED",
+      "decisionRefs": [
+        "OL-2026-12-02-A31"
+      ],
+      "planRef": "docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md",
+      "authorityEvidence": {
+        "olId": "OL-2026-12-02-A31",
+        "decisionKind": "APPROVAL",
+        "verbatimExcerpt": "Chốt C1-A, nhưng giữ nguyên khả năng phân vai và điều phối đa provider.",
+        "excerptSha256": "737cf6afa96d7e2c1f3bc66108237d01445a69b8e65668ae996f912b0744ae44",
+        "targetKeywords": [
+          "C1-A",
+          "đa provider"
+        ],
+        "dispositionVerb": "Chốt"
+      },
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_stage32_multi_account_watchdog_and_hardening.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/owner-log/2026-12.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-retired-cross-provider"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": "REQ-M4-12",
+      "supersedingOlId": "OL-2026-12-02-A31",
+      "designConstraintsToPreserve": [
+        "Giữ route cũ trả 410 và không DROP bảng SQLite lịch sử; bảo toàn đầy đủ điều phối đa provider theo vai."
+      ]
+    },
+    {
+      "reqId": "REQ-M4-18",
+      "workflow": "CURRENT",
+      "domain": "provider_compliance_and_wsl",
+      "title": "Phân vùng bảo mật workspace STANDARD vs WORK_CONFIDENTIAL (F-24) và cổng tuân thủ POL-01..10",
+      "summary": "Cưỡng chế phân loại bảo mật workspace F-24 và các chốt POL-01..10 để ngăn rò rỉ dữ liệu công việc sang tài khoản cá nhân không tuân thủ hoặc trộn lẫn hồ sơ giữa các mức bảo mật.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-02-A31",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/provider_compliance_gate.mjs",
+        "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/provider_compliance_gate.mjs",
+        "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_stage32_multi_account_watchdog_and_hardening.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-11-27-plan-harness-m4-wave2-wave3.md"
+      ],
+      "relations": {
+        "dependsOn": [],
+        "constrains": [
+          "REQ-M4-12",
+          "REQ-WSL-LIFE"
+        ],
+        "sharedContracts": [
+          "contract-v1-wsl-isolation"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không cho phép hạ cấp điều kiện tuân thủ WORK_CONFIDENTIAL hoặc bỏ qua cổng POL-01..10."
+      ]
+    },
+    {
+      "reqId": "REQ-MP-33",
+      "workflow": "DESTINATION",
+      "domain": "react_desktop_and_mobile_frontend",
+      "title": "Chặng 3.3 Master Plan: Giao diện Adaptive Tracks và biểu mẫu Custom Roles đầy đủ",
+      "summary": "Triển khai giao diện quản lý Adaptive Tracks và tạo vai tùy biến đầy đủ ở Chặng 3.3 sau khi hoàn tất đợt cải tổ Wave 0-3; chỉ giữ ràng buộc thiết kế ở hiện tại, cấm scope creep.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "FUTURE_PHASE",
+      "implementationStatus": "NOT_STARTED",
+      "integrationStatus": "UNWIRED",
+      "verificationStatus": "UNVERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-01-A01",
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-reform-master-plan.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/frontend/src/panels/role_routing_matrix.tsx"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/frontend/src/panels/role_routing_matrix.tsx"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_desktop_contracts.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-01-plan-harness-reform-master-plan.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-01",
+          "REQ-M4-14"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-future-stage33"
+        ]
+      },
+      "scheduledAfter": "Wave-3-Reform",
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "RoleRoutingMatrix phải duy trì cấu trúc vai linh hoạt dựa trên ModelChoice theo profileId để mở rộng sang Custom Roles."
+      ]
+    },
+    {
+      "reqId": "REQ-MP-34",
+      "workflow": "DESTINATION",
+      "domain": "ai_control_plane_gates",
+      "title": "Chặng 3.4 Master Plan: Dọn sạch toàn bộ 608 nợ cũ BR-026 về 0",
+      "summary": "Thanh toán toàn bộ 608 mục nợ đặt tên viết tắt lịch sử trong br026_legacy_baseline.json về 0 ở Chặng 3.4 riêng biệt; trong đợt cải tổ hiện hành chỉ giữ 0 nợ mới và khóa bất biến tệp baseline.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "FUTURE_PHASE",
+      "implementationStatus": "NOT_STARTED",
+      "integrationStatus": "UNWIRED",
+      "verificationStatus": "UNVERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-01-A01",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-reform-master-plan.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AIControlPlane/scan_javascript_rules.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/scan_javascript_rules.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_javascript_rules_scanner.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-01-plan-harness-reform-master-plan.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-JSCC-BR026"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-mvc-boundaries"
+        ]
+      },
+      "scheduledAfter": "Wave-3-Reform",
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không phát sinh thêm bất kỳ vi phạm BR-026 mới nào để Chặng 3.4 chỉ cần xử lý đúng tập 608 nợ cũ."
+      ]
+    },
+    {
+      "reqId": "REQ-MP-UNITY-LIVE",
+      "workflow": "DESTINATION",
+      "domain": "ai_control_plane_gates",
+      "title": "Đưa dự án thực tế Đồ án 4 Unity Dedicated Server vào vận hành trên Harness",
+      "summary": "Giai đoạn pilot thực tế mở dự án Đồ án 4 Unity Dedicated Server (Plastic SCM) trực tiếp trên Multi-Agents-Harness sau khi Wave 3 và Owner UAT hoàn tất.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "FUTURE_PHASE",
+      "implementationStatus": "NOT_STARTED",
+      "integrationStatus": "UNWIRED",
+      "verificationStatus": "UNVERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-01-A01",
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": "plastic",
+      "projectProfile": "unity-dedicated-server",
+      "siblingPaths": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-UNITY-READY",
+          "REQ-REL-01"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-unity-profile"
+        ]
+      },
+      "scheduledAfter": "Wave-3-Reform",
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Duy trì schema trung lập VCS Plastic SCM và chốt .meta từ ngay Wave 1A/1B."
+      ]
+    },
+    {
+      "reqId": "REQ-QA-01",
+      "workflow": "CURRENT",
+      "domain": "ai_control_plane_gates",
+      "title": "Độc lập kiểm định QA S4 và CTO S5 theo phiên sạch + khác hãng hoặc khác model",
+      "summary": "Tác giả tuyệt đối không chấm QA hoặc CTO cho chính diff của mình qua authorLineage; theo hiệu chỉnh OL-2026-12-03-A14, độc lập được đảm bảo bằng phiên sạch cô lập kèm khác provider hoặc khác model (<provider>:<model>-<effort>-<role>), không ép người dùng cá nhân phải có nhiều tài khoản Gmail/OpenAI; TIER_C cấm waiver và TIER_A không phá hủy chỉ ghi ADVISORY.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-27-A19",
+        "OL-2026-12-03-A12",
+        "OL-2026-12-03-A14"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs",
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs"
+      ],
+      "codeRefs": [
+        ".agents/skills/agent-orchestrate/scripts/company_merge.mjs",
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs",
+        "Tools/AgentHarness/test/test_phase1a_grant_and_antiloop.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/review-scorecard.md",
+        ".agents/rules/company-workflow.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-01"
+        ],
+        "constrains": [
+          "REQ-GOV-08",
+          "REQ-GOV-10"
+        ],
+        "sharedContracts": [
+          "contract-v1-evidence-class"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "actorId độc lập dùng cấu trúc <provider>:<model>-<effort>-<role>, luôn khóa author != qa != cto và !authorLineage.includes(reviewer)."
+      ]
+    },
+    {
+      "reqId": "REQ-QA-02",
+      "workflow": "CURRENT",
+      "domain": "multi_session_continuity",
+      "title": "Sổ vòng sửa lỗi sau QA và khóa chống lặp chiến lược",
+      "summary": "Mọi finding từ QA được theo dõi theo từng lỗi trong remediation_attempt_ledger với danh sách chiến lược đã thử và kết quả kiểm chứng, ngăn lặp cùng một hướng sửa và kích hoạt phân xử CTO khi vượt ngưỡng.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-11-27-A21",
+        "OL-2026-12-01-A01"
+      ],
+      "planRef": "docs/plans/2026-12-01-plan-harness-reform-master-plan.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs",
+        ".agents/skills/agent-orchestrate/scripts/assignment_grant.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/remediation_attempt_ledger.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_grant_and_antiloop.mjs"
+      ],
+      "evidenceRefs": [
+        ".agents/rules/company-workflow.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-GOV-01"
+        ],
+        "constrains": [
+          "REQ-GOV-07"
+        ],
+        "sharedContracts": [
+          "contract-v1-company-grant"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không reset bộ đếm remediation khi đổi phiên, đổi provider hay handoff."
+      ]
+    },
+    {
+      "reqId": "REQ-REL-01",
+      "workflow": "CURRENT",
+      "domain": "remote_access_and_http",
+      "title": "Đóng gói Windows Portable 0 node_modules, 0 bước build runtime và sạch bí mật/bytecode",
+      "summary": "Bản phát hành Windows Portable chỉ gồm backend Node.js 24 ESM và frontend dist/ đã build sẵn, chạy sạch trong Clean-Room với 0 node_modules, 0 tệp __pycache__/.pyc, scan_secrets 0/0 và vượt qua Playwright Microsoft Edge thật.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-02-A18",
+        "OL-2026-12-03-A01",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-02-plan-phase3-stage-3-1-hybrid-desktop-and-delta-sse.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/scripts/clean_room_smoke_test.mjs",
+        "Tools/AgentHarness/src/controllers/frontend_distribution.mjs",
+        "Tools/AIControlPlane/scan_secrets.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/scripts/clean_room_smoke_test.mjs",
+        "Tools/AgentHarness/src/controllers/frontend_distribution.mjs",
+        "Tools/AIControlPlane/scan_secrets.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1b_sqlite_performance_portable.mjs",
+        "Tools/AgentHarness/test/test_phase3_desktop_playwright.mjs"
+      ],
+      "evidenceRefs": [
+        "AGENTS.md",
+        ".agents/rules/error-ledger.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-M3-FOUNDATION"
+        ],
+        "constrains": [
+          "REQ-MP-UNITY-LIVE"
+        ],
+        "sharedContracts": [
+          "contract-v1-portable-release"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Tuyệt đối không thêm runtime dependency vào gói Portable; mọi script chạy Python phải dùng -B và PYTHONDONTWRITEBYTECODE=1."
+      ]
+    },
+    {
+      "reqId": "REQ-REMOTE-V29",
+      "workflow": "CURRENT",
+      "domain": "remote_access_and_http",
+      "title": "Truy cập web từ xa bảo mật TLS + vòng đời token, Mobile 390x844 và Global Approval Banner",
+      "summary": "Bảo toàn truy cập từ xa qua LAN/Tailscale với digest token/TTL/TLS, giao diện Mobile Companion 390x844, thanh phê duyệt toàn cục Global Approval Banner và quy trình hướng dẫn nghiệm thu UAT từng bước.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-02-A01",
+        "OL-2026-12-03-A01"
+      ],
+      "planRef": "docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/controllers/remote_access.mjs",
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs",
+        "Tools/AgentHarness/frontend/src/application/desktop_workspace.tsx"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/controllers/remote_access.mjs",
+        "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_desktop_playwright.mjs",
+        "Tools/AgentHarness/test/test_phase3_stage32_multi_account_watchdog_and_hardening.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-CORE-CHAT"
+        ],
+        "constrains": [],
+        "sharedContracts": [
+          "contract-v1-remote-and-chat"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không làm vỡ điều khiển công tắc remote-web-access bất đồng bộ và giữ nguyên bảo mật token digest."
+      ]
+    },
+    {
+      "reqId": "REQ-UNITY-READY",
+      "workflow": "TRANSITION",
+      "domain": "ai_control_plane_gates",
+      "title": "Sẵn sàng đa dự án cho Đồ án 4 Unity Dedicated Server với Plastic SCM và chốt tệp .meta",
+      "summary": "Hỗ trợ trung lập vcsKind='plastic' và projectProfile='unity-dedicated-server' trong business-graph.json và bộ kiểm bất biến dự án: phát hiện thiếu tệp .meta cho .cs/.prefab/.unity (ERR_UNITY_MISSING_META_FILE), chặn sử dụng .git trên kho Plastic (ERR_PLASTIC_VCS_VIOLATION) và hỗ trợ lớp verifier Unity.",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IN_PROGRESS",
+      "integrationStatus": "PARTIAL_STUB",
+      "verificationStatus": "PARTIAL",
+      "decisionRefs": [
+        "OL-2026-11-27-A30",
+        "OL-2026-12-03-A11",
+        "OL-2026-12-03-A12"
+      ],
+      "planRef": "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md",
+      "authorityEvidence": null,
+      "vcsKind": "plastic",
+      "projectProfile": "unity-dedicated-server",
+      "siblingPaths": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs",
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs"
+      ],
+      "codeRefs": [
+        "Tools/AIControlPlane/build_architecture_graph.mjs",
+        "Tools/AIControlPlane/acceptance_evidence_gate.mjs"
+      ],
+      "plannedCodeRefs": [
+        "Tools/AgentHarness/test/test_governance_business_graph_and_verify_plan.mjs"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase1a_gate_research_preflight.mjs"
+      ],
+      "evidenceRefs": [
+        "AGENTS.md",
+        "docs/plans/2026-12-03-plan-harness-engineering-governance-and-dynamic-models.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-HIST-MERGE-RULES",
+          "REQ-GOV-04"
+        ],
+        "constrains": [
+          "REQ-MP-UNITY-LIVE"
+        ],
+        "sharedContracts": [
+          "contract-v1-unity-profile"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Bất biến dự án Unity phải tách biệt khỏi kho Git của Harness để kiểm thử độc lập trên fixture held-out."
+      ]
+    },
+    {
+      "reqId": "REQ-WSL-LIFE",
+      "workflow": "CURRENT",
+      "domain": "provider_compliance_and_wsl",
+      "title": "Vòng đời đa tài khoản Antigravity WSL2, bảo vệ bí mật POL-02 và liên kết lại sau gỡ",
+      "summary": "Cô lập nhiều tài khoản Antigravity theo distro WSL2 với identity fencing POL-03, chặn tuyệt đối đọc token OAuth POL-02 (read_calls=0), hiển thị đầy đủ Gmail trên thẻ và cho phép liên kết lại sạch sau khi gỡ hoặc xóa (OL-2026-12-03-A07).",
+      "authorityStatus": "OWNER_APPROVED",
+      "lifecycleStatus": "ACTIVE",
+      "schedulingStatus": "CURRENT_PHASE",
+      "implementationStatus": "IMPLEMENTED",
+      "integrationStatus": "INTEGRATED",
+      "verificationStatus": "VERIFIED",
+      "decisionRefs": [
+        "OL-2026-12-03-A01",
+        "OL-2026-12-03-A03",
+        "OL-2026-12-03-A07"
+      ],
+      "planRef": "docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md",
+      "authorityEvidence": null,
+      "vcsKind": null,
+      "projectProfile": null,
+      "siblingPaths": [
+        "Tools/AgentHarness/src/core/antigravity_windows_subsystem_transport.mjs",
+        "Tools/AgentHarness/src/core/profile_broker.mjs",
+        "Tools/AgentHarness/frontend/src/panels/antigravity_wsl_environments.tsx"
+      ],
+      "codeRefs": [
+        "Tools/AgentHarness/src/core/antigravity_windows_subsystem_transport.mjs",
+        "Tools/AgentHarness/src/core/profile_broker.mjs",
+        "Tools/AgentHarness/frontend/src/panels/antigravity_wsl_environments.tsx"
+      ],
+      "testRefs": [
+        "Tools/AgentHarness/test/test_phase3_stage32_multi_account_watchdog_and_hardening.mjs"
+      ],
+      "evidenceRefs": [
+        "docs/plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md"
+      ],
+      "relations": {
+        "dependsOn": [
+          "REQ-M4-18"
+        ],
+        "constrains": [
+          "REQ-M4-14"
+        ],
+        "sharedContracts": [
+          "contract-v1-wsl-isolation"
+        ]
+      },
+      "scheduledAfter": null,
+      "supersededBy": null,
+      "supersedingOlId": null,
+      "designConstraintsToPreserve": [
+        "Không fallback hồ sơ WSL2 sang Windows native; mọi lỗi quyền OSError/PermissionError ở probe phải fail-closed."
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "REQ-ARCH-01",
+      "to": "REQ-GOV-04",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-ARCH-01",
+      "to": "REQ-GOV-05",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-ARCH-01",
+      "to": "contract:contract-v1-business-graph",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-CORE-CHAT",
+      "to": "REQ-HIST-M3-FOUNDATION",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-CORE-CHAT",
+      "to": "contract:contract-v1-remote-and-chat",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-01",
+      "to": "REQ-QA-01",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-01",
+      "to": "REQ-QA-02",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-01",
+      "to": "contract:contract-v1-company-grant",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-02",
+      "to": "REQ-GOV-04",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-02",
+      "to": "contract:contract-v1-owner-authority",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-03",
+      "to": "REQ-M4-12",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-03",
+      "to": "REQ-M4-14",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-03",
+      "to": "contract:contract-v1-model-choice",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-04",
+      "to": "REQ-GOV-05",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-04",
+      "to": "REQ-UNITY-READY",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-04",
+      "to": "REQ-ARCH-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-04",
+      "to": "REQ-GOV-02",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-04",
+      "to": "contract:contract-v1-business-graph",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-05",
+      "to": "REQ-GOV-10",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-05",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-05",
+      "to": "REQ-GOV-04",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-05",
+      "to": "contract:contract-v1-business-graph",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-06",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-06",
+      "to": "contract:contract-v1-sqlite-v30",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-07",
+      "to": "REQ-QA-02",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-07",
+      "to": "contract:contract-v1-sqlite-v30",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-08",
+      "to": "REQ-QA-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-08",
+      "to": "contract:contract-v1-sqlite-v30",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-09",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-09",
+      "to": "REQ-HIST-M3-FOUNDATION",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-09",
+      "to": "contract:contract-v1-sqlite-v30",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-GOV-10",
+      "to": "REQ-LEARN-PROACTIVE",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-GOV-10",
+      "to": "REQ-GOV-05",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-10",
+      "to": "REQ-QA-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-GOV-10",
+      "to": "contract:contract-v1-evidence-class",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-JSCC-BR026",
+      "to": "REQ-MP-34",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-HIST-JSCC-BR026",
+      "to": "contract:contract-v1-mvc-boundaries",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-M2",
+      "to": "contract:contract-v1-portable-release",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-M3-FOUNDATION",
+      "to": "REQ-GOV-09",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-HIST-M3-FOUNDATION",
+      "to": "contract:contract-v1-portable-release",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-M3-UX",
+      "to": "REQ-HIST-M3-FOUNDATION",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-HIST-M3-UX",
+      "to": "contract:contract-v1-remote-and-chat",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-MERGE-RULES",
+      "to": "REQ-UNITY-READY",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-HIST-MERGE-RULES",
+      "to": "contract:contract-v1-unity-profile",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-MVC-R0R4",
+      "to": "REQ-HIST-MVC-R5R9",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-HIST-MVC-R0R4",
+      "to": "contract:contract-v1-mvc-boundaries",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-MVC-R5R9",
+      "to": "REQ-HIST-MVC-R0R4",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-HIST-MVC-R5R9",
+      "to": "contract:contract-v1-mvc-boundaries",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-RATIO-70-30",
+      "to": "contract:contract-v1-retired-ratio",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-RATIO-70-30",
+      "to": "REQ-GOV-03",
+      "kind": "superseded_by"
+    },
+    {
+      "from": "REQ-HIST-X28-ROLES",
+      "to": "contract:contract-v1-retired-roles",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-HIST-X28-ROLES",
+      "to": "REQ-GOV-01",
+      "kind": "superseded_by"
+    },
+    {
+      "from": "REQ-HIST-X29A",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-HIST-X29A",
+      "to": "contract:contract-v1-company-grant",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-LEARN-PROACTIVE",
+      "to": "REQ-GOV-02",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-LEARN-PROACTIVE",
+      "to": "REQ-GOV-10",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-LEARN-PROACTIVE",
+      "to": "contract:contract-v1-evidence-class",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-M4-12",
+      "to": "REQ-M4-14",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-M4-12",
+      "to": "REQ-GOV-03",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-M4-12",
+      "to": "REQ-M4-18",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-M4-12",
+      "to": "contract:contract-v1-model-choice",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-M4-14",
+      "to": "REQ-MP-33",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-M4-14",
+      "to": "REQ-GOV-03",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-M4-14",
+      "to": "contract:contract-v1-model-choice",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-M4-16",
+      "to": "contract:contract-v1-retired-cross-provider",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-M4-16",
+      "to": "REQ-M4-12",
+      "kind": "superseded_by"
+    },
+    {
+      "from": "REQ-M4-18",
+      "to": "REQ-M4-12",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-M4-18",
+      "to": "REQ-WSL-LIFE",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-M4-18",
+      "to": "contract:contract-v1-wsl-isolation",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-MP-33",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-MP-33",
+      "to": "REQ-M4-14",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-MP-33",
+      "to": "contract:contract-v1-future-stage33",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-MP-34",
+      "to": "REQ-HIST-JSCC-BR026",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-MP-34",
+      "to": "contract:contract-v1-mvc-boundaries",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-MP-UNITY-LIVE",
+      "to": "REQ-REL-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-MP-UNITY-LIVE",
+      "to": "REQ-UNITY-READY",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-MP-UNITY-LIVE",
+      "to": "contract:contract-v1-unity-profile",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-QA-01",
+      "to": "REQ-GOV-08",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-QA-01",
+      "to": "REQ-GOV-10",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-QA-01",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-QA-01",
+      "to": "contract:contract-v1-evidence-class",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-QA-02",
+      "to": "REQ-GOV-07",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-QA-02",
+      "to": "REQ-GOV-01",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-QA-02",
+      "to": "contract:contract-v1-company-grant",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-REL-01",
+      "to": "REQ-MP-UNITY-LIVE",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-REL-01",
+      "to": "REQ-HIST-M3-FOUNDATION",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-REL-01",
+      "to": "contract:contract-v1-portable-release",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-REMOTE-V29",
+      "to": "REQ-CORE-CHAT",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-REMOTE-V29",
+      "to": "contract:contract-v1-remote-and-chat",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-UNITY-READY",
+      "to": "REQ-MP-UNITY-LIVE",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-UNITY-READY",
+      "to": "REQ-GOV-04",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-UNITY-READY",
+      "to": "REQ-HIST-MERGE-RULES",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-UNITY-READY",
+      "to": "contract:contract-v1-unity-profile",
+      "kind": "shared_contract"
+    },
+    {
+      "from": "REQ-WSL-LIFE",
+      "to": "REQ-M4-14",
+      "kind": "constrains"
+    },
+    {
+      "from": "REQ-WSL-LIFE",
+      "to": "REQ-M4-18",
+      "kind": "depends_on"
+    },
+    {
+      "from": "REQ-WSL-LIFE",
+      "to": "contract:contract-v1-wsl-isolation",
+      "kind": "shared_contract"
+    }
+  ]
+}

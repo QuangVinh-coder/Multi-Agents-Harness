@@ -7,7 +7,7 @@
     },
     {
       "path": ".agents/rules/codex-execution-contract.md",
-      "sha256": "c71e81d2f86aa7d5abe8c06cd1ac77d58a48b6942a8459d22b30d2ae2935b680"
+      "sha256": "c12beeb02537ef101a696b9604b6aab57d232095409d8549ee810a4b6223e095"
     },
     {
       "path": ".agents/rules/coding-convention.md",
@@ -15,11 +15,11 @@
     },
     {
       "path": ".agents/rules/company-workflow.md",
-      "sha256": "54dd00ae42fb1d48b311d8cd85a2e6c77fc8e170799da7df74ad843986e0ca19"
+      "sha256": "6180011c4a37034901b9ae6925b08874bc5e5ac12c2e628658b1b143e769839f"
     },
     {
       "path": ".agents/rules/control-plane-governance.md",
-      "sha256": "3dd337c71ac286dbf34c6d8506e1b89597c6966db1cea893f5699d111982cc31"
+      "sha256": "0dc9573040342331895975f83640a28d6ffc79284b68a521ffafd9b40edaa515"
     },
     {
       "path": ".agents/rules/control-plane-security.md",
@@ -27,35 +27,35 @@
     },
     {
       "path": ".agents/rules/documentation-cleanup.md",
-      "sha256": "d0ae1ebc453464a678ff8b3162dbbc25ac04e882a171dd24c538f35fc326e676"
+      "sha256": "e9b8224a7e7b607b9eb8e013b9ad39ddfdae0845d46196bda4645f9e5110049e"
     },
     {
       "path": ".agents/rules/error-ledger.md",
-      "sha256": "352049ab1076d5cd811ce9e8bfd7c082b4d73a77920953fab6e4f73dc90ac33d"
+      "sha256": "d9735eb11abd69740c17ae7bc7cacfbf169ffe6b64df9426f6ead97929054ca1"
     },
     {
       "path": ".agents/rules/evidence-and-claims.md",
-      "sha256": "854175d57ae50137386fdc79b57428c8982f2ec80ef975de808c099aeff1350a"
+      "sha256": "1cbf21665a521a14e23f41fbd1a3926e5f02d061d0d9c34b220706fc85862a80"
     },
     {
       "path": ".agents/rules/executor-ide-safety.md",
-      "sha256": "09cb7dfc8f7c42d741720e552c59a92ba1837cde2d428545c47d508427548d88"
+      "sha256": "e6b528f3292cec101c47d2c1a6863bfd8e29427c9c2b9ddad94fe4e31b1943e2"
     },
     {
       "path": ".agents/rules/INDEX.md",
-      "sha256": "f1e267cec6991fa4cd5f48a3c17c13c154ca4a02d2dc125b81567916079a9c40"
+      "sha256": "f21261618de89f19270133f6663bd529f8c922813d5d415aed9fb0a9626d2c6b"
     },
     {
       "path": ".agents/rules/owner-dialogue-log.md",
-      "sha256": "0cbf229a551614a45ba17186bfce2e9048be58ec98b79be7059cfd3afe1c8122"
+      "sha256": "1a15e64402cc77336c8e2b2eac974004f8b798648f3a7b9d181fe0b2a402b7cb"
     },
     {
       "path": ".agents/rules/review-scorecard.md",
-      "sha256": "39539054d2e71a49e39ac8cf89ee48bf8c029da338bf78c26fbb71203d597845"
+      "sha256": "1611d71cae106654c7d3e7eefa67488c71c7a88d6f02a09ce322b4908d248c77"
     },
     {
       "path": ".agents/rules/risk-register.md",
-      "sha256": "ee462c7abbf4db6661448744578e8a00efabed1f086a3417159ee53abd3ae9a6"
+      "sha256": "6f5bf7da5a65d85124e965550659f4212834e6d0b7e079ef8d27264d3cc388b0"
     },
     {
       "path": ".agents/rules/secure-coding.md",
@@ -63,7 +63,7 @@
     },
     {
       "path": ".agents/rules/team-workflow.md",
-      "sha256": "2ea08813081375fe6590aa7022791a39f697530ee40f38fe1f66a0d61483aa17"
+      "sha256": "c1c73277b6c49d5284916a96aba2528d2b03ebd82491e12e637f3c3805116423"
     },
     {
       "path": ".agents/rules/vietnamese-comment-standard.md",
@@ -73,35 +73,35 @@
   "skills": [
     {
       "path": ".agents/skills/agent-documentation-cleanup/SKILL.md",
-      "sha256": "93925a3cf072f2e5cb22e99cdfa31c6da3d5ff972a39a0f8aa1fce6979f55a57"
+      "sha256": "17663424da2f7a4274a97df04fd459d375b48b49bda1803297f0b8139d3565b0"
     },
     {
       "path": ".agents/skills/agent-handoff/SKILL.md",
-      "sha256": "9e3d75397fac08d406fef42bc872ad67ae75dc181230ff19ae62459f092220c9"
+      "sha256": "baedc0d11de84916998d7829bfebb7e4f3df198b24431a6350a123d517cbdd22"
     },
     {
       "path": ".agents/skills/agent-orchestrate/SKILL.md",
-      "sha256": "ff2dcb95c0505d40ff283ba666e07322162125c131c491f06241b8ea293e4792"
+      "sha256": "dfaa63e956e4368ab43e64e8aef3d469904b9f7bdda6fc599e3fa62774f237ec"
     },
     {
       "path": ".agents/skills/agent-plan-executor/SKILL.md",
-      "sha256": "b2200f7cc7d443570b1dc87d96fcc09a3d29e4cae1f20155aac075f5a964b0f0"
+      "sha256": "cf24cac31103d44145fec07ea5fcc1ef7b142098890b78b47dfb0c94ee788b2c"
     },
     {
       "path": ".agents/skills/agent-plan/SKILL.md",
-      "sha256": "59c7593db320437a547ce4e643122bf457efdbf3982a8c14a5f3da5352532a30"
+      "sha256": "fa3796d11d6465f07d052bc20c4f248d2f7ae88e2eb5182befbbdc8c75ad236b"
     },
     {
       "path": ".agents/skills/agent-qa-tester/SKILL.md",
-      "sha256": "ccffd85bf404a00779dcee3a292f4e64d64d171948f5c395a9ed7ea936f5fc9d"
+      "sha256": "9773f79cf5655334bac7c8492fd1146974f2d5057430fb2e0022bcdc144e8a42"
     },
     {
       "path": ".agents/skills/agent-research/SKILL.md",
-      "sha256": "078f24277d2f4986f4f2d927ca4eab3f5a382d32435c840971a125fe4296c0e9"
+      "sha256": "a0421111d75ef9dccf8490609290ae19b6305e480ad0495afbf6e18061522938"
     },
     {
       "path": ".agents/skills/agent-review-scorecard/SKILL.md",
-      "sha256": "38e4f75165277f4627069819c1ef99a5f006778a1b1af9309b3bbbaeb2b48fa6"
+      "sha256": "899dead635a02cf31fc38fddc942542bcaef8dd6bff1232301fcaf471da7b5df"
     },
     {
       "path": ".agents/skills/agent-scorecard-repair/SKILL.md",
@@ -127,17 +127,25 @@
   "configurations": [
     {
       "path": ".agents/config/model-policy.json",
-      "sha256": "e064c5e7ce9adfc66f6ead767478cd1ab225e668c708dea504569429705c6e6b"
+      "sha256": "54a87753576517f82aa1237e175b82ee4bc4fabf43f2e9ca3ee8feaae70f6890"
     }
   ],
   "wslHelpers": [
     {
       "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_identity_probe.py",
-      "sha256": "d22f6a0dd94bfeebba4f43d087c140d7cdba3a09f9f5a983accce8106e96587f"
+      "sha256": "3a0ea99deda5a5f635bffc2e175997513570c9320c6f75dcd5ce528b3d63fd41"
+    },
+    {
+      "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_inspect_account.py",
+      "sha256": "d6f4408f4f9f289df1f9f9db00107b2f2bb56d99dbe7d963940f23c7559cf7f3"
     },
     {
       "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_run_in_profile.sh",
       "sha256": "43d46bfb0cce9fdd049105cd2377bd0f311cdf642e0c620e3be0c781cb37500e"
+    },
+    {
+      "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_sign_in_account.py",
+      "sha256": "de753f2e82797dfd55509104ab9ad814cafc38ad3db6df4dd18ac1b1701d3994"
     }
   ]
 }

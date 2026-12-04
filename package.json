@@ -6,6 +6,8 @@
   "description": "Standalone Multi-Agent Orchestration Harness (Node.js 24 ESM runtime with 0 production dependencies; Playwright in devDependencies for dev/QA only)",
   "scripts": {
     "start": "node Tools/AgentHarness/src/server.mjs",
+    "typecheck:frontend": "tsc --noEmit -p Tools/AgentHarness/frontend/tsconfig.json",
+    "build:frontend": "vite build --configLoader native --config Tools/AgentHarness/frontend/vite.config.ts",
     "test:ux": "node --test Tools/AgentHarness/test/test_user_experience_endpoints.mjs",
     "test:cdp": "node --test Tools/AgentHarness/test/test_browser_interface.mjs",
     "test:stacks": "node --test Tools/AgentHarness/test/test_project_stacks.mjs",
@@ -21,6 +23,13 @@
     "node": ">=24.0.0"
   },
   "devDependencies": {
-    "playwright": "^1.65.1"
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "playwright": "^1.65.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.1"
   }
 }

@@ -43,3 +43,7 @@ Executor cập nhật chú thích cùng mã theo chuẩn dự án. Với JavaScr
    - [Track 1](../../rules/company-workflow.md#phạm-vi-áp-dụng--hai-đường-chạy-r-v2-06-ol-2026-11-26-a22-a32): báo cáo rút gọn **6 trường**; Track 2 Vòng 1: đủ **12 trường**; Vòng 2+ vá finding: **Delta Report 4 trường** (`Revision & Diff Hash`, `Findings Fixed`, `Test Output`, `Locked Trade-offs`).
    - **Tệp Markdown hướng dẫn nghiệm thu step-by-step (`OL-2026-12-02-A01`):** Mọi chức năng mới, bản sửa hành vi hoặc chặng bàn giao cho Owner đều phải kèm 1 tệp `docs/owner_review/YYYY-MM-DD-huong-dan-nghiem-thu-<slug>.md` nêu rõ cần bấm nút nào / chạy lệnh nào và tiêu chí PASS đo được cho từng bước (và cập nhật `docs/owner_review/README.md`).
    - **Cấm tuyệt đối** chạy `cm checkin`, `cm undo`, `cm switch` hay các lệnh Git.
+
+## Sửa toàn bộ đường thực thi cùng invariant
+
+Theo `OL-2026-12-04-A05`, trước khi đổi code, liệt kê điểm vào, đường gọi, helper, regex, early return và fallback cùng quyết định một invariant. Đối chiếu cả dạng đầu vào lồng, lỗi và đường hợp lệ. Chứng minh RED trên revision lỗi rồi GREEN trên revision sửa bằng cùng phép kiểm và ca hợp lệ đối chứng. Ghi revision, lệnh, oracle và kết quả theo đường đi trong handoff. Báo điểm chặn phạm vi nếu một đường nằm ngoài grant.

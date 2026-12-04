@@ -12,4 +12,6 @@ export {
   computeRemediationStrategySignature,
   createRemediationAttemptLedger,
   detectWaitForGraphCycle,
+  executeCrossStoreLedgerSync,
+  reconcileCrossStoreLedger,
 } from '../AgentHarness/src/core/remediation_attempt_ledger.mjs';

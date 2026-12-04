@@ -552,7 +552,8 @@ export function createChatController(controller, view) {
     const model = modelsFor('ORCHESTRATOR').find(item => item.id === target.model);
     if (!target.projectId || !model) throw new Error('Chọn một dự án và model trước khi gửi tin nhắn.');
     const matchingProfiles = profiles
-      .filter(profile => profile.status === 'ACTIVE' && profile.provider === model.provider)
+      .filter(profile => profile.status === 'ACTIVE' && profile.provider === model.provider &&
+        profile.capable !== false && (profile.policyStatus === 'ALLOWED' || profile.policyStatus === 'CONDITIONAL'))
       .toSorted((first, second) => Number(Boolean(second.inUse)) - Number(Boolean(first.inUse)) ||
         (Number(second.priority) || 0) - (Number(first.priority) || 0) ||
         String(first.profileId).localeCompare(String(second.profileId)));

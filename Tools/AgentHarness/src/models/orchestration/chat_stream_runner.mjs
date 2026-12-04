@@ -1,7 +1,12 @@
 /** Lưu, chạy và dừng lượt chat sau khi runtime đã xác thực project và profile. */
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { buildAntigravityWindowsSubsystemChatLaunch } from '../../core/antigravity_windows_subsystem_transport.mjs';
 import { createFileSystemError } from '../../core/safe_file_system_operation.mjs';
+import { applyAntigravityWindowsSubsystemModelArguments } from './account_capability_coordinator.mjs';
+import { appendChatMessageDelta, finalizeChatMessageBody, prepareChatMessageDeltaText,
+  splitChatMessageDeltaText } from './chat_message_deltas.mjs';
+import { publishFinalAssistantChatMessage } from './event_stream.mjs';
 
 const ACTIVE_RUN_STATES = Object.freeze(['PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED']);
 const TERMINAL_RUN_STATES = new Set(['COMPLETED', 'FAILED', 'STOPPED', 'PAUSED_QUOTA', 'INTERRUPTED']);
@@ -10,7 +15,7 @@ const MAXIMUM_CODEX_EVENT_LINE_BYTES = 1024 * 1024;
 const MAXIMUM_CAPABILITY_HELP_BYTES = 32 * 1024;
 const CAPABILITY_DISCOVERY_TIMEOUT_MS = 1500;
 const ANTIGRAVITY_CHAT_OPTIONS = Object.freeze([
-  '--app-data-dir', '--mode', '--sandbox', '--disable-slash-commands', '--model', '--effort', '--input-format', '--print',
+  '--app-data-dir', '--mode', '--sandbox', '--disable-slash-commands', '--model', '--input-format', '--print',
 ]);
 const PROVIDER_QUOTA_MARKERS = Object.freeze([
   /\bRESOURCE_EXHAUSTED\b/i,
@@ -46,7 +51,7 @@ function advertisesOptionValue(helpText, option, value) {
 
 /** Dò capability bằng help giới hạn thời gian, không gửi stdin hay khởi chạy nội dung chat. */
 export function discoverAntigravityChatCapabilities({ executablePath, workingDirectory, environment,
-  spawnSyncProcess = spawnSync } = {}) {
+  requireEffortFlag = true, spawnSyncProcess = spawnSync } = {}) {
   if (typeof executablePath !== 'string' || executablePath.length === 0 ||
     typeof workingDirectory !== 'string' || workingDirectory.length === 0 ||
     !environment || typeof environment !== 'object' || typeof spawnSyncProcess !== 'function') {
@@ -72,15 +77,35 @@ export function discoverAntigravityChatCapabilities({ executablePath, workingDir
     ? part : Buffer.from(typeof part === 'string' ? part : '', 'utf8'));
   if (outputParts.some((part) => part.length > MAXIMUM_CAPABILITY_HELP_BYTES)) return { supported: false };
   const helpText = Buffer.concat(outputParts).toString('utf8');
-  const hasRequiredOptions = ANTIGRAVITY_CHAT_OPTIONS.every((option) => advertisesOption(helpText, option));
+  const hasRequiredOptions = ANTIGRAVITY_CHAT_OPTIONS.every((option) => advertisesOption(helpText, option)) &&
+    (!requireEffortFlag || advertisesOption(helpText, '--effort'));
   const hasReadOnlyModes = advertisesOptionValue(helpText, '--mode', 'plan') &&
     advertisesOptionValue(helpText, '--input-format', 'text');
   return { supported: hasRequiredOptions && hasReadOnlyModes };
 }
 
+/** Chọn cú pháp model đã xác minh trước khi hỏi CLI WSL về kiểu truyền effort bằng cờ riêng. */
+export async function prepareAntigravityWindowsSubsystemChatLaunch({ transport, processOptions, runId,
+  projectRoot, validatedSlot, assertProbeStopped }) {
+  const { model, effort, antigravityRawVariant } = validatedSlot;
+  const capability = await transport.discoverChatCapabilities({ ...processOptions, requireEffortFlag: !antigravityRawVariant });
+  assertProbeStopped();
+  if (!(capability?.supported === true || (Boolean(antigravityRawVariant) && capability?.supportedWithoutEffort === true))) {
+    throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
+  }
+  const directory = await transport.resolveLinuxWorkingDirectory(processOptions, projectRoot);
+  assertProbeStopped();
+  if (typeof directory?.value !== 'string') throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
+  const launch = buildAntigravityWindowsSubsystemChatLaunch(transport.registration,
+    { runId, linuxWorkingDirectory: directory.value, model, effort });
+  return { ...launch, commandArguments: applyAntigravityWindowsSubsystemModelArguments(
+    launch.commandArguments, model, effort, antigravityRawVariant) };
+}
+
 /** Tạo runner chat có giao dịch SQLite và executor fixture để không gọi CLI thật trong kiểm chứng. */
 export function createChatStreamRunner({ database, withTransaction, authorizeChatRequest, createTaskInTransaction,
   validateChatInput, executeChatRun, publishChatEvent, scheduleChatUsageWait, getCurrentTime = Date.now, stopConfirmationTimeoutMs = 2000,
+  captureCheckpointAuthority, revalidateBeforeExecution,
   drainTimeoutMs = 5000 }) {
   if (!database || typeof withTransaction !== 'function' || typeof authorizeChatRequest !== 'function' ||
     typeof createTaskInTransaction !== 'function' || typeof validateChatInput !== 'function' ||
@@ -89,6 +114,29 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     throw createFileSystemError('ERR_CHAT_RUNNER_INVALID_OPTIONS');
   }
   const activeExecutions = new Map();
+
+  /** Đọc số liệu ngữ cảnh thật của lượt đang chạy để snapshot và SSE dùng cùng nguồn. */
+  function readContextUsage(runId) {
+    return activeExecutions.get(runId)?.contextUsage;
+  }
+
+  /** Gắn lựa chọn đã commit cho mọi trạng thái, kể cả dừng trước khi spawn hoặc phục hồi lúc khởi động. */
+  function publishRunStatus(projectId, data) {
+    const selection = database.prepare('SELECT model, effort, provider FROM chat_runs WHERE run_id = ?').get(data.runId);
+    const contextUsage = readContextUsage(data.runId);
+    publishChatEvent({ projectId, type: 'chat-run', data: { ...data, ...selection,
+      ...(contextUsage ? { contextUsage } : {}) } });
+  }
+
+  /** Chỉ ghi số liệu có đơn vị token rõ ràng từ executor và phát ngay cả khi lượt đang đợi đầu ra. */
+  function updateContextUsage(execution, value, status) {
+    if (!value || !Number.isSafeInteger(value.usedTokens) || value.usedTokens < 0 ||
+      !Number.isSafeInteger(value.maximumTokens) || value.maximumTokens <= 0 ||
+      typeof value.source !== 'string' || !value.source.trim() || execution.closeTimedOut ||
+      activeExecutions.get(execution.runId) !== execution) return;
+    execution.contextUsage = { usedTokens: value.usedTokens, maximumTokens: value.maximumTokens, source: value.source.trim() };
+    if (status) publishRunStatus(execution.projectId, { taskId: execution.taskId, runId: execution.runId, status });
+  }
   let closing = false;
 
   /** Băm payload chuẩn hóa để nhận diện lần gửi trùng giữa các retry. */
@@ -172,25 +220,52 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     }
   }
 
-  /** Lưu đầu ra mới vào cùng tin ASSISTANT và phát lại ID để UI cập nhật đúng hàng. */
+  /** Cập nhật bộ đếm và gửi delta cho đúng phiên sau khi SQLite đã xác nhận ghi. */
+  function publishCommittedDelta(execution, delta) {
+    execution.lastDeltaSequence = delta.sequence;
+    execution.nextOffset = delta.offset + delta.deltaText.length;
+    execution.outputParts.push(delta.deltaText);
+    publishChatEvent({ projectId: execution.projectId, type: 'chat-delta', data: delta });
+  }
+
+  /** Chuẩn bị delta tại vị trí đã commit tiếp theo. Hàm này được gọi trong giao dịch ghi. */
+  function writeAssistantDelta(execution, text, timestampUtc) {
+    return appendChatMessageDelta(database, execution, {
+      sequence: execution.lastDeltaSequence + 1, offset: execution.nextOffset, deltaText: text, timestampUtc,
+    });
+  }
+
+  /** Lưu phần đầu ra mới, giữ surrogate bị cắt để ghép với callback kế tiếp. */
   function appendAssistantOutput(execution, outputChunk) {
     if (execution.closeTimedOut) return;
     if (typeof outputChunk !== 'string' || outputChunk.length === 0) return;
-    execution.partialText += outputChunk;
-    const result = withTransaction(() => {
-      const run = database.prepare('SELECT status FROM chat_runs WHERE run_id = ?').get(execution.runId);
-      if (!run || !['RUNNING', 'STOPPING'].includes(run.status)) return null;
-      database.prepare(`
-        INSERT INTO chat_messages (message_id, project_id, task_id, session_id, run_id,
-          sequence_number, role, body_text, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, 'ASSISTANT', ?, ?)
-        ON CONFLICT(message_id) DO UPDATE SET body_text = excluded.body_text
-      `).run(execution.assistantMessageId, execution.projectId, execution.taskId, execution.taskId,
-        execution.runId, execution.assistantSequenceNumber, execution.partialText, new Date(getCurrentTime()).toISOString());
-      return { taskId: execution.taskId, runId: execution.runId, messageId: execution.assistantMessageId,
-        sequenceNumber: execution.assistantSequenceNumber, role: 'ASSISTANT', text: execution.partialText, status: run.status };
-    });
-    if (result) publishChatEvent({ projectId: execution.projectId, type: 'chat-message', data: result });
+    const prepared = prepareChatMessageDeltaText(execution.pendingHighSurrogate, outputChunk);
+    const timestampUtc = new Date(getCurrentTime()).toISOString();
+    // Ghi từng phần vừa ngân sách frame; dừng ngay nếu lượt đã mất quyền nhận đầu ra.
+    for (const text of splitChatMessageDeltaText(prepared.text)) {
+      const delta = withTransaction(() => writeAssistantDelta(execution, text, timestampUtc));
+      if (!delta) return;
+      execution.pendingHighSurrogate = '';
+      publishCommittedDelta(execution, delta);
+    }
+    execution.pendingHighSurrogate = prepared.pendingHighSurrogate;
+  }
+
+  /** Chốt phần Unicode còn chờ và dựng tin cuối trong giao dịch đang đổi trạng thái lượt. */
+  function materializeAssistantOutput(execution, timestampUtc) {
+    // Khi kết thúc chỉ còn high surrogate lẻ, dùng ký tự thay thế UTF-8 đúng như các đoạn trước.
+    const trailingDelta = execution.pendingHighSurrogate ? writeAssistantDelta(execution, '\uFFFD', timestampUtc) : null;
+    const message = finalizeChatMessageBody(database, execution);
+    return { trailingDelta, message };
+  }
+
+  /** Phát phần còn chờ trước tin cuối để thứ tự delta trên SSE khớp với journal. */
+  function publishFinalAssistantOutput(execution, { trailingDelta, message }, status) {
+    if (trailingDelta) {
+      execution.pendingHighSurrogate = '';
+      publishCommittedDelta(execution, trailingDelta);
+    }
+    publishFinalAssistantChatMessage(publishChatEvent, execution.projectId, message, status);
   }
 
   /** Chốt trạng thái khi executor trả kết quả hoặc đã xác nhận dừng sau Hủy. */
@@ -198,25 +273,28 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     const finishedAt = new Date(getCurrentTime()).toISOString();
     const result = withTransaction(() => {
       const run = database.prepare('SELECT status FROM chat_runs WHERE run_id = ?').get(execution.runId);
-      if (!run || run.status === 'STOP_UNVERIFIED' || TERMINAL_RUN_STATES.has(run.status)) return run?.status ?? null;
+      if (!run || run.status === 'STOP_UNVERIFIED' || TERMINAL_RUN_STATES.has(run.status)) return null;
       const finalStatus = run.status === 'STOPPING' && !execution.nativeChatTransport ? 'STOPPED' : status;
+      const output = materializeAssistantOutput(execution, finishedAt);
       database.prepare('UPDATE chat_runs SET status = ?, updated_at = ?, finished_at = ? WHERE run_id = ?')
         .run(finalStatus, finishedAt, finishedAt, execution.runId);
       database.prepare(`
         UPDATE chat_usage_waits SET state = ?, next_check_at_utc = ?, updated_at = ?
         WHERE run_id = ? AND state = 'STARTED'
       `).run(finalStatus === 'PAUSED_QUOTA' ? 'MID_RUN_PAUSED' : 'COMPLETED', finishedAt, finishedAt, execution.runId);
-      return finalStatus;
+      return { finalStatus, output };
     });
     if (execution.stopTimer) clearTimeout(execution.stopTimer);
-    if (result) publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
-      taskId: execution.taskId, runId: execution.runId, status: result,
+    if (!result) return null;
+    publishFinalAssistantOutput(execution, result.output, result.finalStatus);
+    publishRunStatus(execution.projectId, {
+      taskId: execution.taskId, runId: execution.runId, status: result.finalStatus,
       messageId: execution.assistantMessageId, sequenceNumber: execution.assistantSequenceNumber,
-      ...(result === 'PAUSED_QUOTA' && execution.providerCheckpoint
+      ...(result.finalStatus === 'PAUSED_QUOTA' && execution.providerCheckpoint
         ? { providerCheckpoint: execution.providerCheckpoint } : {}),
       ...(errorCode ? { error: errorCode } : {}),
-    } });
-    return result;
+    });
+    return result.finalStatus;
   }
 
   /** Lưu riêng checkpoint Codex đã xác nhận trong JSONL trước khi quota dừng executor. */
@@ -263,13 +341,21 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
   /** Ghi STOP_UNVERIFIED nếu executor không xác nhận dừng trong thời hạn đối soát. */
   function markStopUnverified(execution) {
     const updatedAt = new Date(getCurrentTime()).toISOString();
-    const changes = withTransaction(() => database.prepare(`
-      UPDATE chat_runs SET status = 'STOP_UNVERIFIED', updated_at = ?
-      WHERE run_id = ? AND status = 'STOPPING'
-    `).run(updatedAt, execution.runId).changes);
-    if (changes) publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+    const output = withTransaction(() => {
+      const run = database.prepare('SELECT status FROM chat_runs WHERE run_id = ?').get(execution.runId);
+      if (run?.status !== 'STOPPING') return null;
+      const finalOutput = materializeAssistantOutput(execution, updatedAt);
+      database.prepare(`
+        UPDATE chat_runs SET status = 'STOP_UNVERIFIED', updated_at = ?
+        WHERE run_id = ? AND status = 'STOPPING'
+      `).run(updatedAt, execution.runId);
+      return finalOutput;
+    });
+    if (!output) return;
+    publishFinalAssistantOutput(execution, output, 'STOP_UNVERIFIED');
+    publishRunStatus(execution.projectId, {
       taskId: execution.taskId, runId: execution.runId, status: 'STOP_UNVERIFIED',
-    } });
+    });
   }
 
   /** Chuyển PENDING sang RUNNING, lưu từng phần đầu ra và giữ phần đã có khi Hủy. */
@@ -293,21 +379,26 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       if (status === 'STOPPING') finishRun(execution, 'STOPPED');
       return;
     }
-    publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+    publishRunStatus(execution.projectId, {
       taskId: execution.taskId, runId: execution.runId, status: 'RUNNING',
-    } });
+    });
     const isNativeChat = Boolean(validatedInput.nativeChatTransport);
     try {
       if (execution.controller.signal.aborted) return finishRun(execution, 'STOPPED');
       const runInput = { ...validatedInput, taskId: execution.taskId, runId: execution.runId,
         projectId: execution.projectId, userMessageId: execution.userMessageId,
         cwd: execution.projectRoot, signal: execution.controller.signal,
-        onOutput: (chunk) => appendAssistantOutput(execution, chunk) };
+        onOutput: (chunk) => appendAssistantOutput(execution, chunk),
+        onContextUsage: (contextUsage) => {
+          if (!execution.controller.signal.aborted) updateContextUsage(execution, contextUsage, 'RUNNING');
+        } };
       if (execution.provider === 'codex' && validatedInput.mode === 'workspace_write') {
         runInput.onProviderEvent = (event) => persistCodexCheckpoint(execution, event);
       }
+      revalidateBeforeExecution?.(runInput);
       const result = await executeChatRun(runInput);
       if (execution.closeTimedOut) return;
+      updateContextUsage(execution, result?.contextUsage);
       if (isNativeChat) {
         const verifiedOutcome = result?.processExited === true && result.outputDrained === true &&
           Number.isInteger(result.exitCode) && typeof result.stopConfirmed === 'boolean';
@@ -323,9 +414,11 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
         else finishRun(execution, 'FAILED');
         return;
       }
-      if (typeof result === 'string') appendAssistantOutput(execution, result);
-      else if (typeof result?.text === 'string' && result.text !== execution.partialText) {
-        appendAssistantOutput(execution, result.text.slice(execution.partialText.length));
+      const finalText = typeof result === 'string' ? result : result?.text;
+      if (typeof finalText === 'string') {
+        const streamedText = execution.outputParts.join('') + execution.pendingHighSurrogate;
+        // Provider có thể trả lại toàn văn. Chỉ nối hậu tố nếu văn bản đã nhận khớp đầu kết quả.
+        if (finalText.startsWith(streamedText)) appendAssistantOutput(execution, finalText.slice(streamedText.length));
       }
       finishRun(execution, 'COMPLETED');
     } catch (error) {
@@ -372,7 +465,8 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     if (existing) {
       if (existing.body_digest !== bodyDigest) return { ok: false, status: 409, error: 'ERR_CHAT_IDEMPOTENCY_CONFLICT' };
       return { ok: true, status: 200, deduplicated: true, taskId: existing.task_id,
-        runId: existing.run_id, state: existing.status };
+        runId: existing.run_id, state: existing.status,
+        model: existing.model, effort: existing.effort, provider: existing.provider };
     }
     if (!interruptedContext) validateChatInput(input, context, { discoverProviderCapabilities: false,
       expectedUserMessageId });
@@ -425,10 +519,11 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     const quotaWait = readyInput?.quotaWait ?? null;
     database.prepare(`
       INSERT INTO chat_runs (run_id, project_id, task_id, session_id, request_id, body_digest,
-        status, profile_reference, created_at, updated_at, started_at, finished_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+        status, profile_reference, created_at, updated_at, model, effort, provider)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(runId, input.projectId, taskId, taskId, input.requestId, bodyDigest,
-      quotaWait ? 'WAITING_USAGE' : 'PENDING', readyInput?.profileId ?? input.profileId, createdAt, createdAt);
+      quotaWait ? 'WAITING_USAGE' : 'PENDING', readyInput?.profileId ?? input.profileId, createdAt, createdAt,
+      readyInput?.validatedSlot?.model ?? null, readyInput?.validatedSlot?.effort ?? null, readyInput?.provider ?? null);
     if (interruptedContext) {
       // Lượt thay thế được khôi phục sau khi máy chủ khởi động chỉ lưu vào lịch sử với trạng thái INTERRUPTED.
       database.prepare("UPDATE chat_runs SET status = 'INTERRUPTED', finished_at = ? WHERE run_id = ?").run(createdAt, runId);
@@ -440,13 +535,12 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       projectId: input.projectId, taskId });
     const assistantMessageId = randomUUID();
     const assistantSequenceNumber = message.sequenceNumber + 1;
-    const checkpointCandidates = readyInput?.nativeChatTransport && readyInput.provider === 'codex' &&
-      readyInput.mode === 'workspace_write' && Array.isArray(readyInput.resumeProfileCandidates)
+    const checkpointCandidates = readyInput?.nativeChatTransport && Array.isArray(readyInput.resumeProfileCandidates)
       ? readyInput.resumeProfileCandidates : null;
     if (quotaWait || (checkpointCandidates && taskId)) {
       const waitingInput = normalizeWaitingChatInput(input);
-      const savedInput = checkpointCandidates
-        ? JSON.stringify({ chatInput: waitingInput, providerCheckpoint: null }) : JSON.stringify(waitingInput);
+      const savedInput = JSON.stringify({ chatInput: waitingInput, providerCheckpoint: null,
+        checkpointAuthority: captureCheckpointAuthority?.(boundContext, input) ?? null });
       const profileCandidates = quotaWait?.profileCandidates ?? checkpointCandidates;
       const waitState = quotaWait ? 'WAITING' : 'DISPATCHED';
       database.prepare(`
@@ -477,26 +571,28 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
   /** Phát reservation đã commit qua đúng luồng PENDING và khởi chạy executor một lần. */
   function dispatchReserved(reserved, input, { publishUserMessage = true } = {}) {
     if (!reserved.ok || reserved.deduplicated) return reserved;
+    const selection = database.prepare('SELECT model, effort, provider FROM chat_runs WHERE run_id = ?').get(reserved.runId);
     if (reserved.waitingUsage) {
       publishChatEvent({ projectId: reserved.projectId, type: 'chat-message', data: {
         taskId: reserved.taskId, runId: reserved.runId, messageId: reserved.userMessageId,
         sequenceNumber: reserved.userSequenceNumber, role: 'USER', text: input.text, status: 'WAITING_USAGE',
       } });
-      publishChatEvent({ projectId: reserved.projectId, type: 'chat-run', data: {
+      publishRunStatus(reserved.projectId, {
         taskId: reserved.taskId, runId: reserved.runId, status: 'WAITING_USAGE',
         nextCheckAtUtc: reserved.nextCheckAtUtc,
-      } });
+      });
       scheduleChatUsageWait?.(reserved.runId, reserved.nextCheckAtUtc);
       return { ok: true, status: 202, taskId: reserved.taskId, runId: reserved.runId,
         userMessageId: reserved.userMessageId, assistantMessageId: reserved.assistantMessageId,
-        state: 'WAITING_USAGE', nextCheckAtUtc: reserved.nextCheckAtUtc };
+        state: 'WAITING_USAGE', nextCheckAtUtc: reserved.nextCheckAtUtc, ...selection };
     }
     const execution = { projectId: reserved.projectId, taskId: reserved.taskId, runId: reserved.runId,
       userMessageId: reserved.userMessageId,
       assistantMessageId: reserved.assistantMessageId, assistantSequenceNumber: reserved.assistantSequenceNumber,
       projectRoot: reserved.projectRoot, nativeChatTransport: Boolean(reserved.validatedInput.nativeChatTransport),
       provider: reserved.validatedInput.provider ?? null, providerCheckpoint: null,
-      partialText: '', controller: new AbortController(), stopTimer: null, closeTimedOut: false };
+      outputParts: [], lastDeltaSequence: 0, nextOffset: 0, pendingHighSurrogate: '',
+      controller: new AbortController(), stopTimer: null, closeTimedOut: false };
     activeExecutions.set(execution.runId, execution);
     if (publishUserMessage) {
       publishChatEvent({ projectId: execution.projectId, type: 'chat-message', data: {
@@ -504,11 +600,11 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
         sequenceNumber: reserved.userSequenceNumber, role: 'USER', text: input.text, status: 'PENDING',
       } });
     }
-    publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: { taskId: execution.taskId, runId: execution.runId, status: 'PENDING' } });
+    publishRunStatus(execution.projectId, { taskId: execution.taskId, runId: execution.runId, status: 'PENDING' });
     const validatedInput = { ...input, ...reserved.validatedInput };
     execution.promise = Promise.resolve().then(() => runReservedChat(execution, validatedInput));
     return { ok: true, status: 202, taskId: execution.taskId, runId: execution.runId,
-      userMessageId: reserved.userMessageId, assistantMessageId: execution.assistantMessageId, state: 'PENDING' };
+      userMessageId: reserved.userMessageId, assistantMessageId: execution.assistantMessageId, state: 'PENDING', ...selection };
   }
 
   /** Đọc lịch chờ nội bộ; JSON lỗi được giữ nguyên trạng thái để runtime dừng an toàn. */
@@ -528,16 +624,17 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       chatInput = savedInput;
     }
     try { profileCandidates = JSON.parse(row.profile_candidates_json); } catch { /* Không suy đoán hồ sơ khi dữ liệu lỗi. */ }
-    return { ...row, chatInput, providerCheckpoint: providerCheckpoint ?? null, profileCandidates };
+    return { ...row, chatInput, providerCheckpoint: providerCheckpoint ?? null, profileCandidates,
+      checkpointAuthority: savedInput?.checkpointAuthority ?? null };
   }
 
   /** Trả các lượt chưa bắt đầu mà runtime phải hẹn lại hoặc đối soát lúc mở Harness. */
   function listUsageWaits() {
     return database.prepare(`
-      SELECT w.*, r.status AS run_status, r.started_at,
+      SELECT w.*, r.status AS run_status, r.started_at, r.profile_reference,
         EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_id = w.run_id AND m.role = 'ASSISTANT') AS has_assistant_output
       FROM chat_usage_waits w JOIN chat_runs r ON r.run_id = w.run_id
-      WHERE w.state IN ('WAITING', 'DISPATCHED')
+      WHERE w.state IN ('WAITING', 'DISPATCHED', 'MID_RUN_PAUSED')
       ORDER BY w.next_check_at_utc, w.run_id
     `).all().map(readUsageWait);
   }
@@ -545,10 +642,10 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
   /** Đọc một lượt đang chờ mà không trả nội dung ra khỏi runtime. */
   function getUsageWait(runId) {
     return readUsageWait(database.prepare(`
-      SELECT w.*, r.status AS run_status, r.started_at,
+      SELECT w.*, r.status AS run_status, r.started_at, r.profile_reference,
         EXISTS (SELECT 1 FROM chat_messages m WHERE m.run_id = w.run_id AND m.role = 'ASSISTANT') AS has_assistant_output
       FROM chat_usage_waits w JOIN chat_runs r ON r.run_id = w.run_id
-      WHERE w.run_id = ? AND w.state IN ('WAITING', 'DISPATCHED')
+      WHERE w.run_id = ? AND w.state IN ('WAITING', 'DISPATCHED', 'MID_RUN_PAUSED')
     `).get(runId));
   }
 
@@ -611,9 +708,10 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       `).get(runId)) return null;
       const claimId = randomUUID();
       const runUpdate = database.prepare(`
-        UPDATE chat_runs SET status = 'PENDING', profile_reference = ?, updated_at = ?
+        UPDATE chat_runs SET status = 'PENDING', profile_reference = ?, updated_at = ?, model = ?, effort = ?, provider = ?
         WHERE run_id = ? AND status = 'WAITING_USAGE' AND started_at IS NULL AND body_digest = ?
-      `).run(profileId, updatedAt, runId, row.request_digest);
+      `).run(profileId, updatedAt, validatedInput.validatedSlot?.model ?? null, validatedInput.validatedSlot?.effort ?? null,
+        validatedInput.provider ?? null, runId, row.request_digest);
       if (runUpdate.changes !== 1) return null;
       const waitUpdate = database.prepare(`
         UPDATE chat_usage_waits SET state = 'DISPATCHED', selected_profile_id = ?, claim_id = ?, updated_at = ?
@@ -758,7 +856,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     });
     if (!stopResult.ok) return stopResult;
     if (stopResult.stoppedBeforeSpawn) {
-      publishChatEvent({ projectId, type: 'chat-run', data: { taskId, runId, status: 'STOPPED' } });
+      publishRunStatus(projectId, { taskId, runId, status: 'STOPPED' });
       return stopResult;
     }
     if (stopResult.terminal) return stopResult;
@@ -770,7 +868,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     execution.controller.abort();
     execution.stopTimer = setTimeout(() => markStopUnverified(execution), stopConfirmationTimeoutMs);
     execution.stopTimer.unref();
-    publishChatEvent({ projectId, type: 'chat-run', data: { taskId, runId, status: 'STOPPING' } });
+    publishRunStatus(projectId, { taskId, runId, status: 'STOPPING' });
     return stopResult;
   }
 
@@ -784,9 +882,9 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
         UPDATE chat_runs SET status = 'STOPPING', updated_at = ?
         WHERE run_id = ? AND status IN ('PENDING', 'RUNNING')
       `).run(updatedAt, execution.runId).changes);
-      if (changes) publishChatEvent({ projectId: execution.projectId, type: 'chat-run', data: {
+      if (changes) publishRunStatus(execution.projectId, {
         taskId: execution.taskId, runId: execution.runId, status: 'STOPPING',
-      } });
+      });
       execution.controller.abort();
     }
   }
@@ -815,7 +913,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     return { timedOutRunIds: timedOutExecutions.map((execution) => execution.runId) };
   }
 
-  return { send, resume, reserveWithinTransaction, dispatchReserved, listUsageWaits, getUsageWait,
+  return { send, resume, reserveWithinTransaction, dispatchReserved, listUsageWaits, getUsageWait, readContextUsage, publishRunStatus,
     rearmUnstartedUsageWait, rescheduleUsageWait, dispatchUsageWait, stop, beginClose, close };
 }
 
@@ -834,6 +932,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
     standardInput,
     provider,
     abortSignal,
+    beforeSpawn,
     onStandardOutput,
     onProviderEvent,
   }) {
@@ -846,6 +945,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
       throw new RangeError('standardInput exceeds the 16 MiB limit');
     }
 
+    beforeSpawn?.();
     const child = spawnProcess(
       absoluteHelperPath,
       ['--m4-run-v1', executablePath, ...commandArguments],

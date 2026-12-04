@@ -8,7 +8,7 @@ import os from 'node:os';
 import filePath from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createHttpHarnessServer } from './controllers/hypertext_transfer_protocol_controller.mjs';
+import { createHttpHarnessServer, readHarnessTransportSecurity } from './controllers/hypertext_transfer_protocol_controller.mjs';
 import { resolveHarnessDataDirectory } from './core/data_directory_resolver.mjs';
 import { createFileSystemError } from './core/safe_file_system_operation.mjs';
 import { acquireSingleInstanceLock, defaultInstancePorts, listenOnDynamicPort } from './core/instance_lock.mjs';
@@ -30,23 +30,15 @@ function runtimeDataDir() {
  * Dựng máy chủ cho kiểm thử hoặc ứng dụng nhúng. Bên gọi tự chọn cổng và đóng máy chủ khi xong.
  * @param [options.repoRoot] Thư mục dự án được mở ban đầu.
  * @param [options.dataDir] Thư mục lưu SQLite và dữ liệu Harness.
+ * @param [options.certificatePath] Đường dẫn chứng thư PEM cho cả hai listener.
+ * @param [options.privateKeyPath] Đường dẫn khóa PEM tương ứng với chứng thư.
+ * @param [options.remoteTokenLifetimeMilliseconds] Hạn token Remote, mặc định 12 giờ, tối đa 24 giờ.
  * @returns Máy chủ HTTP, engine và hàm close để dọn tài nguyên.
  */
-export function createHarnessServer({ repoRoot = defaultRepoRoot, dataDir = runtimeDataDir(), ...options } = {}) {
-  return createHttpHarnessServer({ ...options, repoRoot, dataDir });
+export function createHarnessServer({ repoRoot = defaultRepoRoot, dataDir = runtimeDataDir(), ...options } = {}, health) {
+  return createHttpHarnessServer({ ...options, repoRoot, dataDir }, health);
 }
 
-/** Đọc các liên kết WSL đã lưu cạnh SQLite để bản Portable mở lại đúng tài khoản. */
-function readStoredAntigravityWindowsSubsystemProfiles(dataDirectory) {
-  const configurationPath = filePath.join(dataDirectory, 'antigravity-wsl-profiles.json');
-  try {
-    return JSON.parse(fileSystem.readFileSync(configurationPath, 'utf8'));
-  } catch (error) {
-    // Cài đặt mới có thể chưa có tài khoản Antigravity nào.
-    if (error.code === 'ENOENT') return undefined;
-    throw createFileSystemError('ERR_MODEL_POLICY_INVALID', {}, error);
-  }
-}
 /** Quản lý tệp default-model-policy.json có kiểm SHA-256 để tự nâng cấp khi chưa bị Owner chỉnh tay, tách khỏi tệp override riêng. */
 function resolveUpgradeableDefaultPolicyPath(dataDirectory) {
   fileSystem.mkdirSync(dataDirectory, { recursive: true });
@@ -99,7 +91,6 @@ function productionOrchestration(projectPath, dataDir) {
     return {
       policyPath: resolvedPolicyPath, brokerDir: filePath.join(dataDir, 'broker'), authRoots: [defaultProfilesDir],
       workspaceAllowlist: { mode: 'SCOPED_PROJECT_ROOT', allowlist: [] },
-      antigravityWindowsSubsystemProfiles: readStoredAntigravityWindowsSubsystemProfiles(dataDir),
     };
   }
   try {
@@ -199,6 +190,8 @@ async function runCli() {
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
   try {
+    // Kiểm cặp TLS trước khi tái sử dụng phiên đang chạy hoặc xin khóa để mở listener.
+    readHarnessTransportSecurity();
     const ports = preferredPorts();
     let projectPath = null;
     if (defaultRepoRoot !== appRoot) {
@@ -219,7 +212,7 @@ async function runCli() {
     const { pid, instanceId } = handle;
     const repoRoot = projectPath ?? defaultRepoRoot;
     const m32 = productionOrchestration(repoRoot, handle.dataDir);
-    app = createHttpHarnessServer({ repoRoot, dataDir: handle.dataDir, m32 },
+    app = createHarnessServer({ repoRoot, dataDir: handle.dataDir, m32 },
       { ok: true, service: 'agent-harness', pid, instanceId });
     const binding = await listenOnDynamicPort(app.server, { ports: handle.ports });
     app.server.on('error', onError);

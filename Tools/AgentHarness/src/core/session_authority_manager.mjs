@@ -1,3 +1,13 @@
+/** So sánh checkpoint với Context Manifest hiện hành trước khi cấp quyền tiếp tục. */
+export function verifyResumeContextFreshness(savedContext = {}, currentContext = {}) {
+  const staleFields = ['contextDigest', 'businessGraphSha256'].filter((field) =>
+    (savedContext?.[field] != null || currentContext?.[field] != null) &&
+    (!savedContext?.[field] || savedContext[field] !== currentContext?.[field]));
+  return staleFields.length > 0
+    ? { allowed: false, status: 'CONTEXT_STALE', reasonCode: 'CONTEXT_STALE', staleFields, reloadContextManifest: true }
+    : { allowed: true, status: 'CURRENT' };
+}
+
 /**
  * Quản lý thẩm quyền phiên điều phối (`session_authority_leases`) và quyền sở hữu tác vụ
  * (`task_ownership_leases`) trong SQLite (POL-07 / N10 / BR-003..006).

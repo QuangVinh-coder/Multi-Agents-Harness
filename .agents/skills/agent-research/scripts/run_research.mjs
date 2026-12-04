@@ -11,6 +11,7 @@ import filePath from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { evaluateModelAvailability, loadModelPolicy } from "../../../../Tools/AgentHarness/src/core/model_policy.mjs";
 import { captureWorkspaceFingerprint } from "./workspace_fingerprint.mjs";
 import {
   consumeAssignmentGrantSlot,
@@ -18,15 +19,6 @@ import {
 } from "../../agent-orchestrate/scripts/assignment_grant.mjs";
 
 const ROOT = fileSystem.realpathSync.native(process.cwd());
-const ALLOWED_MODELS = new Set([
-  "Gemini 4 Hydrogen (High)",
-  "Gemini 4 Hydrogen (XHigh)",
-  "Gemini 4 Neon (Medium)",
-  "Gemini 4 Neon (High)",
-  "Gemini 4 Neon (XHigh)",
-  "Gemini 4 Argon (Medium)",
-  "Gemini 4 Argon (High)",
-]);
 
 const INJECTION_PATTERNS = [
   {
@@ -86,6 +78,23 @@ export function isVerifiedResearchReportForPlan(fileAbsolutePath, expectedPlanSh
   }
 }
 
+/** Đổi nhãn người dùng và định danh CLI thành cùng một lựa chọn trước khi xác minh grant. */
+function resolveResearchModel(modelSelection) {
+  const policy = loadModelPolicy({ policyPath: new URL("../../../config/model-policy.json", import.meta.url) });
+  const provider = policy.providers.antigravity;
+  const modelSlug = modelSelection.trim().toLowerCase().replace(/[()]/g, "").replace(/\s+/g, "-");
+  const splitModel = /^(.*)-(low|medium|high|xhigh)$/.exec(modelSlug);
+  const modelIdentifier = splitModel?.[1] ?? modelSlug;
+  const effort = splitModel?.[2] ?? "high";
+  const availability = evaluateModelAvailability({ policy, provider: "antigravity", modelId: modelIdentifier,
+    role: "RESEARCHER", effort });
+  if (availability.status === "POLICY_BLOCKED" || !Object.hasOwn(provider.models, modelIdentifier) ||
+      !provider.efforts.includes(effort)) {
+    throw new Error(`Model "${modelSelection}" vi phạm chính sách (${availability.reasonCode}).`);
+  }
+  return { modelSlug: `${modelIdentifier}-${effort}`, effort };
+}
+
 /** Chạy toàn bộ quy trình nghiên cứu độc lập từ CLI khi được gọi trực tiếp. */
 async function runResearchCommandLine() {
   const argv = process.argv.slice(2);
@@ -124,18 +133,15 @@ async function runResearchCommandLine() {
     );
   }
 
+  let researchModel;
   try {
     const resolved = resolveArgonModel(opts.model, "high", opts.autoFallbackSunset);
     opts.model = resolved.model;
+    researchModel = resolveResearchModel(opts.model);
   } catch (err) {
     fail(err.message, 2);
   }
 
-  if (!ALLOWED_MODELS.has(opts.model)) {
-    fail(
-      `Model "${opts.model}" không được phép theo CPG-02 (chỉ cho phép: ${[...ALLOWED_MODELS].join(", ")}).`
-    );
-  }
   if (!fileSystem.existsSync(opts.promptFile)) {
     fail(`Không tìm thấy --prompt-file: ${opts.promptFile}`);
   }
@@ -162,12 +168,11 @@ async function runResearchCommandLine() {
     if (!opts.grantTask || !opts.grantSlot) {
       fail("Phải truyền đủ cả --grant-task và --grant-slot.", 2);
     }
-    const effortMatch = opts.model.match(/\((Medium|High|XHigh)\)/i);
     try {
       consumeAssignmentGrantSlot(ROOT, opts.grantTask, opts.grantSlot, {
         provider: "gemini",
-        model: opts.model,
-        effort: effortMatch ? effortMatch[1].toLowerCase() : "high",
+        model: researchModel.modelSlug,
+        effort: researchModel.effort,
         autoFallbackSunset: opts.autoFallbackSunset,
       });
     } catch (err) {
@@ -235,10 +240,7 @@ const findingsSchema = {
     },
   },
 };
-const modelSlug = opts.model
-  .toLowerCase()
-  .replace(/[()]/g, "")
-  .replaceAll(" ", "-");
+const { modelSlug } = researchModel;
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 
 /** Kiểm JSONL trả về, xác nhận phiên chỉ đọc và giải mã markdown hoặc findings.

@@ -27,7 +27,7 @@ Chấm trên ứng viên cô lập sau Commenter. Với cụm conflict, đợi �
 | **G2 Compile** | Build hoặc syntax check theo stack và Plan | 0 lỗi chặn |
 | **G3 Test** | Bộ test và ca mới theo Plan. Với Harness dùng `node --test` | Đủ ca và 0 thất bại |
 | **G4 Test có thật** | Kiểm cặp bằng chứng **RED → GREEN** theo **nhóm hành vi / đợt sửa** (không đòi log RED rời từng micro-test lẻ trên cây đang dùng để tích hợp) | Có bằng chứng RED → GREEN ở mức tính năng/đợt vá |
-| **G5 Truy vết AC** | Đối chiếu từng AC và bằng chứng theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được) | Tất cả AC bắt buộc tại mốc có kết quả `PASS` trên đúng revision hoặc gói |
+| **G5 Truy vết AC** | Đối chiếu từng AC và xác minh đầu ra thật của `acceptance_evidence_gate.mjs` (cả Direct Mode lẫn Company Mode) theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được) | Tất cả AC bắt buộc tại mốc đạt `PASS` đúng `requiredEnvironment`, đúng `verifierKind` và đúng revision; không hạ `ADVISORY`, không gộp `PARTIAL`/`MOCK_VERIFIED`, không vượt cổng qua Track/Custom Role/provider/resume |
 | **G6 Phạm vi** | Đối chiếu revision và trạng thái VCS hoặc danh mục workspace với Allowed Files | 0 tệp ngoài phạm vi |
 | **G7 Rủi ro tĩnh & Chú thích** | Scanner và chuẩn dự án. Với Harness chạy scanner JavaScript và bí mật | 0 lỗi chặn, cảnh báo liên quan đã được đối chiếu |
 | **G8 Hồ sơ** | STATUS, handoff, Plan, mã Owner và Pre-CTO trên đúng revision | Có đủ bằng chứng để tiếp tục |
@@ -39,3 +39,9 @@ Chấm trên ứng viên cô lập sau Commenter. Với cụm conflict, đợi �
 1. **Khi chạm `Escalation Cap = 2` hoặc `TRADEOFF_CONFLICT`:** CTO phân xử bằng `company-arbitrate` (đọc snapshot QA bất biến, không sửa lịch sử `FAIL`, tôn trọng rào cứng cấm `ARBITRATED_PASS` cho `VERIFIED_FAIL` / `SECURITY_DEFECT` / `TIER_C` waiver).
 2. **Suy ra Verdict từ bảng cổng theo [RS-04](../../rules/review-scorecard.md#rs-04--suy-ra-verdict-theo-code-auditmd).** Khi thiếu bằng chứng bắt buộc của G5/G10, ghi cổng `BLOCKED` và báo Orchestrator phép kiểm còn thiếu. Chỉ ký `CTO_APPROVE` khi các cổng áp dụng đã đủ bằng chứng đạt trong phạm vi mốc. Xử lý `CTO_REJECT` và `Advisory / Backlog` theo RS-01 và luật Company.
 3. Gửi verdict, revision, finding và biên nhận cho bên giữ khóa cập nhật STATUS, history, handoff và bản dễ đọc theo TW-09.
+
+## DecisionRecord và G8 hậu H1
+
+Đối chiếu tiêu chí đã khai trước và provenance của từng bằng chứng. Chọn `REJECT_BOTH` khi hai ứng viên đều vi phạm Hard Gates, chọn `ABSTAIN` khi thiếu căn cứ trọng yếu. Khi đảo thứ tự ứng viên, ghi nhận `DECISION_INSTABILITY` nếu kết quả thay đổi dù dữ kiện giữ nguyên. Chấm Soft Rubric sau khi qua các Hard Gates.
+
+Ở G8, đối chiếu `code-graph.json`, `domain-graph.json`, `source-catalog.json` và `business-graph.json` trên đúng revision. Kiểm `--check` cùng hash đồ thị và bằng chứng đồng bộ của Maintainer.

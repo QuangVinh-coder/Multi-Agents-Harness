@@ -10,6 +10,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DEFAULT_ACCOUNT_SLOTS, openHarnessDatabase } from './harness_database.mjs';
 import { createOrchestration, forceUsageProbeClock, verifyPhysicalProjectRoot } from './orchestration/orchestration_runtime.mjs';
+import { hashProjectRoot } from '../core/workspace_isolation.mjs';
+import { evaluateDataBoundaryPolicy, evaluateQuotaPolicy } from '../core/provider_compliance_gate.mjs';
 import { createFileSystemError, isSafeId, pathKey } from '../core/safe_file_system_operation.mjs';
 import { loadModelPolicy, resolveNativeTool } from '../core/model_policy.mjs';
 import { mapCodexPlanToWorkspaceType, probeAgyUsageLive } from '../core/usage_probes.mjs';
@@ -32,6 +34,11 @@ const TIMELINE_INGEST_MAX_ATTEMPTS = 5;
 const OFFLINE_NOTE = 'Chưa có số liệu — xem /usage chính thức';
 const LIVE_MODELS_NOTE = 'CLI agy.exe trả danh sách model thật; phần trăm quota gói xem tại /usage chính thức';
 const COOLDOWN = 'COOLDOWN_429';
+const DEFAULT_REMOTE_TOKEN_LIFETIME_MILLISECONDS = 12 * 60 * 60 * 1_000;
+const MAXIMUM_REMOTE_TOKEN_LIFETIME_MILLISECONDS = 24 * 60 * 60 * 1_000;
+const REMOTE_BEARER_PATTERN = /^remote\.[A-Za-z0-9_-]{43}$/u;
+const REMOTE_SESSION_KEY_PREFIX = 'remote-session:';
+const REMOTE_TOKEN_IDENTIFIER_PATTERN = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const PROTECTED_EFFORT_ROLES = new Set(['EXECUTOR', 'RESEARCHER', 'COMMENTER']);
 const ALLOWED_GRANT_ROLES = new Set([
   'ORCHESTRATOR',
@@ -592,9 +599,12 @@ export async function probeCodexAppServerLive({ timeoutMs = LIVE_PROBE_TIMEOUT_M
           if (!accountResult || !limitsResult) continue;
 
           const account = accountResult.account || {};
-          // Chỉ đưa chữ đầu và tên miền lên giao diện tài khoản.
-          const emailMasked = typeof account.email === 'string' && account.email.includes('@')
-            ? account.email[0] + '***@' + account.email.split('@')[1]
+          const accountEmail = typeof account.email === 'string' && account.email.includes('@')
+            ? account.email.trim()
+            : null;
+          // Giữ cả email đầy đủ cho UI Owner (OL-2026-12-03-A03) lẫn bản che emailMasked cho tương thích ngược.
+          const emailMasked = accountEmail
+            ? accountEmail[0] + '***@' + accountEmail.split('@')[1]
             : null;
           const rateLimits = limitsResult.rateLimits || {};
           const rawPlan = account.planType ?? rateLimits.planType ?? null;
@@ -605,6 +615,7 @@ export async function probeCodexAppServerLive({ timeoutMs = LIVE_PROBE_TIMEOUT_M
             workspaceName: account.workspaceName || account.planType || 'Codex Workspace',
             planType: account.planType || rateLimits.planType || 'unknown',
             mappedWorkspaceType,
+            accountEmail,
             emailMasked,
             ordinaryUsageAllowed: limitsResult.ordinaryUsageAllowed !== false,
             primaryWindow: normalizeCodexRateWindow(rateLimits.primary),
@@ -755,6 +766,7 @@ export function createHarnessEngine({
   dataDir,
   expectedUsername = 'owner',
   expectedPassword,
+  remoteTokenLifetimeMilliseconds = DEFAULT_REMOTE_TOKEN_LIFETIME_MILLISECONDS,
   m32,
   keepAwakeScriptPath = filePath.join(os.homedir(), 'Scripts', 'SmartKeepAwake_Worker.ps1'),
   keepAwakeStatePath = filePath.join(filePath.dirname(keepAwakeScriptPath), 'keepawake_state.json'),
@@ -762,9 +774,12 @@ export function createHarnessEngine({
   remoteControlRunner,
   keepAwakeRunner,
   hostName = os.hostname() || 'desktop-ki1h1jr-quantum-spark',
-  allowSameProviderAutomaticRotation = false,
 } = {}) {
   if (m32 !== undefined && !isRecord(m32)) throw createFileSystemError('ERR_MODEL_POLICY_INVALID');
+  if (!Number.isSafeInteger(remoteTokenLifetimeMilliseconds) || remoteTokenLifetimeMilliseconds < 1 ||
+    remoteTokenLifetimeMilliseconds > MAXIMUM_REMOTE_TOKEN_LIFETIME_MILLISECONDS) {
+    throw createFileSystemError('ERROR_REMOTE_TOKEN_LIFETIME_INVALID');
+  }
   const policy = m32 === undefined ? null : loadModelPolicy(m32);
   const canonicalRepoRoot = capturePhysicalProjectRoot(filePath.resolve(repoRoot));
   const { db, withTransaction, close: closeDb } = openHarnessDatabase({ dataDir });
@@ -780,8 +795,10 @@ export function createHarnessEngine({
 
   const getTask = db.prepare('SELECT * FROM tasks WHERE task_id = ?');
   const getLane = db.prepare('SELECT * FROM lanes WHERE lane_id = ?');
-  const getSession = db.prepare('SELECT * FROM sessions WHERE token = ?');
-  const remoteIssuedSessionTokens = new Set();
+  const readSessionByStorageKey = db.prepare('SELECT * FROM sessions WHERE token = ?');
+  const readRemoteTokenByDigest = db.prepare('SELECT * FROM remote_access_tokens WHERE token_sha256 = ?');
+  const readRemoteTokenByIdentifier = db.prepare('SELECT * FROM remote_access_tokens WHERE token_id = ?');
+  const updateRemoteTokenLastUse = db.prepare('UPDATE remote_access_tokens SET last_used_at_utc = ? WHERE token_id = ?');
   const getSlot = db.prepare('SELECT * FROM account_pool WHERE slot_id = ?');
   const getWorkspace = db.prepare('SELECT * FROM account_pool WHERE workspace_type = ?');
   const openLanes = db.prepare("SELECT * FROM lanes WHERE status <> 'INTEGRATED' AND dispatched_generation IS NULL ORDER BY rowid");
@@ -810,15 +827,55 @@ export function createHarnessEngine({
     return failure(status, error);
   }
 
-  /** Trả phiên đã lưu nếu token hợp lệ, nếu không thì trả lỗi 401. */
-  function requireAuth(token) {
-    const row = typeof token === 'string' && token.length > 0 ? getSession.get(token) : undefined;
-    return row ? success({ session: sessionView(row) }) : failure(401, 'UNAUTHORIZED');
+  /** Dùng cùng quy tắc hết hạn cho Bearer và quyền nội bộ của phiên đã xác thực. */
+  function remoteTokenIsActive(record, nowMilliseconds = Date.now()) {
+    return record?.revoked_at_utc === null && nowMilliseconds < Date.parse(record.expires_at_utc);
+  }
+
+  /** Tra Bearer Remote qua digest và dùng khóa lưu trữ riêng để lấy phiên Owner. */
+  function readAuthenticatedSession(token, remoteOnly = false) {
+    if (!hasText(token) || token.startsWith(REMOTE_SESSION_KEY_PREFIX)) return null;
+    if (!REMOTE_BEARER_PATTERN.test(token)) {
+      const row = remoteOnly ? null : readSessionByStorageKey.get(token);
+      return row ? { row, remoteToken: null } : null;
+    }
+    const digest = createHash('sha256').update(token).digest();
+    const remoteToken = readRemoteTokenByDigest.get(digest.toString('hex'));
+    const nowMilliseconds = Date.now();
+    if (!remoteTokenIsActive(remoteToken, nowMilliseconds) ||
+      !timingSafeEqual(digest, Buffer.from(remoteToken.token_sha256, 'hex'))) return null;
+    const row = readSessionByStorageKey.get(REMOTE_SESSION_KEY_PREFIX + remoteToken.token_id);
+    if (!row) return null;
+    // Gộp các lần kiểm quyền liền nhau để SSE và API không ghi WAL cho cùng một lượt truy cập.
+    if (!remoteToken.last_used_at_utc || nowMilliseconds - Date.parse(remoteToken.last_used_at_utc) >= 30_000) {
+      updateRemoteTokenLastUse.run(new Date(nowMilliseconds).toISOString(), remoteToken.token_id);
+    }
+    return { row, remoteToken };
+  }
+
+  /** Cho runtime tra lại khóa lưu trữ nội bộ, kể cả khi phục hồi checkpoint qua session_id. */
+  function readAuthorizedStoredSession(storageKey) {
+    if (typeof storageKey !== 'string') return undefined;
+    if (storageKey.startsWith(REMOTE_SESSION_KEY_PREFIX) &&
+      !remoteTokenIsActive(readRemoteTokenByIdentifier.get(storageKey.slice(REMOTE_SESSION_KEY_PREFIX.length)))) {
+      return undefined;
+    }
+    return readSessionByStorageKey.get(storageKey);
+  }
+
+  /** Trả phiên công khai nếu Bearer hợp lệ, kèm hạn nếu được cấp từ Remote. */
+  function requireAuth(token, { remoteOnly = false } = {}) {
+    const authenticated = readAuthenticatedSession(token, remoteOnly);
+    if (!authenticated) return failure(401, 'UNAUTHORIZED');
+    return success({
+      session: sessionView(authenticated.row),
+      ...(authenticated.remoteToken ? { authorizationExpiresAtUtc: authenticated.remoteToken.expires_at_utc } : {}),
+    });
   }
 
   /** Dùng requireAuth rồi trả lỗi 403 nếu phiên không thuộc Owner. */
-  function requireOwner(token) {
-    const auth = requireAuth(token);
+  function requireOwner(token, options) {
+    const auth = requireAuth(token, options);
     return auth.ok && auth.session.role !== 'OWNER' ? failure(403, 'ERR_OWNER_REQUIRED') : auth;
   }
 
@@ -834,11 +891,23 @@ export function createHarnessEngine({
     });
   }
 
+  /** Đồng bộ WAL ngay khi cấp hay thu hồi token để trạng thái quyền sống qua dừng đột ngột. */
+  function writeRemoteTokenTransaction(operation) {
+    const previousSynchronousMode = db.prepare('PRAGMA synchronous').get().synchronous;
+    db.exec('PRAGMA synchronous = FULL');
+    try {
+      return withTransaction(operation);
+    } finally {
+      db.exec('PRAGMA synchronous = ' + previousSynchronousMode);
+    }
+  }
+
   /** Ghi workspace và slot đang hoạt động vào đúng phiên hiện tại trong SQLite (khóa theo WHERE token = ?). */
   function updateSessionWorkspace(slot, sessionToken = null) {
-    if (!hasText(sessionToken)) return;
+    const authenticated = readAuthenticatedSession(sessionToken);
+    if (!authenticated) return;
     db.prepare('UPDATE sessions SET active_workspace = ?, active_slot_id = ? WHERE token = ?')
-      .run(slot?.workspace_type ?? 'NONE', slot?.slot_id ?? null, sessionToken);
+      .run(slot?.workspace_type ?? 'NONE', slot?.slot_id ?? null, authenticated.row.token);
   }
 
   /** Đặt slot thành ACTIVE, hạ slot đang hoạt động về STANDBY rồi chỉ cập nhật đúng phiên yêu cầu.
@@ -870,8 +939,10 @@ export function createHarnessEngine({
     if (!row) return null;
     const rules = parse(row.rules_json) ?? [];
     const skills = parse(row.skills_json) ?? [];
+    const physicalRoot = verifyPhysicalProjectRoot(row.project_path);
     return {
       projectPath: row.project_path,
+      ...(physicalRoot ? { ['projectId']: hashProjectRoot(physicalRoot) } : {}),
       projectName: row.project_name,
       hasAgentsMd: Boolean(row.has_agents_md),
       hasClaudeMd: Boolean(row.has_claude_md),
@@ -880,6 +951,7 @@ export function createHarnessEngine({
       rules,
       skills,
       isActive: Boolean(row.is_active),
+      dataClassification: row.data_classification,
       autoLoadedAt: row.auto_loaded_at,
       ...projectMetadata(row.project_path),
     };
@@ -1261,7 +1333,8 @@ export function createHarnessEngine({
       if (!projectInheritance.has(key)) projectInheritance.set(key, true);
       if (orchestration) {
         // Cập nhật binding sau khi dự án mới đã được lưu thành công.
-        const { projectId, rebound } = orchestration.syncSessionProject(token, result.project.projectPath);
+        const { projectId, rebound } = orchestration.syncSessionProject(
+          readAuthenticatedSession(token)?.row.token, result.project.projectPath);
         return { ...result, orchestrationProjectId: projectId, orchestrationRebound: rebound };
       }
     }
@@ -1274,7 +1347,8 @@ export function createHarnessEngine({
    * @returns Token và dữ liệu phiên, hoặc lỗi đăng nhập hay workspace.
    */
   function login({ username, password, workspaceType = 'BUSINESS' } = {}, { remote = false } = {}) {
-    return withTransaction(() => {
+    const writeLogin = remote ? writeRemoteTokenTransaction : withTransaction;
+    return writeLogin(() => {
       const passcodeHash = remote ? ownerKeyHash : expectedPasswordHash;
       const matchesPassword = passcodeHash && typeof password === 'string' && timingSafeEqual(
         createHash('sha256').update(password).digest(), passcodeHash,
@@ -1293,17 +1367,25 @@ export function createHarnessEngine({
         activateSlot(selected);
         reassignOpenLanes(selected.slot_id);
       }
-      const token = randomBytes(32).toString('base64url');
+      const token = (remote ? 'remote.' : '') + randomBytes(32).toString('base64url');
+      const remoteTokenIdentifier = remote ? randomUUID() : null;
+      const storageKey = remote ? REMOTE_SESSION_KEY_PREFIX + remoteTokenIdentifier : token;
       const activeWorkspace = selected?.workspace_type ?? 'NONE';
       const activeSlotId = selected?.slot_id ?? null;
       const createdAt = timestamp();
       db.prepare(`
         INSERT INTO sessions (token, username, role, active_workspace, active_slot_id, created_at)
         VALUES (?, ?, 'OWNER', ?, ?, ?)
-      `).run(token, username, activeWorkspace, activeSlotId, createdAt);
-      if (remote) remoteIssuedSessionTokens.add(token);
+      `).run(storageKey, username, activeWorkspace, activeSlotId, createdAt);
+      if (remote) {
+        const expiresAt = new Date(Date.parse(createdAt) + remoteTokenLifetimeMilliseconds).toISOString();
+        db.prepare(`
+          INSERT INTO remote_access_tokens (token_id, token_sha256, label, created_at_utc, expires_at_utc)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(remoteTokenIdentifier, sha256(token), 'Đăng nhập từ xa', createdAt, expiresAt);
+      }
       audit('LOGIN', username, activeSlotId, { activeWorkspace, remote: Boolean(remote) });
-      const session = sessionView(getSession.get(token));
+      const session = sessionView(readSessionByStorageKey.get(storageKey));
       return success({ token, ...session, session });
     });
   }
@@ -1313,40 +1395,87 @@ export function createHarnessEngine({
    * @returns Phản hồi xác nhận đăng xuất hoặc lỗi xác thực.
    */
   function logout(token) {
-    const row = typeof token === 'string' ? getSession.get(token) : null;
-    const result = authenticatedWrite(token, (session) => {
-      db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
-      remoteIssuedSessionTokens.delete(token);
-      audit('LOGOUT', session.username, null);
+    let row;
+    const writeLogout = typeof token === 'string' && REMOTE_BEARER_PATTERN.test(token) ? writeRemoteTokenTransaction : withTransaction;
+    const result = writeLogout(() => {
+      const authenticated = readAuthenticatedSession(token);
+      if (!authenticated) return failure(401, 'UNAUTHORIZED');
+      ({ row } = authenticated);
+      if (authenticated.remoteToken) markRemoteTokenRevoked(authenticated.remoteToken.token_id, timestamp());
+      else db.prepare('DELETE FROM sessions WHERE token = ?').run(row.token);
+      audit('LOGOUT', row.username, null);
       return success();
     });
-    if (result.ok) {
-      orchestration?.revokeChatToken(token);
-      if (row?.session_id) orchestration?.revokeSession(row);
-    }
+    if (result.ok) disconnectRevokedSession(row);
     return result;
   }
 
-  /** Thu hồi ngay mọi phiên được cấp qua Remote Access khỏi SQLite và các kênh stream đang mở. */
-  function revokeRemoteSessions({ actorUsername = 'owner' } = {}) {
-    if (remoteIssuedSessionTokens.size === 0) return success({ revokedCount: 0 });
-    const tokensToRevoke = [...remoteIssuedSessionTokens];
-    const revokedRows = [];
-    withTransaction(() => {
-      const deleteSessionStatement = db.prepare('DELETE FROM sessions WHERE token = ?');
-      for (const remoteToken of tokensToRevoke) {
-        const existingRow = getSession.get(remoteToken);
-        if (existingRow) revokedRows.push(existingRow);
-        deleteSessionStatement.run(remoteToken);
-        remoteIssuedSessionTokens.delete(remoteToken);
+  /** Báo runtime dừng các luồng thuộc phiên vừa bị thu hồi sau khi SQLite đã commit. */
+  function disconnectRevokedSession(row) {
+    if (!row) return;
+    orchestration?.revokeChatToken(row.token);
+    if (row.session_id) orchestration?.revokeSession(row);
+  }
+
+  /** Thu hồi token trong cùng giao dịch với xóa phiên gắn token đó. */
+  function markRemoteTokenRevoked(tokenIdentifier, revokedAt) {
+    db.prepare('UPDATE remote_access_tokens SET revoked_at_utc = ? WHERE token_id = ? AND revoked_at_utc IS NULL')
+      .run(revokedAt, tokenIdentifier);
+    const storageKey = REMOTE_SESSION_KEY_PREFIX + tokenIdentifier;
+    const row = readSessionByStorageKey.get(storageKey);
+    db.prepare('DELETE FROM sessions WHERE token = ?').run(storageKey);
+    return row;
+  }
+
+  /** Liệt kê metadata công khai của phiên Remote, bỏ Bearer và digest. */
+  function listRemoteTokens(token) {
+    const authorization = requireOwner(token);
+    if (!authorization.ok) return authorization;
+    const tokens = db.prepare(`SELECT token_id, label, created_at_utc, expires_at_utc, revoked_at_utc, last_used_at_utc
+      FROM remote_access_tokens ORDER BY created_at_utc DESC, token_id`).all().map((record) => ({
+      tokenIdentifier: record.token_id, label: record.label, createdAtUtc: record.created_at_utc,
+      expiresAtUtc: record.expires_at_utc, revokedAtUtc: record.revoked_at_utc, lastUsedAtUtc: record.last_used_at_utc,
+    }));
+    return success({ tokens });
+  }
+
+  /** Thu hồi một phiên Remote theo mã công khai từ danh sách token. */
+  function revokeRemoteToken(token, { tokenIdentifier }) {
+    let row;
+    const result = writeRemoteTokenTransaction(() => {
+      const authorization = requireOwner(token);
+      if (!authorization.ok) return authorization;
+      if (typeof tokenIdentifier !== 'string' || !REMOTE_TOKEN_IDENTIFIER_PATTERN.test(tokenIdentifier)) {
+        return failure(400, 'ERROR_INVALID_REMOTE_TOKEN_IDENTIFIER');
       }
-      audit('REMOTE_SESSIONS_REVOKED', actorUsername, null, { revokedCount: revokedRows.length });
+      const previous = readRemoteTokenByIdentifier.get(tokenIdentifier);
+      if (!previous) return failure(404, 'ERROR_REMOTE_TOKEN_NOT_FOUND');
+      if (!previous.revoked_at_utc) {
+        row = markRemoteTokenRevoked(tokenIdentifier, timestamp());
+        audit('REMOTE_TOKEN_REVOKED', authorization.session.username, tokenIdentifier);
+      }
+      return success({ tokenIdentifier, revoked: true });
     });
-    for (const remoteToken of tokensToRevoke) orchestration?.revokeChatToken(remoteToken);
-    for (const revokedRow of revokedRows) {
-      if (revokedRow?.session_id) orchestration?.revokeSession(revokedRow);
-    }
-    return success({ revokedCount: revokedRows.length });
+    if (result.ok) disconnectRevokedSession(row);
+    return result;
+  }
+
+  /** Thu hồi các phiên Remote còn hiệu lực, kể cả những phiên cấp ở lần chạy trước. */
+  function revokeRemoteSessions({ actorUsername = 'owner' } = {}) {
+    const revokedRows = [];
+    const revokedCount = writeRemoteTokenTransaction(() => {
+      const tokens = db.prepare('SELECT token_id FROM remote_access_tokens WHERE revoked_at_utc IS NULL').all();
+      const revokedAt = timestamp();
+      // Duyệt các bản ghi SQLite để thu hồi cả khi listener vừa chạy lại sau sự cố.
+      for (const record of tokens) {
+        revokedRows.push(markRemoteTokenRevoked(record.token_id, revokedAt));
+      }
+      if (tokens.length) audit('REMOTE_SESSIONS_REVOKED', actorUsername, null, { revokedCount: tokens.length });
+      return tokens.length;
+    });
+    // Kết thúc mọi kênh stream thuộc các phiên đã thu hồi trong giao dịch.
+    for (const row of revokedRows) disconnectRevokedSession(row);
+    return success({ revokedCount });
   }
 
   /** Tạo task từ payload hợp lệ, request trùng được trả lại nếu nội dung và dự án khớp.
@@ -1730,55 +1859,12 @@ export function createHarnessEngine({
       });
     }
 
-    // Dưới ngưỡng an toàn (< 15%) trên bước high/xhigh: tuyệt đối không xoay chéo workspace và mặc định chặn xoay cùng nhà cung cấp.
     if (policy === 'AUTO_ROTATE' || policy === 'AUTO_ROTATE_OR_THROTTLE') {
-      const currentWorkspaceType = currentSlot?.workspace_type ?? null;
-      const canRotateWithinSameWorkspace = allowSameProviderAutomaticRotation === true
-        && currentWorkspaceType !== null
-        && currentWorkspaceType !== 'PERSONAL';
-      const candidateSlots = canRotateWithinSameWorkspace
-        ? db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type = ? ORDER BY rowid")
-          .all(currentWorkspaceType)
-        : [];
-      const backup = candidateSlots.find(
-        (candidateSlot) => candidateSlot.slot_id !== currentSlot?.slot_id
-          && (100 - candidateSlot.used_pct) >= safeRemainingThresholdPct,
-      );
-      if (backup) {
-        const fromSlotId = currentSlot?.slot_id ?? null;
-        activateSlot(backup, sessionToken);
-        const initialLineage = addAuthor(fromSlotId ? [fromSlotId] : [], backup.slot_id);
-        const circuitBreaker = {
-          action: 'AUTO_ROTATED',
-          fromSlotId,
-          toSlotId: backup.slot_id,
-          effectiveRemainingPct,
-          backupRemainingPct: 100 - backup.used_pct,
-          safeRemainingThresholdPct,
-        };
-        audit('CIRCUIT_BREAKER_AUTO_ROTATED', session.username, taskId, circuitBreaker);
-        return success({ circuitBreaker, selectedSlot: backup, effectiveEffort: effort, initialLineage });
-      }
-      if (currentWorkspaceType === 'PERSONAL') {
-        audit('POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', session.username, taskId, {
-          fromSlotId: currentSlot?.slot_id ?? null,
-          fromWorkspaceType: currentWorkspaceType,
-          policy,
-        }, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED');
-      } else if (currentWorkspaceType) {
-        const alternateWorkspaceSlot = db.prepare(
-          "SELECT slot_id, workspace_type FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type <> ? ORDER BY rowid LIMIT 1",
-        ).get(currentWorkspaceType);
-        if (alternateWorkspaceSlot) {
-          audit('CROSS_WORKSPACE_FAILOVER_BLOCKED', session.username, taskId, {
-            fromSlotId: currentSlot?.slot_id ?? null,
-            fromWorkspaceType: currentWorkspaceType,
-            blockedTargetSlotIdentifier: alternateWorkspaceSlot.slot_id,
-            blockedTargetWorkspaceType: alternateWorkspaceSlot.workspace_type,
-            policy,
-          }, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
-        }
-      }
+      // Slot legacy không có gói xác minh. Cổng quota không chấp nhận suy gói từ tên workspace.
+      const decision = evaluateQuotaPolicy({ provider: currentSlot?.provider?.toLowerCase(),
+        transport: 'official_cli', planType: null });
+      audit('LEGACY_SLOT_QUOTA_ROTATION_BLOCKED', session.username, taskId,
+        { fromSlotId: currentSlot?.slot_id ?? null, policy }, decision.errorCode);
     }
 
     // Bảo vệ các vai trò không được tự hạ effort khi chạm ngưỡng (Q6).
@@ -3011,6 +3097,10 @@ export function createHarnessEngine({
   function switchWorkspace(token, targetWorkspace) {
     return authenticatedWrite(token, (session) => {
       if (!['BUSINESS', 'PERSONAL'].includes(targetWorkspace)) return failure(400, 'INVALID_WORKSPACE_TYPE');
+      const boundary = evaluateDataBoundaryPolicy({
+        dataClassification: getActiveProjectScan()?.dataClassification, targetWorkspace,
+      });
+      if (!boundary.allowed) return failure(403, boundary.errorCode);
       const target = getWorkspace.get(targetWorkspace);
       if (!available(target)) return failure(409, 'SLOT_IN_COOLDOWN_429');
       activateSlot(target, token);
@@ -3039,98 +3129,30 @@ export function createHarnessEngine({
         db.prepare("UPDATE account_pool SET status = 'COOLDOWN_429', used_pct = 100 WHERE slot_id = ?")
           .run(fromSlotId);
       }
-      if (fromWorkspaceType === 'PERSONAL') {
-        updateSessionWorkspace(null, token);
-        reassignOpenLanes(null);
-        audit('POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, {
-          fromSlotId,
-          fromWorkspaceType,
-          activeWorkspace: 'NONE',
-          activeSlotId: null,
-        }, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED');
-        return failure(429, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED', {
-          fromSlotId,
-          fromWorkspaceType,
-          activeWorkspace: 'NONE',
-          activeSlotId: null,
-        });
+      updateSessionWorkspace(null, token);
+      reassignOpenLanes(null);
+      const candidates = fromSlotId
+        ? db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' ORDER BY rowid").all()
+        : [];
+      const classification = getActiveProjectScan()?.dataClassification;
+      const blocked = candidates.find((candidate) =>
+        !evaluateDataBoundaryPolicy({ dataClassification: classification, targetWorkspace: candidate.workspace_type }).allowed);
+      const result = { fromSlotId, fromWorkspaceType, activeWorkspace: 'NONE', activeSlotId: null };
+      if (blocked && !candidates.some((candidate) => candidate.workspace_type === 'BUSINESS')) {
+        const boundary = evaluateDataBoundaryPolicy({ dataClassification: classification,
+          targetWorkspace: blocked.workspace_type });
+        audit('CROSS_WORKSPACE_FAILOVER_BLOCKED', session.username, laneId ?? fromSlotId,
+          { ...result, blockedTargetSlotIdentifier: blocked.slot_id }, boundary.errorCode);
+        return failure(403, boundary.errorCode, result);
       }
-      const next = fromWorkspaceType
-        ? db.prepare("SELECT * FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type = ? ORDER BY rowid LIMIT 1")
-          .get(fromWorkspaceType)
-        : null;
-      if (!next) {
-        updateSessionWorkspace(null, token);
-        reassignOpenLanes(null);
-        const alternateWorkspaceSlot = fromWorkspaceType
-          ? db.prepare("SELECT slot_id, workspace_type FROM account_pool WHERE status <> 'COOLDOWN_429' AND workspace_type <> ? ORDER BY rowid LIMIT 1")
-            .get(fromWorkspaceType)
-          : null;
-        if (alternateWorkspaceSlot) {
-          audit('CROSS_WORKSPACE_FAILOVER_BLOCKED', session.username, laneId ?? fromSlotId, {
-            fromSlotId,
-            fromWorkspaceType,
-            blockedTargetSlotIdentifier: alternateWorkspaceSlot.slot_id,
-            blockedTargetWorkspaceType: alternateWorkspaceSlot.workspace_type,
-            activeWorkspace: 'NONE',
-            activeSlotId: null,
-          }, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
-          return failure(429, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED', {
-            fromSlotId,
-            fromWorkspaceType,
-            activeWorkspace: 'NONE',
-            activeSlotId: null,
-          });
-        }
-        audit('ALL_SLOTS_EXHAUSTED', session.username, laneId ?? fromSlotId,
-          { fromSlotId, activeWorkspace: 'NONE', activeSlotId: null }, 'ALL_SLOTS_EXHAUSTED');
-        return failure(429, 'ALL_SLOTS_EXHAUSTED', { activeWorkspace: 'NONE', activeSlotId: null });
+      if (candidates.length === 0) {
+        audit('ALL_SLOTS_EXHAUSTED', session.username, laneId ?? fromSlotId, result, 'ALL_SLOTS_EXHAUSTED');
+        return failure(429, 'ALL_SLOTS_EXHAUSTED', result);
       }
-      if (allowSameProviderAutomaticRotation !== true) {
-        updateSessionWorkspace(null, token);
-        reassignOpenLanes(null);
-        audit('POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, {
-          fromSlotId,
-          fromWorkspaceType,
-          candidateSlotIdentifier: next.slot_id,
-          activeWorkspace: 'NONE',
-          activeSlotId: null,
-        }, 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED');
-        return failure(429, 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED', {
-          fromSlotId,
-          fromWorkspaceType,
-          activeWorkspace: 'NONE',
-          activeSlotId: null,
-        });
-      }
-      activateSlot(next, token);
-      const toSlotId = next.slot_id;
-      const update = db.prepare(`
-        UPDATE lanes SET active_slot_id = ?, author_lineage_json = ?, continuation_bundle_json = ?, updated_at = ?
-        WHERE lane_id = ?
-      `);
-      const continuationBundles = [];
-      // Chuyển từng lane đang mở sang slot dự phòng, giữ revision và tạo gói tiếp tục; dừng sau lane cuối.
-      for (const lane of openLanes.all()) {
-        const authorLineage = addAuthor(parse(lane.author_lineage_json) ?? [], toSlotId);
-        const bundle = {
-          reason: '429_AUTO_FAILOVER', fromSlotId, toSlotId, preservedRevision: lane.candidate_revision, authorLineage,
-        };
-        update.run(toSlotId, JSON.stringify(authorLineage), JSON.stringify(bundle), timestamp(), lane.lane_id);
-        continuationBundles.push({ laneId: lane.lane_id, continuationBundle: bundle });
-      }
-      const selected = laneId === null ? continuationBundles.at(-1) : continuationBundles.find((entry) => entry.laneId === laneId);
-      const continuationBundle = selected?.continuationBundle ?? {
-        reason: '429_AUTO_FAILOVER', fromSlotId, toSlotId,
-        preservedRevision: requestedLane?.candidate_revision ?? null,
-        authorLineage: addAuthor(requestedLane ? (parse(requestedLane.author_lineage_json) ?? []) : [fromSlotId].filter(Boolean), toSlotId),
-      };
-      audit('429_AUTO_FAILOVER', session.username, laneId ?? fromSlotId,
-        { ...continuationBundle, laneIds: continuationBundles.map((entry) => entry.laneId) }, '429_AUTO_FAILOVER');
-      return success({
-        activeWorkspace: next.workspace_type, activeSlotId: toSlotId, continuationBundle, continuationBundles,
-        ...(selected ? { lane: laneView(getLane.get(selected.laneId)) } : {}),
-      });
+      const quota = evaluateQuotaPolicy({ provider: active.provider.toLowerCase(),
+        transport: 'official_cli', planType: null });
+      audit('LEGACY_SLOT_QUOTA_ROTATION_BLOCKED', session.username, laneId ?? fromSlotId, result, quota.errorCode);
+      return failure(429, quota.errorCode, result);
     });
   }
 
@@ -3324,6 +3346,9 @@ export function createHarnessEngine({
     return withTransaction(() => {
       const auth = requireAuth(token);
       if (!auth.ok) return auth;
+      const lanes = db.prepare('SELECT * FROM lanes ORDER BY rowid').all().map((row) => ({
+        ...laneView(row), ...orchestration?.readLaneDependencyProjection(row),
+      }));
       return success({
         session: auth.session,
         activeWorkspace: auth.session.activeWorkspace,
@@ -3333,7 +3358,7 @@ export function createHarnessEngine({
         activeProject: getActiveProjectContext(),
         tasks: db.prepare('SELECT * FROM tasks ORDER BY rowid').all().map(taskView),
         grants: db.prepare('SELECT * FROM assignment_grants WHERE ' + legacyGrants + ' ORDER BY rowid').all().map(grantView),
-        lanes: db.prepare('SELECT * FROM lanes ORDER BY rowid').all().map(laneView),
+        lanes,
         messages: db.prepare('SELECT * FROM messages ORDER BY rowid').all().map(messageView),
         verdicts: db.prepare('SELECT * FROM verdicts ORDER BY rowid').all().map(verdictView),
         shadowDiffs: db.prepare('SELECT * FROM shadow_diffs ORDER BY rowid DESC').all().map(shadowDiffView),
@@ -3344,10 +3369,56 @@ export function createHarnessEngine({
     });
   }
 
+  /** Trả cùng dữ liệu dự án mà state gửi cho sidebar. */
+  function listProjects(token) {
+    const ownership = requireOwner(token);
+    return ownership.ok
+      ? success({ projects: db.prepare('SELECT * FROM projects ORDER BY rowid').all().map(projectView) })
+      : ownership;
+  }
+
+  /** Chỉ nhận dự án có trong SQLite với mã băm của đường dẫn vật lý. */
+  function findProjectForDataClassification(projectIdentifier) {
+    return db.prepare('SELECT project_path, data_classification FROM projects').all().find((project) => {
+      const physicalRoot = verifyPhysicalProjectRoot(project.project_path);
+      return physicalRoot && hashProjectRoot(physicalRoot) === projectIdentifier;
+    });
+  }
+
+  /** Đọc phân loại hiện hành bằng phiên Owner. */
+  function getProjectDataClassification(token, projectIdentifier) {
+    const ownership = requireOwner(token);
+    if (!ownership.ok) return ownership;
+    const project = findProjectForDataClassification(projectIdentifier);
+    return project
+      ? success({ ['projectId']: projectIdentifier, dataClassification: project.data_classification })
+      : failure(404, 'ERROR_PROJECT_NOT_FOUND');
+  }
+
+  /** Ghi phân loại và sự kiện audit trong cùng giao dịch. */
+  function setProjectDataClassification(token, projectIdentifier, input) {
+    const ownership = requireOwner(token);
+    if (!ownership.ok) return ownership;
+    if (!input || Object.keys(input).length !== 1 ||
+      !['STANDARD', 'WORK_CONFIDENTIAL'].includes(input.dataClassification)) {
+      return failure(400, 'ERROR_INVALID_DATA_CLASSIFICATION');
+    }
+    return withTransaction(() => {
+      const project = findProjectForDataClassification(projectIdentifier);
+      if (!project) return failure(404, 'ERROR_PROJECT_NOT_FOUND');
+      db.prepare('UPDATE projects SET data_classification = ? WHERE project_path = ?')
+        .run(input.dataClassification, project.project_path);
+      audit('PROJECT_DATA_CLASSIFICATION_UPDATED', ownership.session.username, projectIdentifier,
+        { dataClassification: input.dataClassification });
+      return success({ ['projectId']: projectIdentifier, dataClassification: input.dataClassification });
+    });
+  }
+
   let orchestration;
   try {
     if (policy) orchestration = createOrchestration({
-      db, repoRoot: canonicalRepoRoot, getActiveProjectRoot, dataDir, m32, policy, getSession, getTask, audit,
+      db, repoRoot: canonicalRepoRoot, getActiveProjectRoot, dataDir, m32, policy,
+      getSession: { get: readAuthorizedStoredSession }, getTask, audit,
       resolveWorkerInstructionBrief, createTaskInTransaction,
     });
   } catch (error) {
@@ -3374,95 +3445,94 @@ export function createHarnessEngine({
    * @returns Kết quả doctor, lỗi thiếu cấu hình hoặc kết quả runtime.
    */
   function orchestrationRequest(operation, token, input, response) {
-    // Doctor kiểm tra thư mục Owner đang mở, kể cả khi runtime chưa bật hoặc phiên còn chạy ở dự án cũ.
-    if (operation === 'doctor') return runStartupDoctor({ projectRoot: getActiveProjectRoot(), dataDir, executables: m32?.executables })
-      .then((diagnostics) => success(diagnostics));
+    if (operation === 'doctor') {
+      const authorization = requireOwner(token);
+      if (!authorization.ok) return authorization;
+      return runStartupDoctor({ projectRoot: getActiveProjectRoot(), dataDir, executables: m32?.executables })
+        .then((diagnostics) => success(diagnostics));
+    }
+    return invokeOrchestration('request', token, input, response, operation);
+  }
+
+  /** Đổi Bearer thành khóa nội bộ đã xác thực trước khi chuyển HTTP, SSE hay chat vào runtime. */
+  function invokeOrchestration(method, token, input, response, operation) {
     if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.request(operation, token, input, response);
+    const authenticated = readAuthenticatedSession(token);
+    if (!authenticated) return failure(401, 'UNAUTHORIZED');
+    if (authenticated.row.role !== 'OWNER') return failure(403, 'ERR_OWNER_REQUIRED');
+    const sessionKey = authenticated.row.token;
+    return method === 'request' ? orchestration.request(operation, sessionKey, input, response)
+      : orchestration[method](sessionKey, input, response);
   }
 
   /** Đọc history chat khi Bearer còn hợp lệ; runtime tự kiểm Owner, project và task đã đăng ký. */
   function getChatHistory(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.getChatHistory(token, input);
+    return invokeOrchestration('getChatHistory', token, input);
   }
 
   /** Lấy trang diff của lane sau khi runtime xác minh quyền Owner, project và revision đã lưu. */
   function getLaneDiff(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.getLaneDiff(token, input);
+    return invokeOrchestration('getLaneDiff', token, input);
   }
 
   /** Chuyển yêu cầu hoàn tác Owner tới runtime để khóa project và kiểm receipt. */
   function rollbackLane(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.rollbackLane(token, input);
+    return invokeOrchestration('rollbackLane', token, input);
   }
 
   /** Tạo preview Rewind sau khi runtime xác thực Owner, project và task. */
   function previewChatRewind(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.previewChatRewind(token, input);
+    return invokeOrchestration('previewChatRewind', token, input);
   }
 
   /** Ẩn suffix hội thoại bằng retirement ID sau khi runtime xác thực preview và request. */
   function rewindChatConversation(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.rewindChatConversation(token, input);
+    return invokeOrchestration('rewindChatConversation', token, input);
   }
 
   /** Nén các tin nhắn cũ trong phiên hội thoại và trả xác nhận revision từ máy chủ. */
   function compactChatConversation(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.compactChatConversation(token, input);
+    return invokeOrchestration('compactChatConversation', token, input);
   }
 
   /** Mở SSE chat theo project/task mà không đổi binding project của phiên Owner. */
   function streamChatEvents(token, input, response) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.streamChatEvents(token, input, response);
+    return invokeOrchestration('streamChatEvents', token, input, response);
   }
 
   /** Xác thực project và task trước khi controller đọc body ảnh. */
   /** Chuyển yêu cầu gợi ý tên tệp sang runtime để xác thực project và quét có giới hạn. */
   function listProjectFiles(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.listProjectFiles(token, input);
+    return invokeOrchestration('listProjectFiles', token, input);
   }
 
   function authorizeChatAttachmentUpload(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.authorizeChatAttachmentUpload(token, input);
+    return invokeOrchestration('authorizeChatAttachmentUpload', token, input);
   }
 
   /** Lưu ảnh chat theo project và task đã được runtime xác thực. */
   function createChatAttachment(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.createChatAttachment(token, input);
+    return invokeOrchestration('createChatAttachment', token, input);
   }
 
   /** Đọc bytes ảnh chat sau khi runtime xác thực quyền trên đúng project và task. */
   function getChatAttachment(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.getChatAttachment(token, input);
+    return invokeOrchestration('getChatAttachment', token, input);
   }
 
   /** Gửi lượt chat đã kiểm mode, profile và quyền project trong runtime. */
   function sendChatMessage(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.sendChatMessage(token, input);
+    return invokeOrchestration('sendChatMessage', token, input);
   }
 
   /** Chuyển yêu cầu bàn giao của Điều phối viên vào runtime đã gắn với dự án. */
   function resumeChatMessage(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.resumeChatMessage(token, input);
+    return invokeOrchestration('resumeChatMessage', token, input);
   }
 
   /** Dừng run chat gắn với đúng project/task sau khi kiểm Owner Bearer. */
   function stopChatRun(token, input) {
-    if (!orchestration) return failure(503, 'ERR_M32_NOT_CONFIGURED');
-    return orchestration.stopChatRun(token, input);
+    return invokeOrchestration('stopChatRun', token, input);
   }
 
   const agentNames = {
@@ -3522,7 +3592,7 @@ export function createHarnessEngine({
         probeCodexAppServerLive(probeOptions).catch(() => null), defaultAgyUsage(forceRefresh),
       ]);
     }
-    const profiles = await orchestration?.listRegisteredProfiles({ forceRefresh }) ?? [];
+    const profiles = await orchestration?.listRegisteredProfiles({ forceRefresh, refreshCapabilities: forceRefresh }) ?? [];
     const current = requireOwner(token);
     if (!current.ok) return current;
 
@@ -3542,9 +3612,31 @@ export function createHarnessEngine({
       accountKey: 'local-' + provider, provider, agentName: agentNames[provider], source: 'LOCAL_CLI_DEFAULT',
       supportsFastMode: provider === 'codex', ...fields,
     });
+    /** Đọc email khai báo tùy chọn từ tệp metadata không nhạy cảm của Antigravity (không bao giờ đụng tệp OAuth). */
+    function readDeclaredAntigravityEmail(homeDirectory) {
+      try {
+        const metadataPath = filePath.join(homeDirectory, '.gemini', 'antigravity', 'account_metadata.json');
+        const metadataStatus = fileSystem.lstatSync(metadataPath);
+        if (metadataStatus.isSymbolicLink() || !metadataStatus.isFile() || metadataStatus.size <= 0 || metadataStatus.size > 8192) {
+          return null;
+        }
+        const payload = JSON.parse(fileSystem.readFileSync(metadataPath, 'utf8'));
+        return typeof payload?.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(payload.email.trim())
+          ? payload.email.trim()
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    const nativeAntigravityProfile = profiles.find((profile) => profile.profileId === 'antigravity-windows-local');
+    const antigravityAccountEmail = readDeclaredAntigravityEmail(os.homedir());
+    const codexEmailHash = typeof codex?.accountEmail === 'string' && codex.accountEmail.includes('@')
+      ? createHash('sha256').update(codex.accountEmail.trim().toLowerCase()).digest('hex')
+      : null;
     const liveCodex = localAccount('codex', {
       workspaceName: codex?.workspaceName ?? null, workspaceType: codex?.mappedWorkspaceType ?? 'UNKNOWN',
-      emailMasked: codex?.emailMasked ?? null, status: codex?.liveVerified ? 'LIVE' : 'UNKNOWN',
+      accountEmail: codex?.accountEmail ?? null, emailMasked: codex?.emailMasked ?? null,
+      status: codex?.liveVerified ? 'LIVE' : 'UNKNOWN',
       windows: windowsView(codexWindows), defaultFastMode: 'auto_promo',
     });
     const codexSlots = db.prepare("SELECT * FROM account_pool WHERE provider = 'codex' ORDER BY rowid").all();
@@ -3559,7 +3651,9 @@ export function createHarnessEngine({
       })),
       ...(!matchedSlot && (codex?.liveVerified || !codexSlots.length) ? [liveCodex] : []),
       localAccount('antigravity', {
-        workspaceName: 'Default Profile', workspaceType: 'PERSONAL',
+        workspaceName: nativeAntigravityProfile?.displayLabel || 'Antigravity Windows (agy.exe)',
+        workspaceType: 'PERSONAL',
+        accountEmail: antigravityAccountEmail,
         status: antigravity?.probeStatus ?? 'UNKNOWN',
         windows: windowsView(antigravity?.probeStatus === 'LIVE' ? antigravity.windows : null),
       }),
@@ -3569,8 +3663,13 @@ export function createHarnessEngine({
     ].map((account) => ({ ...account, usedPct: usedPct(account.windows) }));
     const registeredProfiles = profiles.map(({ usageSnapshot, ...profile }) => {
       const windows = windowsView(usageSnapshot?.probeStatus === 'LIVE' ? usageSnapshot.windows : null);
+      const matchedCodexEmail = profile.provider === 'codex' && codexEmailHash && usageSnapshot?.emailHash === codexEmailHash
+        ? codex.accountEmail
+        : null;
+      const matchedAntigravityEmail = profile.profileId === 'antigravity-windows-local' ? antigravityAccountEmail : null;
       return {
         ...profile, usageSnapshot, windows, usedPct: usedPct(windows), accountKey: profile.profileId,
+        accountEmail: profile.accountEmail ?? matchedCodexEmail ?? matchedAntigravityEmail ?? null,
         agentName: policy.providers[profile.provider]?.displayName ?? profile.provider,
         supportsFastMode: profile.provider === 'codex', source: 'REGISTERED_PROFILE',
       };
@@ -3585,7 +3684,8 @@ export function createHarnessEngine({
   }
 
   return {
-    login, prepareRemoteLogin, logout, revokeRemoteSessions, requireAuth, requireOwner, createTask, deleteSessionTask,
+    login, prepareRemoteLogin, logout, listRemoteTokens, revokeRemoteToken, revokeRemoteSessions,
+    requireAuth, requireOwner, createTask, deleteSessionTask,
     createVoiceTicketDraft, confirmVoiceTicketDraft, discardVoiceTicketDraft,
     approveGrant, evaluateCircuitBreaker, dispatchLane, sendMessage, mutateLaneDiff,
     recordVerdict, integrateLane, recordRemediationAttempt, getRemediationLedger, ingestTimeline, getTaskTimeline,
@@ -3594,11 +3694,14 @@ export function createHarnessEngine({
     switchWorkspace, simulateQuota429Failover, resetWorkspaceCooldown,
     getUsageSnapshot, runWindowsReconcile, runWindowsGrantCheck, getFullHarnessState, getAuditLog,
     getActiveProjectScan: getActiveProjectContext,
-     getMergedRulesAndSkills, openProject, close, orchestrationRequest, getChatHistory, getLaneDiff, rollbackLane, streamChatEvents,
+     getMergedRulesAndSkills, openProject, listProjects, getProjectDataClassification, setProjectDataClassification,
+     close, orchestrationRequest, getChatHistory, getLaneDiff, rollbackLane, streamChatEvents,
     listProjectFiles,
     authorizeChatAttachmentUpload, createChatAttachment, getChatAttachment,
     previewChatRewind, rewindChatConversation, compactChatConversation, sendChatMessage, resumeChatMessage, stopChatRun, discoverLocalCliAccounts,
     /** Ngừng nhận việc mới từ runtime nếu engine đang được bật. */
     beginClose: () => orchestration?.beginClose(), orchestrationSignals: orchestration?.signals,
+    /** Thông báo danh sách phê duyệt đã đổi sau khi giao dịch ghi thành công. */
+    publishApprovalChange: () => orchestration?.publishApprovalChange(),
   };
 }

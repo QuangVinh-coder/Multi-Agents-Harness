@@ -12,6 +12,7 @@ Hợp đồng **luôn bật** cho mọi AI agent làm việc trong repository đ
   2. Đọc [`docs/CONTEXT_CONTINUITY.md`](docs/CONTEXT_CONTINUITY.md) và handoff của công việc ghi trong mục Đang làm của STATUS.
   3. Đọc Plan của công việc đang nhận theo STATUS và handoff. Tra trạng thái Plan trong [`docs/plans/README.md`](docs/plans/README.md).
   4. Tra 10 mục `### OL-` gần nhất trong [sổ lời Owner](docs/owner-log/) trước khi hỏi, bắt đầu từ tệp của tháng hiện tại.
+  5. Dùng Context Manifest từ `node Tools/AIControlPlane/build_architecture_graph.mjs --impact <plannedFiles>` để tra thêm các REQ, OL và bài học theo phạm vi, kể cả quyết định cũ còn hiệu lực. Đối chiếu `businessGraphSha256` và lưu manifest vào handoff theo [hợp đồng thực thi](.agents/rules/codex-execution-contract.md#context-manifest-và-hồi-quy-toàn-bộ-đường-thực-thi).
 - **Sổ lời Owner:** Ghi nguyên văn yêu cầu, quyết định, sửa hướng và nghiệm thu của Owner vào `docs/owner-log/YYYY-MM.md` bằng `node Tools/AIControlPlane/log_owner_dialogue.mjs` (không chép secret).
 
 ---
@@ -26,7 +27,7 @@ Hợp đồng **luôn bật** cho mọi AI agent làm việc trong repository đ
   2. **Giới hạn lý do CTO trả lại bản đã đạt QA.** Khi QA độc lập đã ký `QA_PASS` trên đúng revision và toàn bộ tiêu chí bắt buộc tại mốc đã đạt, gồm kiểm tra an toàn (`TIER_C`) và luồng chính (`TIER_B`) thuộc phạm vi ticket, CTO ghi các ca biên phụ `TIER_A` không phá hủy thành `ADVISORY` trong hồ sơ rủi ro. Nếu chỉ còn các ca này, CTO ký `CTO_APPROVE`. Lỗi bảo mật, mất hoặc hỏng dữ liệu, crash thật ở luồng chính, sai revision hoặc vượt phạm vi vẫn có thể chặn theo [bảng chấm CTO](.agents/rules/review-scorecard.md).
   3. **Dừng vòng trả sửa sau hai lần QA đánh trượt liên tiếp (`Escalation Cap = 2`).** Orchestrator dừng cấp lượt sửa và kiểm lại theo vòng thường, chuyển CTO phân xử có bằng chứng. Khi gặp `TRADEOFF_CONFLICT`, chuyển ngay. Nếu cần Owner quyết định, tổng hợp các lựa chọn và rủi ro trong một lần trình. [Luật Company](.agents/rules/company-workflow.md)
 - **Vòng sửa sau QA:** Khi QA phát hiện lỗi trên bản Executor bàn giao, dùng [quy trình vòng sửa sau QA](.agents/rules/company-workflow.md#vòng-sửa-sau-qa). Theo dõi các hướng đã thử và kết quả kiểm theo từng lỗi.
-- **Tách thread Orchestrator:** Sau mỗi chặng lớn, khi phiên vượt khoảng 30 lượt trao đổi hoặc đến lần compact thứ ba, cập nhật `docs/STATUS.md` và handoff rồi đề nghị Owner mở thread mới. Chốt bàn giao cuối ngày để ngày tiếp theo dùng thread mới. [Tách phiên Orchestrator](.agents/rules/team-workflow.md#tách-phiên-orchestrator).
+- **Tách thread Orchestrator:** Áp dụng [TW-04](.agents/rules/team-workflow.md#tách-phiên-orchestrator) để chốt mốc, cập nhật STATUS và handoff rồi mở thread mới.
 - **Chờ tiến trình dài:** Ưu tiên đợi tiến trình tự thoát. Khi cần kiểm lại, giãn ít nhất 60 giây, thường 60–120 giây. Cấm poll 5–15 giây. Gộp log, trạng thái tiến trình và mã băm cùng mốc vào một lần `exec`. [Chờ tiến trình và gộp kiểm tra](.agents/rules/team-workflow.md#chờ-tiến-trình-và-gộp-kiểm-tra).
 - **Độc lập (`TW-02`/`TW-11`):** Tác giả không chấm QA/CTO cho chính diff (kể cả qua `authorLineage`).
 
@@ -39,7 +40,7 @@ Hợp đồng **luôn bật** cho mọi AI agent làm việc trong repository đ
 
 ## 2. Ranh giới ghi, An toàn & Git
 
-- **Công nghệ lõi:** 100% **Node.js 24 ESM** (`node:sqlite`, `WebSocket`, `node:test`) + HTML/CSS/SVG/DOM thuần (**`0` `node_modules` ngoài**).
+- **Công nghệ lõi:** Backend dùng **Node.js 24 ESM** (`node:sqlite`, `WebSocket`, `node:test`). Frontend (`Tools/AgentHarness/frontend/`, React + TypeScript + Vite build tĩnh) và kiểm thử phát triển được dùng các gói đã khóa phiên bản trong lockfile trên máy phát triển, kiểm thử và đóng gói. Bản **Windows Portable** production chỉ chứa backend và tài sản giao diện đã build (`dist/`), khởi chạy với **`0 node_modules`** và **`0` bước build runtime**.
 - **Tuyệt đối không commit secret:** chạy `node Tools/AIControlPlane/scan_secrets.mjs` (`0/0`) trước mỗi lần commit/push; tuyệt đối không commit `owner_local_secret.key`, `*.db`, `.env*`, `agents/branches/**`.
 - **Không tự `git push --force`** hay ghi đè lịch sử remote; chỉ `git commit`/`git push` khi Owner yêu cầu rõ ràng.
 - **Kỷ luật bằng chứng:** `FILE EXISTS != PRODUCTION BEHAVIOR EXISTS · IT COMPILES != IT IS WIRED · I READ IT != I TESTED IT`.

@@ -4,12 +4,16 @@
  */
 import fileSystem from 'node:fs';
 import http from 'node:http';
+import { createServer as createEncryptedServer } from 'node:https';
+import { createSecureContext } from 'node:tls';
 import filePath from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createFileSystemError } from '../core/safe_file_system_operation.mjs';
+import { hashProjectRoot } from '../core/workspace_isolation.mjs';
 import { createHarnessEngine, probeCodexAppServerLive, probeAgyModelsLive } from '../models/harness_engine.mjs';
 import { createRemoteAccessController, isAllowedRemoteHostHeader, isLoopbackHostHeader } from './remote_access.mjs';
+import { loadFrontendDistribution } from './frontend_distribution.mjs';
 
 const srcDir = fileURLToPath(new URL('../', import.meta.url));
 const DEFAULT_FOLDER_PICKER_TITLE = 'Chọn thư mục dự án — Agent Harness';
@@ -232,12 +236,12 @@ function isJavaScriptObjectNotationContentType(contentTypeHeader) {
 }
 
 /** Kiểm tra Origin của yêu cầu đăng nhập (nếu trình duyệt gửi kèm) có khớp Host hợp lệ hay không. */
-function isAllowedLoginOrigin(originHeader, hostHeader) {
+function isAllowedLoginOrigin(originHeader, hostHeader, protocol) {
   if (originHeader === undefined) return true;
   if (typeof originHeader !== 'string' || typeof hostHeader !== 'string') return false;
   try {
     const parsedOrigin = new URL(originHeader);
-    if ((parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:')
+    if (parsedOrigin.protocol !== protocol
       || parsedOrigin.username !== '' || parsedOrigin.password !== '') {
       return false;
     }
@@ -264,6 +268,23 @@ const staticFiles = new Map([
 const orchestrationRoutes = new Map([
   ['GET /api/model-policy', ['modelPolicy', []]],
   ['GET /api/account-profiles', ['profiles', [], ['projectId']]],
+  ['GET /api/account-profiles/antigravity/wsl-environments', ['antigravityWindowsSubsystemEnvironments', [], ['projectId']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/inspect', ['inspectAntigravityWindowsSubsystemEnvironment',
+    ['distributionName'], ['projectId', 'linuxUser']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/create', ['createAntigravityWindowsSubsystemEnvironment',
+    ['sourceDistributionName', 'newDistributionName'], ['projectId']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/sign-in', ['startAntigravityWindowsSubsystemSignIn',
+    ['distributionName'], ['linuxUser', 'replaceExisting', 'projectId']]],
+  ['GET /api/account-profiles/antigravity/wsl-environments/sign-in', ['readAntigravityWindowsSubsystemSignIn', ['loginId']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/sign-in/submit-code', ['submitAntigravityWindowsSubsystemSignInCode',
+    ['loginId', 'authorizationCode']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/sign-in/cancel', ['cancelAntigravityWindowsSubsystemSignIn', ['loginId']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/sign-out', ['signOutAntigravityWindowsSubsystemEnvironment',
+    ['distributionName'], ['linuxUser', 'projectId']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/delete-distribution', ['deleteAntigravityWindowsSubsystemEnvironment',
+    ['distributionName', 'confirmDistributionName'], ['projectId']]],
+  ['POST /api/account-profiles/antigravity/wsl-bindings', ['bindAntigravityWindowsSubsystem',
+    ['distributionName', 'linuxUser'], ['projectId', 'label', 'antigravityExecutable']]],
   ['POST /api/account-profiles', ['registerProfile', ['profileId', 'provider', 'workspaceType'],
     ['projectId', 'authDir', 'autoCreateAuthDir', 'bindingId', 'fastMode', 'priority',
       'canonicalUserId', 'workspaceId', 'workspaceName', 'displayLabel', 'planType', 'complianceStatus']]],
@@ -273,19 +294,12 @@ const orchestrationRoutes = new Map([
     ['status', 'fastMode', 'priority', 'displayLabel', 'complianceStatus']]],
   ['POST /api/account-profiles/delete', ['deleteProfile', ['profileId']]],
   ['POST /api/account-profiles/reorder', ['reorderProfiles', ['orderedProfileIds']]],
-  ['POST /api/account-profiles/refresh', ['refreshProfileUsage', ['profileId'], ['force']]],
+  ['POST /api/account-profiles/refresh', ['refreshProfileUsage', [], ['profileId', 'force', 'refreshCapabilities']]],
   ['POST /api/account-profiles/capabilities/refresh', ['refreshProfileCapabilities', ['profileId']]],
   ['POST /api/account-profiles/discover-workspaces', ['discoverWorkspaces', ['profileId']]],
   ['POST /api/account-profiles/sign-in', ['startAccountLogin', ['provider'], ['projectId']]],
   ['GET /api/account-profiles/sign-in', ['readAccountLogin', ['loginId'], ['projectId']]],
   ['POST /api/account-profiles/sign-in/cancel', ['cancelAccountLogin', ['loginId'], ['projectId']]],
-  ['GET /api/approvals/cross-provider', ['listCrossProviderApprovals', [], ['status']]],
-  ['POST /api/approvals/cross-provider', ['requestCrossProviderApproval', ['fromProvider', 'toProvider', 'targetModel', 'reason'],
-    ['projectId', 'sessionId', 'taskId', 'fromProfileId', 'toProfileId', 'fromWorkspaceType',
-      'toWorkspaceType', 'dataClassification', 'role', 'targetEffort', 'capabilitySummary']]],
-  ['POST /api/approvals/cross-provider/decide', ['decideCrossProviderApproval', ['approvalId', 'decision'], ['decisionChannel']]],
-  ['POST /api/approvals/cross-provider/consume', ['consumeCrossProviderApproval', ['sourceProfile', 'targetProfile'],
-    ['approvalId', 'expectedProjectId', 'expectedSessionId', 'dataClassification']]],
   ['GET /api/compliance/revocations', ['listComplianceRevocations', []]],
   ['POST /api/compliance/revocations', ['revokeCompliancePolicy', ['policyKey', 'reason'], ['minHarnessVersion']]],
   ['POST /api/sessions/authority/acquire', ['acquireSessionAuthority', ['orchestratorId'],
@@ -302,7 +316,11 @@ const orchestrationRoutes = new Map([
   ['GET /api/orchestration/status', ['orchestrationStatus', ['projectId']]],
   ['POST /api/orchestration/start', ['start', ['projectId', 'profileId', 'orchestratorGeneration']]],
   ['POST /api/orchestration/resume', ['resume', ['orchestratorGeneration']]],
-  ['POST /api/workers/dispatch', ['dispatch', ['orchestratorGeneration', 'requestId', 'taskId', 'laneId', 'grantId', 'role', 'model', 'effort', 'profileId']]],
+  ['POST /api/workers/dispatch', ['dispatch', ['orchestratorGeneration', 'taskId', 'laneId', 'grantId', 'role', 'model', 'effort', 'profileId'],
+    ['requestId', 'resumeIntentId', 'ownershipLeaseVersion']]],
+  ['GET /api/lanes/dependencies', ['readLaneDependencies', ['laneId'], ['projectId']]],
+  ['POST /api/lanes/dependencies', ['registerLaneDependencies', ['laneId', 'dependencyEdges'],
+    ['projectId', 'checkpointRevision', 'grantId', 'checkpoint']]],
   ['POST /api/workers/commit', ['commit', ['orchestratorGeneration', 'runId']]],
   ['POST /api/steering', ['steer', ['orchestratorGeneration', 'requestId', 'taskId', 'body'], ['kind', 'laneIds']]],
   ['POST /api/steering/resolve', ['resolveSteering', ['orchestratorGeneration', 'steeringId', 'decision']]],
@@ -328,7 +346,15 @@ function errorResponse(error) {
     'ERR_JANITOR_CLOSING', 'ERR_PROVIDER_ADAPTER_UNAVAILABLE', 'ERR_PROCESS_IDENTITY_UNKNOWN',
     'ERR_DOCTOR_PROJECT_UNAVAILABLE'].includes(code)) return fail(503);
   if (code === 'ERR_SUBAGENT_SPAWN_LOCKED') return fail(429);
-  if (['ERR_PROFILE_WORKSPACE_MISMATCH', 'ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED'].includes(code)) return fail(409);
+  if (code === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE') return fail(503);
+  if (code === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_VERSION_REQUIRED') return fail(400);
+  if (['ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED', 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_DISTRIBUTION_EXISTS',
+    'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_IN_PROGRESS', 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_REPLACE_REQUIRED',
+    'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_NOT_WAITING'].includes(code)) return fail(409);
+  if (['ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED',
+    'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_FAILED'].includes(code)) return fail(502);
+  if (['ERR_PROFILE_WORKSPACE_MISMATCH', 'ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED',
+    'ERROR_ANTIGRAVITY_NATIVE_SINGLE_ACCOUNT_LIMIT'].includes(code)) return fail(409);
   if (['ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED', 'ERR_ANTIGRAVITY_BINDING_REQUIRED',
     'ERROR_COMPLIANCE_PROHIBITED', 'ERROR_COMPLIANCE_REVOKED', 'ERROR_COMPLIANCE_UNKNOWN_POLICY',
     'ERROR_COMPLIANCE_METADATA_EXPIRED', 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED',
@@ -336,6 +362,12 @@ function errorResponse(error) {
     'ERROR_ANTIGRAVITY_WSL_WINDOWS_FALLBACK_BLOCKED', 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED'].includes(code)) {
     return fail(403);
   }
+  if (['POLICY_BLOCKED', 'UNSUPPORTED_BY_ACCOUNT', 'ENTITLEMENT_UNVERIFIED'].includes(code)) {
+    return { ...fail(403), reasonCode: error.reasonCode ?? null };
+  }
+  if (['WAIT_DEPENDENCY', 'STOP_UNVERIFIED', 'WAIT_RESOURCE', 'QUOTA_THRESHOLD_BLOCKED',
+    'ERR_DEPENDENCY_CYCLE_DETECTED', 'ERR_RECEIPT_REVISION_OR_WAL_INVALID', 'ERR_DISPATCH_BINDING_STALE'].includes(code) ||
+    code.startsWith('ERR_RESUME_INTENT_')) return fail(409);
   if (/^ERR_(?:POLICY_|FANOUT_|PROJECT_MISMATCH$|AUTH_DIR_NOT_ALLOWED$|OWNER_REQUIRED$|GRANT_NOT_APPROVED$|GRANT_SLOT_MISMATCH$|PROVIDER_MODEL_MISMATCH$|CUSTOM_PROVIDER_NOT_ALLOWED$)/.test(code)) return fail(403);
   if (/^(?:ERR|ERROR)_[A-Z_]+_NOT_FOUND$/.test(code)) return fail(404);
   if (/^(?:ERR|ERROR)_INVALID_/.test(code) || /_INVALID(?:_INPUT|_PAYLOAD)?$/.test(code) || code === 'ERR_MERKLE_MANIFEST_INVALID') return fail(400);
@@ -343,9 +375,7 @@ function errorResponse(error) {
     'ERROR_TASK_WRITER_STILL_ACTIVE', 'ERROR_PHYSICAL_WRITER_STOP_REQUIRED_BEFORE_HANDOFF',
     'ERROR_CANONICAL_ACCOUNT_WORKSPACE_CONFLICT', 'ERROR_SESSION_AUTHORITY_STALE',
     'ERROR_TASK_OWNERSHIP_NOT_HELD_BY_SOURCE_SESSION', 'ERROR_TASK_OWNERSHIP_VERSION_STALE',
-    'ERROR_TASK_HANDOFF_SAME_SESSION', 'ERROR_OWNER_APPROVAL_REQUIRED',
-    'ERROR_CROSS_PROVIDER_APPROVAL_REQUIRED', 'ERROR_CROSS_PROVIDER_APPROVAL_EXPIRED',
-    'ERROR_CROSS_PROVIDER_APPROVAL_ALREADY_DECIDED', 'ERROR_CROSS_PROVIDER_APPROVAL_SCOPE_MISMATCH'].includes(code)) {
+    'ERROR_TASK_HANDOFF_SAME_SESSION', 'ERROR_OWNER_APPROVAL_REQUIRED'].includes(code)) {
     return fail(409);
   }
   if (/^ERR_(?:ROLLBACK_|GUARDED_ROLLBACK_|COMPANY_WRITER_LOCK_)/.test(code)) return fail(409);
@@ -431,12 +461,37 @@ function getBearerToken(request) {
   return /^Bearer +([^\s,]+)$/i.exec(request.headers.authorization ?? '')?.[1] ?? null;
 }
 
+/** Đọc cặp PEM và bắt lỗi cấu hình TLS trước khi tạo engine hoặc mở listener. */
+export function readHarnessTransportSecurity({
+  certificatePath = process.env.HARNESS_TLS_CERT_PATH,
+  privateKeyPath = process.env.HARNESS_TLS_KEY_PATH,
+} = {}) {
+  if (certificatePath === undefined && privateKeyPath === undefined) return null;
+  try {
+    if (!certificatePath || !privateKeyPath) throw new Error('Cần cấu hình cả chứng thư và khóa riêng TLS.');
+    const credentials = {
+      cert: fileSystem.readFileSync(certificatePath),
+      key: fileSystem.readFileSync(privateKeyPath),
+    };
+    createSecureContext(credentials);
+    return credentials;
+  } catch (cause) {
+    throw createFileSystemError('ERROR_TLS_CONFIGURATION_INVALID', {}, cause);
+  }
+}
+
 /** Bọc engine trong listener HTTP để bootstrap CLI hoặc caller kiểm thử tự chọn cổng. */
-export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...engineOptions }, health) {
+export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, certificatePath, privateKeyPath, ...engineOptions }, health) {
+  const transportSecurity = readHarnessTransportSecurity({ certificatePath, privateKeyPath });
+  const tlsEnabled = transportSecurity !== null;
+  const protocol = tlsEnabled ? 'https:' : 'http:';
+  const frontendDistribution = loadFrontendDistribution(undefined, [...staticFiles.keys(), '/favicon.ico']);
   const { m32 } = engineOptions;
   const engine = createHarnessEngine({ ...engineOptions, repoRoot, dataDir });
-  const server = http.createServer((request, response) => serve(request, response, false));
-  const remoteAccess = createRemoteAccessController({ server, engine, serveRequest: serve, system });
+  /** Dùng cùng cặp TLS đã kiểm cho listener chính và listener truy cập từ xa. */
+  const createListener = (handler) => tlsEnabled ? createEncryptedServer(transportSecurity, handler) : http.createServer(handler);
+  const server = createListener((request, response) => serve(request, response, false));
+  const remoteAccess = createRemoteAccessController({ server, engine, serveRequest: serve, system, createListener, tlsEnabled });
   const loginRateLimitMaximumAttempts = Number.isSafeInteger(engineOptions.loginRateLimitMaximumAttempts)
     && engineOptions.loginRateLimitMaximumAttempts >= 1
     ? engineOptions.loginRateLimitMaximumAttempts
@@ -574,8 +629,22 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     }
     return { ok: true, status: 200, cancelled: !selected, path: selected || null };
   }
+  /** Trả mã của dự án đang xem riêng với binding của supervisor có thể thuộc dự án khác. */
+  function readDesktopWorkspaceState(token) {
+    const result = engine.getFullHarnessState(token);
+    if (!result.ok) return result;
+    let activeProjectIdentifier = null;
+    if (result.activeProject?.projectPath) {
+      try {
+        activeProjectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(result.activeProject.projectPath));
+      } catch {
+        // Thư mục đã bị dời hoặc gỡ. Desktop vẫn có thể mở một dự án khác.
+      }
+    }
+    return { ...result, activeProjectIdentifier };
+  }
   const getRoutes = new Map([
-    ['/api/state', (token) => engine.getFullHarnessState(token)],
+    ['/api/state', readDesktopWorkspaceState],
     ['/api/usage', async (_token, url) => {
       const offline = url.searchParams.get('offline');
       const codexProbe = offline === 'codex' ? null : await probeCodexAppServerLive({ timeoutMs: USAGE_PROBE_TIMEOUT_MS });
@@ -639,6 +708,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/remediation/ledger', (token, url) => engine.getRemediationLedger(token, Object.fromEntries(url.searchParams))],
     ['/api/project/rules-and-skills/merged', (token, url) => engine.getMergedRulesAndSkills(token, { projectPath: url.searchParams.get('projectPath') })],
     ['/api/remote/web-access', remoteAccess.getStatus],
+    ['/api/remote-access/tokens', engine.listRemoteTokens],
   ]);
   const ownerPostRoutes = new Map([
     ['/api/chat/stream', engine.sendChatMessage],
@@ -646,6 +716,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/chat/stop', engine.stopChatRun],
     ['/api/chat/rewind/preview', engine.previewChatRewind],
     ['/api/chat/rewind', engine.rewindChatConversation],
+    ['/api/chat/rewind/confirm', engine.rewindChatConversation],
     ['/api/chat/compact', engine.compactChatConversation],
     ['/api/chat/attachments', engine.createChatAttachment],
     ['/api/system/pick-folder', pickFolder],
@@ -655,7 +726,13 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     ['/api/remote/control', engine.controlRemoteDaemon],
     ['/api/remote/keep-awake', engine.controlKeepAwake],
     ['/api/remote/web-access', remoteAccess.setEnabled],
+    ['/api/remote-access/tokens/revoke', engine.revokeRemoteToken],
     ['/api/tasks/delete', engine.deleteSessionTask],
+  ]);
+  const approvalMutationRoutes = new Set([
+    '/api/tasks', '/api/tasks/delete', '/api/tickets/voice-draft', '/api/tickets/confirm-draft',
+    '/api/tickets/discard-draft', '/api/grants/approve', '/api/reviews/shadow-diff',
+    '/api/reviews/shadow-diff/adjudicate', '/api/remote/approve',
   ]);
 
   /** Xác thực Owner, kiểm tra payload rồi chuyển yêu cầu tới operation orchestration.
@@ -668,7 +745,8 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
    * @returns {Promise<void>} Hoàn tất sau khi gửi phản hồi hoặc giao SSE cho engine.
    * @throws {Error} Khi query hoặc payload chứa trường không hợp lệ.
    */
-  async function handleOrchestration(request, response, url, [operation, required, optional = []], token, auth) {
+  async function handleOrchestration(request, response, url, [operation, required, optional = []], token, auth,
+    pathFields = {}) {
     if (auth.session.role !== 'OWNER') return sendJson(response, { ok: false, status: 403, error: 'ERR_OWNER_REQUIRED' });
     if (operation !== 'doctor' && m32 === undefined) {
       return sendJson(response, { ok: false, status: 503, error: 'ERR_M32_NOT_CONFIGURED' });
@@ -683,12 +761,13 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
       input = Object.fromEntries(url.searchParams);
       if (url.searchParams.size !== Object.keys(input).length) throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
     }
-    if (required.some((key) => !Object.hasOwn(input, key)) ||
+    if ((operation === 'dispatch' && !Object.hasOwn(input, 'requestId') && !Object.hasOwn(input, 'resumeIntentId')) ||
+      required.some((key) => !Object.hasOwn(input, key)) ||
       Object.keys(input).some((key) => !required.includes(key) && !optional.includes(key))) {
       throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
     }
     if (operation === 'stream' && request.headers['last-event-id'] !== undefined) input.lastEventId = request.headers['last-event-id'];
-    const result = await engine.orchestrationRequest(operation, token, input, response);
+    const result = await engine.orchestrationRequest(operation, token, { ...input, ...pathFields }, response);
     if (result !== null) sendJson(response, result);
   }
 
@@ -715,12 +794,51 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
       return sendJson(response, { ok: false, status: 400, error: 'INVALID_REQUEST_URL' });
     }
     const token = getBearerToken(request);
-    const isStatic = request.method === 'GET' && staticFiles.has(url.pathname);
+    const rawPathname = request.url.split('?', 1)[0];
+    const matchesRawPathname = rawPathname === url.pathname;
+    const frontendAsset = frontendDistribution.get(url.pathname);
+    const legacyAsset = staticFiles.get(url.pathname);
+    const requestsFavicon = request.method === 'GET' && matchesRawPathname && url.pathname === '/favicon.ico';
+    const isStatic = request.method === 'GET' && matchesRawPathname && Boolean(frontendAsset || legacyAsset);
     const isLogin = request.method === 'POST' && url.pathname === '/api/auth/login';
     // Remote chỉ cho phép login và static trước xác thực khi đường dẫn gốc khớp URL đã phân tích.
-    const isPublicRemoteRoute = (isStatic || isLogin) && request.url.split('?', 1)[0] === url.pathname;
-    const remoteAuth = remoteRequest && !isPublicRemoteRoute ? engine.requireOwner(token) : null;
+    const isPublicRemoteRoute = isStatic || requestsFavicon || (isLogin && matchesRawPathname);
+    const remoteAuth = remoteRequest && !isPublicRemoteRoute ? engine.requireOwner(token, { remoteOnly: true }) : null;
     if (remoteAuth && !remoteAuth.ok) return sendJson(response, remoteAuth);
+    if (request.method === 'GET' && !matchesRawPathname) {
+      return sendJson(response, { ok: false, status: 404, error: 'NOT_FOUND' });
+    }
+    const removedCrossProviderRoute = matchesRawPathname && (
+      (request.method === 'GET' && url.pathname === '/api/approvals/cross-provider') ||
+      (request.method === 'POST' &&
+        /^\/api\/approvals\/cross-provider(?:\/(?:[^/]+\/)?(?:decide|consume))?$/u.test(url.pathname))
+    );
+    if (removedCrossProviderRoute) {
+      const ownership = remoteAuth ?? engine.requireOwner(token);
+      return sendJson(response, ownership.ok
+        ? { ok: false, status: 410, error: 'ERROR_CROSS_PROVIDER_HANDOFF_REMOVED' }
+        : ownership);
+    }
+    const bindingRemoval = request.method === 'DELETE' && matchesRawPathname &&
+      /^\/api\/account-profiles\/antigravity\/wsl-bindings\/([a-f0-9]{32})$/u.exec(url.pathname);
+    if (bindingRemoval) {
+      const ownership = remoteAuth ?? engine.requireOwner(token);
+      if (!ownership.ok) return sendJson(response, ownership);
+      return handleOrchestration(request, response, url,
+        ['unbindAntigravityWindowsSubsystem', [], ['projectId']], token, ownership, { bindingId: bindingRemoval[1] });
+    }
+    const classificationRoute = ['GET', 'PUT'].includes(request.method) && matchesRawPathname &&
+      /^\/api\/projects\/([a-f0-9]{64})\/data-classification$/u.exec(url.pathname);
+    if (classificationRoute) {
+      const ownership = remoteAuth ?? engine.requireOwner(token);
+      if (!ownership.ok) return sendJson(response, ownership);
+      if (url.search) return sendJson(response, { ok: false, status: 400, error: 'ERROR_INVALID_DATA_CLASSIFICATION' });
+      if (request.method === 'GET') return sendJson(response, engine.getProjectDataClassification(token, classificationRoute[1]));
+      const payload = await readBody(request);
+      if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
+      return sendJson(response, engine.setProjectDataClassification(token, classificationRoute[1], payload.body));
+    }
+    if (request.method === 'GET' && url.pathname === '/api/projects') return sendJson(response, engine.listProjects(token));
     if (remoteRequest && request.method === 'POST' && url.pathname === '/api/system/pick-folder') {
       return sendJson(response, { ok: false, status: 403, error: 'ERROR_REMOTE_FOLDER_PICKER_FORBIDDEN' });
     }
@@ -728,7 +846,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
       if (!isJavaScriptObjectNotationContentType(request.headers['content-type'])) {
         return sendJson(response, { ok: false, status: 415, error: 'ERROR_UNSUPPORTED_MEDIA_TYPE' });
       }
-      if (!isAllowedLoginOrigin(request.headers.origin, host)) {
+      if (!isAllowedLoginOrigin(request.headers.origin, host, protocol)) {
         return sendJson(response, { ok: false, status: 403, error: 'ERROR_INVALID_ORIGIN' });
       }
       const peerKey = typeof peer === 'string' && peer.length > 0 ? peer : 'unknown';
@@ -743,6 +861,10 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
       if (remoteRequest && !remoteAccess.isEnabled()) {
         return sendJson(response, { ok: false, status: 403, error: 'LOCAL_HOST_REQUIRED' });
       }
+      // Một yêu cầu song song có thể chạm ngưỡng trong khi yêu cầu này còn đang truyền body.
+      if (readActiveFailedLoginTimestamps(peerKey, Date.now()).length >= loginRateLimitMaximumAttempts) {
+        return sendJson(response, { ok: false, status: 429, error: 'ERROR_AUTHENTICATION_RATE_LIMITED' });
+      }
       const loginResult = engine.login(payload.body, { remote: remoteRequest });
       if (loginResult.status === 401) recordFailedLoginAttempt(peerKey, Date.now());
       else if (loginResult.ok) clearFailedLoginAttempts(peerKey);
@@ -752,12 +874,17 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
       request.socket.remoteAddress === '127.0.0.1') {
       return sendJson(response, health);
     }
+    // Bản dựng đã nhúng biểu tượng; trình duyệt hỏi URL mặc định có thể dừng tại đây.
+    if (requestsFavicon) {
+      response.writeHead(204);
+      return response.end();
+    }
     if (isStatic) {
-      const [file, contentType] = staticFiles.get(url.pathname);
+      const asset = frontendAsset ?? { filePath: filePath.join(srcDir, legacyAsset[0]), contentType: legacyAsset[1] };
       // Chỉ đọc đích cố định trong allowlist. URL của request không được dùng làm đường dẫn trên đĩa.
-      const contents = await fileSystem.promises.readFile(filePath.join(srcDir, file));
+      const contents = await fileSystem.promises.readFile(asset.filePath);
       response.writeHead(200, {
-        'Content-Type': contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        'Content-Type': asset.contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
       });
       return response.end(contents);
     }
@@ -840,6 +967,13 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     // Sau login và static, xác thực Bearer theo quyền của route trước khi chuyển sang orchestration.
     const auth = remoteAuth ?? (ownerRoute || isChatReadRoute ? engine.requireOwner(token) : engine.requireAuth(token));
     if (!auth.ok) return sendJson(response, auth);
+    if (auth.authorizationExpiresAtUtc && (url.pathname === '/api/events/stream' || url.pathname === '/api/chat/events')) {
+      const remainingMilliseconds = Date.parse(auth.authorizationExpiresAtUtc) - Date.now();
+      if (remainingMilliseconds <= 0) return sendJson(response, { ok: false, status: 401, error: 'UNAUTHORIZED' });
+      const expiryTimer = setTimeout(() => response.destroy(), remainingMilliseconds);
+      expiryTimer.unref();
+      response.once('close', () => clearTimeout(expiryTimer));
+    }
     if (isChatAttachmentUploadRoute) {
       const input = Object.fromEntries(url.searchParams);
       const ownership = engine.authorizeChatAttachmentUpload(token, input);
@@ -869,7 +1003,9 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     }
     const payload = await readBody(request);
     if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
-    return sendJson(response, await route(token, payload.body, response, request));
+    const result = await route(token, payload.body, response, request);
+    if (result.ok && approvalMutationRoutes.has(url.pathname)) engine.publishApprovalChange();
+    return sendJson(response, result);
   }
 
   /** Chạy handler HTTP và chuyển lỗi thành JSON, hoặc đóng response nếu header đã gửi.
@@ -916,5 +1052,5 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, ...eng
     return closing;
   }
 
-  return { server, engine, close };
+  return { server, engine, close, tlsEnabled };
 }

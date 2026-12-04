@@ -4,12 +4,9 @@ import filePath from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { startCodexTurnProcess } from "./codex_turn_process.mjs";
 import { checkAssignmentGrantSlot, consumeAssignmentGrantSlot } from "./assignment_grant.mjs";
+import { evaluateModelAvailability, loadModelPolicy } from "../../../../Tools/AgentHarness/src/core/model_policy.mjs";
 
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-const approved = new Map([
-  ["gpt-6.2-sol", ["high", "xhigh"]],
-  ["gpt-6.2-astra", ["high", "medium"]],
-]);
 const X23_BRANCH_SLUGS = new Set([
   "lane1-m4-1-2a",
   "lane2-m4-1-2b",
@@ -550,7 +547,6 @@ export async function codexTurn(resume, args) {
   if (
     positionalArgs.length < 4 ||
     positionalArgs.length > 5 ||
-    (!approved.get(model)?.includes(effort) && !ticketModelCandidate) ||
     (ticketModelCandidate && (!grantTask || !grantSlot)) ||
     (resume && !uuid.test(identity))
   )
@@ -571,6 +567,14 @@ export async function codexTurn(resume, args) {
   const grantPreflight = grantTask && grantSlot
     ? checkAssignmentGrantSlot(root, grantTask, grantSlot, { provider: "codex", model, effort })
     : null;
+  const policy = loadModelPolicy({ policyPath: new URL("../../../config/model-policy.json", import.meta.url) });
+  const modelAvailability = evaluateModelAvailability({ policy, provider: "codex", modelId: model, effort,
+    role: grantPreflight?.slot.role ?? null });
+  if (modelAvailability.status === "POLICY_BLOCKED" ||
+      (!ticketModelCandidate && (!Object.hasOwn(policy.providers.codex.models, model) ||
+        !policy.providers.codex.efforts.includes(effort)))) {
+    throw new Error(`Model hoặc effort Codex vi phạm chính sách (${modelAvailability.reasonCode}).`);
+  }
   let resolvedProfileDir = null;
   if (accountProfile) {
     resolvedProfileDir = checkedPath(accountProfile);
@@ -806,10 +810,8 @@ export async function codexTurn(resume, args) {
     });
     verifiedGrantSlot = consumedGrant.slot;
   }
-  const fastMode =
-    verifiedGrantSlot?.ticketPolicyId === "M4-X23" &&
-    verifiedGrantSlot.serviceTier === "fast";
-  if (ticketModelCandidate && !fastMode) {
+  const fastMode = verifiedGrantSlot?.fastMode === true || verifiedGrantSlot?.serviceTier === "fast";
+  if (ticketModelCandidate && (verifiedGrantSlot?.ticketPolicyId !== "M4-X23" || !fastMode)) {
     throw new Error("GPT-6 Luna Max requires an eligible M4-X23 Assignment Grant.");
   }
   /** Lưu trạng thái lượt vào binding theo lane và UUID, rồi cập nhật manifest của lane.

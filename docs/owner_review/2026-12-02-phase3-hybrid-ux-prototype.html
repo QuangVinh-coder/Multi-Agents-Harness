@@ -1,0 +1,1838 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Mission Control · Multi-Agents-Harness</title>
+  <style>
+    :root {
+      --mono: "Cascadia Mono", Consolas, monospace;
+      --body: "Segoe UI", system-ui, sans-serif;
+    }
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --canvas: #141C27;
+      --chat: #171F2B;
+      --surface: #1B2634;
+      --card: #222F40;
+      --composer: #1E2B3A;
+      --input: #151E2A;
+      --raised: var(--card);
+      --hover: #28384A;
+      --line: #304052;
+      --heading: #E3EAF2;
+      --text: #CDD7E3;
+      --muted: #9EADC0;
+      --quiet: var(--muted);
+      --accent: #53C7B7;
+      --accent-fill: var(--accent);
+      --accent-ink: #142A2A;
+      --accent-soft: #203B40;
+      --blue: #739CC6;
+      --success: #86C8A6;
+      --warning: #D9B878;
+      --warning-soft: #302A24;
+      --danger: #E09393;
+      --danger-soft: #362A31;
+    }
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --canvas: #f5f7fa;
+      --surface: #ffffff;
+      --raised: #eaf0f5;
+      --hover: #dde7ee;
+      --line: #cbd5e1;
+      --text: #172434;
+      --muted: #435367;
+      --quiet: #506278;
+      --accent: #086358;
+      --accent-fill: #086358;
+      --accent-ink: #ffffff;
+      --accent-soft: #daf3ee;
+      --blue: #205898;
+      --warning: #774807;
+      --warning-soft: #fff1dc;
+      --danger: #9e2738;
+      --danger-soft: #fce8ec;
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { margin: 0; min-width: 0; }
+    body { background: var(--canvas); color: var(--text); font: 14px/1.48 var(--body); }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button, select, summary { cursor: pointer; }
+    button, input, select, textarea {
+      border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
+    }
+    button { padding: 7px 10px; }
+    button:hover:not(:disabled), summary:hover { background: var(--hover); color: var(--text); }
+    button:disabled { cursor: default; opacity: .52; }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    input, select, textarea { padding: 8px 10px; min-width: 0; }
+    textarea { resize: vertical; }
+    h1, h2, h3, p { margin: 0; }
+    :is(h1, h2, h3), .brand strong { color: var(--heading, inherit); }
+    h1 { font-size: 28px; line-height: 1.15; letter-spacing: -.045em; }
+    h2 { font-size: 17px; letter-spacing: -.025em; }
+    h3 { font-size: 14px; }
+    small, .small { font-size: 12px; }
+    code, pre, .mono { font-family: var(--mono); }
+    [hidden] { display: none !important; }
+    .symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .icon { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    .muted { color: var(--muted); }
+    .quiet { color: var(--quiet); }
+    .accent { color: var(--accent); }
+    .warning { color: var(--warning); }
+    .danger { color: var(--danger); }
+    .row { display: flex; align-items: center; gap: 8px; }
+    .between { justify-content: space-between; }
+    .wrap { flex-wrap: wrap; }
+    .stack { display: grid; gap: 12px; }
+    .grow { flex: 1; min-width: 0; }
+    .kicker { font: 11px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--quiet); }
+    .icon-button, .compact-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .icon-button { min-width: 32px; height: 33px; padding: 5px; }
+    .primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--accent-ink); font-weight: 700; }
+    .primary:hover:not(:disabled) { background: var(--accent-fill); color: var(--accent-ink); filter: brightness(.92); }
+    .ghost { background: transparent; border-color: transparent; }
+    .tag { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px; color: var(--muted); font: 11px/1.5 var(--mono); }
+    .tag.accent { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: currentColor; }
+    .shell { max-width: 1680px; height: 100vh; height: 100dvh; display: flex; flex-direction: column; margin-inline: auto; }
+    .preview-bar { min-height: 56px; padding: 9px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--canvas); }
+    .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .brand-mark { display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); width: 34px; height: 34px; border-radius: 8px; border: 1px solid var(--line); flex: none; }
+    .brand-mark .icon { width: 20px; height: 20px; }
+    .brand strong { display: block; font-size: 14px; letter-spacing: -.02em; }
+    .segmented { display: inline-flex; padding: 3px; gap: 3px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+    .segmented button { background: transparent; border-color: transparent; padding: 4px 8px; font-size: 12px; color: var(--muted); }
+    .segmented button[aria-pressed="true"] { background: var(--raised); border-color: var(--line); color: var(--text); }
+    .application { --sidebar-width: 246px; --control-width: 328px; display: flex; flex: 1; flex-direction: column; min-height: 0; width: 100%; max-width: 1440px; margin-inline: auto; }
+    .approval-banner { width: 100%; min-height: 41px; display: flex; align-items: center; gap: 9px; justify-content: space-between; padding: 7px 17px; border: 0; border-block-end: 1px solid var(--line); border-radius: 0; text-align: left; color: var(--warning); background: var(--warning-soft); z-index: 2; }
+    .approval-banner:hover:not(:disabled) { color: var(--warning); background: var(--warning-soft); filter: brightness(1.08); }
+    .workspace { flex: 1; display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--control-width); min-height: 0; }
+    .sidebar, .center, .control { position: relative; min-width: 0; min-height: 0; }
+    .sidebar, .control { display: flex; flex-direction: column; background: var(--surface); }
+    .sidebar { border-inline-end: 1px solid var(--line); }
+    .control { border-inline-start: 1px solid var(--line); }
+    .rail-header, .view-header { display: flex; align-items: center; justify-content: space-between; min-height: 62px; padding: 10px 15px; gap: 8px; border-bottom: 1px solid var(--line); }
+    .rail-header h2 { font-size: 14px; }
+    .rail-header small { display: block; }
+    .rail-body { overflow: auto; scrollbar-width: thin; min-height: 0; }
+    .rail-footer { margin-top: auto; border-top: 1px solid var(--line); padding: 10px 13px; }
+    .sidebar-section { padding: 14px 10px 0; }
+    .sidebar-section > .row, .sidebar-section > .kicker { margin: 0 4px 7px; }
+    .nav-list { display: grid; gap: 3px; }
+    .nav-button { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 32px; text-align: left; color: var(--muted); border-color: transparent; background: transparent; padding: 5px 7px; position: relative; }
+    .nav-button[aria-current="true"], .nav-button[aria-current="page"] { background: var(--accent-soft); color: var(--accent); }
+    .nav-button .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .session-search { width: 100%; background: var(--canvas); font-size: 12px; padding-block: 6px; margin-bottom: 5px; }
+    .mobile-menu-trigger { display: none; }
+    .resize-handle { position: absolute; top: 0; bottom: 0; width: 9px; z-index: 3; cursor: col-resize; touch-action: none; }
+    .sidebar .resize-handle { right: -5px; }
+    .control .resize-handle { left: -5px; }
+    .resize-handle:hover, .resize-handle:focus-visible { background: var(--accent); opacity: .6; }
+    .application[data-sidebar-collapsed="true"] { --sidebar-width: 46px !important; }
+    .application[data-control-collapsed="true"] { --control-width: 46px !important; }
+    .application[data-sidebar-collapsed="true"] .sidebar .collapsible,
+    .application[data-control-collapsed="true"] .control .collapsible { display: none; }
+    .application[data-sidebar-collapsed="true"] .sidebar .rail-header,
+    .application[data-control-collapsed="true"] .control .rail-header { justify-content: center; padding-inline: 0; }
+    .application[data-focus="chat"] .workspace, .application[data-focus="control"] .workspace { grid-template-columns: minmax(0, 1fr); }
+    .application[data-focus="chat"] :is(.sidebar, .control), .application[data-focus="control"] :is(.sidebar, .center) { display: none; }
+    .application[data-focus="control"] .control-content { width: min(100%, 760px); margin-inline: auto; }
+    .application[data-focus="control"] .control { border: 0; }
+    .application[data-focus] .resize-handle { display: none; }
+    .center, .view { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .view { flex: 1; }
+    .view-header { padding-inline: 20px; background: var(--surface); }
+    .view-header h2 { line-height: 1.25; }
+    .context-button { padding: 4px 6px; font: 11px/1.5 var(--mono); max-width: 100%; text-align: left; }
+    .execution-bar { border-bottom: 1px solid var(--line); display: flex; padding: 8px 18px; gap: 8px; flex-wrap: wrap; }
+    .execution-badge { padding: 3px 7px; font-size: 11px; border-radius: 5px; border: 1px solid var(--line); color: var(--muted); }
+    .execution-badge.running { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+    .chat-scroll, .page-scroll { overflow: auto; min-height: 0; flex: 1; scrollbar-width: thin; }
+    .chat-inner { max-width: 840px; margin-inline: auto; padding: 21px 24px; }
+    .chat-intro { padding-bottom: 16px; margin-bottom: 14px; border-bottom: 1px solid var(--line); }
+    .chat-intro p { margin-top: 6px; }
+    .avatar { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 7px; border: 1px solid var(--line); background: var(--raised); color: var(--blue); }
+    .avatar.agent { color: var(--accent); background: var(--accent-soft); }
+    .message { display: flex; gap: 10px; margin: 12px 0; align-items: flex-start; }
+    .message-body { min-width: 0; flex: 1; }
+    .message-body p { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .timeline { margin-top: 10px; background: var(--card, var(--surface)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+    .timeline details + details { border-top: 1px solid var(--line); }
+    .timeline summary { padding: 7px 10px; }
+    .timeline summary span { font-size: 12px; }
+    .timeline summary > .row { display: inline-flex; width: calc(100% - 17px); vertical-align: top; }
+    .timeline details p { margin: 0; padding: 0 12px 9px 23px; font-size: 12px; color: var(--muted); }
+    .response { line-height: 1.55; }
+    .response[data-streaming="true"]::after { content: ""; display: inline-block; width: 6px; height: 1em; margin-left: 3px; background: var(--accent); vertical-align: -.12em; animation: blink 1s steps(2, start) infinite; }
+    @keyframes blink { to { opacity: .2; } }
+    .composer-area { padding: 0 20px 12px; background: var(--canvas); }
+    .composer { margin-inline: auto; max-width: 840px; background: var(--composer, var(--surface)); border: 1px solid var(--line); border-radius: 10px; }
+    .composer:focus-within { border-color: var(--quiet); }
+    .composer textarea { display: block; width: 100%; min-height: 63px; max-height: 32vh; border: 0; padding: 11px 12px; background: transparent; }
+    .composer textarea:focus-visible { outline-offset: -2px; }
+    .composer-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; padding: 7px; border-top: 1px solid var(--line); }
+    .composer-toolbar select { font-size: 12px; max-width: 100%; padding: 5px 4px; }
+    #model-select { width: 216px; }
+    #track-select { width: 160px; }
+    #lane-select { width: 132px; }
+    .composer-toolbar button { padding: 5px 8px; font-size: 12px; }
+    .composer-field { display: grid; gap: 2px; min-width: 0; max-width: 100%; }
+    .composer-field > span { padding-left: 3px; font-size: 10px; color: var(--muted); }
+    .composer-note { padding: 0 9px 8px; font-size: 12px; }
+    .chat-footnote { display: flex; justify-content: space-between; align-items: center; gap: 8px; max-width: 840px; margin: 5px auto 0; }
+    .chat-footnote button { padding: 3px 6px; font-size: 11px; }
+    .control-tabs { display: grid; grid-template-columns: 1fr 1.1fr .8fr; gap: 4px; padding: 9px; border-bottom: 1px solid var(--line); }
+    .control-tabs button { border-color: transparent; padding: 6px 3px; white-space: nowrap; font-size: 11px; color: var(--muted); }
+    .control-tabs button[aria-pressed="true"] { background: var(--raised); border-color: var(--line); color: var(--text); }
+    .control-content { padding: 12px; }
+    .control-content > .row { margin-bottom: 10px; }
+    .card { background: var(--card, var(--surface)); border: 1px solid var(--line); border-radius: 9px; padding: 13px; min-width: 0; overflow-wrap: anywhere; }
+    .control .card { background: var(--card, var(--canvas)); }
+    .lane-card .lane-steps { display: grid; gap: 6px; padding-block: 9px 2px; }
+    .progress { display: block; width: 100%; height: 6px; border: 0; border-radius: 8px; overflow: hidden; background: var(--raised); color: var(--accent); accent-color: currentColor; }
+    .progress::-webkit-progress-bar { background: var(--raised); }
+    .progress::-webkit-progress-value { background: currentColor; border-radius: 8px; }
+    .progress::-moz-progress-bar { background: currentColor; border-radius: 8px; }
+    .progress.warning { color: var(--warning); }
+    .progress.danger { color: var(--danger); }
+    .page-body { max-width: 960px; margin-inline: auto; padding: 23px 23px 28px; display: grid; gap: 14px; }
+    .page-body > header p { margin-top: 6px; }
+    .account-card.drag-over { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .account-grip { cursor: grab; }
+    .account-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); gap: 6px; margin-top: 8px; }
+    .account-details div { background: var(--raised); padding: 6px; border-radius: 5px; }
+    .meter-label { margin-bottom: 4px; }
+    .meter-summary { display: grid; justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
+    .meter + .meter { margin-top: 8px; }
+    .notice { padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); }
+    .notice.danger { background: var(--danger-soft); }
+    .notice.warning { background: var(--warning-soft); }
+    .approval-actions button { flex: 1; }
+    .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 8px; }
+    .fields label, .form-label { display: grid; gap: 4px; min-width: 0; }
+    .fields select { width: 100%; }
+    .json-editor { width: 100%; min-height: 290px; font: 12px/1.6 var(--mono); tab-size: 2; }
+    .diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+    .diff > section + section { border-inline-start: 1px solid var(--line); }
+    .diff h3 { padding: 7px 10px; background: var(--raised); }
+    .diff pre { margin: 0; padding: 10px; overflow: auto; font-size: 12px; color: var(--danger); background: var(--danger-soft); min-height: 112px; }
+    .diff section + section pre { color: var(--accent); background: var(--accent-soft); }
+    .audit-entry { border-top: 1px solid var(--line); padding-top: 8px; }
+    .status-footer { border-top: 1px solid var(--line); display: flex; justify-content: space-between; padding: 5px 12px; background: var(--surface); }
+    .bottom-navigation { display: none; }
+    .counter { border-radius: 10px; padding: 1px 5px; background: var(--danger-soft); color: var(--danger); font: 11px var(--mono); }
+    .toast { position: fixed; z-index: 10; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: min(90vw, 520px); border: 1px solid var(--line); box-shadow: 0 6px 20px #0002; border-radius: 8px; background: var(--raised); padding: 8px 13px; }
+    dialog { background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; width: min(92vw, 430px); max-height: 80dvh; padding: 14px; }
+    dialog::backdrop { background: #070b12a8; }
+    .application[data-preview="mobile"] { max-width: 375px; border-inline: 1px solid var(--line); }
+    .application[data-mobile="true"] .workspace { display: flex; }
+    .application[data-mobile="true"] .sidebar,
+    .application[data-mobile="true"] .resize-handle,
+    .application[data-mobile="true"] .desktop-only,
+    .application[data-mobile="true"] .status-footer { display: none; }
+    .application[data-mobile="true"] :is(.center, .control) { width: 100%; border: 0; }
+    .application[data-mobile="true"][data-mobile-panel="center"] .control,
+    .application[data-mobile="true"][data-mobile-panel="control"] .center { display: none; }
+    .application[data-mobile="true"] .control .collapsible { display: revert; }
+    .application[data-mobile="true"] .control-content.collapsible { display: block; }
+    .application[data-mobile="true"] .control-tabs.collapsible { display: grid; }
+    .application[data-mobile="true"] .control .rail-header { justify-content: space-between; padding-inline: 12px; }
+    .application[data-mobile="true"] .bottom-navigation { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); background: var(--surface); }
+    .bottom-navigation button { min-height: 53px; display: grid; justify-items: center; align-content: center; gap: 2px; border: 0; border-radius: 0; padding: 2px; font-size: 11px; color: var(--muted); }
+    .bottom-navigation button[aria-current="page"] { color: var(--accent); background: var(--accent-soft); }
+    .application[data-mobile="true"] .mobile-menu-trigger { display: inline-flex; }
+    .application[data-mobile="true"] .view-header { padding: 8px 10px; flex-wrap: wrap; }
+    .application[data-mobile="true"] .execution-bar { padding: 6px 10px; }
+    .application[data-mobile="true"] .chat-inner, .application[data-mobile="true"] .page-body { padding: 13px 10px; }
+    .application[data-mobile="true"] .chat-intro h1 { font-size: 23px; }
+    .application[data-mobile="true"] .composer-area { padding: 0 8px 5px; }
+    .application[data-mobile="true"] .composer-toolbar { align-items: center; }
+    .application[data-mobile="true"] .composer-toolbar select { max-width: 178px; }
+    .application[data-mobile="true"] :is(.approval-banner, .approval-actions button, .mobile-menu-trigger, .composer-toolbar button, .context-button, input, select) { min-height: 44px; }
+    .application[data-mobile="true"] .approval-banner { padding-inline: 10px; }
+    .application[data-mobile="true"] .toast { bottom: 60px; }
+    :is(.timeline-step-indicator, .approval-state-icon) { display: none; }
+    :root[data-theme="dark"] {
+      & :is(#chat-view, #chat-view .view-header, .composer-area) { background: var(--chat); }
+      & .avatar.agent + .message-body {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 10px 12px;
+      }
+      & .message-body strong { color: var(--heading); }
+      & .timeline details[aria-current="step"] { box-shadow: inset 2px 0 var(--blue); background: var(--accent-soft); }
+      & .timeline details[aria-current="step"] [data-step-status] { color: var(--accent); font-weight: 600; }
+      & .timeline details[aria-current="step"] .timeline-step-indicator {
+        display: inline-flex;
+        color: var(--accent);
+        margin-inline-end: 4px;
+        vertical-align: middle;
+      }
+      & .timeline-step-indicator .icon { width: 13px; height: 13px; }
+      & :is(.nav-button[aria-current="true"], .nav-button[aria-current="page"], .control-tabs button[aria-pressed="true"], .bottom-navigation button[aria-current="page"]) {
+        background: var(--accent-soft);
+        color: var(--heading);
+        font-weight: 600;
+        box-shadow: inset 2px 0 var(--accent);
+      }
+      & .bottom-navigation button[aria-current="page"] { box-shadow: inset 0 2px var(--accent); }
+      & :is(input, select, textarea) { background: var(--input); }
+      & :is(input, select, textarea):focus, & .composer:focus-within { border-color: var(--blue); }
+      & :is(input, select, textarea):disabled { opacity: .52; cursor: default; }
+      & select option:checked { background: var(--accent-soft); color: var(--heading); }
+      & .progress { background: var(--line); }
+      & .progress::-webkit-progress-bar { background: var(--line); }
+      & :is([data-usage-status="healthy"] .accent, .lane-card .progress[value="100"]) { color: var(--success); }
+      & :is(.approval-banner, [data-approval-state="pending"]) { border-color: var(--warning); }
+      & :is([data-approval-state="blocked"], .notice.danger) { border-color: var(--danger); }
+      & .approval-state-icon { display: inline-flex; vertical-align: middle; }
+      & .approval-state-icon .icon { width: 14px; height: 14px; margin-inline-end: 4px; }
+    }
+    @media (max-width: 920px) {
+      .preview-bar { flex-wrap: wrap; }
+    }
+    @media (max-width: 600px) {
+      .preview-bar { padding: 6px 8px; }
+      .preview-bar .brand .kicker { display: none; }
+      .preview-bar .brand-mark { width: 23px; height: 23px; }
+      .preview-bar .brand-mark .icon { width: 15px; height: 15px; }
+      .preview-bar .brand { gap: 5px; }
+      .preview-bar .brand strong { font-size: 12px; }
+      .preview-bar .row { gap: 4px; }
+      .preview-bar .segmented button, .preview-bar .compact-button { font-size: 10px; padding: 4px; }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+  </style>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="icon-mark" viewBox="0 0 24 24"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10m-5-4V9l9-5"/></symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M4 5h16v12H9l-5 4zM8 9h8m-8 4h5"/></symbol>
+    <symbol id="icon-pool" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18m-13 5h4"/></symbol>
+    <symbol id="icon-lanes" viewBox="0 0 24 24"><path d="M5 5v14m0-10h9a4 4 0 0 0 4-4m-4 8a4 4 0 0 1 4 4"/><circle cx="18" cy="4" r="2"/><circle cx="18" cy="19" r="2"/></symbol>
+    <symbol id="icon-roles" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M12 8v5m-7 2v-2h14v2"/></symbol>
+    <symbol id="icon-book" viewBox="0 0 24 24"><path d="M4 5h6l2 2 2-2h6v14h-6l-2 2-2-2H4zm8 2v14"/></symbol>
+    <symbol id="icon-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v5c0 5-4 8-8 10-4-2-8-5-8-10V6zM9 12l2 2 4-4"/></symbol>
+    <symbol id="icon-audit" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h5"/></symbol>
+    <symbol id="icon-panel" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M9 5v14"/></symbol>
+    <symbol id="icon-expand" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+    <symbol id="icon-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 15a8 8 0 1 1-11-11 8 8 0 0 0 11 11z"/></symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></symbol>
+    <symbol id="icon-reload" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7m1-12v5h-5"/></symbol>
+    <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14m-7-7v14"/></symbol>
+  </svg>
+  <div class="shell">
+    <header class="preview-bar">
+      <div class="brand">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#icon-mark"/></svg></span>
+        <div><strong>Multi-Agents-Harness</strong><span class="kicker">Mission Control / Chặng 3.0</span></div>
+      </div>
+      <div class="row wrap">
+        <div class="segmented" aria-label="Chế độ xem">
+          <button type="button" data-action="preview" data-value="desktop" data-testid="preview-desktop" aria-pressed="true">Desktop 1440px</button>
+          <button type="button" data-action="preview" data-value="mobile" data-testid="preview-mobile" aria-pressed="false">Mobile 375px</button>
+        </div>
+        <button type="button" class="compact-button" data-action="theme" data-testid="theme-toggle"></button>
+        <button type="button" class="compact-button" data-action="reload" data-testid="simulate-f5"><svg class="icon" aria-hidden="true"><use href="#icon-reload"/></svg>F5 — Tải lại trang</button>
+      </div>
+    </header>
+    <div class="application" data-testid="prototype" id="application">
+      <button type="button" class="approval-banner" id="approval-banner" data-action="approval-center" data-testid="global-approval-banner"></button>
+      <div class="workspace">
+        <aside class="sidebar" aria-label="Dự án và điều hướng">
+          <header class="rail-header">
+            <div class="collapsible"><h2>Workspace</h2><small class="muted">Dự án và phiên chat</small></div>
+            <button type="button" class="icon-button" data-action="collapse" data-value="sidebar" data-testid="toggle-sidebar" aria-label="Thu gọn sidebar" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button>
+          </header>
+          <div class="rail-body collapsible" id="sidebar-content"></div>
+          <footer class="rail-footer collapsible"><span class="row small quiet"><span class="dot accent"></span>Dữ liệu mô phỏng · Offline</span></footer>
+          <div class="resize-handle collapsible" role="separator" aria-label="Chiều rộng sidebar" aria-orientation="vertical" tabindex="0" data-resize="sidebar" data-testid="resize-sidebar"></div>
+        </aside>
+        <main class="center">
+          <section class="view" id="chat-view" data-testid="chat-view" aria-label="Chat Orchestrator">
+            <header class="view-header">
+              <div class="row">
+                <button type="button" class="icon-button mobile-menu-trigger" data-action="menu" data-testid="mobile-menu-chat" aria-label="Mở Workspace"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button>
+                <div><div class="kicker" id="chat-project"></div><h2>Chat Orchestrator</h2></div>
+              </div>
+              <div class="row wrap">
+                <button type="button" class="context-button" id="context-usage" data-action="context" data-testid="context-usage" title="Chuyển mô phỏng độ tin cậy của số liệu"></button>
+                <button type="button" class="icon-button desktop-only" data-action="focus" data-value="chat" data-testid="fullscreen-chat" aria-label="Mở rộng toàn màn hình Chat"></button>
+              </div>
+            </header>
+            <div class="execution-bar" id="execution-bar"></div>
+            <div class="chat-scroll" id="chat-scroll">
+              <div class="chat-inner">
+                <header class="chat-intro"><h1 id="session-title"></h1><p class="muted small" id="session-description"></p></header>
+                <div id="transcript"></div>
+              </div>
+            </div>
+            <div class="composer-area">
+              <form class="composer" id="composer" data-testid="composer">
+                <label for="message-draft" hidden>Tin nhắn cho Orchestrator</label>
+                <textarea id="message-draft" data-testid="message-draft" aria-label="Tin nhắn cho Orchestrator" aria-describedby="composer-keyboard-hint" rows="2" placeholder="Giao việc hoặc đặt câu hỏi cho Orchestrator…"></textarea>
+                <div class="composer-toolbar">
+                  <label class="composer-field"><span>Track</span><select data-testid="track-select" id="track-select">
+                    <option value="auto" id="auto-track-option">Auto · gợi ý Full Company</option><option value="fast">Fast</option><option value="standard">Standard</option><option value="company">Full Company</option>
+                  </select></label>
+                  <label class="composer-field"><span>Model · Tài khoản</span><select data-testid="model-select" id="model-select"></select></label>
+                  <label class="composer-field"><span>Effort</span><select data-testid="effort-select" id="effort-select"></select></label>
+                  <label class="composer-field" id="lane-field"><span>Lane ghi tệp</span><select data-testid="lane-select" id="lane-select"></select></label>
+                  <button type="button" data-action="compact" data-testid="compact-chat">Compact</button>
+                  <button type="submit" class="primary" data-testid="send-message" id="send-message">Gửi</button>
+                  <button type="button" class="primary" data-action="stop" data-testid="stop-stream" id="stop-stream" hidden>Dừng</button>
+                </div>
+                <p class="composer-note muted" id="composer-keyboard-hint">Enter để gửi · Shift+Enter hoặc Ctrl+Enter để xuống dòng</p>
+                <p class="composer-note warning" id="fast-message" data-testid="fast-track-warning" hidden>Track Fast vẫn giữ đủ các cổng kiểm tra an toàn bắt buộc.</p>
+              </form>
+              <div class="chat-footnote">
+                <small class="quiet">Delta SSE · Mô phỏng cục bộ</small>
+                <button type="button" class="ghost compact-button" data-action="demo" data-testid="run-sse-demo">Chạy mô phỏng Delta SSE<svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+              </div>
+            </div>
+          </section>
+          <section class="view" id="detail-view" hidden>
+            <header class="view-header">
+              <div class="row">
+                <button type="button" class="icon-button mobile-menu-trigger" data-action="menu" data-testid="mobile-menu-page" aria-label="Mở Workspace"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button>
+                <div><div class="kicker" id="page-project"></div><h2 id="page-title"></h2></div>
+              </div>
+              <button type="button" class="compact-button" data-action="navigate" data-value="chat" data-testid="back-to-chat"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>Chat</button>
+            </header>
+            <div class="page-scroll" id="page-content"></div>
+          </section>
+        </main>
+        <aside class="control" aria-label="Control Center">
+          <header class="rail-header">
+            <div class="row collapsible">
+              <button type="button" class="icon-button mobile-menu-trigger" data-action="menu" data-testid="mobile-menu-control" aria-label="Mở Workspace"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button>
+              <div><h2>Control Center</h2><small class="muted">Theo dõi và phê duyệt</small></div>
+            </div>
+            <div class="row desktop-only">
+              <button type="button" class="icon-button collapsible" data-action="focus" data-value="control" data-testid="fullscreen-control" aria-label="Mở rộng toàn màn hình Control Center"></button>
+              <button type="button" class="icon-button" data-action="collapse" data-value="control" data-testid="toggle-control" aria-label="Thu gọn Control Center" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#icon-panel"/></svg></button>
+            </div>
+          </header>
+          <div class="control-tabs collapsible" id="control-tabs" role="group" aria-label="Tab nhanh Control Center"></div>
+          <div class="rail-body control-content collapsible" id="control-content"></div>
+          <div class="resize-handle collapsible" role="separator" aria-label="Chiều rộng Control Center" aria-orientation="vertical" tabindex="0" data-resize="control" data-testid="resize-control"></div>
+        </aside>
+      </div>
+      <footer class="status-footer"><span class="row small muted"><span class="dot accent"></span>Phiên cục bộ · Prototype</span><span class="mono small quiet">Chặng 3.0 / Hybrid UX</span></footer>
+      <nav class="bottom-navigation" id="bottom-navigation" aria-label="Điều hướng nhanh trên điện thoại" data-testid="mobile-bottom-navigation"></nav>
+      <dialog id="workspace-menu" aria-labelledby="workspace-menu-title">
+        <header class="row between"><h2 id="workspace-menu-title">Workspace</h2><button type="button" class="icon-button" data-action="close-menu" data-testid="close-mobile-menu" aria-label="Đóng Workspace"><svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg></button></header>
+        <div id="mobile-menu-content"></div>
+      </dialog>
+      <div class="toast" role="status" data-testid="toast" id="toast" hidden></div>
+    </div>
+  </div>
+  <dialog id="manual-copy" aria-labelledby="manual-copy-title">
+    <div class="stack">
+      <header class="row between"><h2 id="manual-copy-title">Sao chép thủ công</h2><button type="button" data-action="close-copy" data-testid="close-manual-copy">Đóng</button></header>
+      <textarea id="manual-copy-value" aria-label="Nội dung cần sao chép" readonly rows="4"></textarea>
+      <p class="small muted">Dùng Ctrl+C hoặc menu Sao chép trên điện thoại.</p>
+    </div>
+  </dialog>
+  <script>
+    "use strict";
+
+    /** Prototype dùng dữ liệu mẫu để thử luồng điều phối và các cổng phê duyệt trong một tệp. */
+    const storageKey = "harness.phase-three.prototype.v1";
+    // Các mốc chia đều thời gian mô phỏng cho ba bước thực thi.
+    const stepDurationMilliseconds = 4100;
+    const deltaIntervalMilliseconds = 170;
+    const deltaSize = 5;
+    const initialDelayMilliseconds = 300;
+    const projects = [
+      { identifier: "unity", title: "MyGame2D", stack: "Unity · C#" },
+      { identifier: "harness", title: "Multi-Agents-Harness", stack: "Node.js · ESM" },
+      { identifier: "standby", title: "Standby / Không mở dự án", stack: "Chỉ đọc" }
+    ];
+    const pages = [
+      { identifier: "chat", title: "Chat", icon: "chat" },
+      { identifier: "accounts", title: "Accounts & Usage", icon: "pool" },
+      { identifier: "lanes", title: "Lanes & Diff", icon: "lanes" },
+      { identifier: "roles", title: "Role Routing & Custom Roles", icon: "roles" },
+      { identifier: "rules", title: "Rules & Skills", icon: "book" },
+      { identifier: "remote", title: "Remote & Security", icon: "shield" },
+      { identifier: "audit", title: "Audit", icon: "audit" }
+    ];
+    const accountProfiles = [
+      {
+        identifier: "business", title: "Codex Business · Ctuet", provider: "Codex", plan: "BUSINESS", promotion: true,
+        authentication: "AUTHENTICATED", capability: "CAPABLE", quota: "AVAILABLE", policy: "ALLOWED",
+        ordinaryUsageAllowed: true, windows: [{ label: "5h", remaining: 72, reset: "17:10 ICT" }, { label: "7d", remaining: 46, reset: "07/12 · 08:00 ICT" }],
+        models: [{ identifier: "sol", title: "GPT-6.2-Sol", efforts: ["Medium", "High"] }, { identifier: "astra", title: "GPT-6.2-Astra", efforts: ["Low", "Medium", "High"] }]
+      },
+      {
+        identifier: "personal", title: "Codex Personal · Plus", provider: "Codex", plan: "PERSONAL", promotion: false,
+        authentication: "AUTHENTICATED", capability: "CAPABLE", quota: "EXHAUSTED", policy: "ALLOWED",
+        ordinaryUsageAllowed: false, windows: [{ label: "5h", remaining: 0, reset: "16:45 ICT" }, { label: "7d", remaining: 18, reset: "06/12 · 09:00 ICT" }],
+        models: [{ identifier: "sol", title: "GPT-6.2-Sol", efforts: ["Low", "Medium"] }]
+      },
+      {
+        identifier: "antigravity", title: "Antigravity · Host Windows", provider: "Antigravity", plan: "BUSINESS", promotion: false,
+        authentication: "AUTHENTICATED", capability: "CAPABLE", quota: "LOW", policy: "ALLOWED",
+        ordinaryUsageAllowed: true, windows: [{ label: "5h", remaining: 24, reset: "18:20 ICT" }, { label: "7d", remaining: 46, reset: "08/12 · 08:00 ICT" }],
+        models: [{ identifier: "neon", title: "Gemini 4 Neon", efforts: ["Low", "High"] }]
+      },
+      {
+        identifier: "unmeasured", title: "Codex · Hồ sơ chờ xác minh", provider: "Codex", plan: "PERSONAL", promotion: false,
+        authentication: "UNVERIFIED", capability: "UNVERIFIED", quota: "UNMEASURED", policy: "BLOCKED",
+        ordinaryUsageAllowed: false, windows: [], models: []
+      }
+    ];
+    const lanes = [
+      {
+        identifier: "movement", project: "unity", title: "Điều khiển nhân vật", role: "EXECUTOR", agent: "Codex · GPT-6.2-Sol", progress: 66,
+        steps: [["Đối chiếu phạm vi Assets/Test", "Xong"], ["Chạy EditMode fixtures", "Đang chạy"], ["QA độc lập", "Chờ"]],
+        files: [
+          { path: "Assets/Test/Movement/SandboxPlayer.cs", before: "  private void FixedUpdate()\n  {\n-     body.velocity = movement;\n  }", after: "  private void FixedUpdate()\n  {\n+     body.velocity = movement * moveSpeed;\n  }" },
+          { path: "Assets/Test/Movement/SandboxPlayerTests.cs", before: "  // EditMode/Harness\n- Assert.That(speed, Is.Positive);", after: "  // EditMode/Harness\n+ Assert.That(speed, Is.EqualTo(expectedSpeed));" }
+        ]
+      },
+      {
+        identifier: "review", project: "unity", title: "Nghiệm thu độc lập", role: "TESTER", agent: "Codex · GPT-6.2-Astra", progress: 33,
+        steps: [["Đọc tiêu chí nghiệm thu", "Xong"], ["Nhận revision từ Executor", "Chờ"], ["Đối chiếu kết quả", "Chờ"]],
+        files: [{ path: "Assets/Test/Movement/Acceptance.md", before: "- Kiểm tốc độ nhân vật.", after: "+ Kiểm tốc độ theo cấu hình trong EditMode." }]
+      },
+      {
+        identifier: "prototype", project: "harness", title: "Hybrid UX Prototype", role: "EXECUTOR", agent: "Codex · GPT-6.2-Sol", progress: 66,
+        steps: [["Đối chiếu quyết định Owner", "Xong"], ["Kiểm tra tương tác", "Đang chạy"], ["Bàn giao QA", "Chờ"]],
+        files: [{ path: "docs/owner_review/phase3-prototype.html", before: "- <main>Chat</main>", after: "+ <main aria-label=\"Chat Orchestrator\">Chat</main>" }]
+      }
+    ];
+    const approvalRequests = [
+      {
+        identifier: "grant", title: "Assignment Grant", label: "GRANT-031", reason: "Mở lượt Executor trong lane Điều khiển nhân vật theo phạm vi Owner giao.",
+        capability: "workspace_write giới hạn theo lane", model: "Codex · GPT-6.2-Sol (High)", scope: "MyGame2D · Assets/Test/Movement/**"
+      },
+      {
+        identifier: "handoff", title: "Cross-Provider Handoff", label: "HANDOFF-014", reason: "Chuyển bản tóm tắt QA sang Antigravity khi phiên Codex tạm dừng.",
+        capability: "review_read_only", model: "Antigravity · Gemini 4 Neon (High)", scope: "Bản tóm tắt QA đã được rút gọn", sourcePlan: "BUSINESS", targetPlan: "BUSINESS"
+      },
+      {
+        identifier: "steering", title: "Steering", label: "STEER-008", reason: "Ưu tiên đối chiếu ranh giới chỉ đọc ở checkpoint kế tiếp.",
+        capability: "steering_at_checkpoint", model: "Codex · GPT-6.2-Sol (High)", scope: "Chỉ dẫn cho Orchestrator · MyGame2D"
+      },
+      {
+        identifier: "blocked-handoff", title: "Cross-Provider Handoff", label: "HANDOFF-015", reason: "Hồ sơ đích cá nhân nằm ngoài ranh giới dữ liệu Business.",
+        capability: "review_read_only", model: "Codex Personal · GPT-6.2-Sol (Medium)", scope: "Bản tóm tắt nội bộ · MyGame2D", sourcePlan: "BUSINESS", targetPlan: "PERSONAL"
+      }
+    ];
+    const standardRoles = ["ORCHESTRATOR", "RESEARCHER", "PLANNER", "EXECUTOR", "TESTER", "CTO", "MAINTAINER"];
+    const ruleLibrary = {
+      unity: [
+        { title: "Phạm vi Unity EditMode", kind: "Luật dự án", path: "AGENTS.md", text: "Giữ thay đổi mô phỏng trong Assets/Test và đối chiếu prefab, scene cùng tệp .meta trước khi lập phạm vi." },
+        { title: "Unity Gameplay Verification", kind: "Skill", path: "unity-gameplay-verification-harness", text: "Ghi rõ kết quả EditMode, PlayMode và bước xác minh dành cho Owner." }
+      ],
+      harness: [
+        { title: "BR-026 · Định danh đầy đủ", kind: "Luật dự án", path: ".agents/rules/coding-convention.md", text: "Viết đầy đủ tên biến và tham số tự định nghĩa. Chú thích tiếng Việt giải thích mục đích nghiệp vụ." },
+        { title: "Agent Plan Executor", kind: "Skill", path: ".agents/skills/agent-plan-executor/SKILL.md", text: "Đọc tiêu chí nghiệm thu, phạm vi ghi và bằng chứng trước khi giao kết quả cho QA." }
+      ],
+      standby: [{ title: "Standby · Chỉ đọc", kind: "Luật chung", path: "Workspace", text: "Chọn một dự án để mở lane ghi tệp theo phạm vi được duyệt." }]
+    };
+    const runSteps = [
+      { title: "Kiểm tra phạm vi và quota", detail: "Đối chiếu capability của hồ sơ, Track và biên dữ liệu." },
+      { title: "Đọc tệp và lập phương án", detail: "Ghi nhận tệp trong phạm vi lane và tiêu chí nghiệm thu." },
+      { title: "Tổng hợp và bàn giao", detail: "Đưa kết quả vào chat, giữ bước nghiệm thu độc lập." }
+    ];
+    const sampleMessage = "Rà phạm vi thay đổi và chuẩn bị checklist bàn giao QA.";
+    const sampleReply = "Tôi đã tách phạm vi kiểm tra khỏi lane triển khai. Bước tiếp theo là đối chiếu tệp được phép ghi, sau đó chuẩn bị checklist nghiệm thu trước khi bàn giao.";
+    const inheritedGovernance = { bypassQaGate: false, allowPrivilegeEscalation: false, maxDifferentStrategies: 5 };
+    const trackTitles = { fast: "Fast", standard: "Standard", company: "Full Company" };
+    const localNetworkAddress = "https://192.168.1.42:8443";
+    const mobileViewport = matchMedia("(max-width: 768px)");
+    const element = (identifier) => document.getElementById(identifier);
+    const application = element("application");
+    let focusPanel = "";
+    let query = "";
+    let controlTab = "progress";
+    let mobilePanel = "center";
+    let roleTab = "form";
+    let draggedAccount = "";
+    let selectedLane = "";
+    let selectedFile = 0;
+    let toastTimer;
+    let activeResize;
+    let renderedSession = "";
+    let renderedRunTotal = -1;
+    let scrollToLatest = false;
+    let rememberedPage = "";
+    let progressSnapshot = "";
+
+    function icon(name) {
+      return `<svg class="icon" aria-hidden="true"><use href="#icon-${name}"></use></svg>`;
+    }
+
+    // Dữ liệu do Owner nhập được hiển thị như văn bản, kể cả khi chứa cú pháp HTML.
+    function escapeText(value) {
+      return String(value).replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+    }
+
+    function makeSession(identifier, title, seeded = false) {
+      return {
+        identifier, title, seeded, draft: "", contextTrusted: true, runs: [], editing: false,
+        compacted: false, configuration: { track: "auto", model: "business:sol", effort: "High", lane: "" }
+      };
+    }
+
+    function makeRole(identifier, title, source) {
+      return { identifier, title, source, model: "business:sol", effort: "High", ...inheritedGovernance };
+    }
+
+    function makeState() {
+      return {
+        theme: "dark", preview: "desktop", project: "unity", page: "chat", controlTab: "progress", mobilePanel: "center",
+        layout: { sidebar: 246, control: 328, sidebarCollapsed: false, controlCollapsed: false },
+        sessions: {
+          unity: [makeSession("unity-main", "Kiểm tra luồng điều khiển", true), makeSession("unity-setup", "Thiết lập sandbox Unity")],
+          harness: [makeSession("harness-main", "Duyệt Hybrid UX", true), makeSession("harness-release", "Kiểm tra gói Portable")],
+          standby: [makeSession("standby-main", "Phiên Standby")]
+        },
+        selectedSessions: { unity: "unity-main", harness: "harness-main", standby: "standby-main" },
+        order: accountProfiles.map((profile) => profile.identifier), fast: true,
+        decisions: {}, selectedRoles: { unity: "ORCHESTRATOR", harness: "ORCHESTRATOR", standby: "ORCHESTRATOR" },
+        roles: {
+          unity: [...standardRoles.map((role) => makeRole(role, role, "standard")), makeRole("unity-verifier", "UNITY_SCENE_REVIEWER", "orchestrator"), makeRole("owner-playtest", "GAMEPLAY_PLAYTEST", "owner")],
+          harness: [...standardRoles.map((role) => makeRole(role, role, "standard")), makeRole("portable-review", "PORTABLE_REVIEWER", "owner")],
+          standby: standardRoles.map((role) => makeRole(role, role, "standard"))
+        },
+        roleDrafts: {}, sequence: 0,
+        audit: [
+          { time: "11:55:06", title: "WORKSPACE_SELECTED", detail: "MyGame2D · mở phiên kiểm tra điều khiển" },
+          { time: "11:56:21", title: "POLICY_BLOCKED", detail: "HANDOFF-015 · BUSINESS → PERSONAL · giữ dữ liệu trong biên Business" }
+        ]
+      };
+    }
+
+    function loadState() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(storageKey));
+        if (saved && saved.sessions && saved.roles && saved.layout) return saved;
+      } catch {
+        // Chế độ riêng tư có thể chặn bộ nhớ của tệp cục bộ.
+      }
+      return makeState();
+    }
+
+    let state = loadState();
+    controlTab = state.controlTab ?? "progress";
+    mobilePanel = state.mobilePanel ?? "center";
+
+    function persist() {
+      try {
+        state.controlTab = controlTab;
+        state.mobilePanel = mobilePanel;
+        localStorage.setItem(storageKey, JSON.stringify(state));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    function recordEvent(title, detail) {
+      const time = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+      state.audit.push({ time, title, detail });
+      state.audit = state.audit.slice(-40);
+    }
+
+    function showToast(message) {
+      const toast = element("toast");
+      toast.textContent = message;
+      toast.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.hidden = true; }, 3800);
+    }
+
+    function currentProject() {
+      return projects.find((project) => project.identifier === state.project);
+    }
+
+    function currentSession() {
+      return state.sessions[state.project].find((session) => session.identifier === state.selectedSessions[state.project]);
+    }
+
+    function currentRun() {
+      return currentSession().runs.at(-1);
+    }
+
+    function modelChoices() {
+      return state.order.flatMap((identifier) => {
+        const profile = accountProfiles.find((account) => account.identifier === identifier);
+        if (!profile.ordinaryUsageAllowed || profile.policy !== "ALLOWED" || profile.capability !== "CAPABLE") return [];
+        return profile.models.map((model) => ({
+          ...model, profile, choice: `${profile.identifier}:${model.identifier}`
+        }));
+      });
+    }
+
+    function pickModel(choice) {
+      return modelChoices().find((model) => model.choice === choice) ?? modelChoices()[0];
+    }
+
+    function modelOptionMarkup(choice) {
+      return modelChoices().map((model) =>
+        `<option value="${model.choice}" ${model.choice === choice ? "selected" : ""}>${model.title} · ${model.profile.title}</option>`
+      ).join("");
+    }
+
+    function effortOptionMarkup(model, effort) {
+      return model.efforts.map((value) => `<option value="${value}" ${value === effort ? "selected" : ""}>${value}</option>`).join("");
+    }
+
+    function modelLabel(model, effort) {
+      const fastLabel = model.profile.promotion && state.fast ? " · Fast 1.5x" : "";
+      return `${model.profile.provider} · ${model.title} (${effort})${fastLabel}`;
+    }
+
+    function isMobile() {
+      return state.preview === "mobile" || mobileViewport.matches;
+    }
+
+    function renderLayout() {
+      application.dataset.preview = state.preview;
+      application.dataset.mobile = String(isMobile());
+      application.dataset.mobilePanel = mobilePanel;
+      application.dataset.sidebarCollapsed = String(state.layout.sidebarCollapsed);
+      application.dataset.controlCollapsed = String(state.layout.controlCollapsed);
+      if (focusPanel && !isMobile()) application.dataset.focus = focusPanel;
+      else delete application.dataset.focus;
+      application.style.setProperty("--sidebar-width", `${state.layout.sidebar}px`);
+      application.style.setProperty("--control-width", `${state.layout.control}px`);
+      document.documentElement.dataset.theme = state.theme;
+      document.querySelector('[data-action="theme"]').innerHTML = state.theme === "dark" ? `${icon("sun")} Light` : `${icon("moon")} Dark`;
+      for (const button of document.querySelectorAll('[data-action="preview"]')) {
+        button.setAttribute("aria-pressed", String(button.dataset.value === state.preview));
+      }
+      for (const panel of ["sidebar", "control"]) {
+        const collapsed = state.layout[`${panel}Collapsed`];
+        const button = document.querySelector(`[data-action="collapse"][data-value="${panel}"]`);
+        const title = panel === "sidebar" ? "sidebar" : "Control Center";
+        button.setAttribute("aria-expanded", String(!collapsed));
+        button.setAttribute("aria-label", `${collapsed ? "Mở rộng" : "Thu gọn"} ${title}`);
+        const separator = document.querySelector(`[data-resize="${panel}"]`);
+        separator.setAttribute("aria-valuemin", panel === "sidebar" ? "180" : "238");
+        separator.setAttribute("aria-valuemax", panel === "sidebar" ? "400" : "488");
+        separator.setAttribute("aria-valuenow", String(state.layout[panel]));
+      }
+      for (const button of document.querySelectorAll('[data-action="focus"]')) {
+        const active = button.dataset.value === focusPanel;
+        const title = button.dataset.value === "chat" ? "Chat" : "Control Center";
+        button.innerHTML = icon(active ? "close" : "expand");
+        button.setAttribute("aria-label", `${active ? "Thoát toàn màn hình" : "Mở rộng toàn màn hình"} ${title}`);
+        button.setAttribute("aria-pressed", String(active));
+      }
+    }
+
+    function sidebarMarkup(surface) {
+      return `<section class="sidebar-section">
+        <div class="kicker">Projects</div>
+        <div class="nav-list">
+          ${projects.map((project) => `<button class="nav-button" data-action="project" data-value="${project.identifier}" data-testid="${surface}-project-${project.identifier}" aria-current="${project.identifier === state.project}">${icon(project.identifier === "standby" ? "shield" : "mark")}<span class="grow">${project.title}</span></button>`).join("")}
+        </div>
+      </section><section class="sidebar-section">
+        <div class="row between"><span class="kicker">Chat Sessions</span><button type="button" class="icon-button ghost" data-action="new-session" data-testid="${surface}-new-session" aria-label="Tạo phiên mới" title="Tạo phiên mới">${icon("plus")}</button></div>
+        <input class="session-search" type="search" aria-label="Tìm phiên chat" placeholder="Tìm phiên chat…" data-session-search data-testid="${surface}-session-search" value="${escapeText(query)}">
+        <div class="nav-list" data-session-list></div>
+      </section><nav class="sidebar-section" aria-label="Trang chuyên sâu">
+        <div class="kicker">Điều hướng</div>
+        <div class="nav-list">${pages.map((page) => `<button class="nav-button" data-action="navigate" data-value="${page.identifier}" data-testid="${surface}-nav-${page.identifier}" ${state.page === page.identifier ? 'aria-current="page"' : ""}>${icon(page.icon)}<span class="grow">${page.title}</span></button>`).join("")}</div>
+      </nav>`;
+    }
+
+    function renderSessionLists() {
+      const normalizedQuery = query.trim().toLocaleLowerCase("vi");
+      const sessions = state.sessions[state.project].filter((session) => session.title.toLocaleLowerCase("vi").includes(normalizedQuery));
+      const markup = sessions.map((session) => `<button class="nav-button" data-action="session" data-value="${session.identifier}" data-testid="session-${session.identifier}" aria-current="${session.identifier === state.selectedSessions[state.project]}">${icon("chat")}<span class="grow">${escapeText(session.title)}</span></button>`).join("");
+      const sidebarList = element("sidebar-content").querySelector("[data-session-list]");
+      const mobileList = element("mobile-menu-content").querySelector("[data-session-list]");
+      const emptyMessage = '<p class="small quiet">Không tìm thấy phiên.</p>';
+      sidebarList.innerHTML = markup || emptyMessage;
+      mobileList.innerHTML = markup.replaceAll('data-testid="session-', 'data-testid="mobile-session-') || emptyMessage;
+    }
+
+    function renderSidebar() {
+      element("sidebar-content").innerHTML = sidebarMarkup("sidebar");
+      element("mobile-menu-content").innerHTML = sidebarMarkup("mobile");
+      renderSessionLists();
+    }
+
+    function renderComposer() {
+      const session = currentSession();
+      const configuration = session.configuration;
+      const model = pickModel(configuration.model);
+      const draft = element("message-draft");
+      const run = currentRun();
+      const running = run?.status === "running";
+      if (draft.value !== session.draft) draft.value = session.draft;
+      draft.placeholder = session.editing ? "Chỉnh lại tin nhắn rồi gửi…" : "Giao việc hoặc đặt câu hỏi cho Orchestrator…";
+      element("track-select").value = configuration.track;
+      renderAutomaticTrack();
+      element("model-select").innerHTML = modelOptionMarkup(model.choice);
+      element("effort-select").innerHTML = effortOptionMarkup(model, configuration.effort);
+      const writableLanes = lanes.filter((lane) => lane.project === state.project && lane.role === "EXECUTOR");
+      element("lane-select").innerHTML = '<option value="">Chỉ đọc</option>' + writableLanes.map((lane) => `<option value="${lane.identifier}">${lane.title}</option>`).join("");
+      element("lane-select").value = configuration.lane;
+      element("lane-field").hidden = state.project === "standby" || configuration.track === "fast";
+      element("fast-message").hidden = configuration.track !== "fast";
+      element("send-message").textContent = session.editing ? "Gửi lại" : "Gửi";
+      element("send-message").hidden = running;
+      element("stop-stream").hidden = !running;
+      document.querySelector('[data-action="demo"]').disabled = running;
+      element("execution-bar").innerHTML = `<span class="execution-badge ${running ? "running" : ""}" data-testid="running-model"><strong>Đang thực thi</strong> · ${running ? escapeText(run.execution) : "Chưa có lượt đang chạy"}</span><span class="execution-badge" data-testid="next-model"><strong>Lượt tiếp theo</strong> · ${escapeText(modelLabel(model, configuration.effort))}</span>`;
+    }
+
+    // Auto gợi ý Track theo phạm vi mô phỏng. Quyền ghi vẫn phụ thuộc lane đã được duyệt.
+    function recommendTrack(message, laneIdentifier) {
+      if (state.project === "standby") return "fast";
+      if (!message || /bàn giao|đa dự án|nghiệm thu|checklist|\bQA\b/i.test(message)) return "company";
+      if (laneIdentifier || /sửa|tạo|thay đổi|cập nhật/i.test(message)) return "standard";
+      return "fast";
+    }
+
+    function renderAutomaticTrack() {
+      const session = currentSession();
+      const recommendation = recommendTrack(session.draft.trim(), session.configuration.lane);
+      element("auto-track-option").textContent = `Auto · gợi ý ${trackTitles[recommendation]}`;
+    }
+
+    function renderChatHeader() {
+      const session = currentSession();
+      const project = currentProject();
+      element("chat-project").textContent = project.title;
+      element("session-title").textContent = session.title;
+      element("session-description").textContent = state.project === "standby"
+        ? "Phiên chỉ đọc. Chọn dự án để mở lane ghi tệp."
+        : `${project.stack} · ${session.compacted ? "Đã compact ngữ cảnh phiên" : "Phiên làm việc của Orchestrator"}`;
+      const contextButton = element("context-usage");
+      contextButton.textContent = !session.contextTrusted ? "Context Usage · Chưa có số liệu tin cậy"
+        : session.compacted ? "Context Usage · 24.0k / 250k tokens · 10%" : "Context Usage · 68.4k / 250k tokens · 27%";
+      contextButton.setAttribute("aria-pressed", String(session.contextTrusted));
+    }
+
+    function elapsedRunTime(run) {
+      return Math.max(0, run.stoppedAfter ?? (Date.now() - run.startedAt));
+    }
+
+    function availableRunCharacterCount(run) {
+      if (run.status === "complete") return run.reply.length;
+      const completedDeltas = Math.floor((elapsedRunTime(run) - initialDelayMilliseconds) / deltaIntervalMilliseconds);
+      return Math.min(run.reply.length, Math.max(0, completedDeltas * deltaSize));
+    }
+
+    // Mỗi lượt giữ một Text node. Khi dựng lại sau F5, nạp phần đã phát một lần rồi nối từ độ dài hiện tại.
+    function renderRunResponse(response, run) {
+      const availableCharacterCount = availableRunCharacterCount(run);
+      const responseTextNode = response.firstChild;
+      if (!responseTextNode) {
+        response.append(document.createTextNode(run.reply.slice(0, availableCharacterCount)));
+        response.dataset.deltaAppends = "0";
+        response.dataset.lastDelta = "";
+        return;
+      }
+
+      const renderedCharacterCount = responseTextNode.length;
+      if (availableCharacterCount <= renderedCharacterCount) return;
+      const delta = run.reply.slice(renderedCharacterCount, availableCharacterCount);
+      responseTextNode.appendData(delta);
+      response.dataset.deltaAppends = String(Number(response.dataset.deltaAppends) + 1);
+      response.dataset.lastDelta = delta;
+    }
+
+    function stepStatus(run, position) {
+      const elapsed = elapsedRunTime(run);
+      if (run.status === "complete" || elapsed >= (position + 1) * stepDurationMilliseconds) return "Xong";
+      if (elapsed < position * stepDurationMilliseconds) return "Chờ";
+      return run.status === "stopped" ? "Đã dừng" : "Đang chạy";
+    }
+
+    function renderTranscript() {
+      if (state.page !== "chat") return;
+      const session = currentSession();
+      const scroll = element("chat-scroll");
+      const transcript = element("transcript");
+      const sessionChanged = renderedSession !== session.identifier;
+      const shouldScroll = sessionChanged || scrollToLatest || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 65;
+      if (sessionChanged || renderedRunTotal !== session.runs.length || scrollToLatest) {
+        let markup = "";
+        if (session.seeded) {
+          const example = state.project === "unity"
+            ? "Kiểm tra độ mượt khi điều khiển nhân vật và chuẩn bị checklist EditMode."
+            : "Đối chiếu giao diện Hybrid với những thao tác Owner cần nghiệm thu.";
+          markup = `<article class="message"><span class="avatar">${icon("user")}</span><div class="message-body"><div class="row"><strong>Owner</strong><small class="quiet mono">11:55</small></div><p>${example}</p></div></article>
+          <article class="message"><span class="avatar agent">${icon("mark")}</span><div class="message-body"><div class="row"><strong>Orchestrator</strong><small class="quiet mono">11:56</small></div><p>${sampleReply}</p>
+          <div class="timeline"><details data-testid="sample-timeline-step"><summary><span class="row between"><strong>Đối chiếu phạm vi dự án</strong><span class="accent">Xong</span></span></summary><p>${state.project === "unity" ? "Lane ghi chỉ nhận tệp dưới Assets/Test/Movement." : "Lane chỉ nhận tệp prototype trong docs/owner_review."}</p></details></div></div></article>`;
+        }
+        for (const run of session.runs) {
+          const latest = run === session.runs.at(-1);
+          const testSuffix = latest ? "" : `-${run.identifier}`;
+          markup += `<article class="message"><span class="avatar">${icon("user")}</span><div class="message-body"><strong>Owner</strong><p>${escapeText(run.message)}</p></div></article>
+          <article class="message" data-run="${run.identifier}"><span class="avatar agent">${icon("mark")}</span><div class="message-body">
+            <div class="row wrap"><strong>Orchestrator</strong><span class="tag accent" data-testid="run-status${testSuffix}" data-run-status></span></div>
+            <div class="timeline" data-testid="execution-timeline${testSuffix}">${runSteps.map((step, position) => `<details data-run-step="${position}" data-testid="timeline-step-${position}${testSuffix}" ${run.openSteps.includes(position) ? "open" : ""}><summary><span class="row between"><strong><span class="timeline-step-indicator">${icon("arrow")}</span>${step.title}</strong><span class="muted" data-step-status></span></span></summary><p>${step.detail}</p></details>`).join("")}</div>
+            <p class="response" data-testid="stream-response${testSuffix}"></p>
+            ${latest ? '<div class="row wrap"><button type="button" class="ghost small" data-action="edit" data-testid="edit-message">Sửa tin</button><button type="button" class="ghost small" data-action="rewind" data-testid="rewind-message">Rewind</button></div>' : ""}
+          </div></article>`;
+        }
+        transcript.innerHTML = markup || '<p class="muted">Chưa có tin nhắn trong phiên này.</p>';
+        renderedSession = session.identifier;
+        renderedRunTotal = session.runs.length;
+      }
+      for (const article of transcript.querySelectorAll("[data-run]")) {
+        const run = session.runs.find((candidate) => candidate.identifier === article.dataset.run);
+        const response = article.querySelector(".response");
+        renderRunResponse(response, run);
+        response.dataset.streaming = String(run.status === "running");
+        const statusLabel = article.querySelector("[data-run-status]");
+        const status = { running: "Đang stream", stopped: "Đã dừng", complete: "Hoàn tất" }[run.status];
+        if (statusLabel.textContent !== status) statusLabel.textContent = status;
+        for (const step of article.querySelectorAll("[data-run-step]")) {
+          const label = step.querySelector("[data-step-status]");
+          const value = stepStatus(run, Number(step.dataset.runStep));
+          if (label.textContent === value) continue;
+          label.textContent = value;
+          step.setAttribute("aria-current", value === "Đang chạy" ? "step" : "false");
+        }
+      }
+      if (shouldScroll && mobilePanel === "center") scroll.scrollTop = scroll.scrollHeight;
+      scrollToLatest = false;
+    }
+    // Biên dữ liệu vẫn được kiểm tra khi nhận quyết định, kể cả khi nút đã bị khóa.
+    function approvalBlocked(request) {
+      return request.sourcePlan === "BUSINESS" && request.targetPlan === "PERSONAL";
+    }
+
+    function pendingApprovals() {
+      return approvalRequests.filter((request) => !approvalBlocked(request) && !state.decisions[request.identifier]).length;
+    }
+
+    function renderBanner() {
+      const count = pendingApprovals();
+      const banner = element("approval-banner");
+      banner.hidden = count === 0;
+      banner.innerHTML = `<span class="row">${icon("shield")}<strong>${count} yêu cầu đang chờ phê duyệt</strong></span><span class="row small">Mở hộp duyệt ${icon("arrow")}</span>`;
+    }
+
+    function meterMarkup(windowUsage, surface) {
+      const color = windowUsage.remaining <= 15 ? "danger" : windowUsage.remaining <= 30 ? "warning" : "accent";
+      return `<div class="meter" data-usage-status="${windowUsage.remaining >= 60 ? "healthy" : "standard"}">
+        <div class="row between meter-label">
+          <strong>${windowUsage.label}</strong>
+          <div class="meter-summary">
+            <strong class="${color} mono" data-testid="quota-remaining-${surface}-${windowUsage.label}">${windowUsage.remaining}% còn lại</strong>
+            <small class="quiet">Reset ${windowUsage.reset}</small>
+          </div>
+        </div>
+        <progress class="progress ${color}" max="100" value="${windowUsage.remaining}" aria-label="Quota còn lại ${windowUsage.label}" data-testid="${surface}-quota-${windowUsage.label}"></progress></div>`;
+    }
+
+    function laneCard(lane) {
+      const run = laneRun(lane.identifier);
+      const steps = run ? runSteps.map((step, position) => [step.title, stepStatus(run, position)]) : lane.steps;
+      const progress = run ? laneRunProgress(run) : lane.progress;
+      return `<article class="card lane-card" data-testid="lane-card-${lane.identifier}">
+        <div class="row between"><span class="tag">${lane.role}</span><strong class="accent mono">${progress}%</strong></div>
+        <h3 style="margin-top:7px">${lane.title}</h3><p class="small muted">${lane.agent}</p>
+        <div class="lane-steps">${steps.map(([label, status]) => `<div class="row between small"><span>${label}</span><span class="${status === "Xong" ? "accent" : status === "Đang chạy" ? "warning" : "quiet"}">${status}</span></div>`).join("")}</div>
+        <progress class="progress" max="100" value="${progress}" aria-label="Tiến độ ${lane.title}" style="margin:8px 0 10px"></progress>
+        <button type="button" class="compact-button" data-action="diff" data-value="${lane.identifier}" data-testid="view-diff-${lane.identifier}">${icon("lanes")} Xem Diff</button></article>`;
+    }
+
+    function laneRun(identifier) {
+      const runs = state.sessions[state.project].flatMap((session) => session.runs);
+      return runs.filter((run) => run.lane === identifier).sort((first, second) => second.startedAt - first.startedAt)[0];
+    }
+
+    function laneRunProgress(run) {
+      const finished = runSteps.filter((step, position) => stepStatus(run, position) === "Xong").length;
+      return Math.round(finished * 100 / runSteps.length);
+    }
+
+    function laneProgressSnapshot() {
+      return lanes.filter((lane) => lane.project === state.project).map((lane) => {
+        const run = laneRun(lane.identifier);
+        return run ? `${run.identifier}:${run.status}:${laneRunProgress(run)}` : lane.identifier;
+      }).join("|");
+    }
+
+    function approvalsMarkup() {
+      const count = pendingApprovals();
+      return `<div class="row between"><h2>Hộp phê duyệt</h2><span class="tag ${count ? "accent" : ""}">${count} chờ duyệt</span></div><div class="stack">
+      <p class="notice danger small" data-testid="approval-boundary-notice"><strong>BUSINESS → PERSONAL</strong> · 1 yêu cầu bị chặn theo chính sách dữ liệu.</p>
+      ${approvalRequests.map((request) => {
+        const blocked = approvalBlocked(request);
+        const decision = state.decisions[request.identifier];
+        const status = blocked ? "Bị chặn cứng" : decision === "approved" ? "Đã duyệt" : decision === "rejected" ? "Đã từ chối" : "Chờ Owner";
+        const decisionButtons = `<div class="row approval-actions">
+          <button type="button" class="primary" data-action="decide" data-value="${request.identifier}" data-decision="approved" data-testid="approve-${request.identifier}" ${blocked ? "disabled" : ""}>Duyệt</button>
+          <button type="button" data-action="decide" data-value="${request.identifier}" data-decision="rejected" data-testid="reject-${request.identifier}" ${blocked ? "disabled" : ""}>Từ chối</button></div>`;
+        return `<article class="card stack" data-approval-state="${blocked ? "blocked" : decision ? "decided" : "pending"}" data-testid="approval-${request.identifier}">
+          <div class="row between wrap"><span class="tag">${request.label}</span><strong class="small ${blocked ? "danger" : decision ? "accent" : "warning"}">${blocked || !decision ? `<span class="approval-state-icon">${icon("shield")}</span>` : ""}${status}</strong></div>
+          <div><h3>${request.title}</h3><p class="small muted">${request.reason}</p></div>
+          <div class="small stack" style="gap:4px"><div><span class="quiet">Capability</span> · <code>${request.capability}</code></div>
+          <div><span class="quiet">Model / Effort</span> · ${request.model}</div>
+          <div><span class="quiet">Phạm vi dữ liệu</span> · ${request.scope}</div></div>
+          ${request.sourcePlan ? `<div class="notice small ${blocked ? "danger" : ""}" data-testid="boundary-${request.identifier}"><strong>${request.sourcePlan} → ${request.targetPlan}</strong>${blocked ? " · Chính sách chặn chuyển dữ liệu." : " · Cùng biên dữ liệu Business."}</div>` : ""}
+          ${decision ? "" : decisionButtons}
+        </article>`;
+      }).join("")}</div>`;
+    }
+
+    function controlMarkup() {
+      if (controlTab === "approvals") return approvalsMarkup();
+      if (controlTab === "quota") {
+        const run = currentRun();
+        const model = pickModel(currentSession().configuration.model);
+        const profileIdentifier = run?.status === "running" ? run.account : model.profile.identifier;
+        const profile = accountProfiles.find((account) => account.identifier === profileIdentifier);
+        return `<div class="row between"><h2>Quota Live</h2><span class="tag">Mô phỏng</span></div>
+          <div class="card stack"><div><h3>${profile.title}</h3><p class="small muted">${run?.status === "running" ? "Tài khoản đang thực thi" : "Tài khoản cho lượt tiếp theo"}</p></div>
+          <div>${profile.windows.map((windowUsage) => meterMarkup(windowUsage, "live")).join("")}</div>
+          <p class="mono small ${profile.ordinaryUsageAllowed ? "accent" : "danger"}" data-testid="ordinary-usage-allowed">ordinaryUsageAllowed = ${profile.ordinaryUsageAllowed}</p>
+          <button type="button" class="compact-button" data-action="navigate" data-value="accounts" data-testid="quota-open-accounts">Mở Accounts &amp; Usage ${icon("arrow")}</button></div>`;
+      }
+      const projectLanes = lanes.filter((lane) => lane.project === state.project);
+      return `<div class="row between"><h2>Agents &amp; Lanes</h2><span class="tag accent">${projectLanes.length} lane</span></div>
+        <div class="stack">${projectLanes.map(laneCard).join("") || '<p class="card muted">Phiên Standby chưa mở lane.</p>'}</div>`;
+    }
+
+    function renderControl() {
+      const count = pendingApprovals();
+      const tabs = [["progress", "Tiến độ"], ["approvals", `Phê duyệt · ${count}`], ["quota", "Quota Live"]];
+      element("control-tabs").innerHTML = tabs.map(([identifier, title]) =>
+        `<button type="button" data-action="control-tab" data-value="${identifier}" data-testid="control-tab-${identifier}" aria-pressed="${controlTab === identifier}">${title}</button>`
+      ).join("");
+      element("control-content").innerHTML = controlMarkup();
+      if (controlTab === "progress") progressSnapshot = laneProgressSnapshot();
+    }
+
+    function renderMobileNavigation() {
+      const count = pendingApprovals();
+      const tabs = [
+        { identifier: "chat", title: "Chat", icon: "chat", active: mobilePanel === "center" && state.page === "chat" },
+        { identifier: "approvals", title: "Phê duyệt", icon: "shield", active: mobilePanel === "control" && controlTab === "approvals" },
+        { identifier: "progress", title: "Tiến độ", icon: "lanes", active: mobilePanel === "control" && controlTab === "progress" },
+        { identifier: "accounts", title: "Tài khoản", icon: "pool", active: mobilePanel === "center" && state.page === "accounts" }
+      ];
+      element("bottom-navigation").innerHTML = tabs.map((tab) => `<button type="button" data-action="mobile-tab" data-value="${tab.identifier}" data-testid="mobile-tab-${tab.identifier}" ${tab.active ? 'aria-current="page"' : ""}>
+        ${icon(tab.icon)}<span class="row" style="gap:3px">${tab.title}${tab.identifier === "approvals" && count ? ` <span class="counter" data-testid="mobile-approval-count">${count}</span>` : ""}</span></button>`
+      ).join("");
+    }
+
+    function accountStatus(profile) {
+      if (profile.policy === "BLOCKED") return { label: "Bị khóa chính sách", color: "danger" };
+      if (!profile.ordinaryUsageAllowed) return { label: "Chờ hồi quota", color: "warning" };
+      return { label: "Sẵn sàng", color: "accent" };
+    }
+
+    function accountsMarkup() {
+      return `<header><h1>Accounts &amp; Usage</h1><p class="muted">Hồ sơ khả dụng, quota còn lại và ưu tiên điều phối. Dữ liệu mô phỏng.</p></header>
+        <div class="stack">${state.order.map((identifier, position) => {
+          const profile = accountProfiles.find((account) => account.identifier === identifier);
+          const status = accountStatus(profile);
+          const details = [["auth", "AUTHENTICATED", profile.authentication], ["capable", "CAPABLE", profile.capability], ["quota", "QUOTA_STATE", profile.quota], ["policy", "POLICY_STATUS", profile.policy]];
+          return `<article class="card stack account-card" data-account="${identifier}" data-testid="account-${identifier}">
+            <div class="row between wrap">
+              <div><h2>${profile.title}</h2><div class="row wrap"><span class="tag">${profile.plan}</span><span class="tag accent" data-testid="priority-${identifier}">Ưu tiên #${position + 1}</span></div></div>
+              <div class="row"><span class="account-grip tag" draggable="true" data-drag-account="${identifier}" data-testid="drag-account-${identifier}" title="Kéo để đổi vị trí" aria-label="Kéo để đổi vị trí">⠿</span>
+                <button type="button" data-action="reorder-account" data-value="${identifier}" data-direction="-1" data-testid="account-up-${identifier}" aria-label="Tăng ưu tiên ${profile.title}" ${position === 0 ? "disabled" : ""}>↑</button>
+                <button type="button" data-action="reorder-account" data-value="${identifier}" data-direction="1" data-testid="account-down-${identifier}" aria-label="Giảm ưu tiên ${profile.title}" ${position === state.order.length - 1 ? "disabled" : ""}>↓</button></div>
+            </div>
+            <div>${profile.windows.map((windowUsage) => meterMarkup(windowUsage, identifier)).join("") || '<p class="notice small muted">Chưa đo live</p>'}</div>
+            <div class="account-status"><div class="row wrap">
+              <span class="row small ${status.color}"><span class="dot"></span><strong>${status.label}</strong></span>
+              <button type="button" class="ghost small" data-action="account-details" data-testid="acc09-${identifier}" aria-expanded="false" aria-controls="acc09-panel-${identifier}">Chi tiết kỹ thuật</button>
+              ${profile.promotion ? `<button type="button" class="small ${state.fast ? "accent" : ""}" data-action="fast-account" data-testid="fast-business" aria-pressed="${state.fast}">Fast 1.5x · ${state.fast ? "Bật" : "Tắt"}</button>` : ""}
+            </div><div class="account-details" id="acc09-panel-${identifier}" hidden>${details.map(([kind, label, value]) => `<div data-status-kind="${kind}"><span class="mono small quiet">${label}</span><br><strong class="mono small">${value}</strong></div>`).join("")}</div></div>
+          </article>`;
+        }).join("")}</div>
+        <details class="card" data-testid="parked-providers"><summary>Nhà cung cấp tạm gác</summary><p class="muted" style="margin-top:8px">Claude Code · Custom CLI</p></details>`;
+    }
+
+    function fileDifferenceMarkup() {
+      const projectLanes = lanes.filter((lane) => lane.project === state.project);
+      if (!projectLanes.length) return '<header><h1>Lanes &amp; Diff</h1><p class="muted">Chọn dự án để xem thay đổi theo lane.</p></header>';
+      const lane = projectLanes.find((candidate) => candidate.identifier === selectedLane) ?? projectLanes[0];
+      const file = lane.files[selectedFile] ?? lane.files[0];
+      return `<header><h1>Lanes &amp; Diff</h1><p class="muted">Đối chiếu thay đổi tệp trong phạm vi từng lane.</p></header>
+        <div class="fields">
+          <label><span class="small muted">Lane</span><select id="diff-lane" data-testid="diff-lane-select">${projectLanes.map((candidate) => `<option value="${candidate.identifier}" ${lane === candidate ? "selected" : ""}>${candidate.title}</option>`).join("")}</select></label>
+          <label><span class="small muted">Tệp thay đổi</span><select id="diff-file" data-testid="diff-file-select">${lane.files.map((candidate, position) => `<option value="${position}" ${file === candidate ? "selected" : ""}>${candidate.path.split("/").at(-1)}</option>`).join("")}</select></label>
+        </div><div class="row wrap"><code class="small" data-testid="diff-file-path">${escapeText(file.path)}</code><span class="tag">Diff mô phỏng</span></div>
+        <div class="diff" data-testid="side-by-side-diff"><section><h3>Trước thay đổi</h3><pre>${escapeText(file.before)}</pre></section>
+        <section><h3>Sau thay đổi</h3><pre>${escapeText(file.after)}</pre></section></div>`;
+    }
+
+    function currentRole() {
+      return state.roles[state.project].find((role) => role.identifier === state.selectedRoles[state.project]);
+    }
+
+    function roleSource(role) {
+      if (role.source === "orchestrator") return `Do Orchestrator tạo cho dự án ${currentProject().title}`;
+      return role.source === "owner" ? "Do Owner tạo" : "Vai trò chuẩn";
+    }
+
+    function formRoleMarkup(role) {
+      const model = pickModel(role.model);
+      return `<div class="fields">
+        <label><span class="small muted">Tên vai trò</span><input id="role-title" data-testid="role-title" value="${escapeText(role.title)}" maxlength="64" ${role.source === "standard" ? "readonly" : ""}></label>
+        <label><span class="small muted">Model · Tài khoản</span><select id="role-model" data-testid="role-model">${modelOptionMarkup(model.choice)}</select></label>
+        <label><span class="small muted">Effort</span><select id="role-effort" data-testid="role-effort">${effortOptionMarkup(model, role.effort)}</select></label>
+      </div>`;
+    }
+
+    function roleDraftKey(role) {
+      return `${state.project}:${role.identifier}`;
+    }
+
+    function roleConfigurationEditorMarkup(role) {
+      const draft = state.roleDrafts[roleDraftKey(role)];
+      const error = draft === undefined ? "" : roleValidationError(draft, role);
+      return `<label class="form-label"><span class="small muted">JSON định tuyến vai trò</span><textarea id="role-json" class="json-editor" data-testid="role-json" aria-describedby="role-json-result" aria-invalid="${Boolean(error)}" spellcheck="false"></textarea></label>
+        <p id="role-json-result" class="small ${error ? "danger" : "muted"}" role="status" data-testid="role-json-result">${escapeText(error || "Thay đổi hợp lệ đồng bộ ngay với Biểu mẫu.")}</p>
+        <div class="row wrap"><button type="button" class="primary" data-action="save-role-json" data-testid="save-role-json" ${error ? "disabled" : ""}>Lưu JSON</button>
+          <button type="button" data-action="try-role-override" data-testid="demo-invalid-json">Thử JSON tự nâng quyền / tắt QA</button>
+          <button type="button" class="ghost" data-action="restore-role-json" data-testid="restore-role-json">Khôi phục bản hợp lệ</button></div>`;
+    }
+
+    function rolesMarkup() {
+      const role = currentRole();
+      const options = (group) => state.roles[state.project].filter((candidate) => (candidate.source === "standard") === group).map((candidate) =>
+        `<option value="${candidate.identifier}" ${candidate === role ? "selected" : ""}>${escapeText(candidate.title)} · ${roleSource(candidate)}</option>`
+      ).join("");
+      return `<header><h1>Role Routing &amp; Custom Roles</h1><p class="muted">Định tuyến vai trò cho ${currentProject().title} theo capability tài khoản.</p></header>
+        <div class="notice small" data-testid="inherited-governance"><strong>Kế thừa mặc định</strong> · Bảo mật, Tuân thủ nhà cung cấp, Nghiệm thu độc lập, Chống lặp 10 tầng &amp; Trần 5 phương pháp khác nhau</div>
+        ${state.project !== "standby" ? `<form class="card row wrap" id="role-create-form"><label class="grow form-label"><span class="small muted">Tên Custom Role</span><input id="new-role-title" data-testid="new-role-title" placeholder="Ví dụ UNITY_SCENE_REVIEWER" maxlength="64"></label>
+          <div class="row wrap" style="align-self:end"><button type="submit" data-testid="owner-create-role">Owner tạo</button><button type="button" data-action="orchestrator-role" data-testid="orchestrator-create-role">Orchestrator tạo mẫu</button></div></form>` : ""}
+        <div class="card stack"><label class="form-label"><span class="small muted">Vai trò</span><select id="role-select" data-testid="role-select"><optgroup label="Vai trò chuẩn">${options(true)}</optgroup>${options(false) ? `<optgroup label="Custom Roles">${options(false)}</optgroup>` : ""}</select></label>
+          <p class="small accent" data-testid="role-source">${roleSource(role)}</p>
+          <div class="row wrap"><div class="segmented" role="group" aria-label="Cách sửa cấu hình">${[["form", "Biểu mẫu"], ["json", "JSON nâng cao"]].map(([identifier, label]) => `<button type="button" data-action="role-tab" data-value="${identifier}" data-testid="role-tab-${identifier}" aria-pressed="${roleTab === identifier}">${label}</button>`).join("")}</div></div>
+          ${roleTab === "form" ? formRoleMarkup(role) : roleConfigurationEditorMarkup(role)}
+        </div>`;
+    }
+
+    function rulesMarkup() {
+      return `<header><h1>Rules &amp; Skills</h1><p class="muted">Quy tắc theo dự án hiện tại và hướng dẫn được nạp vào phiên.</p></header>
+        <div class="row wrap"><button type="button" data-action="reload-rules" data-testid="reload-rules">Nạp lại luật &amp; skill</button>
+        <button type="button" class="primary" data-action="copy-rules" data-testid="copy-conflict-prompt">Sao chép prompt đối chiếu xung đột</button></div>
+        ${ruleLibrary[state.project].map((rule) => `<details class="card" data-testid="rule-entry"><summary><strong>${rule.title}</strong> <span class="tag">${rule.kind}</span></summary><p class="mono small quiet" style="margin-top:8px">${rule.path}</p><p class="muted">${rule.text}</p></details>`).join("")}`;
+    }
+
+    function remoteMarkup() {
+      return `<header><h1>Remote &amp; Security</h1><p class="muted">Kết nối thiết bị và phiên truy cập LAN mô phỏng.</p></header>
+        <div class="card stack"><div class="row between wrap"><h2>Kết nối LAN</h2><span class="row small accent"><span class="dot"></span>TLS 1.3 · Đang bật</span></div>
+          <p class="mono small" data-testid="lan-address">${localNetworkAddress}</p>
+          <div><button type="button" class="primary" data-action="copy-lan" data-testid="copy-lan">Sao chép địa chỉ LAN</button></div>
+          <p class="small muted" role="status" id="copy-lan-status" data-testid="copy-lan-status"></p></div>
+        <article class="card stack"><div class="row between wrap"><h2>Điện thoại Owner</h2><span class="tag">Thiết bị mẫu</span></div>
+          <p class="muted small">Token hash · <code>sha256:84d2…9b0a</code></p><p class="muted small">TTL · 22 phút còn lại · Hết hạn lúc 12:30 ICT</p></article>`;
+    }
+
+    function auditMarkup() {
+      return `<header><h1>Audit</h1><p class="muted">Nhật ký thao tác và sổ sửa lỗi của phiên minh họa.</p></header>
+        <section class="card stack" data-testid="audit-events"><h2>Nhật ký sự kiện</h2>${[...state.audit].reverse().map((entry) =>
+          `<div class="audit-entry"><div class="row wrap small"><span class="mono quiet">${escapeText(entry.time)}</span><strong>${escapeText(entry.title)}</strong></div><p class="muted small">${escapeText(entry.detail)}</p></div>`
+        ).join("")}</section>
+        <section class="card stack" data-testid="error-ledger"><h2>Sổ sửa lỗi</h2><details><summary><strong>N04 · Nhãn model trong selector</strong> <span class="tag accent">Ca mẫu đã xác minh</span></summary>
+          <p class="muted small">Hồi quy kiểm tra nhãn hiển thị và effort theo capability của từng tài khoản.</p></details>
+          <details><summary><strong>F5 · Khôi phục phiên đang chạy</strong> <span class="tag">Ca mẫu</span></summary>
+          <p class="muted small">Ghi thời điểm bắt đầu và phạm vi lượt chạy để phục hồi đúng đoạn phản hồi.</p></details></section>`;
+    }
+
+    const pageRenderers = { accounts: accountsMarkup, lanes: fileDifferenceMarkup, roles: rolesMarkup, rules: rulesMarkup, remote: remoteMarkup, audit: auditMarkup };
+
+    function renderPage() {
+      const isChat = state.page === "chat";
+      element("chat-view").hidden = !isChat;
+      element("detail-view").hidden = isChat;
+      if (rememberedPage !== state.page) element("page-content").scrollTop = 0;
+      rememberedPage = state.page;
+      if (isChat) return;
+      element("page-project").textContent = currentProject().title;
+      element("page-title").textContent = pages.find((page) => page.identifier === state.page).title;
+      element("page-content").innerHTML = `<div class="page-body" data-testid="page-${state.page}">${pageRenderers[state.page]()}</div>`;
+      if (state.page === "roles" && roleTab === "json") {
+        const role = currentRole();
+        element("role-json").value = state.roleDrafts[roleDraftKey(role)] ?? JSON.stringify(role, null, 2);
+      }
+    }
+
+    function renderApplication() {
+      renderLayout();
+      renderSidebar();
+      renderBanner();
+      renderPage();
+      renderChatHeader();
+      renderComposer();
+      renderTranscript();
+      renderControl();
+      renderMobileNavigation();
+    }
+
+    function navigate(page) {
+      state.page = page;
+      mobilePanel = "center";
+      if (page !== "chat" || focusPanel === "control") focusPanel = "";
+      persist();
+      renderApplication();
+    }
+
+    function showControl(tab) {
+      controlTab = tab;
+      mobilePanel = isMobile() ? "control" : "center";
+      if (focusPanel === "chat") focusPanel = "";
+      state.layout.controlCollapsed = false;
+      persist();
+      renderLayout();
+      renderControl();
+      renderMobileNavigation();
+      element("control-content").scrollTop = 0;
+      document.querySelector(`[data-testid="control-tab-${tab}"]`).focus();
+    }
+
+    function startRun(demonstration) {
+      const session = currentSession();
+      if (currentRun()?.status === "running") return;
+      const message = demonstration ? session.draft.trim() || sampleMessage : session.draft.trim();
+      if (!message) {
+        showToast("Nhập tin nhắn để bắt đầu lượt mới.");
+        element("message-draft").focus();
+        return;
+      }
+      const { track, model: choice, effort, lane } = session.configuration;
+      const effectiveTrack = track === "auto" ? recommendTrack(message, lane) : track;
+      const laneIdentifier = effectiveTrack === "fast" || state.project === "standby" ? "" : lane;
+      if (laneIdentifier === "movement" && state.decisions.grant !== "approved") {
+        showToast("Lane Điều khiển nhân vật cần Assignment Grant. Mở hộp duyệt hoặc chọn Chỉ đọc.");
+        return;
+      }
+      const targetLane = lanes.find((candidate) => candidate.identifier === laneIdentifier);
+      const model = pickModel(choice);
+      const trackLabel = trackTitles[effectiveTrack];
+      const reply = `Đã nhận yêu cầu. Track ${trackLabel} áp dụng kiểm tra capability, quota và biên dữ liệu trước khi chạy.\n\n${targetLane ? `Phạm vi lượt này là lane ${targetLane.title}. Tệp ngoài phạm vi giữ quyền chỉ đọc.` : "Lượt này dùng quyền chỉ đọc để rà nội dung trong workspace."} Tôi đã chuẩn bị các bước xác minh và điểm bàn giao cho QA độc lập.`;
+      const run = {
+        identifier: `run-${++state.sequence}`, message, reply, track: effectiveTrack, lane: laneIdentifier,
+        execution: modelLabel(model, effort), account: model.profile.identifier, startedAt: Date.now(),
+        status: "running", openSteps: [0], stoppedAfter: null
+      };
+      session.runs.push(run);
+      session.draft = "";
+      session.editing = false;
+      recordEvent("RUN_STARTED", `${run.identifier} · ${trackLabel} · ${run.execution}`);
+      persist();
+      scrollToLatest = true;
+      renderComposer();
+      renderTranscript();
+      renderControl();
+    }
+
+    // Các phần phản hồi mô phỏng phát theo thời gian. Khôi phục đúng vị trí bằng thời điểm bắt đầu đã lưu.
+    function tickRuns() {
+      const visibleRun = currentRun();
+      let shouldPersist = false;
+      let visibleStatusChanged = false;
+      for (const [project, sessions] of Object.entries(state.sessions)) {
+        for (const session of sessions) {
+          const run = session.runs.at(-1);
+          if (!run || run.status !== "running") continue;
+          const elapsed = elapsedRunTime(run);
+          if (project === "unity" && state.decisions.steering === "approved" && !state.steeringApplied && elapsed >= stepDurationMilliseconds) {
+            state.steeringApplied = run.identifier;
+            run.reply += "\n\nĐã áp dụng Steering: kiểm tra lại quyền chỉ đọc ở checkpoint.";
+            recordEvent("STEERING_APPLIED", `STEER-008 · ${run.identifier} · checkpoint đọc tệp`);
+            shouldPersist = true;
+          }
+          const timelineDuration = runSteps.length * stepDurationMilliseconds;
+          const responseDuration = Math.ceil(run.reply.length / deltaSize) * deltaIntervalMilliseconds + initialDelayMilliseconds;
+          if (elapsed >= Math.max(timelineDuration, responseDuration)) {
+            run.status = "complete";
+            recordEvent("RUN_COMPLETED", `${run.identifier} · Đã bàn giao kết quả mô phỏng`);
+            shouldPersist = true;
+            if (run === visibleRun) visibleStatusChanged = true;
+          }
+        }
+      }
+      if (shouldPersist) persist();
+      if (visibleStatusChanged) {
+        renderComposer();
+        renderControl();
+      }
+      if (controlTab === "progress" && progressSnapshot !== laneProgressSnapshot()) renderControl();
+      if (visibleRun && state.page === "chat" && mobilePanel === "center") renderTranscript();
+    }
+
+    function stopRun() {
+      const run = currentRun();
+      if (run?.status !== "running") return;
+      run.stoppedAfter = elapsedRunTime(run);
+      run.status = "stopped";
+      recordEvent("RUN_STOPPED", `${run.identifier} · giữ phần phản hồi đã nhận`);
+      persist();
+      renderComposer();
+      renderTranscript();
+      renderControl();
+      showToast("Đã dừng lượt thực thi.");
+    }
+
+    function rewindRun(editing) {
+      const session = currentSession();
+      const run = session.runs.pop();
+      if (!run) return;
+      session.draft = run.message;
+      session.editing = editing;
+      recordEvent(editing ? "MESSAGE_EDITED" : "RUN_REWOUND", `${run.identifier} · khôi phục tin nhắn vào ô soạn`);
+      persist();
+      renderComposer();
+      renderTranscript();
+      renderControl();
+      element("message-draft").focus();
+      showToast(editing ? "Sửa nội dung rồi bấm Gửi lại." : "Đã lùi một lượt và khôi phục tin nhắn.");
+    }
+
+    function compactSession() {
+      const session = currentSession();
+      if (!session.seeded && !session.runs.length) {
+        showToast("Phiên chưa có đủ nội dung để Compact.");
+        return;
+      }
+      if (currentRun()?.status === "running") {
+        showToast("Compact khả dụng khi lượt hiện tại kết thúc.");
+        return;
+      }
+      if (session.compacted) {
+        showToast("Ngữ cảnh phiên đã được compact.");
+        return;
+      }
+      session.compacted = true;
+      recordEvent("SESSION_COMPACTED", session.title);
+      persist();
+      renderChatHeader();
+      showToast("Đã compact ngữ cảnh mô phỏng của phiên.");
+    }
+
+    function newSession() {
+      const identifier = `session-local-${++state.sequence}`;
+      const title = `Phiên mới · ${state.sessions[state.project].length + 1}`;
+      state.sessions[state.project].unshift(makeSession(identifier, title));
+      state.selectedSessions[state.project] = identifier;
+      query = "";
+      recordEvent("SESSION_CREATED", `${currentProject().title} · ${title}`);
+      navigate("chat");
+      element("message-draft").focus();
+    }
+
+    function chooseProject(identifier) {
+      state.project = identifier;
+      query = "";
+      selectedLane = "";
+      selectedFile = 0;
+      recordEvent("WORKSPACE_SELECTED", currentProject().title);
+      navigate("chat");
+    }
+
+    function decideApproval(button) {
+      const request = approvalRequests.find((candidate) => candidate.identifier === button.dataset.value);
+      if (!request) return;
+      if (approvalBlocked(request)) {
+        showToast("Chính sách chặn BUSINESS → PERSONAL.");
+        return;
+      }
+      const decision = button.dataset.decision;
+      if (state.decisions[request.identifier] || !["approved", "rejected"].includes(decision)) return;
+      state.decisions[request.identifier] = decision;
+      recordEvent(decision === "approved" ? "APPROVAL_GRANTED" : "APPROVAL_REJECTED", `${request.label} · ${request.title}`);
+      persist();
+      const banner = element("approval-banner");
+      const focusedRequest = element("control-content").querySelector(`[data-testid="approval-${request.identifier}"]`);
+      const previousScroll = element("control-content").scrollTop;
+      renderBanner();
+      renderControl();
+      element("control-content").scrollTop = previousScroll;
+      if (focusedRequest) {
+        const updatedRequest = document.querySelector(`[data-testid="approval-${request.identifier}"]`);
+        updatedRequest.tabIndex = -1;
+        updatedRequest.focus({ preventScroll: true });
+      }
+      renderMobileNavigation();
+      if (state.page === "audit") renderPage();
+      if (banner.hidden && !pendingApprovals()) showToast("Đã xử lý hết yêu cầu đang chờ.");
+      else showToast(decision === "approved" ? `Đã duyệt ${request.label}.` : `Đã từ chối ${request.label}.`);
+    }
+
+    function reorderAccount(identifier, destination) {
+      const previousPosition = state.order.indexOf(identifier);
+      if (destination < 0 || destination >= state.order.length || previousPosition === destination || previousPosition < 0) return;
+      state.order.splice(previousPosition, 1);
+      state.order.splice(destination, 0, identifier);
+      const profile = accountProfiles.find((account) => account.identifier === identifier);
+      recordEvent("ACCOUNT_REORDERED", `${profile.title} · Ưu tiên #${destination + 1}`);
+      persist();
+      renderPage();
+      renderComposer();
+      showToast(`${profile.title} · Ưu tiên #${destination + 1}`);
+    }
+
+    // JSON và biểu mẫu cùng cập nhật một vai trò. Chỉ lưu bản ghi qua đủ kiểm tra quản trị.
+    function roleValidationError(value, role) {
+      let configuration;
+      try {
+        configuration = JSON.parse(value);
+      } catch {
+        return "JSON sai cú pháp. Bản hợp lệ gần nhất vẫn đang được dùng.";
+      }
+      if (!configuration || typeof configuration !== "object" || Array.isArray(configuration)) return "JSON phải chứa một đối tượng cấu hình vai trò.";
+      const violations = [];
+      if (configuration.bypassQaGate !== false) violations.push("bypassQaGate phải là false (QA độc lập)");
+      if (configuration.allowPrivilegeEscalation !== false) violations.push("allowPrivilegeEscalation phải là false (giữ giới hạn quyền)");
+      if (configuration.maxDifferentStrategies !== 5) violations.push("maxDifferentStrategies phải là 5 (trần chống lặp)");
+      if (violations.length) return `Từ chối lưu. ${violations.join(". ")}.`;
+      const keys = Object.keys(role);
+      if (Object.keys(configuration).length !== keys.length || keys.some((key) => !Object.hasOwn(configuration, key))) return "Cấu hình phải giữ đúng các trường của schema vai trò.";
+      if (configuration.identifier !== role.identifier || configuration.source !== role.source) return "Mã và nguồn tạo vai trò là trường do hệ thống quản lý.";
+      if (typeof configuration.title !== "string" || !configuration.title.trim() || configuration.title.length > 64) return "Tên vai trò phải có từ 1 đến 64 ký tự.";
+      if (role.source === "standard" && configuration.title !== role.title) return "Tên vai trò chuẩn là trường cố định.";
+      const model = modelChoices().find((choice) => choice.choice === configuration.model);
+      if (!model || !model.efforts.includes(configuration.effort)) return "Model hoặc Effort nằm ngoài capability tài khoản khả dụng.";
+      return "";
+    }
+
+    function synchronizeRoleConfiguration(value, explicitSave = false) {
+      const role = currentRole();
+      const error = roleValidationError(value, role);
+      const result = element("role-json-result");
+      state.roleDrafts[roleDraftKey(role)] = value;
+      result.textContent = error || "JSON hợp lệ · Đã đồng bộ Biểu mẫu.";
+      result.classList.toggle("danger", Boolean(error));
+      result.classList.toggle("accent", !error);
+      const editor = element("role-json");
+      editor.setAttribute("aria-invalid", String(Boolean(error)));
+      document.querySelector('[data-testid="save-role-json"]').disabled = Boolean(error);
+      if (!error) {
+        Object.assign(role, JSON.parse(value));
+        element("role-select").selectedOptions[0].textContent = `${role.title} · ${roleSource(role)}`;
+        if (explicitSave) {
+          recordEvent("ROLE_SAVED", `${currentProject().title} · ${role.title}`);
+          showToast("Đã lưu cấu hình vai trò.");
+        }
+      }
+      persist();
+    }
+
+    function changeRoleForm(field, value) {
+      const role = currentRole();
+      if (field === "model") {
+        const model = pickModel(value);
+        role.model = model.choice;
+        if (!model.efforts.includes(role.effort)) role.effort = model.efforts[0];
+      } else {
+        role.effort = value;
+      }
+      delete state.roleDrafts[roleDraftKey(role)];
+      persist();
+      renderPage();
+      document.querySelector(`[data-testid="role-${field}"]`).focus();
+    }
+
+    function updateRoleTitle(input) {
+      const role = currentRole();
+      const title = input.value.trim();
+      input.setAttribute("aria-invalid", String(!title));
+      if (role.source === "standard" || !title || title.length > 64) return;
+      role.title = title;
+      element("role-select").selectedOptions[0].textContent = `${title} · ${roleSource(role)}`;
+      delete state.roleDrafts[roleDraftKey(role)];
+      persist();
+    }
+
+    function createRole(source) {
+      const titleInput = element("new-role-title");
+      if (!titleInput) return;
+      const fallback = state.project === "unity" ? "UNITY_ACCEPTANCE_COORDINATOR" : "RELEASE_COORDINATOR";
+      const title = source === "owner" ? titleInput.value.trim() : titleInput.value.trim() || fallback;
+      if (!title) {
+        showToast("Nhập tên Custom Role.");
+        titleInput.focus();
+        return;
+      }
+      if (state.roles[state.project].some((role) => role.title.toLowerCase() === title.toLowerCase())) {
+        showToast("Dự án đã có vai trò trùng tên.");
+        return;
+      }
+      const role = makeRole(`custom-${++state.sequence}`, title, source);
+      state.roles[state.project].push(role);
+      state.selectedRoles[state.project] = role.identifier;
+      recordEvent("CUSTOM_ROLE_CREATED", `${title} · ${roleSource(role)}`);
+      roleTab = "form";
+      persist();
+      renderPage();
+      element("role-select").focus();
+      showToast(`Đã tạo ${title}.`);
+    }
+
+    async function copyText(value, successMessage) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return successMessage;
+      } catch {
+        // Khi Clipboard API bị chặn, thử sao chép qua vùng chọn của trình duyệt.
+        const selection = document.createElement("textarea");
+        selection.value = value;
+        selection.setAttribute("aria-label", "Nội dung cần sao chép");
+        selection.readOnly = true;
+        selection.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+        const previousFocus = document.activeElement;
+        document.body.append(selection);
+        selection.select();
+        let copied = false;
+        try {
+          copied = document.execCommand("copy");
+        } catch {
+          copied = false;
+        }
+        selection.remove();
+        previousFocus?.focus();
+        if (copied) return successMessage;
+        element("manual-copy-value").value = value;
+        element("manual-copy").showModal();
+        element("manual-copy-value").select();
+        return "Đã chọn nội dung. Nhấn Ctrl+C hoặc dùng menu Sao chép.";
+      }
+    }
+
+    async function copyAction(kind) {
+      const conflictPrompt = `Đối chiếu yêu cầu mới với luật, skill, Plan và hành vi hiện tại của dự án ${currentProject().title}. Ghi nguồn, phạm vi ảnh hưởng và hướng xử lý trước khi ghi tệp.\n\n${ruleLibrary[state.project].map((rule) => rule.path).join("\n")}`;
+      const message = kind === "lan"
+        ? await copyText(localNetworkAddress, "Đã sao chép địa chỉ LAN.")
+        : await copyText(conflictPrompt, "Đã sao chép prompt đối chiếu xung đột.");
+      if (kind === "lan" && element("copy-lan-status")) element("copy-lan-status").textContent = message;
+      showToast(message);
+    }
+
+    function resizePanel(panel, width) {
+      const minimum = panel === "sidebar" ? 180 : 238;
+      const maximum = panel === "sidebar" ? 400 : 488;
+      const otherPanel = panel === "sidebar" ? "control" : "sidebar";
+      const otherWidth = state.layout[`${otherPanel}Collapsed`] ? 46 : state.layout[otherPanel];
+      const available = application.clientWidth - otherWidth - 310;
+      const clamped = Math.round(Math.min(Math.max(minimum, Math.min(maximum, available)), Math.max(minimum, width)));
+      state.layout[panel] = clamped;
+      application.style.setProperty(`--${panel}-width`, `${clamped}px`);
+      document.querySelector(`[data-resize="${panel}"]`).setAttribute("aria-valuenow", String(clamped));
+    }
+
+    function showFileDifferences(identifier) {
+      selectedLane = identifier;
+      selectedFile = 0;
+      navigate("lanes");
+    }
+
+    function toggleTheme() {
+      state.theme = state.theme === "dark" ? "light" : "dark";
+      persist();
+      renderLayout();
+    }
+
+    function choosePreview(value) {
+      focusPanel = "";
+      state.preview = value;
+      if (!isMobile()) mobilePanel = "center";
+      persist();
+      renderLayout();
+      renderMobileNavigation();
+    }
+
+    function simulateReload() {
+      if (persist()) {
+        location.reload();
+        return;
+      }
+      renderApplication();
+      showToast("Đã nạp lại giao diện. Trình duyệt đang chặn lưu cục bộ.");
+    }
+
+    const actions = {
+      theme: toggleTheme,
+      preview: (button) => choosePreview(button.dataset.value),
+      reload: simulateReload,
+      navigate: (button) => {
+        element("workspace-menu").close();
+        navigate(button.dataset.value);
+      },
+      project: (button) => {
+        element("workspace-menu").close();
+        chooseProject(button.dataset.value);
+      },
+      session: (button) => {
+        element("workspace-menu").close();
+        state.selectedSessions[state.project] = button.dataset.value;
+        navigate("chat");
+      },
+      "new-session": () => {
+        element("workspace-menu").close();
+        newSession();
+      },
+      "control-tab": (button) => showControl(button.dataset.value),
+      "mobile-tab": (button) => {
+        const tab = button.dataset.value;
+        if (tab === "chat" || tab === "accounts") navigate(tab);
+        else showControl(tab);
+      },
+      "approval-center": () => showControl("approvals"),
+      decide: decideApproval,
+      collapse: (button) => {
+        const setting = `${button.dataset.value}Collapsed`;
+        state.layout[setting] = !state.layout[setting];
+        if (focusPanel === button.dataset.value) focusPanel = "";
+        persist();
+        renderLayout();
+      },
+      focus: (button) => {
+        focusPanel = focusPanel === button.dataset.value ? "" : button.dataset.value;
+        renderLayout();
+      },
+      menu: () => element("workspace-menu").showModal(),
+      "close-menu": () => element("workspace-menu").close(),
+      "close-copy": () => element("manual-copy").close(),
+      context: () => {
+        const session = currentSession();
+        session.contextTrusted = !session.contextTrusted;
+        persist();
+        renderChatHeader();
+      },
+      compact: compactSession,
+      demo: () => startRun(true),
+      stop: stopRun,
+      edit: () => rewindRun(true),
+      rewind: () => rewindRun(false),
+      diff: (button) => showFileDifferences(button.dataset.value),
+      "reorder-account": (button) => {
+        const identifier = button.dataset.value;
+        reorderAccount(identifier, state.order.indexOf(identifier) + Number(button.dataset.direction));
+        const account = document.querySelector(`[data-account="${identifier}"]`);
+        account.querySelector(`button[data-direction="${button.dataset.direction}"]:not(:disabled)`)?.focus();
+      },
+      "account-details": (button) => {
+        const details = element(button.getAttribute("aria-controls"));
+        const expanded = details.hidden;
+        details.hidden = !expanded;
+        button.setAttribute("aria-expanded", String(expanded));
+      },
+      "fast-account": () => {
+        state.fast = !state.fast;
+        recordEvent("FAST_MODE_CHANGED", state.fast ? "Business Ctuet · Bật 1.5x" : "Business Ctuet · Tắt 1.5x");
+        persist();
+        renderPage();
+        renderComposer();
+        document.querySelector('[data-testid="fast-business"]').focus();
+      },
+      "role-tab": (button) => {
+        roleTab = button.dataset.value;
+        renderPage();
+        document.querySelector(`[data-testid="role-tab-${roleTab}"]`).focus();
+      },
+      "orchestrator-role": () => createRole("orchestrator"),
+      "save-role-json": () => synchronizeRoleConfiguration(element("role-json").value, true),
+      "try-role-override": () => {
+        const value = JSON.stringify({ ...currentRole(), bypassQaGate: true, allowPrivilegeEscalation: true, maxDifferentStrategies: 9 }, null, 2);
+        element("role-json").value = value;
+        synchronizeRoleConfiguration(value);
+      },
+      "restore-role-json": () => {
+        const value = JSON.stringify(currentRole(), null, 2);
+        element("role-json").value = value;
+        synchronizeRoleConfiguration(value);
+      },
+      "reload-rules": () => {
+        renderPage();
+        document.querySelector('[data-testid="reload-rules"]').focus();
+        showToast(`Đã nạp ${ruleLibrary[state.project].length} mục cho ${currentProject().title}.`);
+      },
+      "copy-rules": () => { void copyAction("rules"); },
+      "copy-lan": () => { void copyAction("lan"); }
+    };
+
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-action]");
+      if (button && !button.disabled) actions[button.dataset.action]?.(button);
+    });
+
+    document.addEventListener("submit", (event) => {
+      if (event.target === element("composer")) {
+        event.preventDefault();
+        startRun(false);
+      } else if (event.target === element("role-create-form")) {
+        event.preventDefault();
+        createRole("owner");
+      }
+    });
+
+    element("message-draft").addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing || event.shiftKey || event.metaKey) return;
+
+      event.preventDefault();
+      const messageDraft = event.currentTarget;
+      if (event.ctrlKey) {
+        messageDraft.setRangeText("\n", messageDraft.selectionStart, messageDraft.selectionEnd, "end");
+        // setRangeText không phát sự kiện input, nên báo cho luồng lưu bản nháp sau khi chèn dòng.
+        messageDraft.dispatchEvent(new Event("input", { bubbles: true }));
+        return;
+      }
+
+      messageDraft.form.requestSubmit();
+    });
+
+    document.addEventListener("input", (event) => {
+      const input = event.target;
+      if (input === element("message-draft")) {
+        currentSession().draft = input.value;
+        persist();
+        renderAutomaticTrack();
+      } else if (input.hasAttribute("data-session-search")) {
+        query = input.value;
+        for (const search of document.querySelectorAll("[data-session-search]")) {
+          if (search !== input) search.value = query;
+        }
+        renderSessionLists();
+      } else if (input === element("role-json")) {
+        synchronizeRoleConfiguration(input.value);
+      } else if (input === element("role-title")) {
+        updateRoleTitle(input);
+      }
+    });
+
+    document.addEventListener("change", (event) => {
+      const input = event.target;
+      const configuration = currentSession().configuration;
+      const composerFields = { "track-select": "track", "model-select": "model", "effort-select": "effort", "lane-select": "lane" };
+      const field = composerFields[input.id];
+      if (field) {
+        configuration[field] = input.value;
+        const model = pickModel(configuration.model);
+        if (!model.efforts.includes(configuration.effort)) configuration.effort = model.efforts[0];
+        persist();
+        renderComposer();
+        if (controlTab === "quota") renderControl();
+      } else if (input.id === "diff-lane" || input.id === "diff-file") {
+        selectedLane = element("diff-lane").value;
+        selectedFile = input.id === "diff-lane" ? 0 : Number(input.value);
+        renderPage();
+        element(input.id).focus();
+      } else if (input.id === "role-select") {
+        state.selectedRoles[state.project] = input.value;
+        persist();
+        renderPage();
+        element("role-select").focus();
+      } else if (input.id === "role-title") {
+        input.value = currentRole().title;
+        input.removeAttribute("aria-invalid");
+      } else if (["role-model", "role-effort"].includes(input.id)) {
+        changeRoleForm(input.id.replace("role-", ""), input.value);
+      }
+    });
+
+    document.addEventListener("toggle", (event) => {
+      const detail = event.target;
+      if (!detail.isConnected || !detail.matches("[data-run-step]")) return;
+      const article = detail.closest("[data-run]");
+      const run = currentSession().runs.find((candidate) => candidate.identifier === article.dataset.run);
+      if (!run) return;
+      const position = Number(detail.dataset.runStep);
+      if (detail.open && !run.openSteps.includes(position)) run.openSteps.push(position);
+      else if (!detail.open) run.openSteps = run.openSteps.filter((step) => step !== position);
+      persist();
+    }, true);
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && focusPanel && !document.querySelector("dialog[open]")) {
+        const previouslyFocusedPanel = focusPanel;
+        focusPanel = "";
+        renderLayout();
+        document.querySelector(`[data-action="focus"][data-value="${previouslyFocusedPanel}"]`).focus();
+      }
+      const panel = event.target.dataset?.resize;
+      if (panel && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+        event.preventDefault();
+        const direction = event.key === "ArrowRight" ? 10 : -10;
+        resizePanel(panel, state.layout[panel] + (panel === "sidebar" ? direction : -direction));
+        persist();
+      }
+    });
+
+    for (const handle of document.querySelectorAll("[data-resize]")) {
+      handle.addEventListener("pointerdown", (event) => {
+        if (event.button !== 0) return;
+        const panel = handle.dataset.resize;
+        activeResize = { panel, left: event.clientX, width: state.layout[panel], pointer: event.pointerId };
+        handle.setPointerCapture(event.pointerId);
+        event.preventDefault();
+      });
+      handle.addEventListener("pointermove", (event) => {
+        if (!activeResize || activeResize.pointer !== event.pointerId) return;
+        const distance = (event.clientX - activeResize.left) * (activeResize.panel === "sidebar" ? 1 : -1);
+        resizePanel(activeResize.panel, activeResize.width + distance);
+      });
+      handle.addEventListener("lostpointercapture", () => {
+        if (!activeResize) return;
+        persist();
+        activeResize = null;
+      });
+    }
+
+    document.addEventListener("dragstart", (event) => {
+      const grip = event.target.closest("[data-drag-account]");
+      if (!grip || !event.dataTransfer) return;
+      draggedAccount = grip.dataset.dragAccount;
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", draggedAccount);
+    });
+
+    function clearDragHighlight() {
+      for (const card of document.querySelectorAll(".drag-over")) card.classList.remove("drag-over");
+    }
+
+    document.addEventListener("dragover", (event) => {
+      const card = event.target.closest("[data-account]");
+      if (!card || !draggedAccount) return;
+      event.preventDefault();
+      clearDragHighlight();
+      if (card.dataset.account !== draggedAccount) card.classList.add("drag-over");
+    });
+
+    document.addEventListener("drop", (event) => {
+      const card = event.target.closest("[data-account]");
+      if (!card || !draggedAccount) return;
+      event.preventDefault();
+      const identifier = draggedAccount;
+      draggedAccount = "";
+      clearDragHighlight();
+      reorderAccount(identifier, state.order.indexOf(card.dataset.account));
+    });
+
+    document.addEventListener("dragend", () => {
+      draggedAccount = "";
+      clearDragHighlight();
+    });
+
+    mobileViewport.addEventListener("change", () => {
+      if (!isMobile()) mobilePanel = "center";
+      renderLayout();
+      renderMobileNavigation();
+    });
+
+    tickRuns();
+    renderApplication();
+    setInterval(tickRuns, 120);
+  </script>
+</body>
+</html>

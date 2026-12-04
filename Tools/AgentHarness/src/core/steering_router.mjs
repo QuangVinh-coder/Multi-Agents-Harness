@@ -8,6 +8,40 @@ import { fenceOrchestrator, withImmediateTransaction } from '../models/harness_d
 import { createFileSystemError, isSafeId, sha256 } from './safe_file_system_operation.mjs';
 import { hashProjectRoot } from './workspace_isolation.mjs';
 
+/** Truyền chốt chờ Owner dọc cạnh phụ thuộc. Các lane nằm ngoài đường đi vẫn được chạy. */
+export function evaluateLaneOwnerBlock({ laneId, blockedLaneIds = [], dependencyEdges = [] } = {}) {
+  const blocked = new Set(blockedLaneIds);
+  const pending = [laneId];
+  const visited = new Set();
+  // Đi từ consumer ngược về producer, mỗi lane chỉ xét một lần kể cả khi dữ liệu có chu trình.
+  while (pending.length > 0) {
+    const currentLane = pending.pop();
+    if (visited.has(currentLane)) continue;
+    visited.add(currentLane);
+    if (blocked.has(currentLane)) {
+      return { allowed: false, status: 'BLOCKED_AWAITING_OWNER', blockedByLaneId: currentLane };
+    }
+    pending.push(...dependencyEdges.filter((edge) =>
+      (edge.consumerLaneId ?? edge.consumer_lane_id ?? edge.from) === currentLane)
+      .map((edge) => edge.producerLaneId ?? edge.producer_lane_id ?? edge.to).filter(Boolean));
+  }
+  return { allowed: true, status: 'READY' };
+}
+
+/** Đọc các quyết định chờ và cạnh liên quan theo project trước khi giao lane. */
+export function readLaneOwnerBlock(database, projectId, laneId) {
+  const hasEdges = database.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'lane_dependency_edges'").get();
+  const dependencyEdges = hasEdges ? database.prepare(`
+    SELECT consumer_lane_id, producer_lane_id FROM lane_dependency_edges
+    WHERE project_id = ? AND status IN ('WAITING', 'SATISFIED')
+  `).all(projectId) : [];
+  const blockedLaneIds = database.prepare(`
+    SELECT lane_ids_json FROM steering_events WHERE kind = 'SCOPE_CONFLICT' AND state = 'AWAITING_OWNER'
+  `).all().flatMap((row) => JSON.parse(row.lane_ids_json));
+  return evaluateLaneOwnerBlock({ laneId, blockedLaneIds, dependencyEdges });
+}
+
 const kinds = ['CHAT', 'STATUS', 'NEXT_STEP', 'SCOPE_CONFLICT'];
 const actions = Object.freeze([
   Object.freeze({ decision: 'STOP_AND_APPLY', label: 'Dừng worker & áp hướng mới' }),
@@ -33,6 +67,12 @@ export function createSteeringRouter({ db, workers, now = Date.now, publish = ()
   const rows = (taskId) => db.prepare('SELECT * FROM steering_events WHERE task_id = ? ORDER BY rowid').all(taskId);
   const read = db.prepare('SELECT * FROM steering_events WHERE steering_id = ?');
   const task = db.prepare('SELECT project_context_json FROM tasks WHERE task_id = ?');
+
+  /** Trả chốt chờ Owner hiện hành cho một lane trong đúng project. */
+  function getLaneOwnerBlock({ projectId, taskId, laneId }) {
+    requireTask(projectId, taskId);
+    return readLaneOwnerBlock(db, projectId, laneId);
+  }
 
   /** Xác nhận đường dẫn gốc của task thuộc đúng dự án đang mở. */
   function requireTask(projectId, taskId) {
@@ -247,5 +287,5 @@ export function createSteeringRouter({ db, workers, now = Date.now, publish = ()
       .map(({ steeringId }) => consumeReady({ sessionId, orchestratorGeneration, steeringId })).filter(Boolean);
   }
 
-  return { routeSteering, resolveSteering, listSteering, consumeReady, peekReady, takeReady };
+  return { routeSteering, resolveSteering, listSteering, consumeReady, peekReady, takeReady, getLaneOwnerBlock };
 }

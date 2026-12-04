@@ -13,6 +13,7 @@ import { setTimeout as delayMilliseconds } from 'node:timers/promises';
 import { createHarnessSupervisor } from '../src/core/harness_supervisor.mjs';
 import { loadModelPolicy } from '../src/core/model_policy.mjs';
 import { openProfileBroker } from '../src/core/profile_broker.mjs';
+import { hashProjectRoot } from '../src/core/workspace_isolation.mjs';
 import * as usageProbes from '../src/core/usage_probes.mjs';
 import { openHarnessDatabase } from '../src/models/harness_database.mjs';
 import { createHarnessEngine } from '../src/models/harness_engine.mjs';
@@ -81,6 +82,7 @@ function buildLiveUsageSnapshot(currentTimeMilliseconds, remainingPercentage, op
   return {
     provider,
     probeStatus: 'LIVE',
+    ordinaryUsageAllowed: remainingPercentage > 0,
     observedAtUtc: new Date(currentTimeMilliseconds).toISOString(),
     validUntilUtc: new Date(validUntilMilliseconds).toISOString(),
     workspaceType,
@@ -338,6 +340,7 @@ test('P0-AC-05 · POL-04 blocks same-provider automatic account rotation by defa
     m32: {
       policyPath: MODEL_POLICY_PATH,
       authRoots: [runtimeAuthenticationRoot],
+      allowSameProviderAutomaticRotation: true,
       now: () => runtimeClock,
       inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 45678 }),
       chatExecutor: async (executionInput) => {
@@ -665,7 +668,7 @@ test('P0-AC-06 · F-24 blocks BUSINESS-to-PERSONAL cross-workspace failover and 
     const crossWorkspaceResult = engine.simulateQuota429Failover(sessionToken, {});
     assert.equal(crossWorkspaceResult.ok, false, JSON.stringify(crossWorkspaceResult));
     assert.equal(crossWorkspaceResult.status, 429);
-    assert.equal(crossWorkspaceResult.error, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
+    assert.equal(crossWorkspaceResult.error, 'ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN');
     assert.equal(crossWorkspaceResult.activeSlotId, null);
     assert.equal(crossWorkspaceResult.activeWorkspace, 'NONE');
 
@@ -704,7 +707,14 @@ test('P0-AC-06 · F-24 blocks BUSINESS-to-PERSONAL cross-workspace failover and 
     const consumerRotationResult = engine.simulateQuota429Failover(sessionToken, {});
     assert.equal(consumerRotationResult.ok, false, JSON.stringify(consumerRotationResult));
     assert.equal(consumerRotationResult.status, 429);
-    assert.equal(consumerRotationResult.error, 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED');
+    assert.equal(consumerRotationResult.error, 'ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN');
+    const projectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(REPOSITORY_ROOT));
+    assert.equal(engine.setProjectDataClassification(sessionToken, projectIdentifier,
+      { dataClassification: 'WORK_CONFIDENTIAL' }).status, 200);
+    assert.equal(engine.resetWorkspaceCooldown(sessionToken, { workspaceType: 'ALL' }).status, 200);
+    const confidential = engine.simulateQuota429Failover(sessionToken, {});
+    assert.equal(confidential.status, 403);
+    assert.equal(confidential.error, 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED');
     assert.equal(consumerRotationResult.activeSlotId, null);
   } finally {
     await engine.close();

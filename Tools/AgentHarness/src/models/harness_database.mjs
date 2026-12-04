@@ -6,8 +6,9 @@ import { createHash } from 'node:crypto';
 import fileSystem from 'node:fs';
 import filePath from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isSafeId, isSafeRelativePath } from '../core/safe_file_system_operation.mjs';
 
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 30;
 const PREVIOUS_SCHEMA_VERSION = 25;
 const VERSION_26_SCHEMA_VERSION = 26;
 const LEGACY_SCHEMA_VERSION = 23;
@@ -249,6 +250,7 @@ const SCHEMA = `
     rules_json TEXT NOT NULL,
     skills_json TEXT NOT NULL,
     is_active INTEGER NOT NULL DEFAULT 0,
+    data_classification TEXT NOT NULL DEFAULT 'STANDARD',
     auto_loaded_at TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS tasks (
@@ -608,10 +610,20 @@ function migrateToVersion26(database) {
       CREATE INDEX IF NOT EXISTS m32_workers_project ON worker_runs(project_id, state);
     `);
   }
+  createTaskDeletionTrigger(database);
+}
+
+/** Cập nhật dọn dữ liệu vận hành theo phiên bản, giữ nhật ký kiểm toán và quyết định. */
+function createTaskDeletionTrigger(database, includeDependencies = false) {
   database.exec(`
-    CREATE TRIGGER IF NOT EXISTS trg_tasks_before_delete_cascade
+    DROP TRIGGER IF EXISTS trg_tasks_before_delete_cascade;
+    CREATE TRIGGER trg_tasks_before_delete_cascade
     BEFORE DELETE ON tasks
     BEGIN
+      ${includeDependencies ? `
+        DELETE FROM lane_resume_intents WHERE task_id = OLD.task_id;
+        DELETE FROM lane_dependency_edges WHERE task_id = OLD.task_id;
+      ` : ''}
       DELETE FROM worker_runs WHERE task_id = OLD.task_id;
       DELETE FROM steering_events WHERE task_id = OLD.task_id;
       DELETE FROM janitor_archives WHERE task_id = OLD.task_id;
@@ -726,7 +738,169 @@ function migrateToVersion27(database) {
 }
 
 /**
- * Mở harness_state.db, nâng lên phiên bản 26 (có sao lưu VACUUM INTO trước migration) và thêm hai tài khoản mặc định nếu bảng tài khoản trống.
+ * Đọc cấu hình lượt Codex đã lưu và đối chiếu với phạm vi của bản ghi chờ.
+ * @param {object} source Bản ghi gồm payload chờ, project, task và hồ sơ được yêu cầu.
+ * @param {string|null} laneId Làn ghi tệp của lượt nguồn nếu nhật ký đã lưu.
+ * @returns Cấu hình đã lưu, hoặc null nếu checkpoint bị hỏng hay lệch phạm vi.
+ */
+export function readSavedCodexPause(source, laneId) {
+  let savedInput;
+  try {
+    savedInput = JSON.parse(source.chat_input_json);
+  } catch {
+    return null;
+  }
+  const chatInput = savedInput && Object.hasOwn(savedInput, 'chatInput') ? savedInput.chatInput : savedInput;
+  const checkpoint = savedInput?.providerCheckpoint;
+  if (!chatInput || chatInput.mode !== 'workspace_write' || chatInput.projectId !== source.project_id ||
+    chatInput.taskId !== source.task_id || !isSafeId(chatInput.laneId) ||
+    (laneId !== null && chatInput.laneId !== laneId) ||
+    !isSafeId(chatInput.profileId) || chatInput.profileId !== source.requested_profile_id ||
+    typeof chatInput.fast !== 'boolean' ||
+    typeof chatInput.model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(chatInput.model) ||
+    !isSafeId(chatInput.effort) ||
+    checkpoint?.provider !== 'codex' ||
+    (Object.hasOwn(chatInput, 'provider') && chatInput.provider !== checkpoint.provider) ||
+    typeof checkpoint.threadId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(checkpoint.threadId)) {
+    return null;
+  }
+  const completedPaths = checkpoint.completedFileChangePaths;
+  if (!Array.isArray(completedPaths) || completedPaths.length === 0 ||
+    new Set(completedPaths).size !== completedPaths.length || !completedPaths.every(isSafeRelativePath)) return null;
+  // Bộ ghi v27 lưu provider trong checkpoint; chatInput có thể chưa có trường này.
+  return { model: chatInput.model, effort: chatInput.effort, provider: checkpoint.provider, fast: chatInput.fast };
+}
+
+/** Điền metadata còn trống cho lượt cũ; quyền tiếp tục vẫn được kiểm khi mở lại chat. */
+function backfillPausedCodexRuns(database) {
+  const sources = database.prepare(`
+    SELECT run.run_id, run.project_id, run.task_id, run.model, run.effort, run.provider,
+      wait.chat_input_json, wait.requested_profile_id, history.lane_id
+    FROM chat_runs AS run
+    JOIN chat_usage_waits AS wait ON wait.run_id = run.run_id AND wait.project_id = run.project_id
+      AND wait.task_id = run.task_id AND wait.session_id = run.session_id
+    LEFT JOIN chat_file_history AS history ON history.run_id = run.run_id
+    LEFT JOIN account_profiles AS profile ON profile.project_id = run.project_id
+      AND profile.profile_id = run.profile_reference
+    WHERE run.status = 'PAUSED_QUOTA' AND wait.state = 'MID_RUN_PAUSED' AND run.session_id = run.task_id
+      AND (profile.profile_id IS NULL OR profile.provider = 'codex')
+      AND (history.run_id IS NULL OR (history.project_id = run.project_id AND history.task_id = run.task_id
+        AND history.session_id = run.session_id))
+  `);
+  const update = database.prepare('UPDATE chat_runs SET model = ?, effort = ?, provider = ? WHERE run_id = ?');
+  // Đọc từng lượt tạm dừng, giữ giá trị đã có và bỏ qua payload cũ không qua được đối chiếu.
+  for (const source of sources.all()) {
+    if (source.model?.trim() && source.effort?.trim() && source.provider?.trim()) continue;
+    const saved = readSavedCodexPause(source, source.lane_id);
+    if (!saved || (source.model?.trim() && source.model !== saved.model) ||
+      (source.effort?.trim() && source.effort !== saved.effort) ||
+      (source.provider?.trim() && source.provider !== saved.provider)) continue;
+    update.run(source.model?.trim() ? source.model : saved.model, source.effort?.trim() ? source.effort : saved.effort,
+      source.provider?.trim() ? source.provider : saved.provider, source.run_id);
+  }
+}
+
+/** Thêm journal delta gắn với tin cha và khôi phục metadata của các lượt v27 đang tạm dừng. */
+function migrateToVersion28(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS chat_message_deltas (
+      message_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      sequence INTEGER NOT NULL CHECK (sequence >= 1),
+      text_offset INTEGER NOT NULL CHECK (text_offset >= 0),
+      delta_text TEXT NOT NULL,
+      timestamp_utc TEXT NOT NULL,
+      PRIMARY KEY (message_id, sequence),
+      FOREIGN KEY (message_id, project_id, task_id)
+        REFERENCES chat_messages (message_id, project_id, task_id)
+        ON DELETE CASCADE
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS idx_chat_message_deltas_task
+      ON chat_message_deltas (project_id, task_id, message_id, sequence);
+  `);
+  backfillPausedCodexRuns(database);
+}
+
+/** Tạo dữ liệu phụ thuộc và bổ sung metadata tùy chọn cho các bản ghi đã có. */
+function migrateToVersion30(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS lane_dependency_edges (
+      edge_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      consumer_lane_id TEXT NOT NULL,
+      producer_lane_id TEXT,
+      contract_identifier TEXT,
+      required_contract_revision TEXT,
+      required_contract_digest TEXT,
+      required_producer_revision TEXT,
+      satisfied_receipt_sha256 TEXT,
+      status TEXT NOT NULL CHECK (status IN ('WAITING', 'SATISFIED', 'STALE', 'INVALIDATED')),
+      created_at_utc TEXT NOT NULL,
+      updated_at_utc TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS dependency_edges_by_producer
+      ON lane_dependency_edges (project_id, producer_lane_id, status);
+    CREATE INDEX IF NOT EXISTS dependency_edges_by_consumer
+      ON lane_dependency_edges (project_id, consumer_lane_id, status);
+    CREATE TABLE IF NOT EXISTS lane_resume_intents (
+      intent_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      lane_id TEXT NOT NULL,
+      checkpoint_revision TEXT NOT NULL,
+      grant_id TEXT NOT NULL,
+      deterministic_request_id TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('PENDING', 'CLAIMED', 'DISPATCHED', 'CANCELLED', 'STALE')),
+      claimed_by_run_id TEXT,
+      created_at_utc TEXT NOT NULL,
+      updated_at_utc TEXT NOT NULL,
+      UNIQUE(project_id, lane_id, checkpoint_revision, grant_id)
+    );
+    CREATE TABLE IF NOT EXISTS decision_records (
+      record_id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      task_id TEXT NOT NULL,
+      lane_id TEXT,
+      actor_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      candidate_revision TEXT,
+      predeclared_criteria_json TEXT NOT NULL,
+      provenance_summary_json TEXT NOT NULL,
+      verdict_kind TEXT NOT NULL CHECK (verdict_kind IN ('APPROVE', 'REJECT_BOTH', 'ABSTAIN', 'ESCALATE')),
+      hard_constraints_passed INTEGER NOT NULL CHECK (hard_constraints_passed IN (0, 1)),
+      residual_risk TEXT,
+      dissent_note TEXT,
+      supersedes_record_id TEXT,
+      material_new_evidence_ref TEXT,
+      created_at_utc TEXT NOT NULL
+    );
+  `);
+  const traceColumns = [
+    'correlation_id', 'first_divergence_step_id', 'escape_gate', 'failure_family',
+    'canonical_failure_pattern_id', 'context_digest', 'business_graph_sha256', 'sync_intent_id',
+  ];
+  addColumns(database, [
+    ['messages', 'envelope_version', 'INTEGER'],
+    ...['authority_level', 'content_sha256', 'business_graph_sha256', 'contract_revision',
+      'canonical_issue_id', 'sync_intent_id'].map((column) => ['messages', column, 'TEXT']),
+    ...['audit_events', 'timeline_events'].flatMap((table) =>
+      traceColumns.map((column) => [table, column, 'TEXT'])),
+    ...['sync_intent_id', 'channel_kind', 'canonical_issue_id', 'issue_alias_json', 'event_sequence_json']
+      .map((column) => ['remediation_attempt_records', column, 'TEXT']),
+  ]);
+  database.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS remediation_attempt_sync_intent
+      ON remediation_attempt_records (project_id, task_id, lane_id, sync_intent_id)
+      WHERE sync_intent_id IS NOT NULL;
+  `);
+  createTaskDeletionTrigger(database, true);
+}
+
+/**
+ * Mở harness_state.db, sao lưu bằng VACUUM INTO trước khi nâng schema và thêm tài khoản mặc định nếu bảng trống.
  * @param options.dataDir Thư mục chứa tệp SQLite. Tạo thư mục nếu cần.
  * @returns Kết nối SQLite, hàm chạy giao dịch đồng bộ và hàm đóng gọi lại được.
  * @throws ERR_HARNESS_SCHEMA_TOO_NEW khi tệp do phiên bản Harness mới hơn ghi.
@@ -767,7 +941,7 @@ export function openHarnessDatabase({ dataDir }) {
    */
   const checkVersion = () => {
     const { user_version: version } = db.prepare('PRAGMA user_version').get();
-    // Từ chối DB mới hơn v26 trước khi đổi journal mode hoặc ghi dữ liệu.
+    // Từ chối schema tương lai trước khi đổi journal mode hoặc ghi dữ liệu.
     if (version > SCHEMA_VERSION) {
       throw Object.assign(new Error('ERR_HARNESS_SCHEMA_TOO_NEW'), { code: 'ERR_HARNESS_SCHEMA_TOO_NEW' });
     }
@@ -779,11 +953,6 @@ export function openHarnessDatabase({ dataDir }) {
     // Luôn đặt busy_timeout trước để tránh SQLITE_BUSY khi nhiều tiến trình cùng chạm DB.
     db.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS};`);
     const initialVersion = checkVersion();
-    db.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = NORMAL;
-      PRAGMA foreign_keys = ON;
-    `);
     // Trước mọi migration trên DB đã tồn tại, tạo bản sao lưu đơn tệp nhất quán bằng VACUUM INTO.
     if (initialVersion > 0 && initialVersion < SCHEMA_VERSION) {
       const backupFileName = `harness_state.v${initialVersion}-${Date.now()}.bak.db`;
@@ -792,6 +961,11 @@ export function openHarnessDatabase({ dataDir }) {
         filePath.join(dataDir, 'backups', backupFileName),
       );
     }
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+    `);
     withTransaction(() => {
       const version = checkVersion();
       if (version < PRE_CHAT_SCHEMA_VERSION) {
@@ -807,25 +981,48 @@ export function openHarnessDatabase({ dataDir }) {
       db.exec(CHAT_REWIND_SCHEMA);
       db.exec(CHAT_USAGE_WAIT_SCHEMA);
       addColumns(db, [['chat_rewind_file_intents', 'request_json', 'TEXT']]);
+      // V28 tạo trước bản vá vẫn mở được; history có thể đọc cấu hình từ checkpoint nếu cột còn trống.
+      addColumns(db, [['chat_runs', 'model', 'TEXT'], ['chat_runs', 'effort', 'TEXT'], ['chat_runs', 'provider', 'TEXT']]);
       ensureChatRunActiveIndex(db);
       if (version < VERSION_26_SCHEMA_VERSION) {
         migrateToVersion26(db);
       }
-      if (version < SCHEMA_VERSION) {
+      if (version < 27) {
         migrateToVersion27(db);
-        db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       }
-      if (db.prepare('SELECT 1 FROM account_pool LIMIT 1').get()) return;
-      const insert = db.prepare(`
-        INSERT INTO account_pool
-          (slot_id, provider, workspace_type, label, models_desc, used_pct, status, reset_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      // Bảng account_pool đang trống; thêm từng slot mặc định để Harness có tài khoản ban đầu.
-      for (const slot of DEFAULT_ACCOUNT_SLOTS) {
-        insert.run(slot.slotId, slot.provider, slot.workspaceType, slot.label,
-          slot.modelsDesc, slot.usedPct, slot.status, slot.resetAt);
+      if (version < 28) {
+        migrateToVersion28(db);
       }
+      if (version < 29) {
+        addColumns(db, [['projects', 'data_classification', "TEXT NOT NULL DEFAULT 'STANDARD'"]]);
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS remote_access_tokens (
+            token_id TEXT PRIMARY KEY,
+            token_sha256 TEXT NOT NULL UNIQUE,
+            label TEXT NOT NULL,
+            created_at_utc TEXT NOT NULL,
+            expires_at_utc TEXT NOT NULL,
+            revoked_at_utc TEXT,
+            last_used_at_utc TEXT
+          );
+          CREATE INDEX IF NOT EXISTS remote_access_tokens_digest ON remote_access_tokens (token_sha256);
+          CREATE INDEX IF NOT EXISTS remote_access_tokens_expiry ON remote_access_tokens (expires_at_utc);
+        `);
+      }
+      if (version < 30) migrateToVersion30(db);
+      if (!db.prepare('SELECT 1 FROM account_pool LIMIT 1').get()) {
+        const insert = db.prepare(`
+          INSERT INTO account_pool
+            (slot_id, provider, workspace_type, label, models_desc, used_pct, status, reset_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        // Bảng account_pool đang trống; thêm từng slot mặc định để Harness có tài khoản ban đầu.
+        for (const slot of DEFAULT_ACCOUNT_SLOTS) {
+          insert.run(slot.slotId, slot.provider, slot.workspaceType, slot.label,
+            slot.modelsDesc, slot.usedPct, slot.status, slot.resetAt);
+        }
+      }
+      if (version < SCHEMA_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
   } catch (error) {
     close({ checkpoint: false });

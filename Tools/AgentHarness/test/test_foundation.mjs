@@ -829,7 +829,7 @@ test('Ca 24.4 case rename thất bại chặng hai, phục hồi WAL', { skip: !
   } finally {
     t.mock.restoreAll();
   }
-  assert.equal(result.results[0].status, 'CONFLICT_LATE_DRIFT');
+  assert.equal(result.results[0].status, 'SKIPPED_OWNER_MODIFIED');
   assert.equal(readHash(result.results[0].artifactDir, 'M'), hash('Owner'));
   const late = journal(result.journalPath).find(({ type }) => type === 'CONFLICT_LATE_DRIFT');
   const tempPath = filePath.join(contender.mainDir, late.caseState.path);
@@ -1375,7 +1375,7 @@ test('Ca 24.7 Owner lưu sau PREPARING và trong retry backoff', async (t) => {
       t.mock.restoreAll();
     }
     assert.equal(saved, true);
-    assert.equal(result.results[0].status, 'CONFLICT_LATE_DRIFT');
+    assert.equal(result.results[0].status, 'SKIPPED_OWNER_MODIFIED');
     const ownerHash = hash('Owner ' + variant);
     assert.equal(readHash(lane.mainDir, rel), ownerHash);
     assert.equal(readHash(result.results[0].artifactDir, 'M'), ownerHash);

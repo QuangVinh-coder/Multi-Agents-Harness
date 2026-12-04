@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fileSystem from 'node:fs';
 import operatingSystem from 'node:os';
 import filePath from 'node:path';
@@ -9,12 +9,37 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createHttpHarnessServer } from '../src/controllers/hypertext_transfer_protocol_controller.mjs';
+import { buildCapabilitySnapshotV2 } from '../src/core/provider_capability_discovery.mjs';
 import { SCOPED_PROJECT_TRACKING_MODE } from '../src/core/workspace_isolation.mjs';
 
 const testDirectory = filePath.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = filePath.resolve(testDirectory, '../../..');
 const modelPolicyPath = filePath.join(repositoryRoot, '.agents', 'config', 'model-policy.json');
 const canonicalPath = fileSystem.realpathSync.native;
+
+/** Ghi quyền chọn Sol cho hồ sơ Codex fixture vừa đăng ký. Luồng chat đối chiếu snapshot với danh tính trong SQLite. */
+function seedCodexCapability(dataDirectory, profileIdentifier) {
+  const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+  try {
+    const profile = database.prepare(
+      'SELECT physical_dir_key, workspace_id, canonical_user_id FROM account_profiles WHERE profile_id = ?',
+    ).get(profileIdentifier);
+    const identityRevision = createHash('sha256').update([
+      'codex', 'official_cli', profile.physical_dir_key, profile.workspace_id ?? '', profile.canonical_user_id ?? '',
+    ].join('\0')).digest('hex');
+    const capability = buildCapabilitySnapshotV2({
+      profileId: profileIdentifier,
+      provider: 'codex',
+      identityRevision,
+      workspaceIdentifier: profile.workspace_id,
+      catalogModels: [{ modelId: 'gpt-6.2-sol', supportedEfforts: ['high'] }],
+    });
+    database.prepare('UPDATE account_profiles SET capabilities_json = ? WHERE profile_id = ?')
+      .run(JSON.stringify(capability), profileIdentifier);
+  } finally {
+    database.close();
+  }
+}
 
 /** Tạo cụm thư mục tạm sạch cho máy chủ kiểm thử Slice 1B-2. */
 function createSliceFixtureDirectories(prefix) {
@@ -39,6 +64,7 @@ async function startFixtureServer(fixture, extraM32Options = {}) {
     m32: {
       policyPath: modelPolicyPath,
       authRoots: [canonicalPath(fixture.authenticationDirectory)],
+      executables: { codex: null },
       brokerDir: filePath.join(fixture.dataDirectory, 'broker'),
       workspaceAllowlist: { mode: SCOPED_PROJECT_TRACKING_MODE, allowlist: [] },
       inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 4321 }),
@@ -115,6 +141,7 @@ test('1B-2 · N07 Rewind blocks WAITING_USAGE with 409, surfaces UNCERTAIN, supp
       workspaceType: 'PERSONAL',
       authDir: profileDirectory,
     })).status, 201);
+    seedCodexCapability(fixture.dataDirectory, 'codex-chat');
 
     const taskReply = await server.requestJson('/api/tasks', {
       clientRequestId: 'slice-1b2-task',
@@ -373,6 +400,7 @@ test('1B-2 · Playwright real interaction verifies Rewind file list (no undefine
       authDir: fixture.authenticationDirectory,
       workspaceType: 'BUSINESS',
     })).status, 201);
+    seedCodexCapability(fixture.dataDirectory, 'ui-f5-codex');
 
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
     await page.goto(server.serverUrl, { waitUntil: 'networkidle' });

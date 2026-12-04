@@ -6,12 +6,16 @@
  */
 import { createFileSystemError } from './safe_file_system_operation.mjs';
 
+export { verifyResumeContextFreshness } from './session_authority_manager.mjs';
+export { evaluateLaneOwnerBlock } from './steering_router.mjs';
+
 export const COMPLIANCE_STATUS = Object.freeze({
   ALLOWED: 'ALLOWED',
   CONDITIONAL: 'CONDITIONAL',
   UNKNOWN: 'UNKNOWN',
   PROHIBITED: 'PROHIBITED',
   EXPIRED: 'EXPIRED',
+  POLICY_BLOCKED: 'POLICY_BLOCKED',
 });
 
 /** Danh mục quy tắc tuân thủ chính thức gắn nguồn tài liệu và ngày kiểm chứng (POL-01). */
@@ -112,30 +116,19 @@ export const DEFAULT_COMPLIANCE_REGISTRY = Object.freeze([
     expiresAt: '2027-06-01T00:00:00Z',
     summary: 'Đọc hạn mức trong WSL sau khi xác minh accountDigest.',
   }),
-  Object.freeze({
-    policyKey: 'ANY|ANY|PERSONAL|same_provider_consumer_auto_rotation',
-    provider: 'ANY',
-    transport: 'ANY',
-    planScope: 'PERSONAL',
-    operation: 'same_provider_consumer_auto_rotation',
+  ...[
+    ['antigravity', 'wsl_isolated'],
+    ['antigravity', 'windows_native'],
+    ['codex', 'official_cli'],
+  ].map(([provider, transport]) => Object.freeze({
+    policyKey: provider + '|' + transport + '|PAID|same_provider_quota_auto_rotation',
+    provider,
+    transport,
+    planScope: 'PAID',
+    operation: 'same_provider_quota_auto_rotation',
     status: COMPLIANCE_STATUS.PROHIBITED,
-    sourceReference: 'BR-011 / OL-2026-12-01-A01 (POLICY_BLOCKED chờ xác nhận điều khoản)',
-    checkedAt: '2026-12-02T00:00:00Z',
-    expiresAt: '2027-06-01T00:00:00Z',
-    summary: 'Chặn tự xoay sang tài khoản cá nhân khác cùng hãng để né Usage Limit (BR-011).',
-  }),
-  Object.freeze({
-    policyKey: 'ANY|ANY|BUSINESS_TO_PERSONAL|cross_workspace_transfer',
-    provider: 'ANY',
-    transport: 'ANY',
-    planScope: 'BUSINESS_TO_PERSONAL',
-    operation: 'cross_workspace_transfer',
-    status: COMPLIANCE_STATUS.PROHIBITED,
-    sourceReference: 'POL-06 / F-24 — Cách ly dữ liệu doanh nghiệp và cá nhân',
-    checkedAt: '2026-12-02T00:00:00Z',
-    expiresAt: '2027-06-01T00:00:00Z',
-    summary: 'Cấm tuyệt đối chuyển ngữ cảnh/dữ liệu BUSINESS hoặc WORK_CONFIDENTIAL sang PERSONAL.',
-  }),
+    evidenceStatus: 'UNVERIFIED_GRAY_AREA',
+  })),
   Object.freeze({
     policyKey: 'ANY|raw_token_extraction|ANY|ANY',
     provider: 'ANY',
@@ -147,18 +140,6 @@ export const DEFAULT_COMPLIANCE_REGISTRY = Object.freeze([
     checkedAt: '2026-12-02T00:00:00Z',
     expiresAt: '2027-06-01T00:00:00Z',
     summary: 'Tuyệt đối cấm trích xuất raw OAuth token ngoài runtime chính thức của hãng.',
-  }),
-  Object.freeze({
-    policyKey: 'ANY|ANY|ANY|cross_provider_handoff',
-    provider: 'ANY',
-    transport: 'ANY',
-    planScope: 'ANY',
-    operation: 'cross_provider_handoff',
-    status: COMPLIANCE_STATUS.CONDITIONAL,
-    sourceReference: 'POL-06 / OL-2026-12-01-X03 — Chuyển khác hãng cần xác nhận Owner',
-    checkedAt: '2026-12-02T00:00:00Z',
-    expiresAt: '2027-06-01T00:00:00Z',
-    summary: 'Cho phép chuyển khác hãng khi và chỉ khi có phê duyệt còn hạn khớp phạm vi của Owner.',
   }),
 ]);
 
@@ -227,6 +208,17 @@ export function evaluateComplianceOperation({
   registry = DEFAULT_COMPLIANCE_REGISTRY,
   revocations = [],
 } = {}) {
+  // Tách quota khỏi cổng thao tác CLI để wildcard hay xác nhận Owner không thể mở quyền xoay.
+  if (operation === 'same_provider_quota_auto_rotation') {
+    return evaluateQuotaPolicy({ provider, transport, planType: planScope, nowMilliseconds, registry, revocations });
+  }
+  const normalizedOperation = String(operation ?? '').toLowerCase();
+  if (normalizedOperation === 'cross_provider_handoff' ||
+    normalizedOperation === 'raw_token_extraction' || String(transport).toLowerCase() === 'raw_token_extraction') {
+    return { allowed: false, status: COMPLIANCE_STATUS.PROHIBITED, ownerOverridePermitted: false,
+      errorCode: normalizedOperation === 'cross_provider_handoff'
+        ? 'ERROR_CROSS_PROVIDER_HANDOFF_REMOVED' : 'ERROR_COMPLIANCE_PROHIBITED' };
+  }
   const exactPolicyKey = `${String(provider ?? 'ANY').toLowerCase()}|${String(transport ?? 'ANY').toLowerCase()}|${String(planScope ?? 'ANY').toUpperCase()}|${String(operation ?? 'ANY').toLowerCase()}`;
   const matchedRevocation = (revocations ?? []).find((revocationItem) =>
     doesRevocationMatchOperation(revocationItem?.policyKey, { provider, transport, planScope, operation }),
@@ -269,15 +261,11 @@ export function evaluateComplianceOperation({
     };
   }
 
-  if (matchedRule.status === COMPLIANCE_STATUS.PROHIBITED) {
+  if (!isRunnableAccountComplianceStatus(matchedRule.status)) {
     return {
       allowed: false,
       status: COMPLIANCE_STATUS.PROHIBITED,
-      errorCode: matchedRule.operation === 'same_provider_consumer_auto_rotation'
-        ? 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED'
-        : matchedRule.operation === 'cross_workspace_transfer'
-          ? 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED'
-          : 'ERROR_COMPLIANCE_PROHIBITED',
+      errorCode: 'ERROR_COMPLIANCE_PROHIBITED',
       policyKey: matchedRule.policyKey,
       sourceReference: matchedRule.sourceReference,
       checkedAt: matchedRule.checkedAt,
@@ -312,150 +300,74 @@ export function evaluateComplianceOperation({
   };
 }
 
-/**
- * Kiểm tra điều kiện chuyển đổi giữa hai hồ sơ tài khoản (cùng hãng, khác hãng, cách ly BUSINESS -> PERSONAL).
- * Áp dụng đồng nhất POL-04, POL-05, POL-06.
- */
-export function evaluateProfileTransitionPolicy({
-  sourceProfile,
-  targetProfile,
-  dataClassification = 'STANDARD',
-  crossProviderApproval = null,
-  expectedProjectId = null,
-  expectedSessionId = null,
-  nowMilliseconds = Date.now(),
-  revocations = [],
-} = {}) {
-  if (!sourceProfile || !targetProfile) {
-    return {
-      allowed: false,
-      errorCode: 'ERROR_PROFILE_TRANSITION_INVALID',
-      reason: 'Thiếu thông tin hồ sơ nguồn hoặc đích.',
-    };
-  }
+/** Chỉ hồ sơ được phép hoặc có điều kiện đã đăng ký mới được đưa vào đường chạy. */
+export function isRunnableAccountComplianceStatus(status) {
+  return status === COMPLIANCE_STATUS.ALLOWED || status === COMPLIANCE_STATUS.CONDITIONAL;
+}
 
-  const sourceWorkspace = String(sourceProfile.workspaceType ?? sourceProfile.workspace_type ?? 'UNKNOWN').toUpperCase();
-  const targetWorkspace = String(targetProfile.workspaceType ?? targetProfile.workspace_type ?? 'UNKNOWN').toUpperCase();
-  const normalizedDataClass = String(dataClassification ?? 'STANDARD').toUpperCase();
-
-  // Chặn cứng dữ liệu doanh nghiệp / mật công việc sang tài khoản cá nhân (POL-06 / F-24).
-  if ((sourceWorkspace === 'BUSINESS' || normalizedDataClass === 'WORK_CONFIDENTIAL') && targetWorkspace !== 'BUSINESS') {
-    const decision = evaluateComplianceOperation({
-      provider: targetProfile.provider,
-      transport: 'official_cli',
-      planScope: 'BUSINESS_TO_PERSONAL',
-      operation: 'cross_workspace_transfer',
-      ownerApproved: true,
-      nowMilliseconds,
-      revocations,
-    });
-    return {
-      allowed: false,
-      status: COMPLIANCE_STATUS.PROHIBITED,
-      errorCode: 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED',
-      reason: decision.reason,
-      ownerOverridePermitted: false,
-    };
+/** Kiểm dữ liệu theo phân loại dự án và workspace đích, kể cả ở lần chạy đầu. */
+export function evaluateDataBoundaryPolicy({ dataClassification = 'STANDARD', targetWorkspace } = {}) {
+  if (dataClassification === 'STANDARD' ||
+    (dataClassification === 'WORK_CONFIDENTIAL' && targetWorkspace === 'BUSINESS')) {
+    return { allowed: true, status: COMPLIANCE_STATUS.ALLOWED, errorCode: null };
   }
-
-  const sameProvider = sourceProfile.provider === targetProfile.provider;
-  if (sameProvider) {
-    if (sourceProfile.profileId === targetProfile.profileId) {
-      return { allowed: true, status: COMPLIANCE_STATUS.ALLOWED, errorCode: null, reason: 'Cùng hồ sơ hiện tại.' };
-    }
-    if (sourceWorkspace !== 'BUSINESS' || targetWorkspace !== 'BUSINESS') {
-      return {
-        allowed: false,
-        status: COMPLIANCE_STATUS.PROHIBITED,
-        errorCode: 'ERROR_POLICY_CONSUMER_AUTOMATIC_ROTATION_BLOCKED',
-        reason: 'Chặn tự động xoay tài khoản consumer cùng hãng (BR-011 ở trạng thái POLICY_BLOCKED).',
-        ownerOverridePermitted: false,
-      };
-    }
-    return {
-      allowed: false,
-      status: COMPLIANCE_STATUS.PROHIBITED,
-      errorCode: 'ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED',
-      reason: 'Không tự xoay sang tài khoản khác cùng hãng khi chưa có cơ chế chính thức được phê duyệt.',
-      ownerOverridePermitted: false,
-    };
-  }
-
-  // Chuyển khác hãng (Cross-Provider Handoff — POL-06): bắt buộc có bản phê duyệt còn hạn và khớp phạm vi.
-  if (!crossProviderApproval || crossProviderApproval.status !== 'APPROVED') {
-    return {
-      allowed: false,
-      status: COMPLIANCE_STATUS.CONDITIONAL,
-      errorCode: 'ERROR_CROSS_PROVIDER_APPROVAL_REQUIRED',
-      reason: 'Chuyển khác hãng bắt buộc xác nhận tường minh từ Owner trên Desktop hoặc Mobile (POL-06).',
-      ownerOverridePermitted: true,
-    };
-  }
-  const approvalExpiry = Date.parse(crossProviderApproval.expiresAtUtc ?? crossProviderApproval.expires_at_utc ?? '');
-  if (!Number.isFinite(approvalExpiry) || approvalExpiry <= nowMilliseconds) {
-    return {
-      allowed: false,
-      status: COMPLIANCE_STATUS.EXPIRED,
-      errorCode: 'ERROR_CROSS_PROVIDER_APPROVAL_EXPIRED',
-      reason: 'Phê duyệt chuyển khác hãng đã hết hạn.',
-      ownerOverridePermitted: true,
-    };
-  }
-  const approvalMatchesScope =
-    (crossProviderApproval.fromProvider ?? crossProviderApproval.from_provider) === sourceProfile.provider &&
-    (crossProviderApproval.toProvider ?? crossProviderApproval.to_provider) === targetProfile.provider &&
-    (!expectedProjectId || (crossProviderApproval.projectId ?? crossProviderApproval.project_id) === expectedProjectId) &&
-    (!expectedSessionId || (crossProviderApproval.sessionId ?? crossProviderApproval.session_id) === expectedSessionId);
-  if (!approvalMatchesScope) {
-    return {
-      allowed: false,
-      status: COMPLIANCE_STATUS.PROHIBITED,
-      errorCode: 'ERROR_CROSS_PROVIDER_APPROVAL_SCOPE_MISMATCH',
-      reason: 'Phê duyệt chuyển khác hãng không khớp phiên, dự án hoặc cặp nhà cung cấp đích.',
-      ownerOverridePermitted: false,
-    };
-  }
-
-  // Kiểm tra tuân thủ và danh sách thu hồi cho cross_provider_handoff và hồ sơ đích trước khi cho phép (POL-05 / POL-08).
-  const handoffCompliance = evaluateComplianceOperation({
-    provider: 'ANY',
-    transport: 'ANY',
-    planScope: 'ANY',
-    operation: 'cross_provider_handoff',
-    ownerApproved: true,
-    nowMilliseconds,
-    revocations,
-  });
-  if (!handoffCompliance.allowed) return handoffCompliance;
-
-  const targetComplianceState = String(targetProfile.complianceStatus ?? targetProfile.compliance_status ?? 'ALLOWED').toUpperCase();
-  if (['PROHIBITED', 'POLICY_BLOCKED', 'EXPIRED', 'UNKNOWN'].includes(targetComplianceState)) {
-    return {
-      allowed: false,
-      status: COMPLIANCE_STATUS.PROHIBITED,
-      errorCode: 'ERROR_COMPLIANCE_PROHIBITED',
-      reason: 'Hồ sơ đích đang ở trạng thái tuân thủ bị chặn.',
-      ownerOverridePermitted: false,
-    };
-  }
-  const targetTransport = targetProfile.transport ?? 'official_cli';
-  const targetChatCompliance = evaluateComplianceOperation({
-    provider: targetProfile.provider,
-    transport: targetTransport,
-    planScope: targetWorkspace === 'BUSINESS' ? 'BUSINESS' : 'PERSONAL',
-    operation: 'interactive_chat',
-    ownerApproved: true,
-    nowMilliseconds,
-    revocations,
-  });
-  if (!targetChatCompliance.allowed) return targetChatCompliance;
-
   return {
-    allowed: true,
-    status: COMPLIANCE_STATUS.ALLOWED,
-    errorCode: null,
-    reason: 'Chuyển khác hãng hợp lệ theo phê duyệt còn hạn của Owner.',
+    allowed: false,
+    status: COMPLIANCE_STATUS.PROHIBITED,
+    errorCode: 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED',
+    ownerOverridePermitted: false,
   };
+}
+
+/** Chuẩn hóa gói từ số đo chính thức; gói lạ giữ trạng thái chưa xác minh. */
+export function classifyAccountQuotaPlan(planType) {
+  const normalized = String(planType ?? '').toUpperCase();
+  if (normalized === 'FREE') return 'FREE';
+  if (['PAID', 'PLUS', 'PRO', 'GO', 'TEAM', 'BUSINESS', 'ENTERPRISE', 'EDU',
+    'GOOGLE_AI_PLUS', 'GOOGLE_AI_PRO', 'GOOGLE_AI_ULTRA'].includes(normalized)) return 'PAID';
+  return 'UNKNOWN';
+}
+
+/** Chỉ mở tự xoay quota theo đúng khóa hãng, transport và bằng chứng còn hiệu lực. */
+export function evaluateQuotaPolicy({ provider, transport, planType, sourceProvider = provider,
+  nowMilliseconds = Date.now(), registry = DEFAULT_COMPLIANCE_REGISTRY, revocations = [] } = {}) {
+  const operation = 'same_provider_quota_auto_rotation';
+  const planScope = classifyAccountQuotaPlan(planType);
+  const policyKey = provider + '|' + transport + '|' + planScope + '|' + operation;
+  const prohibit = (errorCode) => ({
+    allowed: false, status: COMPLIANCE_STATUS.PROHIBITED, errorCode, policyKey, ownerOverridePermitted: false,
+  });
+  if (sourceProvider !== provider) return prohibit('ERROR_CROSS_PROVIDER_HANDOFF_REMOVED');
+  if (planScope !== 'PAID') return prohibit('ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN');
+  if (revocations.some((item) => doesRevocationMatchOperation(item?.policyKey,
+    { provider, transport, planScope, operation }))) return prohibit('ERROR_COMPLIANCE_REVOKED');
+
+  const evidence = registry.find((item) => item.policyKey === policyKey);
+  const verifiedAt = Date.parse(evidence?.verifiedAtUtc);
+  const expiresAt = Date.parse(evidence?.expiresAtUtc);
+  if (evidence?.status !== COMPLIANCE_STATUS.ALLOWED || evidence.evidenceStatus !== 'VERIFIED_COMPLIANT' ||
+    evidence.revokedAtUtc != null || evidence.revoked === true ||
+    !Number.isFinite(verifiedAt) || verifiedAt > nowMilliseconds || !(expiresAt > nowMilliseconds)) {
+    return prohibit('ERROR_POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED');
+  }
+  return { allowed: true, status: COMPLIANCE_STATUS.ALLOWED, errorCode: null, policyKey };
+}
+
+/** Ưu tiên hồ sơ đủ quota đã được kiểm model/effort ở điểm gọi và đã qua hai chính sách. */
+export function selectNextPaidProfileByPriority(candidates, { sourceProvider, dataClassification,
+  minimumRemainingPercentage = 10, nowMilliseconds, registry, revocations } = {}) {
+  return candidates.filter(({ profile, snapshot, transport, modelSupported }) =>
+    profile.status === 'ACTIVE' && isRunnableAccountComplianceStatus(profile.compliance_status) &&
+    modelSupported === true && snapshot?.probeStatus === 'LIVE' && snapshot.ordinaryUsageAllowed === true &&
+    ['5h', '7d'].every((windowName) => {
+      const percentage = snapshot.windows?.[windowName]?.remainingPct;
+      return Number.isFinite(percentage) && percentage > minimumRemainingPercentage && percentage <= 100;
+    }) &&
+    evaluateDataBoundaryPolicy({ dataClassification, targetWorkspace: profile.workspace_type }).allowed &&
+    evaluateQuotaPolicy({ provider: profile.provider, transport, planType: snapshot.planType,
+      sourceProvider, nowMilliseconds, registry, revocations }).allowed)
+    .sort((first, second) => second.profile.priority - first.profile.priority ||
+      first.profile.profile_id.localeCompare(second.profile.profile_id))[0]?.profile ?? null;
 }
 
 /** Phân loại lỗi runtime của CLI nhà cung cấp về trạng thái dừng an toàn chuẩn (POL-04). */

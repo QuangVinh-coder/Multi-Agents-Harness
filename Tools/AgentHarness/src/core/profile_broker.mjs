@@ -100,9 +100,10 @@ export function inspectWindowsProcessTree(pid) {
  * Mở DB cấp, gia hạn và thu hồi quyền giữ thư mục xác thực theo đường dẫn thật.
  * @param options.brokerDir Thư mục chứa `broker_state.db`.
  * @param [options.authRoots] Các thư mục gốc mà profile được phép dùng.
+ * @param [options.localAccountDirectory] Đường dẫn chính xác của tài khoản hệ thống được phép liên kết.
  * @returns Các hàm quản lý quyền giữ. Gọi `close` để dừng gia hạn tự động và đóng DB.
  */
-export function openProfileBroker({ brokerDir, authRoots = [], now = Date.now, inspectProcess = inspectProcessIdentity } = {}) {
+export function openProfileBroker({ brokerDir, authRoots = [], localAccountDirectory, now = Date.now, inspectProcess = inspectProcessIdentity } = {}) {
   if (!filePath.isAbsolute(brokerDir ?? '') || !Array.isArray(authRoots) || typeof now !== 'function' ||
     typeof inspectProcess !== 'function') throw createFileSystemError('ERR_INVALID_BROKER_OPTIONS');
   let roots;
@@ -137,7 +138,10 @@ export function openProfileBroker({ brokerDir, authRoots = [], now = Date.now, i
   function describeAuthDir(authDir) {
     try {
       const canonicalDir = normalizeDirectory(authDir);
-      if (!roots.some((root) => isPathWithin(pathKey(root), pathKey(canonicalDir)))) {
+      // Kho tài khoản hệ thống phải trùng đúng đường dẫn, kể cả sau khi phân giải liên kết.
+      const matchesLocalAccount = localAccountDirectory && pathKey(authDir) === pathKey(localAccountDirectory) &&
+        pathKey(canonicalDir) === pathKey(localAccountDirectory);
+      if (!matchesLocalAccount && !roots.some((root) => isPathWithin(pathKey(root), pathKey(canonicalDir)))) {
         throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
       }
       return { canonicalDir, physicalDirKey: sha256(pathKey(canonicalDir)) };

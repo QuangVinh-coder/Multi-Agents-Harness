@@ -465,7 +465,8 @@ async function withArchiveFixture(t, check) {
       candidate_revision,diff_summary,status,integrated_receipt_json,updated_at)
       VALUES ('lane-archive',?,'EXECUTOR','gpt-6.2-sol','high',1,'[]','rev','','INTEGRATED',?,?)`)
       .run(taskId, JSON.stringify({ integratedAt: old }), old);
-    const insert = db.prepare(`INSERT INTO timeline_events VALUES
+    const insert = db.prepare(`INSERT INTO timeline_events (step_id, task_id, lane_id, step_index, role, actor_id, model, effort, duration_ms, tokens_used,
+      tools_called_json, event_marker, candidate_revision, source_ref, created_at) VALUES
       (?,?,'lane-archive',?,'EXECUTOR','agent','gpt-6.2-sol','high',?,0,'[]','NORMAL','rev','api',?)`);
     for (let index = 1; index <= 3; index++) insert.run(`step-${index}`, taskId, index, index * 10, old);
     // Đọc timeline theo rowid và trả bản sao dễ so sánh trong assertion.

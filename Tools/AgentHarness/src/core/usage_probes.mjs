@@ -330,6 +330,19 @@ function verifySnapshotWorkspaceMatch(snapshot, expectedWorkspaceType) {
   return 'WORKSPACE_MISMATCH';
 }
 
+/**
+ * Kiểm phần trăm và hạn dùng của bucket. Antigravity trả null cho mốc reset khi bucket còn nguyên quota.
+ * @param {object} bucketItem Bucket đã chuẩn hóa.
+ * @param {number} nowMs Mốc đối chiếu tính bằng mili giây từ epoch.
+ * @param {string} provider Nhà cung cấp của snapshot.
+ * @returns {boolean} Bucket có thể dùng tại mốc đối chiếu.
+ */
+function isCurrentUsageBucket(bucketItem, nowMs, provider) {
+  return isValidPercentageValue(bucketItem?.remainingPct) &&
+    ((provider === 'antigravity' && bucketItem.resetAtUtc === null && bucketItem.remainingPct === 100) ||
+      Date.parse(bucketItem.resetAtUtc) > nowMs);
+}
+
 /** Lấy phần trăm quota thấp nhất trên toàn bộ cửa sổ động (1/2/N bucket) hoặc `null` nếu hết hạn hay lệch tài khoản. */
 export function quotaFloor(snapshot, nowMs, profile) {
   if (snapshot?.probeStatus !== 'LIVE' || !Number.isFinite(Date.parse(snapshot.validUntilUtc)) ||
@@ -341,9 +354,7 @@ export function quotaFloor(snapshot, nowMs, profile) {
   if (Array.isArray(snapshot.buckets) && snapshot.buckets.length > 0) {
     const validBucketValues = [];
     for (const bucketItem of snapshot.buckets) {
-      if (!isValidPercentageValue(bucketItem?.remainingPct) ||
-        !Number.isFinite(Date.parse(bucketItem.resetAtUtc)) ||
-        Date.parse(bucketItem.resetAtUtc) <= nowMs) {
+      if (!isCurrentUsageBucket(bucketItem, nowMs, snapshot.provider)) {
         return null;
       }
       validBucketValues.push(bucketItem.remainingPct);
@@ -363,6 +374,62 @@ export function latestPhysicalUsage(db, profile) {
   return JSON.parse(row?.payload_json ?? 'null');
 }
 
+/** Chuẩn hóa nhãn model Antigravity để đối chiếu không phân biệt hoa thường giữa agy usage và agy models. */
+export function normalizeAntigravityModelLabel(rawLabel) {
+  if (typeof rawLabel !== 'string') return '';
+  return rawLabel
+    .trim()
+    .replace(/^models?(?:\s+within\s+this\s+group)?\s*:\s*/iu, '')
+    .replace(/\.+$/u, '')
+    .replace(/\s*\((?:low|medium|high|xhigh|max|ultra)\)\s*$/iu, '')
+    .replace(/\.+$/u, '')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Trích xuất danh sách nhóm quyền model từ phản hồi JSON của lệnh `agy usage --output-format json`.
+ * Độc lập hoàn toàn với tỷ lệ phần trăm hạn mức còn lại để tài khoản hết 0% quota vẫn giữ quyền model.
+ */
+export function extractAntigravityUsageEntitlementGroups(payload) {
+  const groups = payload?.command?.data?.groups ?? payload?.data?.groups ?? payload?.groups;
+  const verifiedGroupDescriptions = [];
+  const normalizedLabels = new Set();
+
+  if (Array.isArray(groups)) {
+    for (const groupItem of groups) {
+      if (typeof groupItem?.description === 'string' && groupItem.description.trim()) {
+        const descriptionText = groupItem.description.trim();
+        if (!verifiedGroupDescriptions.includes(descriptionText)) {
+          verifiedGroupDescriptions.push(descriptionText);
+        }
+        const strippedDescription = descriptionText.replace(/^models?(?:\s+within\s+this\s+group)?\s*:\s*/iu, '');
+        for (const labelSegment of strippedDescription.split(/[,;\r\n]+/u)) {
+          const normalizedLabel = normalizeAntigravityModelLabel(labelSegment);
+          if (normalizedLabel) normalizedLabels.add(normalizedLabel);
+        }
+      }
+      if (Array.isArray(groupItem?.models)) {
+        for (const modelEntry of groupItem.models) {
+          const candidateLabel = typeof modelEntry === 'string'
+            ? modelEntry
+            : (modelEntry?.displayName ?? modelEntry?.label ?? modelEntry?.id ?? modelEntry?.model ?? '');
+          const normalizedLabel = normalizeAntigravityModelLabel(candidateLabel);
+          if (normalizedLabel) normalizedLabels.add(normalizedLabel);
+        }
+      }
+    }
+  }
+
+  return {
+    status: Array.isArray(groups) ? 'VERIFIED' : 'UNVERIFIED',
+    source: 'AGY_USAGE_GROUPS',
+    verifiedGroupDescriptions,
+    normalizedModelLabels: [...normalizedLabels],
+  };
+}
+
 /** Chuẩn hóa danh sách cửa sổ động (1/2/N bucket) của Antigravity và giữ tương thích trường windows 5h/7d. */
 function agyWindows(payload) {
   const knownAliases = new Map([
@@ -379,10 +446,13 @@ function agyWindows(payload) {
     const { remaining_fraction: remaining, reset_time: reset } = value ?? {};
     const hasQuotaFields = remaining !== undefined || reset !== undefined;
     if (!knownAliases.has(rawIdentifier) && !hasQuotaFields) return;
-    const resetAtUtc = typeof reset === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(reset) ? iso(Date.parse(reset)) : null;
-    if (foundByKey.has(mappedKey) || !Number.isFinite(remaining) || remaining < 0 || remaining > 1 || !resetAtUtc) {
+    const resetMilliseconds = typeof reset === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(reset) ? Date.parse(reset) : NaN;
+    if (foundByKey.has(mappedKey) || !Number.isFinite(remaining) || remaining < 0 || remaining > 1 ||
+      !Number.isFinite(resetMilliseconds) || (resetMilliseconds === 0 && remaining !== 1)) {
       throw createFileSystemError('INVALID_RESPONSE');
     }
+    // agy dùng epoch zero cho cửa sổ chưa có lịch reset vì quota vẫn còn nguyên.
+    const resetAtUtc = resetMilliseconds === 0 ? null : iso(resetMilliseconds);
     foundByKey.set(mappedKey, {
       limitId: rawIdentifier,
       windowKey: mappedKey,
@@ -419,6 +489,7 @@ function agyWindows(payload) {
       : null,
   };
   const minimumRemaining = Math.min(...buckets.map((bucketItem) => bucketItem.remainingPct));
+  const entitlementGroups = extractAntigravityUsageEntitlementGroups(payload);
   return {
     workspaceType: 'UNKNOWN',
     workspaceVerification: 'UNREPORTED_BY_PROBE',
@@ -427,6 +498,7 @@ function agyWindows(payload) {
     ordinaryUsageAllowed: minimumRemaining > 0,
     spendControlReached: false,
     quotaState: minimumRemaining <= 0 ? 'EXHAUSTED' : 'OK',
+    entitlementGroups,
   };
 }
 
@@ -648,11 +720,18 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
   }
   /** Gọi CLI, phân tích hai cửa sổ quota rồi cập nhật cache hoặc lịch thử lại. */
   async function collectUsage() {
-    const command = provider === 'codex' ? ['app-server']
-      : ['--app-data-dir', canonical, '--print', '/usage', '--output-format', 'json'];
+    const command = provider === 'codex' ? ['app-server'] : ['usage', '--output-format', 'json'];
+    const environment = isolatedCliEnv(provider === 'codex' ? 'CODEX_HOME' : null, canonical);
+    if (provider === 'antigravity' && !antigravityUsageTransport && process.platform === 'win32') {
+      // agy.exe đọc kho đăng nhập của tài khoản Windows đang chạy Harness.
+      // Chỉ chuyển các biến vị trí cần thiết vào môi trường CLI đã lọc.
+      for (const key of ['USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'HOMEDRIVE', 'HOMEPATH']) {
+        if (process.env[key] !== undefined) environment[key] = process.env[key];
+      }
+    }
     const commandOptions = {
       executable: exe, args: [...executableArgs, ...command], cwd: canonical,
-      env: isolatedCliEnv(provider === 'codex' ? 'CODEX_HOME' : null, canonical), timeoutMs, maxBytes: MAX_PROBE_OUTPUT_BYTES,
+      env: environment, timeoutMs, maxBytes: MAX_PROBE_OUTPUT_BYTES,
       protocol: provider === 'codex' ? codexProtocol(onQuota429) : null,
       onSpawn, onCleanupStart, onUncertainCleanup, inspectProcess, inspectTree,
     };
@@ -674,13 +753,13 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
       value = null;
     }
     const stderrText = execution.stderr ? Buffer.from(execution.stderr).toString('utf8') : '';
-    const hasFutureBuckets = Boolean(
+    const hasCurrentBuckets = Boolean(
       value &&
       Array.isArray(value.buckets) &&
       value.buckets.length > 0 &&
-      value.buckets.every((bucketItem) => Date.parse(bucketItem.resetAtUtc) > completedAt),
+      value.buckets.every((bucketItem) => isCurrentUsageBucket(bucketItem, completedAt, provider)),
     );
-    if (hasFutureBuckets) {
+    if (hasCurrentBuckets) {
       entry.result = { provider, probeStatus: 'LIVE', observedAtUtc: iso(completedAt),
         validUntilUtc: iso(completedAt + ttlMs), ...value, reason: null, errorCategory: null, staleSnapshot: null };
       entry.last = entry.result;
@@ -726,5 +805,7 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
 
 /** Đo quota live của Antigravity bằng cấu hình profile được truyền vào. */
 export const probeAgyUsageLive = (options) => probe('antigravity', options);
+/** Bí danh rõ nghĩa để đo quota và nhóm quyền model live của Antigravity. */
+export const probeAntigravityUsageLive = probeAgyUsageLive;
 /** Đo quota live của Codex bằng giao thức JSON-RPC của app-server. */
 export const probeCodexUsageLive = (options) => probe('codex', options);

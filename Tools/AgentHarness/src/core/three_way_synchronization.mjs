@@ -417,7 +417,7 @@ function verifyParentDirectories(treeRootDirectory, relativePath) {
 }
 
 /** Đọc lại tệp thường và lấy dev/ino cùng SHA-256 để Win32 helper khóa đúng nguồn. */
-function captureGuardedFileIdentity(treeRootDirectory, relativePath, expectedFileState) {
+function captureGuardedFileIdentity(treeRootDirectory, relativePath, expectedFileState, includeModificationState = false) {
   verifyParentDirectories(treeRootDirectory, relativePath);
   const fileInformation = inspectTreePath(treeRootDirectory, relativePath);
   if (fileInformation.kind !== 'file' || fileInformation.path !== relativePath) {
@@ -432,18 +432,38 @@ function captureGuardedFileIdentity(treeRootDirectory, relativePath, expectedFil
   if (expectedFileState && !hasSameFileState(actualFileState, expectedFileState)) {
     throw createMainChangedSincePlanError(relativePath);
   }
+  if (includeModificationState) {
+    const observed = readFileStatusOrNullWhenMissing(fileInformation.target, { bigint: true });
+    if (!observed || observed.dev !== fileInformation.stat.dev || observed.ino !== fileInformation.stat.ino ||
+      observed.size !== fileInformation.stat.size || observed.mtimeNs !== fileInformation.stat.mtimeNs ||
+      BigInt(fileBytes.length) !== observed.size) throw createMainChangedSincePlanError(relativePath);
+  }
   return {
     dev: String(fileInformation.stat.dev),
     ino: String(fileInformation.stat.ino),
     sha256: actualFileState.rawSha256,
+    ...(includeModificationState ? {
+      size: fileInformation.stat.size,
+      modificationTimeNanoseconds: fileInformation.stat.mtimeNs,
+    } : {}),
   };
 }
 
+/** So danh tính vật lý và nội dung, kể cả lượt lưu lại cùng byte nhưng khác mốc thời gian. */
+function matchesMainFileIdentity(expected, observed) {
+  return expected.dev === observed.dev && expected.ino === observed.ino && expected.size === observed.size &&
+    expected.modificationTimeNanoseconds === observed.modificationTimeNanoseconds && expected.sha256 === observed.sha256;
+}
+
 /** Gọi adapter Win32 và trả rõ các đường dẫn cần đối soát nếu helper báo lỗi. */
-function callGuardedFileMutation(operation, sourcePath, destinationPath, expectedFile) {
+function callGuardedFileMutation(operation, sourcePath, destinationPath, expectedFile, relativePath) {
   try {
     const result = runGuardedFileMutation({ operation, sourcePath, destinationPath, expectedFile });
     if (!result.ok) {
+      if (!result.outcomeUnknown && result.sourceRetained &&
+        ['expected-state-mismatch', 'source-missing', 'reparse-file', 'reparse-path', 'destination-exists'].includes(result.reason)) {
+        throw createMainChangedSincePlanError(relativePath);
+      }
       throw createFileSystemError('ERR_WINDOWS_GUARDED_MUTATION_FAILED', {
         operation,
         sourcePath,
@@ -456,7 +476,7 @@ function callGuardedFileMutation(operation, sourcePath, destinationPath, expecte
     }
     return result;
   } catch (cause) {
-    if (cause.code === 'ERR_WINDOWS_GUARDED_MUTATION_FAILED') throw cause;
+    if (cause.code === 'ERR_WINDOWS_GUARDED_MUTATION_FAILED' || cause.code === 'ERR_MAIN_CHANGED_SINCE_PLAN') throw cause;
     throw createFileSystemError('ERR_WINDOWS_GUARDED_MUTATION_FAILED', {
       operation,
       sourcePath,
@@ -526,10 +546,10 @@ function applyGuardedIntegrationEntry({
   writeTempPath,
   guardedPlan,
   fileExistedBeforeApply,
-  currentMainFile,
   prepareStepIndex,
   writeAheadLog,
   verifyMainState,
+  checkBeforeMutation,
   mutationState,
 }) {
   const deletesFile = action === 'APPLY_DELETE';
@@ -558,18 +578,14 @@ function applyGuardedIntegrationEntry({
   }
 
   if (fileExistedBeforeApply) {
-    verifyMainState();
-    const currentIdentity = captureGuardedFileIdentity(treeRootDirectory, plannedMainState.path, plannedMainState);
-    if (currentIdentity.dev !== guardedPlan.beforeIdentity.dev ||
-      currentIdentity.ino !== guardedPlan.beforeIdentity.ino) {
-      throw createMainChangedSincePlanError(relativePath);
-    }
+    checkBeforeMutation(deletesFile ? 'delete' : renamesFileCase ? 'rename' : 'replace');
     const retiredFilePath = filePath.join(treeRootDirectory, guardedPlan.retiredPath);
     callGuardedFileMutation(
       'retire',
       filePath.join(treeRootDirectory, plannedMainState.path),
       retiredFilePath,
       guardedPlan.beforeIdentity,
+      relativePath,
     );
     syncDirectory(filePath.dirname(retiredFilePath));
     const retiredIdentity = captureGuardedFileIdentity(
@@ -593,6 +609,7 @@ function applyGuardedIntegrationEntry({
     const publishIdentity = stagedCandidateIdentity ?? guardedPlan.beforeIdentity;
     const publishSourceFilePath = filePath.join(treeRootDirectory, publishSourceRelativePath);
     const targetFilePath = filePath.join(treeRootDirectory, relativePath);
+    if (!fileExistedBeforeApply) checkBeforeMutation('create');
     verifyParentDirectories(treeRootDirectory, relativePath);
     if (inspectTreePath(treeRootDirectory, relativePath).kind !== 'absent') {
       throw createMainChangedSincePlanError(relativePath);
@@ -605,7 +622,7 @@ function applyGuardedIntegrationEntry({
     if (actualStageIdentity.dev !== publishIdentity.dev || actualStageIdentity.ino !== publishIdentity.ino) {
       throw createFileSystemError('ERR_FS_UNSAFE_PATH', { path: publishSourceRelativePath });
     }
-    callGuardedFileMutation('publish', publishSourceFilePath, targetFilePath, publishIdentity);
+    callGuardedFileMutation('publish', publishSourceFilePath, targetFilePath, publishIdentity, relativePath);
     syncDirectory(filePath.dirname(targetFilePath));
     const publishedIdentity = captureGuardedFileIdentity(treeRootDirectory, relativePath, intendedState);
     if (publishedIdentity.dev !== publishIdentity.dev || publishedIdentity.ino !== publishIdentity.ino) {
@@ -659,6 +676,7 @@ function applyIntegrationEntry({
   writeAheadLog,
   mutationState,
   guardedFileMutationEnabled = false,
+  beforeFileMutation,
 }) {
   const { path: relativePath, action } = entry;
   const plannedMainState = getFileState(entry.main);
@@ -687,12 +705,15 @@ function applyIntegrationEntry({
     intermediateStates.push({ path: relativePath, rawSha256: plannedMainState.rawSha256 });
   }
   const fileExistedBeforeApply = plannedMainState.path !== null;
+  const originalMainIdentity = fileExistedBeforeApply
+    ? captureGuardedFileIdentity(treeRootDirectory, plannedMainState.path, plannedMainState, true)
+    : null;
   const guardedPlan = guardedFileMutationEnabled ? {
     version: 1,
     protocol: 'm4-file-v1',
-    beforeIdentity: fileExistedBeforeApply
-      ? captureGuardedFileIdentity(treeRootDirectory, plannedMainState.path, plannedMainState)
-      : null,
+    beforeIdentity: originalMainIdentity && {
+      dev: originalMainIdentity.dev, ino: originalMainIdentity.ino, sha256: originalMainIdentity.sha256,
+    },
     retiredPath: fileExistedBeforeApply
       ? caseTempPath ?? getSiblingRelativePath(relativePath, makeWriteTemp())
       : null,
@@ -721,6 +742,21 @@ function applyIntegrationEntry({
     verifyParentDirectories(treeRootDirectory, relativePath);
     requireExpectedMainState(treeRootDirectory, relativePath, expectedMainState, caseTemporaryRelativePath);
   };
+  /** Chạy hook ngay trước lần kiểm cuối rồi xác minh danh tính, kích thước, mtime và hash của nguồn. */
+  const checkBeforeMutation = (operation, caseTemporaryRelativePath = caseTempPath) => {
+    beforeFileMutation?.(relativePath, operation);
+    if (originalMainIdentity === null || renamesFileCase) verifyMainState(caseTemporaryRelativePath);
+    if (originalMainIdentity === null) return;
+    try {
+      const observedIdentity = captureGuardedFileIdentity(treeRootDirectory, expectedMainState.path, expectedMainState, true);
+      if (!matchesMainFileIdentity(originalMainIdentity, observedIdentity)) throw createMainChangedSincePlanError(relativePath);
+    } catch (error) {
+      if (['ERR_FS_UNSAFE_PATH', 'ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) {
+        throw createMainChangedSincePlanError(relativePath);
+      }
+      throw error;
+    }
+  };
   const targetFilePath = filePath.join(treeRootDirectory, relativePath);
   if (guardedPlan !== null) {
     return applyGuardedIntegrationEntry({
@@ -736,12 +772,13 @@ function applyIntegrationEntry({
       prepareStepIndex,
       writeAheadLog,
       verifyMainState,
+      checkBeforeMutation,
       mutationState,
     });
   }
   if (deletesFile) {
     // Xóa chỉ sau khi kiểm tra lại cây chính, để không xóa nội dung Owner vừa thay.
-    runFileSystemMutationWithSafetyCheck(verifyMainState, () => fileSystem.unlinkSync(targetFilePath));
+    runFileSystemMutationWithSafetyCheck(() => checkBeforeMutation('delete'), () => fileSystem.unlinkSync(targetFilePath));
   } else {
     if (!fileExistedBeforeApply && getRelativeDirectoryName(relativePath) !== '.') {
       verifyMainState();
@@ -770,7 +807,7 @@ function applyIntegrationEntry({
            * @throws ERR_MAIN_CHANGED_SINCE_PLAN nếu cây chính đã đổi.
            */
           beforeRename(sourcePath, destinationPath) {
-            verifyMainState(destinationPath === caseTemporaryPath ? null : caseTempPath);
+            checkBeforeMutation('rename', destinationPath === caseTemporaryPath ? null : caseTempPath);
           },
           /**
            * Cập nhật trạng thái kỳ vọng sau từng chặng đổi tên hoa/thường.
@@ -804,7 +841,7 @@ function applyIntegrationEntry({
         tempPath: filePath.join(treeRootDirectory, writeTempPath),
         mode: currentMainFile.mode ?? fileVersions.lane.mode,
         /** Kiểm lại cây chính ngay trước khi thay tệp đích bằng tệp tạm. */
-        beforeCommit: () => verifyMainState(),
+        beforeCommit: () => checkBeforeMutation(fileExistedBeforeApply ? 'replace' : 'create'),
       });
     }
   }
@@ -818,6 +855,7 @@ function applyIntegrationEntry({
  * @param options.projectHash Mã dự án gắn với baseline, lane và cây chính.
  * @param options.runId ID lượt tích hợp dùng trong thư mục xung đột và nhật ký hoàn tác.
  * @param [options.faultInjector] Hàm kiểm thử nhận số lần sửa đã hoàn tất và đường dẫn vừa sửa.
+ * @param [options.beforeFileMutation] Hàm kiểm thử chạy trước lần kiểm cuối cho mỗi thao tác sửa tệp.
  * @param options.dataDir Thư mục dữ liệu Harness nằm ngoài cây chính.
  * @param options.laneDir Thư mục `tree` của lane.
  * @param options.mainDir Cây chính của Owner.
@@ -828,7 +866,7 @@ function applyIntegrationEntry({
  * @throws ERR_INTEGRATION_INTERRUPTED nếu lỗi xảy ra khi áp, kèm ID lượt và vị trí bước đang xử lý.
  */
 export function executeThreeWayIntegration(options = {}) {
-  const { plan, projectHash, runId, faultInjector } = options;
+  const { plan, projectHash, runId, faultInjector, beforeFileMutation } = options;
   const guardedFileMutationEnabled = options.guardedFileMutation === true;
   if (options.guardedFileMutation !== undefined && typeof options.guardedFileMutation !== 'boolean') {
     throw createFileSystemError('ERR_INVALID_ARG_VALUE', { option: 'guardedFileMutation' });
@@ -836,7 +874,8 @@ export function executeThreeWayIntegration(options = {}) {
   if (guardedFileMutationEnabled && !windows) {
     throw createFileSystemError('ERR_GUARDED_FILE_MUTATION_UNSUPPORTED');
   }
-  if (faultInjector !== undefined && typeof faultInjector !== 'function') {
+  if ((faultInjector !== undefined && typeof faultInjector !== 'function') ||
+    (beforeFileMutation !== undefined && typeof beforeFileMutation !== 'function')) {
     throw createFileSystemError('ERR_INVALID_ARG_VALUE');
   }
   const { mainDir: mainDirectory, baselineDir: baselineDirectory, laneDir: laneDirectory, dataDir } =
@@ -965,6 +1004,7 @@ export function executeThreeWayIntegration(options = {}) {
           writeAheadLog,
           mutationState,
           guardedFileMutationEnabled,
+          beforeFileMutation,
         });
       } catch (error) {
         if (error.code !== 'ERR_MAIN_CHANGED_SINCE_PLAN') throw error;
@@ -975,7 +1015,7 @@ export function executeThreeWayIntegration(options = {}) {
           artifactDir: conflictResult.artifactDir,
           ...(mutationState.caseState ? { caseState: mutationState.caseState } : {}),
         });
-        results[entryIndex] = conflictResult;
+        results[entryIndex] = { ...conflictResult, status: 'SKIPPED_OWNER_MODIFIED' };
         continue;
       }
       // `?.` chỉ chạy biểu thức bên trong khi có faultInjector, nên số lần đếm giữ nguyên nếu không cài hàm này.

@@ -5,6 +5,7 @@
  */
 import fileSystem from 'node:fs';
 import http from 'node:http';
+import { get as sendEncryptedGet, Server as EncryptedServer } from 'node:https';
 import filePath from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -19,8 +20,11 @@ const MAX_HEALTH_BODY_LENGTH = 4096;
 const portValid = (port) => Number.isInteger(port) && port >= 0 && port <= 65535;
 /** Chỉ nhận PID dương trong phạm vi số nguyên an toàn mà tệp khóa hỗ trợ. */
 const pidValid = (pid) => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff;
-/** Tạo URL HTTP loopback từ cổng nội bộ của Harness. */
-const loopbackUrl = (port) => 'http://127.0.0.1:' + port;
+/** Tạo URL loopback theo giao thức HTTP hoặc HTTPS từ cổng nội bộ của Harness. */
+const loopbackUrl = (port, protocol = 'http') => protocol + '://127.0.0.1:' + port;
+/** Kiểm tra URL công bố khớp đúng cổng loopback với HTTP hoặc HTTPS. */
+const isMatchingLoopbackAddress = (address, port) =>
+  address === loopbackUrl(port, 'http') || address === loopbackUrl(port, 'https');
 const claimNamePattern = /^([1-9]\d*)-([a-f0-9-]{36})\.json$/;
 
 /** Kiểm tra PID mà không dừng tiến trình; phân biệt tiến trình vắng mặt với quyền bị từ chối. */
@@ -45,7 +49,14 @@ function defaultIsPidAlive(pid) {
  */
 function defaultProbeHealth(url) {
   return new Promise((resolve) => {
-    const request = http.get(url + '/api/health', { agent: false, signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) }, (response) => {
+    const isEncrypted = typeof url === 'string' && url.startsWith('https://');
+    const requestOptions = {
+      agent: false,
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+      ...(isEncrypted ? { rejectUnauthorized: false } : {}),
+    };
+    const sendHealthProbe = isEncrypted ? sendEncryptedGet : http.get;
+    const request = sendHealthProbe(url + '/api/health', requestOptions, (response) => {
       if (response.statusCode !== 200) {
         response.destroy();
         resolve(null);
@@ -92,7 +103,7 @@ function remove(file) {
 /** Kiểm tra phiên bản, PID, cổng, URL loopback và ID trong bản công bố máy chủ. */
 function validLock(lock) {
   return lock?.version === 1 && pidValid(lock.pid) && portValid(lock.port) && lock.port !== 0 &&
-    lock.url === loopbackUrl(lock.port) && isSafeId(lock.instanceId);
+    isMatchingLoopbackAddress(lock.url, lock.port) && isSafeId(lock.instanceId);
 }
 
 /**
@@ -238,7 +249,7 @@ export async function acquireSingleInstanceLock({
   /** Công bố cổng loopback đúng một lần sau khi xác nhận claim của instance còn tồn tại. */
   const publish = async ({ host, port, url } = {}) => {
     if (publishAttempted || released || host !== '127.0.0.1' || !portValid(port) || port === 0 ||
-      url !== loopbackUrl(port)) throw createFileSystemError('ERR_INVALID_ARG_VALUE');
+      !isMatchingLoopbackAddress(url, port)) throw createFileSystemError('ERR_INVALID_ARG_VALUE');
     publishAttempted = true;
     if (!readFileStatusOrNullWhenMissing(claimPath)?.isFile()) throw createFileSystemError('ERR_INSTANCE_START_TIMEOUT');
     writeFileAtomicallyOnSameVolume(lockPath, JSON.stringify({ version: 1, pid, port, url, instanceId }) + '\n');
@@ -278,7 +289,8 @@ export async function listenOnDynamicPort(server, { host = '127.0.0.1', ports = 
       });
       const bound = server.address();
       const originHost = host.includes(':') ? '[' + host + ']' : host;
-      return { host, port: bound.port, url: 'http://' + originHost + ':' + bound.port };
+      const protocol = server instanceof EncryptedServer ? 'https' : 'http';
+      return { host, port: bound.port, url: protocol + '://' + originHost + ':' + bound.port };
     } catch (error) {
       if (error.code !== 'EADDRINUSE') throw error;
     }

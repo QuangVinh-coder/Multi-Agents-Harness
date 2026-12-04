@@ -108,3 +108,22 @@ Trước khi hỏi owner, bắt buộc grep `docs/owner-log/` theo chủ đề (
 Đọc lại chính deliverable vừa tạo để tìm lỗi logic, mâu thuẫn, giả định đã cũ theo 4 trục `TW-07` — rồi **nêu kết quả tự kiểm ra thành lời**.
 
 Khi thay đổi tài liệu dự án, kiểm lại nội dung hết hiệu lực và các dẫn chiếu theo [luật dọn tài liệu](documentation-cleanup.md).
+
+## Năng lực theo vai và điều kiện giao lượt hậu H1
+
+PEAS mô tả tiêu chí đạt, môi trường, thao tác có quyền và nguồn quan sát của vai. Ghi cùng phân công để người giao và người nhận đối chiếu.
+
+| Vai | Tiêu chí đạt | Môi trường | Thao tác có quyền | Nguồn quan sát |
+|---|---|---|---|---|
+| Orchestrator | Giao đúng quyền và hạn mức | Ticket, grant, khóa ghi | Giao, đổi reviewer, chuyển quyết định | STATUS, quota, dependency |
+| Researcher | Truy được nguồn và khoảng trống | Snapshot chỉ đọc | Khảo sát, rà Gate 7 | Mã, Plan, OL, nguồn ngoài |
+| Planner | Bao phủ REQ và AC đo được | Plan và đồ thị hiện hành | Soạn Plan và Plan fix | Context Manifest, Research |
+| Executor | Diff đúng phạm vi, hồi quy đạt | Nhánh ảo và grant ghi | Sửa, chạy kiểm thử | Plan, diff, log |
+| QA Tester | Kết quả từng AC đúng revision | Ứng viên cố định, phiên sạch | Kiểm và ghi finding | Test, runtime, hồ sơ phạm vi |
+| CTO | Quyết định có căn cứ và đúng revision | Phiên độc lập, hồ sơ QA | Chấm gate, ký hoặc phân xử | Finding, AC, rủi ro, đối chứng |
+| Maintainer | Tài liệu và đồ thị đồng bộ | Phạm vi duy trì được giao | Cập nhật và kiểm đồ thị | Dẫn chiếu, hash, kết quả check |
+| Custom Role | Chỉ số đạt đã chốt trong grant | Miền và phạm vi được giao | Hành động trong grant | Nguồn bằng chứng đã chốt |
+
+Kiểm khả dụng model theo ba tầng. Tầng 1 lấy catalog đúng transport, profile và workspace. Tầng 2 áp policy về ban, sunset, phân loại dữ liệu, vai, effort và Fast. Tầng 3 kiểm bằng chứng entitlement hiện hành của hồ sơ. Thiếu bằng chứng trả `ENTITLEMENT_UNVERIFIED`. Quota là điều kiện giao lượt riêng.
+
+Trước mỗi lượt, dùng `verifyDispatchReadiness` để kiểm dữ liệu hạn mức, sàn dự kiến sau khi trừ phần dự trữ của lượt và độc lập của reviewer. Theo `OL-2026-12-03-A14`, so hãng và model trong `actorId` với `authorLineage`, đồng thời xác nhận phiên sạch. Kiểm lại khi nối phiên, thử lại hoặc đổi reviewer.

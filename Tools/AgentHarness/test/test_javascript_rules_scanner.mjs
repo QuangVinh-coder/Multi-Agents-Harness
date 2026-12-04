@@ -9,6 +9,7 @@ import { scanJsRules } from '../../AIControlPlane/scan_javascript_rules.mjs';
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
 const sourcePath = 'Tools/AgentHarness/src';
 const scanner = fileURLToPath(new URL('../../AIControlPlane/scan_javascript_rules.mjs', import.meta.url));
+const frontendSourcePath = '../frontend/src/';
 
 /**
  * Ghi các tệp mã vào đúng nhánh thư mục mà scanner sẽ quét.
@@ -74,6 +75,115 @@ test('Quét mã Harness hiện tại, kể cả khi nhánh chỉ chứa tệp tr
   for (const retiredFile of retiredSourceFiles) {
     assert.equal(fileSystem.existsSync(filePath.join(checkout, sourcePath, retiredFile)), false, retiredFile);
   }
+});
+
+test('TypeScript và TSX phân biệt khai báo của dự án với khóa đọc từ dữ liệu ngoài', () => {
+  withFixture({
+    [frontendSourcePath + 'chat_panel.tsx']: [
+      "import type { ExternalProps as ExternalProperties } from 'outside';",
+      'interface ChatPanelProperties { values: ExternalProperties }',
+      'const useMessageState = (initialValue: number) => [initialValue];',
+      'export function ChatPanel({ values }: ChatPanelProperties) {',
+      '  let { used_pct: usedPercentage } = values;',
+      '  ({ used_pct: usedPercentage } = values);',
+      '  const [currentValue] = useMessageState(usedPercentage);',
+      '  return <button onClick={(event) => { event.target; values.used_pct; }}>{currentValue}</button>;',
+      '}',
+    ].join('\n'),
+    [frontendSourcePath + 'support.js']: 'export const currentValue = 1;',
+    [frontendSourcePath + 'support.mjs']: 'export const currentValue = 2;',
+    [frontendSourcePath + 'node_modules/package/bad.tsx']: 'const invalid = <',
+    [frontendSourcePath + 'dist/bad.ts']: 'type Invalid = any;',
+    '../frontend/dist/bundle.js': 'const invalid =',
+    '../frontend/node_modules/package/bad.ts': 'type Invalid = any;',
+    '../frontend/vite.config.ts': 'export default {};',
+  }, (rootDirectory) => {
+    const result = scanJsRules({ rootDir: rootDirectory, checkSyntax: false });
+    assert.deepEqual(result.blockers, []);
+    assert.equal(result.scannedFiles.length, 4);
+    assert.ok(result.scannedFiles.includes('Tools/AgentHarness/frontend/vite.config.ts'));
+  });
+});
+
+test('Báo BR-026 theo dòng của khai báo TypeScript, JSX và binding lồng nhau', () => {
+  withFixture({
+    [frontendSourcePath + 'chat-msg.tsx']: [
+      "import type { External as Msg } from 'outside';",
+      'type PayloadInfo = string;',
+      'interface ChatProps { used_pct: number; readMsg(): string }',
+      'class MsgReader { read(msg: string) { return msg; } }',
+      'function useMsgState() { return 1; }',
+      'const btn = (callback: (value: string) => void) => callback;',
+      'const { outer: [{ used_pct, entry: msgValue }] } = source;',
+      'try { performAction(); } catch (err) { throw err; }',
+      'const content = <ChatPanel chatMsg="value" />;',
+      'const payload = { nestedMsg: 1 };',
+      'type LabeledTuple = [cfg: string];',
+    ].join('\n'),
+  }, (rootDirectory) => {
+    const { blockers } = scanJsRules({ rootDir: rootDirectory, checkSyntax: false });
+    assert.deepEqual(blockers.map(({ file, line, rule, message }) =>
+      [file, line, rule, message.match(/"([^"]+)"/u)?.[1]]), [
+      [1, 'chat-msg'], [1, 'Msg'], [2, 'PayloadInfo'], [3, 'ChatProps'],
+      [3, 'used_pct'], [3, 'readMsg'], [4, 'MsgReader'], [4, 'msg'], [5, 'useMsgState'],
+      [6, 'btn'], [7, 'used_pct'], [7, 'msgValue'], [8, 'err'], [9, 'chatMsg'], [10, 'nestedMsg'], [11, 'cfg'],
+    ].map(([line, name]) => ['Tools/AgentHarness/frontend/src/chat-msg.tsx', line, 'JSCC-NO-ABBREVIATION', name]));
+  });
+});
+
+test('Báo explicit any, HTML thô, code động, ép kép và lỗi cú pháp TSX bằng AST', () => {
+  withFixture({
+    [frontendSourcePath + 'broken.tsx']: 'const element = <div />;\nconst invalid = ;\n',
+    [frontendSourcePath + 'unsafe.tsx']: [
+      'type Example = Array<any> | any[] | (() => any);',
+      'const firstValue = incoming as any;',
+      'const secondValue = (incoming as (unknown)) as Example;',
+      'const markup = <div dangerouslySetInnerHTML={incoming} />;',
+      'element.innerHTML = "fixture";',
+      'element["outerHTML"] = "fixture";',
+      'element.insertAdjacentHTML("afterbegin", "fixture");',
+      'eval("0");',
+      'new Function("return 0");',
+      'const safeString = "as any, innerHTML, eval()"; // any',
+      'const properties = { dangerouslySetInnerHTML: incoming };',
+      'const shorthand = { dangerouslySetInnerHTML };',
+    ].join('\n'),
+  }, (rootDirectory) => {
+    const { blockers } = scanJsRules({ rootDir: rootDirectory, checkSyntax: false });
+    assert.deepEqual(blockers.map(({ file, line, rule }) => [file.split('/').at(-1), line, rule]), [
+      ['broken.tsx', 2, 'JSCC-SYNTAX'],
+      ...[1, 1, 1, 2].map((line) => ['unsafe.tsx', line, 'JSCC-NO-EXPLICIT-ANY']),
+      ['unsafe.tsx', 3, 'JSCC-UNSAFE-DOUBLE-ASSERTION'],
+      ['unsafe.tsx', 4, 'JSCC-UNSAFE-JSX-HTML'],
+      ...[5, 6, 7].map((line) => ['unsafe.tsx', line, 'JSCC-NO-RAW-HTML']),
+      ...[8, 9].map((line) => ['unsafe.tsx', line, 'JSCC-NO-DYNAMIC-CODE']),
+      ['unsafe.tsx', 11, 'JSCC-UNSAFE-JSX-HTML'],
+      ['unsafe.tsx', 12, 'JSCC-UNSAFE-JSX-HTML'],
+    ]);
+  });
+});
+
+test('Overlay frontend che tệp nền cả hai chiều và quét cả tệp mới của ứng viên', () => {
+  withFixture({
+    'server.mjs': '',
+    [frontendSourcePath + 'first.ts']: 'const message = 1;',
+    [frontendSourcePath + 'second.tsx']: 'const oldMsg = <div />;',
+  }, (rootDirectory) => {
+    const branchDirectory = filePath.join(rootDirectory, 'agents', 'branches', 'fixture', 'candidate');
+    writeFiles(branchDirectory, {
+      '../../../BRANCH_MANIFEST.json': '{}',
+      [frontendSourcePath + 'first.ts']: 'const newMsg = 1;',
+      [frontendSourcePath + 'second.tsx']: 'const message = <div />;',
+      [frontendSourcePath + 'third.ts']: 'const latestMsg = 1;',
+    });
+    const baseline = scanJsRules({ rootDir: rootDirectory, checkSyntax: false });
+    const candidate = scanJsRules({ rootDir: branchDirectory, checkSyntax: false });
+    assert.deepEqual(baseline.blockers.map(({ file }) => file.split('/').at(-1)), ['second.tsx']);
+    assert.deepEqual(candidate.blockers.map(({ file, line, rule }) => [file.split('/').at(-1), line, rule]), [
+      ['first.ts', 1, 'JSCC-NO-ABBREVIATION'], ['third.ts', 1, 'JSCC-NO-ABBREVIATION'],
+    ]);
+    assert.equal(candidate.scannedFiles.length, 4);
+  });
 });
 
 test('JSCC-SYNTAX trả số dòng từ node --check', () => {

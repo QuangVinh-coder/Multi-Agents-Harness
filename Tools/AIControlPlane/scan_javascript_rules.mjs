@@ -1,10 +1,16 @@
 /** Tìm vi phạm JSCC và BR-026 (cấm viết tắt) trên toàn cây JavaScript Harness, kể cả nhánh ảo. */
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import filePath from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+const typeScriptScanner = await import('./scan_typescript_declarations.mjs')
+  .catch((error) => ({ loadError: error }));
+
 const HARNESS_SRC = 'Tools/AgentHarness/src';
+const FRONTEND_ROOT = 'Tools/AgentHarness/frontend';
+const FRONTEND_SOURCE_FILE = /\.(?:tsx?|mjs|js)$/u;
 const EXTRA_JAVASCRIPT_ROOTS = [
   'Tools/AgentHarness/scripts',
   'Tools/AgentHarness/test',
@@ -364,7 +370,7 @@ function slashPath(file) {
 
 /** Cho biết tệp thuộc thư mục chạy trong trình duyệt. */
 function isBrowser(file) {
-  return /^(?:views|controllers\/browser|public)\//u.test(file);
+  return /^(?:views|controllers\/browser|public|\.\.\/frontend\/src)\//u.test(file);
 }
 
 /** Cho biết đường dẫn thuộc mã chỉ được chạy phía máy chủ. */
@@ -380,8 +386,13 @@ function isServerOnly(file) {
  * @param {Function} report Hàm ghi vị trí và nội dung lỗi.
  */
 function checkImports(tokens, file, rootDir, baseline, report) {
-  const sourceRoot = filePath.join(rootDir, HARNESS_SRC);
-  for (const { value, line } of importSpecifiers(tokens)) {
+  inspectImportSpecifiers(importSpecifiers(tokens), file, rootDir, baseline, report);
+}
+
+/** Dùng cùng quy tắc phân tầng cho import tìm thấy bằng token JavaScript hoặc AST TypeScript. */
+function inspectImportSpecifiers(specifiers, file, repositoryRootDirectory, baseline, report, resolveFrontend = false) {
+  const sourceRoot = filePath.join(repositoryRootDirectory, HARNESS_SRC);
+  for (const { value, line } of specifiers) {
     let target = value;
     if (/^\.\.?\//u.test(value)) {
       let relative;
@@ -393,15 +404,26 @@ function checkImports(tokens, file, rootDir, baseline, report) {
         continue;
       }
       target = slashPath(relative);
-      if (!isFile(filePath.resolve(sourceRoot, relative)) &&
-          (baseline === rootDir || !isFile(filePath.resolve(baseline, HARNESS_SRC, relative)))) {
+      const candidates = [relative];
+      if (resolveFrontend) {
+        // Vite chấp nhận import bỏ phần mở rộng hoặc chỉ đến thư mục chứa index.
+        for (const extension of ['.ts', '.tsx', '.js', '.mjs', '.json', '.css']) {
+          candidates.push(relative + extension, filePath.join(relative, 'index' + extension));
+        }
+        if (/\.m?js$/u.test(relative)) {
+          candidates.push(relative.replace(/\.m?js$/u, '.ts'), relative.replace(/\.m?js$/u, '.tsx'));
+        }
+      }
+      if (!candidates.some((candidate) => isFile(filePath.resolve(sourceRoot, candidate)) ||
+          (baseline !== repositoryRootDirectory && isFile(filePath.resolve(baseline, HARNESS_SRC, candidate))))) {
         report(line, 'JSCC-IMPORT-BROKEN', 'Không tìm thấy tệp import tương đối: ' + value);
       }
     } else if (target.startsWith('/')) {
       target = filePath.posix.normalize(target.split(/[?#]/u, 1)[0]).slice(1);
     }
     if (process.platform === 'win32') target = target.toLowerCase();
-    if (isBrowser(file) && (value.startsWith('node:') || isServerOnly(target))) {
+    if (isBrowser(file) && (value.startsWith('node:') || isServerOnly(target) ||
+        (resolveFrontend && isBuiltin(value)))) {
       report(line, 'JSCC-LAYER-BROWSER', 'Mã trình duyệt import mã phía server: ' + value);
     }
     if (file.startsWith('models/') && /^(?:views|controllers|public)\//u.test(target)) {
@@ -528,15 +550,41 @@ function extraJavaScriptFiles(repositoryRootDirectory, baseline) {
   return extraFiles;
 }
 
-/** Tách tên định danh theo ranh giới camelCase/PascalCase/snake_case và trả về phân đoạn viết tắt bị cấm đầu tiên nếu có. */
+/** Thu tệp nguồn frontend và cấu hình Vite, ưu tiên ứng viên ở mỗi đường dẫn. */
+function frontendSourceFiles(repositoryRootDirectory, baseline) {
+  const files = new Map();
+  /** Duyệt tệp nguồn, bỏ qua hai thư mục build và dependency trước khi đi sâu. */
+  function visit(directoryPath, relativePrefix) {
+    if (!existsSync(directoryPath)) return;
+    for (const entry of readdirSync(directoryPath, { withFileTypes: true })) {
+      if (entry.name === 'dist' || entry.name === 'node_modules') continue;
+      const relativeFile = relativePrefix + '/' + entry.name;
+      const absolutePath = filePath.join(directoryPath, entry.name);
+      if (entry.isDirectory()) visit(absolutePath, relativeFile);
+      if (entry.isFile() && FRONTEND_SOURCE_FILE.test(entry.name)) files.set(relativeFile, absolutePath);
+    }
+  }
+
+  for (const root of new Set([baseline, repositoryRootDirectory])) {
+    visit(filePath.join(root, FRONTEND_ROOT, 'src'), FRONTEND_ROOT + '/src');
+    for (const extension of ['ts', 'js', 'mjs']) {
+      const relativeFile = FRONTEND_ROOT + '/vite.config.' + extension;
+      const absolutePath = filePath.join(root, relativeFile);
+      if (isFile(absolutePath)) files.set(relativeFile, absolutePath);
+    }
+  }
+  return files;
+}
+
+/** Tách tên định danh theo camelCase, PascalCase và các dấu phân cách dùng trong tên tệp. */
 export function findForbiddenAbbreviationSegment(identifier) {
   if (typeof identifier !== 'string' || identifier.length < 2) return null;
   const segments = identifier
-    .replace(/^_+/, '')
+    .replace(/^[#_]+/u, '')
     .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
     .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1_$2')
     .toLowerCase()
-    .split('_')
+    .split(/[-_.]/u)
     .filter(Boolean);
   for (const segment of segments) {
     if (FORBIDDEN_ABBREVIATION_SEGMENTS.has(segment)) return segment;
@@ -704,6 +752,18 @@ function loadLegacyAbbreviationBaseline(repositoryRootDirectory, baseline) {
   return null;
 }
 
+/** Giữ Node là bộ kiểm cú pháp JavaScript để kết quả khớp với runtime của Harness. */
+function inspectJavaScriptSyntax(absolutePath, report) {
+  const result = spawnSync(process.execPath, ['--check', absolutePath], { shell: false, encoding: 'utf8' });
+  if (result.status === 0) return true;
+  const lines = (result.stderr ?? '').split(/\r?\n/u);
+  const line = Number(lines[0]?.match(/:(\d+)$/u)?.[1] ?? 1);
+  const message = lines.find(text => text.startsWith('SyntaxError:')) ?? result.error?.message ??
+    'node --check không thành công (' + (result.signal ?? result.status) + ').';
+  report(line, 'JSCC-SYNTAX', message);
+  return false;
+}
+
 /**
  * Quét mã Harness và tổng hợp tệp, blocker, nợ cũ BR-026 cùng góp ý.
  * @param {object} options Gốc `rootDir`, cờ `checkSyntax`, `checkAbbreviations`, `includeAllRoots`.
@@ -770,17 +830,9 @@ export function scanJsRules({
     const absolute = files.get(file);
     const fullRelativePath = HARNESS_SRC + '/' + file;
     scannedFiles.push(fullRelativePath);
-    if (checkSyntax) {
-      const result = spawnSync(process.execPath, ['--check', absolute], { shell: false, encoding: 'utf8' });
-      if (result.status !== 0) {
-        const lines = (result.stderr ?? '').split(/\r?\n/u);
-        const line = Number(lines[0]?.match(/:(\d+)$/u)?.[1] ?? 1);
-        const message = lines.find(text => text.startsWith('SyntaxError:')) ?? result.error?.message ??
-          'node --check không thành công (' + (result.signal ?? result.status) + ').';
-        addBlocker(file, line, 'JSCC-SYNTAX', message);
-        continue;
-      }
-    }
+    /** Gắn tên tệp hiện tại vào lỗi do các bước kiểm tra báo ra. */
+    const report = (line, rule, message) => addBlocker(file, line, rule, message);
+    if (checkSyntax && !inspectJavaScriptSyntax(absolute, report)) continue;
     const source = readFileSync(absolute, 'utf8');
     const tokenStreams = findTokens(source);
     const lineCount = source.split(/\r\n|[\r\n\u2028\u2029]/u).length - Number(/[\r\n\u2028\u2029]$/u.test(source));
@@ -788,8 +840,6 @@ export function scanJsRules({
       advisories.push({ file: fullRelativePath, line: 1, rule: 'JSCC-FILE-LENGTH',
         message: 'Tệp có ' + lineCount + ' dòng, xem lại trách nhiệm của module.' });
     }
-    /** Gắn tên tệp hiện tại vào lỗi do các bước kiểm tra báo ra. */
-    const report = (line, rule, message) => addBlocker(file, line, rule, message);
     for (const tokens of tokenStreams) {
       checkImports(tokens, file, rootDir, baseline, report);
       checkCode(tokens, file, report);
@@ -803,26 +853,39 @@ export function scanJsRules({
   for (const repositoryRelativeFile of [...extraFiles.keys()].sort()) {
     const absolute = extraFiles.get(repositoryRelativeFile);
     scannedFiles.push(repositoryRelativeFile);
-    if (checkSyntax) {
-      const result = spawnSync(process.execPath, ['--check', absolute], { shell: false, encoding: 'utf8' });
-      if (result.status !== 0) {
-        const lines = (result.stderr ?? '').split(/\r?\n/u);
-        const line = Number(lines[0]?.match(/:(\d+)$/u)?.[1] ?? 1);
-        const message = lines.find(text => text.startsWith('SyntaxError:')) ?? result.error?.message ??
-          'node --check không thành công (' + (result.signal ?? result.status) + ').';
-        blockers.push({ file: repositoryRelativeFile, line, rule: 'JSCC-SYNTAX', message });
-        continue;
-      }
-    }
+    const reportExtra = (line, rule, message) => blockers.push({ file: repositoryRelativeFile, line, rule, message });
+    if (checkSyntax && !inspectJavaScriptSyntax(absolute, reportExtra)) continue;
     const source = readFileSync(absolute, 'utf8');
     const tokenStreams = findTokens(source);
-    const reportExtra = (line, rule, message) => blockers.push({ file: repositoryRelativeFile, line, rule, message });
     if (!repositoryRelativeFile.startsWith('Tools/AgentHarness/test/')) {
       for (const tokens of tokenStreams) {
         checkCode(tokens, repositoryRelativeFile, reportExtra);
       }
     }
     inspectAbbreviationsForFile(repositoryRelativeFile, tokenStreams);
+  }
+
+  for (const [relativePath, absolutePath] of [...frontendSourceFiles(rootDir, baseline)].sort()) {
+    scannedFiles.push(relativePath);
+    const report = (line, rule, message) => blockers.push({ file: relativePath, line, rule, message });
+    if (!typeScriptScanner.scanTypeScriptDeclarations) {
+      report(1, 'JSCC-SYNTAX', 'Không mở được bộ phân tích TypeScript: ' + typeScriptScanner.loadError.message);
+      continue;
+    }
+    if (checkSyntax && JAVASCRIPT_FILE.test(relativePath) && !inspectJavaScriptSyntax(absolutePath, report)) continue;
+    const sourceText = readFileSync(absolutePath, 'utf8');
+    const lineCount = sourceText.split(/\r\n|[\r\n\u2028\u2029]/u).length - Number(/[\r\n\u2028\u2029]$/u.test(sourceText));
+    if (lineCount >= REVIEW_LINE_COUNT) {
+      blockers.push({ file: relativePath, line: 1, rule: 'JSCC-FILE-LENGTH',
+        message: 'Module frontend phải dưới 800 dòng.' });
+    }
+    const frontendPath = filePath.posix.relative(HARNESS_SRC, relativePath);
+    typeScriptScanner.scanTypeScriptDeclarations({
+      relativePath, sourceText, findForbiddenAbbreviationSegment, report,
+      checkAbbreviations: checkAbbreviations !== false,
+      inspectImport: (value, line) =>
+        inspectImportSpecifiers([{ value, line }], frontendPath, rootDir, baseline, report, true),
+    });
   }
 
   return {

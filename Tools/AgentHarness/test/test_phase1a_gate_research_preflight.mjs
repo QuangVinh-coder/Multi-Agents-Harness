@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fileSystem from 'node:fs';
 import operatingSystem from 'node:os';
 import filePath from 'node:path';
@@ -12,6 +13,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  normalizeRequiredAcceptanceCriteria,
+  runAcceptanceEvidenceGate,
   verifyAcceptanceEvidencePacket,
 } from '../../AIControlPlane/acceptance_evidence_gate.mjs';
 import { openHarnessDatabase } from '../src/models/harness_database.mjs';
@@ -47,6 +50,59 @@ const runResearchScriptPath = filePath.join(
   'scripts',
   'run_research.mjs',
 );
+const acceptanceGateScriptPath = filePath.join(repositoryRoot, 'Tools', 'AIControlPlane', 'acceptance_evidence_gate.mjs');
+const stageAcceptanceCriteria = [
+  { id: 'STAGE31-CODEX-ADD', requiredVerifierKinds: ['CLI_PROCESS_E2E'] },
+  { id: 'STAGE31-DOCTOR-GIT', requiredVerifierKinds: ['CLI_PROCESS_E2E'] },
+  { id: 'STAGE31-LOCAL-ACCOUNTS', requiredVerifierKinds: ['WEB_REAL_SERVER_SMOKE'] },
+  { id: 'STAGE31-ANTIGRAVITY-LINK-USAGE', requiredVerifierKinds: ['WEB_REAL_SERVER_SMOKE'] },
+  { id: 'STAGE31-ROLE-ROUTING-F5', requiredVerifierKinds: ['WEB_REAL_SERVER_SMOKE'] },
+  { id: 'STAGE31-FAVICON-REMOTE', requiredVerifierKinds: ['VISUAL_PARITY', 'WEB_REAL_SERVER_SMOKE'] },
+].map((criterion) => ({ ...criterion, requiredEnvironment: 'REAL_RUNTIME', requireRealInteraction: true }));
+const dedicatedServerCriterion = {
+  id: 'UNITY-SERVER-START', requiredEnvironment: 'REAL_RUNTIME', requireRealInteraction: true,
+  requiredVerifierKinds: ['UNITY_DEDICATED_SERVER'],
+};
+
+// Mọi dòng AC vẫn PASS khi thay đổi khai báo cấp gói để kiểm riêng lỗi R6-01.
+const rejectedPacketDeclarations = [
+  [{ status: ' mock_verified ' }, 'ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME'],
+  [{ status: 'ENV_UNAVAILABLE' }, 'ERROR_ENVIRONMENT_UNAVAILABLE_CANNOT_PASS'],
+  [{ status: 'ADVISORY' }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+  [{ status: 'PARTIAL' }, 'ERROR_PARTIAL_EVIDENCE_CANNOT_CLAIM_FULL_PASS'],
+  [{ status: 'FAIL' }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: 'NOT_RUN' }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: 'UAT_PENDING' }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: '' }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: ['PASS'] }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: null }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: 'FIX_VERIFIED' }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ status: 'FULL_ACCEPTED' }, 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED'],
+  [{ bypassRequested: true }, 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN'],
+  [{ executionContext: { bypassRequested: true } }, 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN'],
+  [{ waivedCriteria: true }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+  [{ waivedCriteria: {} }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+  [{ waivedCriteria: null }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+  [{ downgradedToAdvisory: true }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+  [{ downgradedToAdvisory: 'invalid' }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+  [{ downgradedToAdvisory: null }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+];
+
+/**
+ * Dựng dữ liệu hồi quy cổng theo sáu hành vi đã kiểm ở Chặng 3.1.
+ * @param {string} candidateRevision Mã ứng viên của fixture, cũng dùng làm hash đầu ra mẫu.
+ * @returns {object} Gói dữ liệu mô phỏng để kiểm cổng. Các lệnh bên trong chỉ là nhãn fixture.
+ */
+function buildStageAcceptancePacket(candidateRevision) {
+  return {
+    candidateRevision,
+    acceptanceResults: stageAcceptanceCriteria.map(({ id, requiredVerifierKinds: [verifierKind] }) => ({
+      id, status: 'PASS', verifierKind, environmentKind: 'REAL_SERVER_UNMOCKED',
+      evidenceLevel: verifierKind === 'VISUAL_PARITY' ? 'VISUAL_PARITY_REAL' : 'E2E_REAL',
+      command: 'fixture: ' + id, exitCode: 0, rawOutputSha256: candidateRevision,
+    })),
+  };
+}
 
 /** Tạo thư mục tạm cô lập và hàm dọn an toàn cho Windows. */
 function createTemporaryWorkspace(prefix) {
@@ -70,6 +126,231 @@ function buildQaEvidenceMarkdown(acceptancePacket) {
     '',
   ].join('\n');
 }
+
+test('A23 · Hệ thống chặn sáu dạng nghiệm thu sai và chấp nhận verifier đúng dự án', () => {
+  const candidateRevision = 'c'.repeat(64);
+  const packet = buildStageAcceptancePacket(candidateRevision);
+  const verify = (changes = {}) => verifyAcceptanceEvidencePacket({
+    requiredAcceptanceCriteria: stageAcceptanceCriteria, expectedCandidateRevision: candidateRevision,
+    packet: { ...packet, ...changes },
+  });
+  const patchResult = (identifier, resultChanges) => packet.acceptanceResults.map((entry) =>
+    entry.id === identifier ? { ...entry, ...resultChanges } : entry);
+  const downgradeError = 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN';
+  const partialError = 'ERROR_PARTIAL_EVIDENCE_CANNOT_CLAIM_FULL_PASS';
+  const mockError = 'ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME';
+  const bypassError = 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN';
+  const unsatisfiedError = 'ERROR_ACCEPTANCE_CRITERIA_UNSATISFIED';
+
+  const rejectedCases = [
+    [{ acceptanceResults: patchResult('STAGE31-CODEX-ADD', { status: 'ENV_UNAVAILABLE' }) }, 'ERROR_ENVIRONMENT_UNAVAILABLE_CANNOT_PASS'],
+    [{ acceptanceResults: patchResult('STAGE31-CODEX-ADD', { status: 'MOCK_VERIFIED' }) }, mockError],
+    [{ acceptanceResults: patchResult('STAGE31-LOCAL-ACCOUNTS', { status: 'PARTIAL' }) }, partialError],
+    [{ partialMerge: true }, partialError],
+    [{ scopeSummary: { isPartial: true } }, partialError],
+    [{ acceptanceResults: patchResult('STAGE31-ROLE-ROUTING-F5', { status: 'FAIL' }) }, unsatisfiedError],
+    [{ acceptanceResults: patchResult('STAGE31-ROLE-ROUTING-F5', { status: 'ADVISORY' }) }, downgradeError],
+    [{ acceptanceResults: patchResult('STAGE31-ROLE-ROUTING-F5', { status: 'DOWNGRADED' }) }, downgradeError],
+    [{ acceptanceResults: patchResult('STAGE31-ROLE-ROUTING-F5', { status: 'WAIVED' }) }, downgradeError],
+    [{ waivedCriteria: ['stage31-role-routing-f5'] }, downgradeError],
+    [{ downgradedToAdvisory: [{ id: 'STAGE31-ROLE-ROUTING-F5' }] }, downgradeError],
+    [{ acceptanceResults: patchResult('STAGE31-LOCAL-ACCOUNTS', { environmentKind: 'MOCKED_FIXTURE' }) }, mockError],
+    [{ acceptanceResults: patchResult('STAGE31-LOCAL-ACCOUNTS', { environmentKind: 'API_FIXTURE' }) }, mockError],
+    [{ acceptanceResults: patchResult('STAGE31-LOCAL-ACCOUNTS', { environmentKind: undefined }) }, mockError],
+    [{ acceptanceResults: patchResult('STAGE31-LOCAL-ACCOUNTS', { evidenceLevel: 'API_FIXTURE' }) }, mockError],
+    [{ track: 'fast', bypassMandatoryGates: true }, bypassError],
+    [{ customRole: 'REVIEW_CUSTOM', skipGate: true }, bypassError],
+    [{ providerSwitched: true, trackBypass: true }, bypassError],
+    [{ resumed: true, executionContext: { bypassReason: 'reused report' } }, bypassError],
+    [{ track: 'fast', acceptanceResults: packet.acceptanceResults.slice(1) }, bypassError],
+    [{ acceptanceResults: patchResult('STAGE31-ROLE-ROUTING-F5', { status: 'UAT_PENDING' }) }, unsatisfiedError],
+  ];
+  // Giữ các mục còn lại ở trạng thái đạt để mỗi ca chỉ kiểm điều kiện bị thay đổi.
+  for (const [packetChanges, errorCode] of rejectedCases) {
+    assert.throws(() => verify(packetChanges), { code: errorCode });
+  }
+
+  const accepted = verify({ track: 'fast', customRole: 'REVIEW_CUSTOM', providerSwitched: true, resumed: true });
+  assert.equal(accepted.verified, true);
+  assert.deepEqual(accepted.verifiedCriteriaIds, stageAcceptanceCriteria.map(({ id }) => id));
+  assert.equal(accepted.scopeSummary.isPartial, false);
+
+  const serverResult = {
+    id: dedicatedServerCriterion.id, status: 'PASS', environmentKind: 'REAL_UNITY_DEDICATED_SERVER',
+    verifierKind: 'UNITY_DEDICATED_SERVER', evidenceLevel: 'UNITY_DEDICATED_SERVER_REAL',
+    command: 'fixture: start Dedicated Server', exitCode: 0, rawOutputSha256: candidateRevision,
+  };
+  const optionalCriterion = { id: 'UNITY-OPTIONAL', mandatory: false };
+  const verifyServer = (verifierKind) => verifyAcceptanceEvidencePacket({
+    requiredAcceptanceCriteria: [dedicatedServerCriterion, optionalCriterion], expectedCandidateRevision: candidateRevision,
+    packet: { candidateRevision, acceptanceResults: [{ ...serverResult, verifierKind }],
+      downgradedToAdvisory: [optionalCriterion.id] },
+  });
+  assert.throws(() => verifyServer('WEB_BROWSER_E2E'), { code: 'ERROR_VERIFIER_KIND_MISMATCH' });
+  assert.throws(() => verifyServer('UNIT_TEST'), { code: 'ERROR_VERIFIER_KIND_MISMATCH' });
+  const verifiedServer = verifyServer('UNITY_DEDICATED_SERVER');
+  assert.deepEqual(verifiedServer.verifiedCriteriaIds, [dedicatedServerCriterion.id]);
+  assert.deepEqual(verifiedServer.scopeSummary.optionalCriteriaIds, [optionalCriterion.id]);
+
+  // Mỗi cấu hình sai phải bị phát hiện trước khi xem gói kết quả.
+  for (const invalidCriterion of [
+    { id: 1 }, { id: 'WRONG-ENV', requiredEnvironment: 'EMULATED' },
+    { id: 'WRONG-VERIFIER', requiredVerifierKinds: ['PLAYWRIGHT'] }, { id: 'WRONG-ARRAY', requiredVerifierKinds: 'UNIT_TEST' },
+  ]) {
+    assert.throws(() => normalizeRequiredAcceptanceCriteria([invalidCriterion]), { code: 'ERROR_INVALID_ACCEPTANCE_CRITERIA_SPEC' });
+  }
+});
+
+test('R6-01 · Cổng và CLI từ chối khai báo cấp gói hoặc AC dù mọi kết quả đều PASS', async (testContext) => {
+  const workspace = createTemporaryWorkspace('harness-r8-packet-');
+  const candidateRevision = 'd'.repeat(64);
+  const stagePacket = buildStageAcceptancePacket(candidateRevision);
+  const criteriaPath = filePath.join(workspace.temporaryDirectory, 'criteria.json');
+  const evidencePath = filePath.join(workspace.temporaryDirectory, 'evidence.json');
+  const rawOutputPath = filePath.join(workspace.temporaryDirectory, 'artifact.log');
+  const rawOutputBytes = Buffer.from('Dữ liệu kiểm SHA-256 cho R6-01\n');
+  const rawOutputSha256 = createHash('sha256').update(rawOutputBytes).digest('hex');
+  const basePacket = {
+    ...stagePacket,
+    acceptanceResults: stagePacket.acceptanceResults.map((result) => ({ ...result, rawOutputPath, rawOutputSha256 })),
+  };
+  const output = testContext.mock.method(console, 'log', () => {});
+  const commandArguments = ['--criteria', criteriaPath, '--evidence', evidencePath, '--revision', candidateRevision,
+    '--verify-artifacts'];
+  /** Buộc cổng lõi đối chiếu tệp đầu ra cho mọi tiêu chí, giống cờ của CLI. */
+  const verify = (packet) => verifyAcceptanceEvidencePacket({
+    requiredAcceptanceCriteria: stageAcceptanceCriteria, expectedCandidateRevision: candidateRevision, packet,
+    verifyRawOutputArtifacts: true,
+  });
+  try {
+    fileSystem.writeFileSync(criteriaPath, JSON.stringify(stageAcceptanceCriteria));
+    fileSystem.writeFileSync(rawOutputPath, rawOutputBytes);
+    // Kiểm trên cả gói và từng dòng bắt buộc. Mỗi ca tự báo lỗi để một ca RED không che các ca còn lại.
+    for (const [changes, errorCode] of [
+      ...rejectedPacketDeclarations,
+      [{ acceptanceResults: [{ ...basePacket.acceptanceResults[0], bypassRequested: true },
+        ...basePacket.acceptanceResults.slice(1)] }, 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN'],
+      [{ acceptanceResults: [{ ...basePacket.acceptanceResults[0], skipGate: true },
+        ...basePacket.acceptanceResults.slice(1)] }, 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN'],
+      [{ acceptanceResults: [{ ...basePacket.acceptanceResults[0], downgradedToAdvisory: true },
+        ...basePacket.acceptanceResults.slice(1)] }, 'ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN'],
+    ]) {
+      const description = changes.acceptanceResults
+        ? Object.keys(changes.acceptanceResults[0]).at(-1)
+        : JSON.stringify(changes);
+      await testContext.test(description, () => {
+        const packet = { ...basePacket, ...changes };
+        fileSystem.writeFileSync(evidencePath, JSON.stringify(packet));
+        const exitStatus = runAcceptanceEvidenceGate(commandArguments);
+        assert.throws(() => verify(packet), { code: errorCode });
+        assert.equal(exitStatus, 1);
+        assert.equal(JSON.parse(output.mock.calls.at(-1).arguments[0]).errorCode, errorCode);
+      });
+    }
+
+    const uatPendingItems = ['F-05 · native dialog', 'OAuth thật'];
+    // Mỗi gói đạt phải xác minh đủ tệp và giữ thứ tự các mục UAT cần Owner kiểm tiếp.
+    for (const [description, changes] of [
+      ['Gói PASS', { status: 'PASS' }],
+      ['Gói bỏ trống cả ba trường', {}],
+      ['Gói có cả ba trường mang giá trị undefined', {
+        status: undefined, waivedCriteria: undefined, downgradedToAdvisory: undefined,
+      }],
+      ['Gói chuẩn hóa PASS và chấp nhận trạng thái Phase 1A ở dòng AC', {
+        status: ' pass ', waivedCriteria: [], downgradedToAdvisory: [],
+        acceptanceResults: basePacket.acceptanceResults.map((result, index) => ({
+          ...result, status: ['FIX_VERIFIED', 'FULL_ACCEPTED'][index] ?? result.status,
+        })),
+      }],
+    ]) {
+      await testContext.test(description, () => {
+        const packet = { ...basePacket, ...changes,
+          scopeSummary: { uatPendingItems: [uatPendingItems[0], '', null, '   ', uatPendingItems[1]] } };
+        fileSystem.writeFileSync(evidencePath, JSON.stringify(packet));
+        assert.equal(runAcceptanceEvidenceGate(commandArguments), 0);
+        const result = verify(packet);
+        const response = JSON.parse(output.mock.calls.at(-1).arguments[0]);
+        assert.equal(result.verified, true);
+        assert.equal(response.verified, true);
+        assert.equal(result.verifiedArtifactsCount, stageAcceptanceCriteria.length);
+        assert.equal(response.verifiedArtifactsCount, stageAcceptanceCriteria.length);
+        assert.deepEqual(result.scopeSummary.uatPendingItems, uatPendingItems);
+        assert.deepEqual(response.scopeSummary.uatPendingItems, uatPendingItems);
+      });
+    }
+  } finally {
+    workspace.cleanup();
+  }
+});
+
+test('R6-03 · Cổng và CLI đối chiếu SHA-256 của byte đầu ra và đếm số AC đã kiểm tệp', async (testContext) => {
+  const workspace = createTemporaryWorkspace('harness-r7-artifact-');
+  const candidateRevision = 'e'.repeat(64);
+  const basePacket = buildStageAcceptancePacket(candidateRevision);
+  const criteriaPath = filePath.join(workspace.temporaryDirectory, 'criteria.json');
+  const evidencePath = filePath.join(workspace.temporaryDirectory, 'evidence.json');
+  const artifactPath = filePath.join(workspace.temporaryDirectory, 'artifact.bin');
+  const commandArguments = ['--criteria', criteriaPath, '--evidence', evidencePath, '--revision', candidateRevision];
+  const output = testContext.mock.method(console, 'log', () => {});
+  const originalBytes = Buffer.from([0x00, 0xfe, 0x41, 0x0d, 0x0a]);
+  const rawOutputSha256 = createHash('sha256').update(originalBytes).digest('hex').toUpperCase();
+
+  /** Dùng một đầu ra chung và có thể chỉ khai đường dẫn cho một phần các AC. */
+  const buildPacket = (rawOutputPath, artifactCount = stageAcceptanceCriteria.length) => ({
+    ...basePacket,
+    acceptanceResults: basePacket.acceptanceResults.map((result, index) => index < artifactCount
+      ? { ...result, rawOutputPath, rawOutputSha256 } : result),
+  });
+  /** Chạy cùng dữ liệu qua hàm dòng lệnh rồi kiểm trực tiếp chính sách của cổng lõi. */
+  function checkArtifacts(packet, verifyRawOutputArtifacts, { expectedError, expectedCount } = {}) {
+    fileSystem.writeFileSync(evidencePath, JSON.stringify(packet));
+    const cliArguments = verifyRawOutputArtifacts ? [...commandArguments, '--verify-artifacts'] : commandArguments;
+    const exitStatus = runAcceptanceEvidenceGate(cliArguments);
+    const response = JSON.parse(output.mock.calls.at(-1).arguments[0]);
+    const options = { requiredAcceptanceCriteria: stageAcceptanceCriteria, expectedCandidateRevision: candidateRevision,
+      packet, verifyRawOutputArtifacts };
+    if (expectedError) {
+      assert.throws(() => verifyAcceptanceEvidencePacket(options), { code: expectedError });
+      assert.equal(exitStatus, 1);
+      assert.equal(response.errorCode, expectedError);
+      return;
+    }
+    const result = verifyAcceptanceEvidencePacket(options);
+    assert.equal(result.verified, true);
+    assert.equal(result.verifiedArtifactsCount, expectedCount);
+    assert.equal(exitStatus, 0);
+    assert.equal(response.verified, true);
+    assert.equal(response.verifiedArtifactsCount, expectedCount);
+  }
+
+  try {
+    fileSystem.writeFileSync(criteriaPath, JSON.stringify(stageAcceptanceCriteria));
+    const missingArtifact = { expectedError: 'ERROR_RAW_OUTPUT_ARTIFACT_MISSING' };
+    await testContext.test('Cờ xác minh yêu cầu mỗi AC có đường dẫn', () => checkArtifacts(basePacket, true, missingArtifact));
+    await testContext.test('Đường dẫn được khai nhưng tệp không tồn tại', () => checkArtifacts(buildPacket(artifactPath), false, missingArtifact));
+    await testContext.test('Đường dẫn trống hoặc là thư mục', () => {
+      checkArtifacts(buildPacket('   '), false, missingArtifact);
+      checkArtifacts(buildPacket(workspace.temporaryDirectory), true, missingArtifact);
+    });
+    await testContext.test('Tệp bị sửa đúng một byte', () => {
+      const changedBytes = Buffer.from(originalBytes);
+      changedBytes[2] = 0x42;
+      fileSystem.writeFileSync(artifactPath, changedBytes);
+      const mismatch = { expectedError: 'ERROR_RAW_OUTPUT_SHA256_MISMATCH' };
+      checkArtifacts(buildPacket(artifactPath), true, mismatch);
+      checkArtifacts(buildPacket(artifactPath), false, mismatch);
+    });
+    await testContext.test('Tệp khớp và số đếm theo AC, kể cả khi dùng chung tệp', () => {
+      fileSystem.writeFileSync(artifactPath, originalBytes);
+      checkArtifacts(buildPacket(` ${artifactPath} `), true, { expectedCount: stageAcceptanceCriteria.length });
+      checkArtifacts(buildPacket(artifactPath, 1), false, { expectedCount: 1 });
+      checkArtifacts(basePacket, false, { expectedCount: 0 });
+      checkArtifacts(buildPacket(null), false, { expectedCount: 0 });
+    });
+  } finally {
+    workspace.cleanup();
+  }
+});
 
 test('N01 & N02 · Cổng AC/Evidence Gate chặn thiếu AC, SKIP, NOT_RUN, API_FIXTURE giả, sai revision; cho qua đủ bằng chứng và dọn credential tạm', () => {
   const workspace = createTemporaryWorkspace('harness-p1a-ac-gate-');
@@ -193,6 +474,7 @@ test('N01 & N02 · Cổng AC/Evidence Gate chặn thiếu AC, SKIP, NOT_RUN, API
     assert.notEqual(emptyCriteriaResult.status, 0);
     assert.match(emptyCriteriaResult.stderr, /ERROR_ACCEPTANCE_CRITERIA_REQUIRED/);
 
+    const companyRequiredCriteria = [...requiredCriteria, ...stageAcceptanceCriteria];
     const grantSpecificationPath = filePath.join(externalDirectory, 'company-grant.json');
     fileSystem.writeFileSync(grantSpecificationPath, JSON.stringify({
       ticket: 'ticket-ac-gate-01',
@@ -201,7 +483,7 @@ test('N01 & N02 · Cổng AC/Evidence Gate chặn thiếu AC, SKIP, NOT_RUN, API
       ctos: { core: 'cto-account' },
       mergeCto: 'core',
       allowedFiles: ['module.txt'],
-      requiredAcceptanceCriteria: requiredCriteria,
+      requiredAcceptanceCriteria: companyRequiredCriteria,
     }), 'utf8');
 
     const branchRelativePath = 'agents/branches/feature/lane1-ac-gate/codex-gpt-6.2-sol-high';
@@ -247,15 +529,63 @@ test('N01 & N02 · Cổng AC/Evidence Gate chặn thiếu AC, SKIP, NOT_RUN, API
     assert.notEqual(rejectedMockQa.status, 0);
     assert.match(rejectedMockQa.stderr, /ERROR_INSUFFICIENT_EVIDENCE_LEVEL/);
 
-    // Gửi đủ bằng chứng thật khớp candidateRevision -> QA PASS, CTO APPROVE và company-integrate thành công + tự dọn credential!
+    // Đưa đủ kết quả fixture của hợp đồng cũ và sáu tiêu chí mới qua cùng luồng chữ ký và tích hợp.
     const validQaEvidencePath = filePath.join(externalDirectory, 'valid-qa-pass.md');
-    fileSystem.writeFileSync(validQaEvidencePath, buildQaEvidenceMarkdown({
+    const stagePacket = buildStageAcceptancePacket(candidateRevision);
+    const fullPacket = {
       candidateRevision,
+      scopeSummary: { uatPendingItems: ['F-05 · native dialog', 'OAuth thật'] },
       acceptanceResults: [
         { id: 'AC-01', status: 'FIX_VERIFIED', evidenceLevel: 'USER_JOURNEY', command: 'playwright test', exitCode: 0, rawOutputSha256: validSha256 },
         { id: 'AC-02', status: 'FIX_VERIFIED', evidenceLevel: 'INTEGRATION', command: 'node --test', exitCode: 0, rawOutputSha256: validSha256 },
+        ...stagePacket.acceptanceResults,
       ],
-    }), 'utf8');
+    };
+    fileSystem.writeFileSync(validQaEvidencePath, buildQaEvidenceMarkdown(fullPacket), 'utf8');
+    const criteriaPath = filePath.join(externalDirectory, 'criteria.json');
+    fileSystem.writeFileSync(criteriaPath, JSON.stringify(companyRequiredCriteria), 'utf8');
+    const directVerification = spawnSync(process.execPath, [
+      acceptanceGateScriptPath, '--criteria', criteriaPath, '--evidence', validQaEvidencePath, '--revision', candidateRevision,
+    ], { cwd: rootDirectory, encoding: 'utf8', shell: false });
+    assert.equal(directVerification.status, 0, directVerification.stderr || directVerification.stdout);
+    assert.deepEqual(JSON.parse(directVerification.stdout), {
+      verified: true, candidateRevision, verifiedCriteriaIds: companyRequiredCriteria.map(({ id }) => id),
+      verifiedArtifactsCount: 0,
+      scopeSummary: { isPartial: false, mandatoryCriteriaIds: companyRequiredCriteria.map(({ id }) => id),
+        optionalCriteriaIds: [], uatPendingItems: fullPacket.scopeSummary.uatPendingItems },
+    });
+
+    const mockRuntimePacket = {
+      ...fullPacket,
+      acceptanceResults: fullPacket.acceptanceResults.map((entry) =>
+        entry.id === 'STAGE31-LOCAL-ACCOUNTS' ? { ...entry, environmentKind: 'API_FIXTURE' } : entry),
+    };
+    const mockRuntimeEvidencePath = filePath.join(externalDirectory, 'mock-runtime.json');
+    fileSystem.writeFileSync(mockRuntimeEvidencePath, JSON.stringify(mockRuntimePacket), 'utf8');
+    const directRejection = spawnSync(process.execPath, [
+      acceptanceGateScriptPath, '--criteria', criteriaPath, '--evidence', mockRuntimeEvidencePath, '--revision', candidateRevision,
+    ], { cwd: rootDirectory, encoding: 'utf8', shell: false });
+    assert.equal(directRejection.status, 1);
+    assert.equal(JSON.parse(directRejection.stdout).errorCode, 'ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME');
+    const companyRejection = spawnSync(process.execPath, [
+      manageVirtualBranchScriptPath, 'company-qa', branchRelativePath, candidateRevision, 'PASS', mockRuntimeEvidencePath,
+    ], { cwd: rootDirectory, encoding: 'utf8', shell: false, input: qaCredentialToken });
+    assert.notEqual(companyRejection.status, 0);
+    assert.match(companyRejection.stderr, /ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME/);
+
+    const passingPacket = { ...fullPacket,
+      acceptanceResults: fullPacket.acceptanceResults.map((result) => ({ ...result, status: 'PASS' })) };
+    const rejectedPacketPath = filePath.join(externalDirectory, 'r7-invalid-packet.json');
+    // Hệ thống A phải bác từng gói có khai báo mâu thuẫn trước khi ký QA PASS và tích hợp.
+    for (const [changes, errorCode] of rejectedPacketDeclarations) {
+      fileSystem.writeFileSync(rejectedPacketPath, JSON.stringify({ ...passingPacket, ...changes }));
+      const rejected = spawnSync(process.execPath, [
+        manageVirtualBranchScriptPath, 'company-qa', branchRelativePath, candidateRevision, 'PASS', rejectedPacketPath,
+      ], { cwd: rootDirectory, encoding: 'utf8', shell: false, input: qaCredentialToken });
+      assert.equal(rejected.status, 2, JSON.stringify(changes));
+      assert.match(rejected.stderr, new RegExp(errorCode));
+    }
+
     const validQa = spawnSync(process.execPath, [
       manageVirtualBranchScriptPath, 'company-qa', branchRelativePath, candidateRevision, 'PASS', validQaEvidencePath,
     ], { cwd: rootDirectory, encoding: 'utf8', shell: false, input: qaCredentialToken });
@@ -275,8 +605,9 @@ test('N01 & N02 · Cổng AC/Evidence Gate chặn thiếu AC, SKIP, NOT_RUN, API
     const receipt = JSON.parse(integrated.stdout);
     assert.equal(receipt.revision, candidateRevision);
     assert.equal(receipt.acceptanceGateVerified, true);
-    assert.deepEqual(receipt.requiredAcceptanceCriteria, requiredCriteria);
+    assert.deepEqual(receipt.requiredAcceptanceCriteria, companyRequiredCriteria);
     assert.equal(receipt.acceptanceEvidence?.candidateRevision, candidateRevision);
+    assert.deepEqual(receipt.acceptanceEvidence?.scopeSummary?.uatPendingItems, fullPacket.scopeSummary.uatPendingItems);
     // Thư mục tệp tạm company-credentials-* phải được dọn sạch ngay sau tích hợp (AUD3-10).
     assert.equal(fileSystem.existsSync(credentialDirectory), false);
 
@@ -362,6 +693,35 @@ test('N01 & N02 · Cổng AC/Evidence Gate chặn thiếu AC, SKIP, NOT_RUN, API
         laneId: 'lane-bridge-01',
         expectedRevision: staged.merkleRevision,
       }), /ERR_COMPANY_RECEIPT_MISMATCH/);
+
+      // Giữ nguyên cấu hình đã ký và đổi verifier trong biên nhận để kiểm Hệ thống B gọi lại cổng.
+      servedReceipt = {
+        ...receipt,
+        acceptanceEvidence: {
+          ...fullPacket,
+          acceptanceResults: fullPacket.acceptanceResults.map((entry) =>
+            entry.id === 'STAGE31-DOCTOR-GIT' ? { ...entry, verifierKind: 'WEB_BROWSER_E2E' } : entry),
+        },
+      };
+      assert.throws(() => bridge.recordIntegration({
+        sessionId: 'session-bridge-01',
+        orchestratorGeneration: 1,
+        laneId: 'lane-bridge-01',
+        expectedRevision: staged.merkleRevision,
+      }), (error) => error.code === 'ERR_COMPANY_RECEIPT_MISMATCH' && error.cause?.code === 'ERROR_VERIFIER_KIND_MISMATCH');
+
+      // Hệ thống B kiểm lại từng khai báo cấp gói khi nhận biên lai có chữ ký và revision hợp lệ.
+      for (const [changes, errorCode] of rejectedPacketDeclarations) {
+        servedReceipt = { ...receipt, acceptanceEvidence: { ...passingPacket, ...changes } };
+        assert.throws(() => bridge.recordIntegration({
+          sessionId: 'session-bridge-01',
+          orchestratorGeneration: 1,
+          laneId: 'lane-bridge-01',
+          expectedRevision: staged.merkleRevision,
+        }), (error) => error.code === 'ERR_COMPANY_RECEIPT_MISMATCH' && error.cause?.code === errorCode, JSON.stringify(changes));
+      }
+      delete servedReceipt.requiredAcceptanceCriteria;
+      delete servedReceipt.acceptanceEvidence;
 
       // ADV-06: Kể cả khi không có registry đĩa, biên lai không có requiredAcceptanceCriteria cũng phải bị chặn fail-closed!
       const bridgeWithoutRegistry = createIntegrationReceiptBridge({
