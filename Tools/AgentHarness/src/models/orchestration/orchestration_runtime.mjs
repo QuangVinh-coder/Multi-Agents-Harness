@@ -55,6 +55,8 @@ import { createSteeringRouter } from '../../core/steering_router.mjs';
 import { createHarnessSupervisor } from '../../core/harness_supervisor.mjs';
 import { openStorageJanitor } from '../../core/storage_janitor.mjs';
 import { createIntegrationReceiptBridge, readPhysicalManifest, withProjectWriterLock } from '../../core/integration_receipt_bridge.mjs';
+import { containsEmailLikePattern, MAXIMUM_ANTIGRAVITY_UI_CACHE_ENTRIES, readAntigravityWslUiCache, validateAntigravityNickname,
+  writeAntigravityWslUiCache } from '../../core/antigravity_windows_subsystem_ui_cache.mjs';
 import { readIntegrationJournal, rollbackIntegrationRun } from '../../core/rollback_journal.mjs';
 import {
   SCOPED_PROJECT_TRACKING_MODE,
@@ -343,9 +345,11 @@ export function createOrchestration({
   const physicalDataDirectory = requirePhysicalDirectory(filePath.resolve(dataDir));
   const bindingJournalPath = filePath.join(physicalDataDirectory, 'antigravity-wsl-bindings.pending.json');
   const bindingConfigurationPath = filePath.join(physicalDataDirectory, 'antigravity-wsl-profiles.json');
-  recoverAntigravityBindingFile();
+  const inspectedWindowsSubsystemEnvironments = readAntigravityWslUiCache(physicalDataDirectory);
+  const windowsSubsystemInspectGeneration = new Map();
   /** Trả giờ hiện tại theo ISO 8601 bằng đồng hồ runtime đã cấu hình. */
   const iso = () => new Date(now()).toISOString();
+  recoverAntigravityBindingFile();
   const folder = m32.brokerDir ?? filePath.join(filePath.resolve(dataDir), 'broker');
   const getProfile = db.prepare(`
     SELECT * FROM account_profiles
@@ -368,6 +372,7 @@ export function createOrchestration({
   const probePromises = new Map();
   const antigravityWindowsSubsystemProfiles = registerAntigravityWindowsSubsystemProfiles(
     readAntigravityWindowsSubsystemProfileFile(physicalDataDirectory) ?? m32.antigravityWindowsSubsystemProfiles);
+  normalizeLegacyWindowsSubsystemLabels();
   const nativeAntigravityProfileIdentifier = NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER;
   const nativeAntigravityDirectory = windows
     ? m32.defaultAgyAuthDir ?? filePath.join(homedir(), '.gemini', 'antigravity-cli')
@@ -5426,13 +5431,48 @@ export function createOrchestration({
     }
     const profile = db.prepare('SELECT auth_state FROM account_profiles WHERE profile_id = ?')
       .get(journal.profileIdentifier);
+    if (journal.nicknameChange) {
+      const { distributionName, changeIdentifier, updatedAtUtc, previousUpdatedAtUtc,
+        previousNickname, nextNickname, previousEntryExisted, previousBindingLabel, nextBindingLabel } = journal.nicknameChange;
+      const committed = Boolean(db.prepare(`SELECT 1 FROM audit_events
+        WHERE action = 'ANTIGRAVITY_NICKNAME_COMMITTED' AND target_id = ? AND details_json = ?`)
+        .get(journal.profileIdentifier, JSON.stringify({ changeIdentifier })));
+      const previousEntry = inspectedWindowsSubsystemEnvironments.get(distributionName.toLowerCase());
+      const nickname = validateAntigravityNickname((committed ? nextNickname : previousNickname) ?? '').nickname;
+      if (previousEntry || committed) {
+        commitWindowsSubsystemCache(distributionName, !committed && !previousEntryExisted ? null : {
+          ...(previousEntry ?? buildWindowsSubsystemCacheEntry(distributionName)), nickname,
+          updatedAtUtc: committed ? updatedAtUtc : previousUpdatedAtUtc,
+        });
+      }
+      if (!committed && journal.previousFileExisted === false) {
+        fileSystem.rmSync(bindingConfigurationPath, { force: true });
+      } else {
+        const bindings = readAntigravityWindowsSubsystemProfileFile(physicalDataDirectory) ??
+          m32.antigravityWindowsSubsystemProfiles;
+        const historicalLabel = (committed ? nextBindingLabel : previousBindingLabel) ?? null;
+        // Phục hồi nhãn cũ theo hợp đồng tệp binding, kể cả nhãn dài hơn giới hạn nhập mới.
+        const label = containsEmailLikePattern(historicalLabel) ? neutralWindowsSubsystemLabel() : historicalLabel;
+        const recovered = cleanWindowsSubsystemBindingLabels(bindings ?? []).map((binding) => {
+          if (binding.distributionName !== distributionName) return binding;
+          const updated = { ...binding };
+          if (label === null) delete updated.label;
+          else updated.label = label;
+          return updated;
+        });
+        writeAntigravityWindowsSubsystemProfileFile(physicalDataDirectory, recovered);
+      }
+      fileSystem.unlinkSync(bindingJournalPath);
+      return committed;
+    }
     const committed = journal.committedAuthenticationState === null
       ? profile === undefined
       : profile?.auth_state === journal.committedAuthenticationState;
     if (!committed && journal.previousFileExisted === false) {
       fileSystem.rmSync(bindingConfigurationPath, { force: true });
     } else {
-      writeAntigravityWindowsSubsystemProfileFile(physicalDataDirectory, committed ? journal.next : journal.previous);
+      writeAntigravityWindowsSubsystemProfileFile(physicalDataDirectory,
+        cleanWindowsSubsystemBindingLabels(committed ? journal.next : journal.previous));
     }
     fileSystem.unlinkSync(bindingJournalPath);
     return committed;
@@ -5471,6 +5511,15 @@ export function createOrchestration({
   function serializeAntigravityBindingChange(operation) {
     const pendingChange = antigravityBindingQueue.then(() => {
       if (closing) throw createFileSystemError('ERR_M32_NOT_CONFIGURED');
+      if (fileSystem.existsSync(bindingJournalPath)) {
+        recoverAntigravityBindingFile();
+        const persistedBindings = readAntigravityWindowsSubsystemProfileFile(physicalDataDirectory) ??
+          m32.antigravityWindowsSubsystemProfiles;
+        const recovered = registerAntigravityWindowsSubsystemProfiles(persistedBindings);
+        antigravityWindowsSubsystemProfiles.clear();
+        // Dùng cấu hình vừa phục hồi trước khi thao tác mới mở journal khác.
+        for (const [key, registration] of recovered) antigravityWindowsSubsystemProfiles.set(key, registration);
+      }
       return operation();
     });
     antigravityBindingQueue = pendingChange.catch(() => {});
@@ -5480,6 +5529,7 @@ export function createOrchestration({
   /** Từ chối commit nếu Owner đã rời phiên hoặc đổi dự án trong lúc WSL trả kết quả. */
   function checkBindingOwnerStillCurrent(token, session) {
     const current = closing ? null : getSession.get(token);
+    if (!current && !closing) throw createFileSystemError('UNAUTHORIZED');
     if (current?.role !== 'OWNER' || current.session_id !== session.session_id) {
       throw createFileSystemError('ERR_OWNER_REQUIRED');
     }
@@ -5488,7 +5538,6 @@ export function createOrchestration({
     }
   }
 
-  const inspectedWindowsSubsystemEnvironments = new Map();
   // Phiên OAuth và cache kiểm tra chỉ nằm trong RAM. Dùng cùng tên distro viết thường với phần liệt kê WSL.
   const windowsSubsystemSignIns = new Map();
   const windowsSubsystemCommandOptions = { executeCommand: m32.executeAntigravityWindowsSubsystemCommand };
@@ -5521,8 +5570,9 @@ export function createOrchestration({
   /** Ghép trạng thái gắn từ cấu hình và kết quả kiểm tra Gmail/gói trong RAM (chỉ hiện trên UI Owner). */
   async function listAntigravityWindowsSubsystemEnvironments() {
     const distributions = await discoverAntigravityWindowsSubsystemDistributions({
-      executeCommand: m32.executeAntigravityWindowsSubsystemCommand,
+      ...windowsSubsystemCommandOptions, verboseOnly: true,
     });
+    const slotNumbers = orderWindowsSubsystemSlots(distributions);
     return distributions.map((distribution) => {
       const matchingRegistration = [...antigravityWindowsSubsystemProfiles.entries()].find(([, entry]) =>
         entry.distributionName.toLowerCase() === distribution.distributionName.toLowerCase());
@@ -5531,7 +5581,10 @@ export function createOrchestration({
       const profile = matchingRegistration && db.prepare(`
         SELECT 1 FROM account_profiles WHERE auth_dir = ? AND provider = 'antigravity' AND auth_state = 'AUTHENTICATED'
       `).get(matchingRegistration[1].profileDirectory);
-      const cachedInspection = inspectedWindowsSubsystemEnvironments.get(distribution.distributionName.toLowerCase()) ?? null;
+      const distributionKey = distribution.distributionName.toLowerCase();
+      const cachedInspection = inspectedWindowsSubsystemEnvironments.get(distributionKey);
+      const verifiedInspection = !matchingRegistration || cachedInspection?.detectedLinuxUser === matchingRegistration[1].linuxUser
+        ? cachedInspection : null;
       return {
         ...distribution,
         bindingId: binding?.bindingId ?? null,
@@ -5539,39 +5592,307 @@ export function createOrchestration({
         status: binding ? 'bound' : 'unbound',
         verificationState: profile ? 'VERIFIED' : 'UNVERIFIED',
         detectedLinuxUser: matchingRegistration?.[1]?.linuxUser ?? cachedInspection?.detectedLinuxUser ?? null,
-        accountEmail: cachedInspection?.accountEmail ?? null,
-        planTier: cachedInspection?.planTier ?? null,
-        planBadge: cachedInspection?.planBadge ?? null,
-        inspectReason: cachedInspection?.reason ?? null,
+        accountEmail: verifiedInspection?.accountEmail ?? null,
+        planTier: verifiedInspection?.planTier ?? null,
+        planBadge: verifiedInspection?.planBadge ?? 'UNKNOWN',
+        inspectReason: verifiedInspection?.inspectReason ?? null,
+        hasAntigravityCli: verifiedInspection?.hasAntigravityCli ?? null,
+        inspectedAtUtc: verifiedInspection?.inspectedAtUtc ?? null,
+        nickname: cachedInspection?.nickname ?? null,
+        slotNumber: slotNumbers.get(distributionKey) ?? null,
       };
     });
   }
 
   /** Chủ động kiểm tra Gmail, gói Pro/Free và user Linux trong một distro WSL2 khi Owner bấm nút kiểm tra. */
-  async function inspectAntigravityWindowsSubsystemEnvironment(input, token) {
-    ownerSession(token, input.projectId);
+  async function inspectAntigravityWindowsSubsystemEnvironment(input, token, response) {
+    const session = requireWindowsSubsystemLifecycleOwner(token, input.projectId);
     const distributionName = await requireAntigravityWindowsSubsystemDistribution(input.distributionName);
     const distributionKey = distributionName.toLowerCase();
+    if (response?.destroyed) throw createFileSystemError('ERROR_ANTIGRAVITY_INSPECT_STALE');
     if (activeWindowsSubsystemSignIn(distributionKey)) {
       throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_IN_PROGRESS');
     }
-    const inspected = await inspectAntigravityWindowsSubsystemDistribution(
-      { distributionName, linuxUser: input.linuxUser }, windowsSubsystemCommandOptions,
-    );
-    inspectedWindowsSubsystemEnvironments.set(distributionKey, inspected);
+    const binding = findWindowsSubsystemBindingByDistribution(distributionKey);
+    const generation = advanceWindowsSubsystemInspectGeneration(distributionKey);
+    const inspected = await inspectAntigravityWindowsSubsystemDistribution({
+      distributionName, linuxUser: input.linuxUser ?? binding?.linuxUser,
+    }, windowsSubsystemCommandOptions);
+    return serializeAntigravityBindingChange(async () => {
+      const currentName = await requireAntigravityWindowsSubsystemDistribution(distributionName).catch(() => null);
+      checkBindingOwnerStillCurrent(token, session);
+      const currentBinding = findWindowsSubsystemBindingByDistribution(distributionKey);
+      if (response?.destroyed || currentName !== distributionName ||
+        generation !== (windowsSubsystemInspectGeneration.get(distributionKey) ?? 0) ||
+        currentBinding?.bindingId !== binding?.bindingId || activeWindowsSubsystemSignIn(distributionKey)) {
+        throw createFileSystemError('ERROR_ANTIGRAVITY_INSPECT_STALE');
+      }
+      commitWindowsSubsystemCache(distributionName, buildWindowsSubsystemCacheEntry(distributionName, inspected));
+      const environments = await listAntigravityWindowsSubsystemEnvironments();
+      checkBindingOwnerStillCurrent(token, session);
+      return success({ environment: environments.find((entry) => entry.distributionName === distributionName) ?? null, environments });
+    });
+  }
+
+  /** Giữ số của ô Harness và lấy số còn trống theo thứ tự tên cho các ô cũ. */
+  function orderWindowsSubsystemSlots(distributions) {
+    const distributionKeys = distributions.filter((distribution) => distribution.isWsl2)
+      .map((distribution) => distribution.distributionName.toLowerCase()).sort();
+    const slotNumbers = new Map();
+    const reservedNumbers = new Set();
+    // Giữ số ghi trên tên do Harness cấp.
+    for (const distributionKey of distributionKeys) {
+      const number = Number(/^harness-agy-slot-([1-9][0-9]*)$/u.exec(distributionKey)?.[1]);
+      if (!Number.isSafeInteger(number)) continue;
+      slotNumbers.set(distributionKey, number);
+      reservedNumbers.add(number);
+    }
+    let nextNumber = 1;
+    // Gán số còn trống cho từng ô chưa có số.
+    for (const distributionKey of distributionKeys) {
+      if (slotNumbers.has(distributionKey)) continue;
+      while (reservedNumbers.has(nextNumber)) nextNumber += 1;
+      slotNumbers.set(distributionKey, nextNumber);
+      nextNumber += 1;
+    }
+    return slotNumbers;
+  }
+
+  /** Đổi dữ liệu đang phục vụ sau khi ghi bền bản mới. */
+  function commitWindowsSubsystemCache(distributionName, entry) {
+    const distributionKey = distributionName.toLowerCase();
+    const nextCache = new Map(inspectedWindowsSubsystemEnvironments);
+    if (entry) nextCache.set(distributionKey, entry);
+    else nextCache.delete(distributionKey);
+    writeAntigravityWslUiCache(physicalDataDirectory, nextCache);
+    if (entry) inspectedWindowsSubsystemEnvironments.set(distributionKey, entry);
+    else inspectedWindowsSubsystemEnvironments.delete(distributionKey);
+  }
+
+  /** Ghép kết quả quét với tên gợi nhớ mới nhất của chính môi trường đó. */
+  function buildWindowsSubsystemCacheEntry(distributionName, inspection = {}) {
+    const previous = inspectedWindowsSubsystemEnvironments.get(distributionName.toLowerCase());
+    return {
+      distributionName,
+      detectedLinuxUser: inspection.detectedLinuxUser ?? null,
+      accountEmail: inspection.accountEmail ?? null,
+      planTier: inspection.planTier ?? null,
+      planBadge: inspection.planBadge ?? 'UNKNOWN',
+      hasAntigravityCli: inspection.hasAntigravityCli ?? null,
+      inspectReason: inspection.reason ?? null,
+      nickname: previous?.nickname ?? null,
+      inspectedAtUtc: inspection.inspectedAtUtc ?? null,
+      updatedAtUtc: iso(),
+    };
+  }
+
+  /** Chặn lượt quét đang chạy và xóa danh tính trước tác dụng phụ WSL. */
+  function invalidateWindowsSubsystemIdentity(distributionName, linuxUser, reason = 'NOT_SIGNED_IN', hasAntigravityCli) {
+    const distributionKey = distributionName.toLowerCase();
+    advanceWindowsSubsystemInspectGeneration(distributionKey);
+    const previous = inspectedWindowsSubsystemEnvironments.get(distributionKey);
+    commitWindowsSubsystemCache(distributionName, buildWindowsSubsystemCacheEntry(distributionName, {
+      detectedLinuxUser: linuxUser ?? previous?.detectedLinuxUser,
+      hasAntigravityCli: hasAntigravityCli ?? previous?.hasAntigravityCli,
+      inspectedAtUtc: iso(),
+      reason,
+    }));
+  }
+
+  /** Cấp số lượt mới để chỉ yêu cầu quét còn hiện hành được lưu. */
+  function advanceWindowsSubsystemInspectGeneration(distributionKey) {
+    const generation = (windowsSubsystemInspectGeneration.get(distributionKey) ?? 0) + 1;
+    windowsSubsystemInspectGeneration.set(distributionKey, generation);
+    return generation;
+  }
+
+  /** Từ chối email và ký tự điều khiển trước khi ghi nhãn. */
+  function requireAntigravityNickname(value) {
+    const validation = validateAntigravityNickname(value);
+    if (!validation.valid) throw createFileSystemError(validation.errorCode);
+    return validation.nickname;
+  }
+
+  /** Tạo nhãn cho ô chưa được đặt tên. */
+  function neutralWindowsSubsystemLabel(slotNumber = 1) {
+    return 'Antigravity (Ô #' + slotNumber + ')';
+  }
+
+  /** Thay nhãn email cũ bằng nhãn trung tính ổn định theo thứ tự không gian đã cấu hình. */
+  function cleanWindowsSubsystemBindingLabels(bindings) {
+    const slotNumbers = orderWindowsSubsystemSlots(bindings.map((binding) => ({ ...binding, isWsl2: true })));
+    return bindings.map((binding) => containsEmailLikePattern(binding.label) ? {
+      ...binding, label: neutralWindowsSubsystemLabel(slotNumbers.get(binding.distributionName.toLowerCase())),
+    } : binding);
+  }
+
+  /** Dọn nhãn WSL email trong cấu hình và hồ sơ hiện hành trước khi phục vụ request. */
+  function normalizeLegacyWindowsSubsystemLabels() {
+    const bindings = [...antigravityWindowsSubsystemProfiles.values()];
+    const cleanedBindings = cleanWindowsSubsystemBindingLabels(bindings);
+    const changedBindings = cleanedBindings.some((binding, index) => binding !== bindings[index]);
+    const legacyProfiles = db.prepare("SELECT * FROM account_profiles WHERE provider = 'antigravity'").all()
+      .filter((profile) => isWindowsSubsystemAccountProfile(profile) && containsEmailLikePattern(profile.display_label));
+    if (legacyProfiles.length) {
+      const cleanedByPath = new Map(cleanedBindings.map((binding) => [filePath.normalize(binding.profileDirectory).toLowerCase(), binding]));
+      const slotNumbers = orderWindowsSubsystemSlots(bindings.map((binding) => ({ ...binding, isWsl2: true })));
+      db.exec('PRAGMA secure_delete = ON');
+      withTransaction(() => {
+        const updateLabel = db.prepare('UPDATE account_profiles SET display_label = ? WHERE profile_id = ?');
+        // Chỉ thay nhãn, giữ nguyên trạng thái và định danh của các hàng đang dùng hoặc đã gỡ.
+        for (const profile of legacyProfiles) {
+          const binding = cleanedByPath.get(filePath.normalize(profile.auth_dir).toLowerCase());
+          const slotNumber = binding && slotNumbers.get(binding.distributionName.toLowerCase());
+          updateLabel.run(neutralWindowsSubsystemLabel(slotNumber), profile.profile_id);
+        }
+      });
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    }
+    if (changedBindings) {
+      writeAntigravityWindowsSubsystemProfileFile(physicalDataDirectory, cleanedBindings);
+      antigravityWindowsSubsystemProfiles.clear();
+      // Dùng ngay cấu hình đã dọn cho các view và lần ghi sau.
+      for (const binding of cleanedBindings) {
+        antigravityWindowsSubsystemProfiles.set(filePath.normalize(binding.profileDirectory).toLowerCase(), binding);
+      }
+    }
+  }
+
+  /** Lấy binding hợp lệ theo đúng hồ sơ còn xác thực. */
+  function registeredWindowsSubsystemBinding(profile) {
+    if (profile?.provider !== 'antigravity' || profile.auth_state !== 'AUTHENTICATED') return null;
+    return antigravityWindowsSubsystemProfiles.get(filePath.normalize(profile.auth_dir).toLowerCase()) ?? null;
+  }
+
+  /** Gắn metadata nhạy cảm tại hai điểm đọc đã kiểm quyền Owner. */
+  function attachAntigravityOwnerMetadata(profileView) {
+    if (profileView.provider !== 'antigravity') return profileView;
+    const profile = db.prepare('SELECT * FROM account_profiles WHERE profile_id = ?').get(profileView.profileId);
+    const binding = registeredWindowsSubsystemBinding(profile);
+    if (!binding && !isWindowsSubsystemAccountProfile(profile)) return profileView;
+    const entry = binding && inspectedWindowsSubsystemEnvironments.get(binding.distributionName.toLowerCase());
+    const metadata = entry?.detectedLinuxUser === binding?.linuxUser ? entry : null;
+    return {
+      ...profileView,
+      distributionName: binding?.distributionName ?? null,
+      accountEmail: metadata?.accountEmail ?? null,
+      planTier: metadata?.planTier ?? null,
+      planBadge: metadata?.planBadge ?? 'UNKNOWN',
+      nickname: metadata?.nickname ?? null,
+    };
+  }
+
+  /** Nhận diện cả hồ sơ WSL đã gỡ nhưng còn giữ lịch sử. */
+  function isWindowsSubsystemAccountProfile(profile) {
+    return profile?.provider === 'antigravity' && (
+      profile.profile_id.startsWith('antigravity-wsl-') ||
+      /^antigravity-wsl-/iu.test(filePath.basename(profile.auth_dir)) ||
+      profile.auth_state === 'UNBOUND' && profile.physical_dir_key?.startsWith('unbound:') ||
+      Boolean(antigravityWindowsSubsystemProfiles.get(filePath.normalize(profile.auth_dir).toLowerCase())));
+  }
+
+  /** Đổi nickname qua journal. SQLite đánh dấu lần commit, kể cả khi nhãn trùng với nhãn trước. */
+  function commitWindowsSubsystemNickname(distributionName, nickname, slotNumber, profile, patch, actor) {
+    const distributionKey = distributionName.toLowerCase();
+    const previousEntry = inspectedWindowsSubsystemEnvironments.get(distributionKey);
+    const cacheEntry = { ...(previousEntry ?? buildWindowsSubsystemCacheEntry(distributionName)), nickname, updatedAtUtc: iso() };
+    if (!profile) {
+      commitWindowsSubsystemCache(distributionName, cacheEntry);
+      return null;
+    }
+    const binding = registeredWindowsSubsystemBinding(profile);
+    const label = nickname ?? neutralWindowsSubsystemLabel(slotNumber);
+    const previous = [...antigravityWindowsSubsystemProfiles.values()];
+    const next = previous.map((registration) => registration === binding ? { ...registration, label } : registration);
+    const profileIdentifier = profile.profile_id;
+    const changeIdentifier = randomUUID();
+    const journal = { previousFileExisted: fileSystem.existsSync(bindingConfigurationPath), profileIdentifier, nicknameChange: {
+      distributionName, changeIdentifier, updatedAtUtc: cacheEntry.updatedAtUtc,
+      previousEntryExisted: Boolean(previousEntry), previousUpdatedAtUtc: previousEntry?.updatedAtUtc ?? null,
+      previousNickname: previousEntry?.nickname ?? null, nextNickname: nickname,
+      previousBindingLabel: binding.label ?? null, nextBindingLabel: label,
+    } };
+    writeFileAtomicallyOnSameVolume(bindingJournalPath, JSON.stringify(journal), { mode: 0o600 });
+    syncDirectory(physicalDataDirectory);
+    let updatedProfile;
+    let committed = false;
+    try {
+      updatedProfile = globalAccountPool.updateProfile(profileIdentifier, { ...patch, displayLabel: label }, actor,
+        /** Cùng transaction SQLite ghi dấu commit sau khi cấu hình và cache đã được công bố. */
+        () => {
+          const writeConfiguration = m32.writeAntigravityBindingFile ?? writeAntigravityWindowsSubsystemProfileFile;
+          writeConfiguration(physicalDataDirectory, next);
+          commitWindowsSubsystemCache(distributionName, cacheEntry);
+          audit('ANTIGRAVITY_NICKNAME_COMMITTED', actor, profileIdentifier, { changeIdentifier });
+        });
+      committed = true;
+      try { fileSystem.unlinkSync(bindingJournalPath); } catch { /* SQLite đã chốt lần ghi. */ }
+    } catch (error) {
+      committed = recoverAntigravityBindingFile();
+      throw error;
+    } finally {
+      if (committed) {
+        antigravityWindowsSubsystemProfiles.set(filePath.normalize(binding.profileDirectory).toLowerCase(),
+          next.find((registration) => registration.profileDirectory === binding.profileDirectory));
+      }
+    }
+    return updatedProfile;
+  }
+
+  /** Đổi tên qua danh sách không gian. Ô chưa liên kết chỉ có bản ghi cache. */
+  async function setAntigravityWindowsSubsystemNickname(input, token) {
+    const session = requireWindowsSubsystemLifecycleOwner(token, input.projectId);
+    const nickname = requireAntigravityNickname(input.nickname);
+    const distributionName = await requireAntigravityWindowsSubsystemDistribution(input.distributionName);
     const environments = await listAntigravityWindowsSubsystemEnvironments();
-    const updatedEnvironment = environments.find((entry) => entry.distributionName.toLowerCase() === distributionKey) ?? null;
-    return success({ environment: updatedEnvironment, environments });
+    checkBindingOwnerStillCurrent(token, session);
+    const environment = environments.find((entry) => entry.distributionName === distributionName);
+    if (!environment) throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_VERSION_REQUIRED');
+    const binding = environment.bindingId && findAntigravityWindowsSubsystemBinding(
+      antigravityWindowsSubsystemProfiles, environment.bindingId);
+    const profile = binding && db.prepare(`SELECT * FROM account_profiles
+      WHERE provider = 'antigravity' AND auth_dir = ? AND auth_state = 'AUTHENTICATED'`).get(binding.profileDirectory);
+    commitWindowsSubsystemNickname(distributionName, nickname, environment.slotNumber, profile, {}, session.username);
+    const updatedEnvironment = { ...environment, nickname, label: binding ? nickname ?? neutralWindowsSubsystemLabel(environment.slotNumber) : null };
+    checkBindingOwnerStillCurrent(token, session);
+    return success({ environment: updatedEnvironment, environments: environments.map(
+      (entry) => entry === environment ? updatedEnvironment : entry) });
+  }
+
+  /** Dùng cùng đường ghi nickname khi đổi tên qua hồ sơ đang liên kết. */
+  async function updateWindowsSubsystemProfile(input, session, token) {
+    const profile = db.prepare('SELECT * FROM account_profiles WHERE profile_id = ?').get(input.profileId);
+    if (!isWindowsSubsystemAccountProfile(profile) || !Object.hasOwn(input, 'displayLabel')) {
+      return globalAccountPool.updateProfile(input.profileId, input, session.username);
+    }
+    const nickname = requireAntigravityNickname(input.displayLabel);
+    const binding = registeredWindowsSubsystemBinding(profile);
+    if (!binding) {
+      return globalAccountPool.updateProfile(input.profileId, {
+        ...input, displayLabel: nickname ?? neutralWindowsSubsystemLabel(),
+      }, session.username);
+    }
+    const environments = await listAntigravityWindowsSubsystemEnvironments();
+    checkBindingOwnerStillCurrent(token, session);
+    const environment = environments.find((entry) => entry.distributionName === binding.distributionName);
+    return commitWindowsSubsystemNickname(binding.distributionName, nickname, environment?.slotNumber,
+      profile, input, session.username);
   }
 
   /** Kiểm WSL2 và danh tính rồi cấp hồ sơ, lưu cấu hình và lấy quota/model của đúng binding. */
   async function bindAntigravityWindowsSubsystem(input, token) {
-    const { session, project } = ownerSession(token, input.projectId);
+    const session = requireWindowsSubsystemLifecycleOwner(token, input.projectId);
+    // resolveActiveProject có thể trả thư mục khởi động ngay cả khi không còn dự án mở.
+    const activeProject = input.projectId === undefined &&
+      db.prepare('SELECT 1 FROM projects WHERE is_active = 1 LIMIT 1').get()
+      ? findKnownProjectById(session.orchestrator_project_id) ?? resolveActiveProject()
+      : null;
+    const projectIdentifier = input.projectId ?? activeProject?.projectId ?? GLOBAL_ACCOUNT_POOL_PROJECT_ID;
     const { distributionName, linuxUser, antigravityExecutable, label } = input;
-    if (typeof distributionName !== 'string' || typeof linuxUser !== 'string' ||
-      (label !== undefined && (typeof label !== 'string' || !/^[^\u0000-\u001f\u007f]{1,80}$/u.test(label)))) {
+    if (typeof distributionName !== 'string' || typeof linuxUser !== 'string') {
       throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
     }
+    const explicitLabel = label === undefined ? null : requireAntigravityNickname(label);
     const executeCommand = m32.executeAntigravityWindowsSubsystemCommand;
     const discovered = await discoverAntigravityWindowsSubsystemDistributions({ executeCommand });
     checkBindingOwnerStillCurrent(token, session);
@@ -5598,20 +5919,22 @@ export function createOrchestration({
     if (!isPathWithin(profilesDirectory, profileDirectory)) throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
     const candidateProfiles = registerAntigravityWindowsSubsystemProfiles([
       ...previous, { profileDirectory, distributionName: distribution.distributionName, linuxUser,
-        label: label ?? distribution.distributionName, antigravityExecutable, usePackagedHelpers: true, ...identity },
+        label: explicitLabel ?? inspectedWindowsSubsystemEnvironments.get(distributionName.toLowerCase())?.nickname ??
+          neutralWindowsSubsystemLabel(orderWindowsSubsystemSlots(discovered).get(distributionName.toLowerCase())),
+        antigravityExecutable, usePackagedHelpers: true, ...identity },
     ]);
     const binding = listAntigravityWindowsSubsystemBindings(candidateProfiles).at(-1);
     const profileIdentifier = 'antigravity-wsl-' + binding.bindingId;
     const result = await registerVerifiedAntigravityBinding({
       bindingId: binding.bindingId, ['profileId']: profileIdentifier, provider: 'antigravity',
-      workspaceType: 'PERSONAL', displayLabel: binding.label,
+      workspaceType: 'PERSONAL', displayLabel: binding.label, projectId: projectIdentifier,
     }, session, token, candidateProfiles, (persist) =>
       changeAntigravityBindingFile(candidateProfiles, profileIdentifier, 'AUTHENTICATED', persist));
-    const row = getProfile.get(profileIdentifier, project.projectId);
+    const row = getProfile.get(profileIdentifier, projectIdentifier);
     const usage = await globalAccountPool.watchdog.triggerManualRefresh(profileIdentifier, { force: true }).catch(() => null);
     const capabilities = await accountCapabilities.refreshRegisteredProfile(profileIdentifier);
-    const refreshed = getProfile.get(profileIdentifier, project.projectId) ?? row;
-    publish({ projectId: project.projectId, type: 'profile-registered',
+    const refreshed = getProfile.get(profileIdentifier, projectIdentifier) ?? row;
+    publish({ projectId: projectIdentifier, type: 'profile-registered',
       data: globalAccountPool.formatGlobalProfileView(refreshed) });
     return { ...result, bindingId: binding.bindingId, profile: globalAccountPool.formatGlobalProfileView(refreshed),
       usage: usage?.snapshot ?? null, capabilities: capabilities.capabilities ?? capabilities.profile?.capabilities ?? null,
@@ -5621,8 +5944,8 @@ export function createOrchestration({
 
   /** Vô hiệu hồ sơ trong SQLite trước khi công bố cấu hình đã gỡ. */
   function unbindAntigravityWindowsSubsystem(input, token) {
-    const { project } = ownerSession(token, input.projectId);
-    return removeAntigravityWindowsSubsystemBinding(input.bindingId, project.projectId);
+    requireWindowsSubsystemLifecycleOwner(token, input.projectId);
+    return removeAntigravityWindowsSubsystemBinding(input.bindingId, input.projectId);
   }
 
   /** Chặn thay đổi binding khi thư mục xác thực còn claim đang làm việc hoặc đang cách ly. */
@@ -5647,7 +5970,7 @@ export function createOrchestration({
   }
 
   /** Gỡ binding theo ID, kiểm lease và giới hạn dự án nếu caller đã chọn một dự án cụ thể. */
-  function removeAntigravityWindowsSubsystemBinding(bindingIdentifier, projectIdentifier) {
+  function removeAntigravityWindowsSubsystemBinding(bindingIdentifier, projectIdentifier, beforeChange = null) {
     const binding = findAntigravityWindowsSubsystemBinding(antigravityWindowsSubsystemProfiles, bindingIdentifier);
     if (!binding) throw createFileSystemError('ERR_ANTIGRAVITY_BINDING_NOT_FOUND');
     const directory = broker.describeAuthDir(binding.profileDirectory);
@@ -5656,6 +5979,11 @@ export function createOrchestration({
       .all(directory.physicalDirKey).filter((row) => row.auth_state !== 'UNBOUND');
     if (projectIdentifier && rows.some((row) => ![projectIdentifier, GLOBAL_ACCOUNT_POOL_PROJECT_ID].includes(row.project_id))) {
       throw createFileSystemError('ERR_PROJECT_MISMATCH');
+    }
+    if (beforeChange) {
+      // Kiểm bận trước khi việc đăng xuất hoặc xóa vô hiệu hóa metadata đã lưu.
+      for (const row of rows) assertAntigravityBindingProfileIdle(row.profile_id);
+      beforeChange();
     }
     const candidateProfiles = registerAntigravityWindowsSubsystemProfiles(
       [...antigravityWindowsSubsystemProfiles.values()].filter((entry) => entry !== binding));
@@ -5707,7 +6035,8 @@ export function createOrchestration({
 
   /** Dùng phiên Owner ở Standby hoặc áp giới hạn dự án nếu request gửi projectId. */
   function requireWindowsSubsystemLifecycleOwner(token, projectIdentifier) {
-    return projectIdentifier === undefined ? requireOwnerSessionOnly(token) : ownerSession(token, projectIdentifier).session;
+    return projectIdentifier === undefined || projectIdentifier === GLOBAL_ACCOUNT_POOL_PROJECT_ID
+      ? requireOwnerSessionOnly(token) : ownerSession(token, projectIdentifier).session;
   }
 
   /** Tìm binding toàn cục của đúng distro để chọn user hoặc tháo liên kết trước khi thay đổi tài khoản. */
@@ -5741,28 +6070,131 @@ export function createOrchestration({
   async function createAntigravityWindowsSubsystemEnvironment(input, token) {
     const session = requireWindowsSubsystemLifecycleOwner(token, input.projectId);
     const { sourceDistributionName, newDistributionName } = input;
-    if (!isNewAntigravityWindowsSubsystemDistributionName(newDistributionName) ||
-      typeof sourceDistributionName !== 'string' || /^docker-desktop/iu.test(sourceDistributionName)) {
+    if (input.auto !== undefined && typeof input.auto !== 'boolean' ||
+      newDistributionName !== undefined && !isNewAntigravityWindowsSubsystemDistributionName(newDistributionName) ||
+      sourceDistributionName !== undefined &&
+        (typeof sourceDistributionName !== 'string' || !sourceDistributionName || /^docker-desktop/iu.test(sourceDistributionName))) {
       throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
     }
-    const distributions = await discoverAntigravityWindowsSubsystemDistributions(windowsSubsystemCommandOptions);
-    const source = distributions.find((entry) => entry.distributionName.toLowerCase() === sourceDistributionName.toLowerCase());
-    if (!source?.isWsl2) throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_VERSION_REQUIRED');
-    if (distributions.some((entry) => entry.distributionName.toLowerCase() === newDistributionName.toLowerCase())) {
-      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_DISTRIBUTION_EXISTS');
+    const automatic = sourceDistributionName === undefined || newDistributionName === undefined;
+    const discoveryOptions = { ...windowsSubsystemCommandOptions, includeHidden: automatic };
+    let distributions = await discoverAntigravityWindowsSubsystemDistributions(discoveryOptions);
+    let source = sourceDistributionName === undefined ? null : distributions.find(
+      (entry) => entry.distributionName.toLowerCase() === sourceDistributionName.toLowerCase());
+    if (sourceDistributionName !== undefined && !source?.isWsl2) {
+      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_VERSION_REQUIRED');
     }
+    if (automatic) {
+      checkBindingOwnerStillCurrent(token, session);
+      reserveWindowsSubsystemCacheSlot(distributions);
+      source = await selectWindowsSubsystemTemplate(source ? [source] : distributions, token, session);
+    }
+    let targetName = newDistributionName ?? nextWindowsSubsystemSlotName(distributions);
     checkBindingOwnerStillCurrent(token, session);
     const createDistribution = m32.createAntigravityWindowsSubsystemDistribution ?? createAntigravityWindowsSubsystemDistribution;
-    await createDistribution({ sourceDistributionName: source.distributionName, newDistributionName,
-      dataDirectory: physicalDataDirectory }, windowsSubsystemCommandOptions);
-    return success({ distributionName: newDistributionName, environments: await listAntigravityWindowsSubsystemEnvironments() });
+    // Thử lại một lần khi tiến trình ngoài Harness vừa chiếm tên tự cấp.
+    for (let attemptNumber = 0; ; attemptNumber += 1) {
+      if (distributions.some((entry) => entry.distributionName.toLowerCase() === targetName.toLowerCase())) {
+        throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_DISTRIBUTION_EXISTS');
+      }
+      try {
+        await createDistribution({ sourceDistributionName: source.distributionName, newDistributionName: targetName,
+          dataDirectory: physicalDataDirectory }, windowsSubsystemCommandOptions);
+        break;
+      } catch (error) {
+        if (newDistributionName !== undefined || attemptNumber > 0) throw error;
+        distributions = await discoverAntigravityWindowsSubsystemDistributions(discoveryOptions);
+        if (!distributions.some((entry) => entry.distributionName.toLowerCase() === targetName.toLowerCase())) throw error;
+        checkBindingOwnerStillCurrent(token, session);
+        targetName = nextWindowsSubsystemSlotName(distributions);
+        if (automatic) {
+          reserveWindowsSubsystemCacheSlot(distributions);
+          const retryCandidates = sourceDistributionName === undefined ? distributions : distributions.filter((entry) =>
+            entry.distributionName.toLowerCase() === sourceDistributionName.toLowerCase());
+          source = await selectWindowsSubsystemTemplate(retryCandidates, token, session);
+        }
+      }
+    }
+    const targetKey = targetName.toLowerCase();
+    advanceWindowsSubsystemInspectGeneration(targetKey);
+    if (automatic) {
+      commitWindowsSubsystemCache(targetName, {
+        ...buildWindowsSubsystemCacheEntry(targetName, {
+          detectedLinuxUser: source.detectedLinuxUser,
+          hasAntigravityCli: true, inspectedAtUtc: iso(), reason: 'NOT_SIGNED_IN',
+        }),
+        nickname: null,
+      });
+    } else if (inspectedWindowsSubsystemEnvironments.has(targetKey)) {
+      commitWindowsSubsystemCache(targetName, null);
+    }
+    const environments = await listAntigravityWindowsSubsystemEnvironments();
+    checkBindingOwnerStillCurrent(token, session);
+    return success({ distributionName: targetName, environments });
+  }
+
+  /** Dọn bản ghi của distro đã mất và xác nhận còn chỗ trước khi tạo ô mới. */
+  function reserveWindowsSubsystemCacheSlot(distributions) {
+    const existingNames = new Set(distributions.map((entry) => entry.distributionName.toLowerCase()));
+    const liveEntries = [...inspectedWindowsSubsystemEnvironments].filter(([distributionKey]) =>
+      existingNames.has(distributionKey));
+    if (liveEntries.length < inspectedWindowsSubsystemEnvironments.size) {
+      writeAntigravityWslUiCache(physicalDataDirectory, new Map(liveEntries));
+      inspectedWindowsSubsystemEnvironments.clear();
+      // Đồng bộ bản đang phục vụ sau khi tệp cache đã được ghi thành công.
+      for (const [distributionKey, entry] of liveEntries) inspectedWindowsSubsystemEnvironments.set(distributionKey, entry);
+    }
+    if (liveEntries.length >= MAXIMUM_ANTIGRAVITY_UI_CACHE_ENTRIES) {
+      throw createFileSystemError('ERROR_ANTIGRAVITY_UI_CACHE_FULL');
+    }
+  }
+
+  /** Tìm bản WSL2 có CLI Linux còn hiện hữu ngay trước khi tạo bản sao. */
+  async function selectWindowsSubsystemTemplate(distributions, token, session) {
+    const candidates = distributions.filter((entry) => entry.isWsl2 && !/^docker-desktop/iu.test(entry.distributionName))
+      .sort((first, second) =>
+        Number(inspectedWindowsSubsystemEnvironments.get(second.distributionName.toLowerCase())?.hasAntigravityCli === true) -
+        Number(inspectedWindowsSubsystemEnvironments.get(first.distributionName.toLowerCase())?.hasAntigravityCli === true));
+    // Cache chỉ quyết định thứ tự. Mẫu được chọn phải qua kiểm tra Linux CLI ở lượt này.
+    for (const candidate of candidates) {
+      const { distributionName } = candidate;
+      const distributionKey = distributionName.toLowerCase();
+      const previous = inspectedWindowsSubsystemEnvironments.get(distributionKey);
+      if (previous?.hasAntigravityCli === false || activeWindowsSubsystemSignIn(distributionKey)) continue;
+      const inspection = await inspectAntigravityWindowsSubsystemDistribution({ distributionName }, windowsSubsystemCommandOptions);
+      checkBindingOwnerStillCurrent(token, session);
+      // Giữ một chỗ cho ô mới khi quét một bản mẫu chưa có trong cache.
+      if (previous || inspectedWindowsSubsystemEnvironments.size + 1 < MAXIMUM_ANTIGRAVITY_UI_CACHE_ENTRIES) {
+        commitWindowsSubsystemCache(distributionName, buildWindowsSubsystemCacheEntry(distributionName, inspection));
+      }
+      if (inspection.hasAntigravityCli === true) return { ...candidate, detectedLinuxUser: inspection.detectedLinuxUser };
+    }
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_NO_TEMPLATE_AVAILABLE');
+  }
+
+  /** Lấy tên trống thấp nhất từ toàn bộ danh sách Windows, gồm các tên bị ẩn trên UI. */
+  function nextWindowsSubsystemSlotName(distributions) {
+    const existingNames = new Set(distributions.map((entry) => entry.distributionName.toLowerCase()));
+    let slotNumber = 1;
+    while (existingNames.has('harness-agy-slot-' + slotNumber)) slotNumber += 1;
+    return 'Harness-AGY-Slot-' + slotNumber;
   }
 
   /** Gỡ liên kết trước, rồi unlink phiên Linux. Cache đang hiển thị bị xóa trước khi gọi lệnh WSL. */
   async function unlinkWindowsSubsystemAccount(distributionName, linuxUser, binding, projectIdentifier) {
-    if (binding) removeAntigravityWindowsSubsystemBinding(binding.bindingId, projectIdentifier);
-    inspectedWindowsSubsystemEnvironments.delete(distributionName.toLowerCase());
-    await signOutAntigravityWindowsSubsystemDistribution({ distributionName, linuxUser }, windowsSubsystemCommandOptions);
+    /** Ghi trạng thái mất danh tính sau khi đã qua kiểm tra binding đang rảnh. */
+    const invalidate = () => invalidateWindowsSubsystemIdentity(distributionName, linuxUser);
+    if (binding) removeAntigravityWindowsSubsystemBinding(binding.bindingId, projectIdentifier, invalidate);
+    else invalidate();
+    try {
+      await signOutAntigravityWindowsSubsystemDistribution({ distributionName, linuxUser }, windowsSubsystemCommandOptions);
+    } catch (error) {
+      invalidateWindowsSubsystemIdentity(distributionName, linuxUser, 'INSPECT_TIMEOUT');
+      throw error;
+    } finally {
+      // Lượt quét bắt đầu trong lúc lệnh đăng xuất còn chạy cũng phải bỏ kết quả.
+      advanceWindowsSubsystemInspectGeneration(distributionName.toLowerCase());
+    }
   }
 
   /** Trả phiên OAuth đã lọc, bỏ thông tin tiến trình và định danh phiên Owner nội bộ. */
@@ -5801,6 +6233,15 @@ export function createOrchestration({
     if (input.replaceExisting) {
       await unlinkWindowsSubsystemAccount(distributionName, linuxUser, binding, input.projectId);
       checkBindingOwnerStillCurrent(token, session);
+    } else {
+      const inspection = await inspectAntigravityWindowsSubsystemDistribution(
+        { distributionName, linuxUser }, windowsSubsystemCommandOptions);
+      checkBindingOwnerStillCurrent(token, session);
+      if (inspection.reason !== 'NOT_SIGNED_IN' || inspection.hasAntigravityCli !== true) {
+        throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_REPLACE_REQUIRED');
+      }
+      advanceWindowsSubsystemInspectGeneration(distributionKey);
+      commitWindowsSubsystemCache(distributionName, buildWindowsSubsystemCacheEntry(distributionName, inspection));
     }
     const loginIdentifier = randomUUID();
     const signInProcess = openAntigravityWindowsSubsystemSignIn({ distributionName, linuxUser },
@@ -5809,7 +6250,6 @@ export function createOrchestration({
       sessionIdentifier: session.session_id, process: signInProcess, finishedAtMilliseconds: null };
     attempt.completion = signInProcess.completion.then(() => {
       attempt.finishedAtMilliseconds = now();
-      inspectedWindowsSubsystemEnvironments.delete(distributionKey);
     });
     windowsSubsystemSignIns.set(loginIdentifier, attempt);
     await signInProcess.ready;
@@ -5827,17 +6267,17 @@ export function createOrchestration({
 
   /** Lấy đúng phiên OAuth mà phiên Owner hiện tại đã mở. */
   function requireWindowsSubsystemSignIn(input, token) {
-    const session = requireOwnerSessionOnly(token);
+    const session = requireWindowsSubsystemLifecycleOwner(token, input.projectId);
     const attempt = windowsSubsystemSignIns.get(input.loginId);
     if (!attempt || attempt.sessionIdentifier !== session.session_id) {
       throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_NOT_FOUND');
     }
-    return attempt;
+    return { attempt, session };
   }
 
   /** Chuyển mã một lần sang stdin của helper và trả trạng thái cập nhật cùng danh sách môi trường. */
   async function submitAntigravityWindowsSubsystemSignInCode(input, token) {
-    const attempt = requireWindowsSubsystemSignIn(input, token);
+    const { attempt, session } = requireWindowsSubsystemSignIn(input, token);
     const { authorizationCode } = input;
     if (typeof authorizationCode !== 'string' || !/^[A-Za-z0-9._~+/=-]{1,2048}$/u.test(authorizationCode)) {
       throw createFileSystemError('ERROR_INVALID_ANTIGRAVITY_AUTHORIZATION_CODE');
@@ -5845,16 +6285,17 @@ export function createOrchestration({
     if (!attempt.process.submit(authorizationCode)) {
       throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_NOT_WAITING');
     }
-    inspectedWindowsSubsystemEnvironments.delete(attempt.distributionKey);
     const environments = await listAntigravityWindowsSubsystemEnvironments();
+    checkBindingOwnerStillCurrent(token, session);
     return success({ ...formatWindowsSubsystemSignIn(attempt), environments });
   }
 
   /** Hủy phiên đang đợi và chờ helper Linux đã dọn tiến trình con. */
   async function cancelAntigravityWindowsSubsystemSignIn(input, token) {
-    const attempt = requireWindowsSubsystemSignIn(input, token);
+    const { attempt, session } = requireWindowsSubsystemSignIn(input, token);
     attempt.process.cancel();
     await attempt.completion;
+    checkBindingOwnerStillCurrent(token, session);
     return success(formatWindowsSubsystemSignIn(attempt));
   }
 
@@ -5868,7 +6309,9 @@ export function createOrchestration({
     await stopActiveWindowsSubsystemSignIn(distributionKey);
     checkBindingOwnerStillCurrent(token, session);
     await unlinkWindowsSubsystemAccount(distributionName, linuxUser, binding, input.projectId);
-    return success({ distributionName, environments: await listAntigravityWindowsSubsystemEnvironments() });
+    const environments = await listAntigravityWindowsSubsystemEnvironments();
+    checkBindingOwnerStillCurrent(token, session);
+    return success({ distributionName, environments });
   }
 
   /** Chỉ hủy đăng ký WSL2 sau khi Owner đã xác nhận chính xác tên distro. */
@@ -5882,13 +6325,37 @@ export function createOrchestration({
       throw createFileSystemError('ERROR_INVALID_ANTIGRAVITY_DISTRIBUTION_CONFIRMATION');
     }
     const distributionKey = distributionName.toLowerCase();
+    const binding = findWindowsSubsystemBindingByDistribution(distributionKey);
+    const inspection = await inspectAntigravityWindowsSubsystemDistribution(
+      { distributionName, linuxUser: binding?.linuxUser }, windowsSubsystemCommandOptions,
+    );
+    checkBindingOwnerStillCurrent(token, session);
+    if (inspection.hasAntigravityCli === false) {
+      if (inspectedWindowsSubsystemEnvironments.has(distributionKey) ||
+        inspectedWindowsSubsystemEnvironments.size < MAXIMUM_ANTIGRAVITY_UI_CACHE_ENTRIES) {
+        commitWindowsSubsystemCache(distributionName, buildWindowsSubsystemCacheEntry(distributionName, inspection));
+      }
+      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PERSONAL_LINUX_PROTECTED');
+    }
+    if (inspection.hasAntigravityCli !== true) {
+      throw createFileSystemError('ERROR_INVALID_ANTIGRAVITY_DISTRIBUTION_UNVERIFIED');
+    }
     await stopActiveWindowsSubsystemSignIn(distributionKey);
     checkBindingOwnerStillCurrent(token, session);
-    const binding = findWindowsSubsystemBindingByDistribution(distributionKey);
-    if (binding) removeAntigravityWindowsSubsystemBinding(binding.bindingId, input.projectId);
-    inspectedWindowsSubsystemEnvironments.delete(distributionKey);
-    await deleteAntigravityWindowsSubsystemDistribution(distributionName, windowsSubsystemCommandOptions);
-    return success({ removedDistribution: distributionName, environments: await listAntigravityWindowsSubsystemEnvironments() });
+    /** Giữ thông tin nhận diện CLI, nhưng bỏ danh tính trước khi tháo và xóa không gian. */
+    const invalidate = () => invalidateWindowsSubsystemIdentity(distributionName,
+      inspection.detectedLinuxUser, 'INSPECT_TIMEOUT', inspection.hasAntigravityCli);
+    if (binding) removeAntigravityWindowsSubsystemBinding(binding.bindingId, input.projectId, invalidate);
+    else invalidate();
+    try {
+      await deleteAntigravityWindowsSubsystemDistribution(distributionName, windowsSubsystemCommandOptions);
+      commitWindowsSubsystemCache(distributionName, null);
+    } finally {
+      advanceWindowsSubsystemInspectGeneration(distributionKey);
+    }
+    const environments = await listAntigravityWindowsSubsystemEnvironments();
+    checkBindingOwnerStillCurrent(token, session);
+    return success({ removedDistribution: distributionName, environments });
   }
 
   /** Xác minh phiên Windows, liên kết tài khoản rồi lấy quota đầu tiên để hai màn hình đọc cùng một snapshot. */
@@ -5963,11 +6430,13 @@ export function createOrchestration({
   async function registerVerifiedAntigravityBinding(input, session, token,
     registeredProfiles = antigravityWindowsSubsystemProfiles, commitBinding = null) {
     const { provider, workspaceType } = input;
-    const { orchestrator_project_id: projectId } = session;
+    const projectId = input.projectId ?? session.orchestrator_project_id ?? GLOBAL_ACCOUNT_POOL_PROJECT_ID;
     const binding = findAntigravityWindowsSubsystemBinding(registeredProfiles, input.bindingId);
     if (!binding) throw createFileSystemError('ERR_ANTIGRAVITY_BINDING_NOT_FOUND');
-    const authenticatedOwner = ownerSession(token, projectId);
-    if (authenticatedOwner.session.session_id !== session.session_id) throw createFileSystemError('ERR_OWNER_REQUIRED');
+    const displayLabel = requireAntigravityNickname(input.displayLabel ?? binding.label ?? '') ?? neutralWindowsSubsystemLabel();
+    const authenticatedOwner = requireWindowsSubsystemLifecycleOwner(token,
+      projectId === GLOBAL_ACCOUNT_POOL_PROJECT_ID ? undefined : projectId);
+    if (authenticatedOwner.session_id !== session.session_id) throw createFileSystemError('ERR_OWNER_REQUIRED');
 
     const authDirectory = broker.describeAuthDir(binding.profileDirectory);
     const verifiedOwnerIdentity = ownerIdentity();
@@ -6023,13 +6492,7 @@ export function createOrchestration({
       if (identityResult?.verified !== true && identityResult !== true) {
         throw createFileSystemError('ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED');
       }
-      const currentOwnerSession = getSession.get(token);
-      if (closing || currentOwnerSession?.role !== 'OWNER' || currentOwnerSession.session_id !== session.session_id) {
-        throw createFileSystemError('ERR_OWNER_REQUIRED');
-      }
-      if (currentOwnerSession.orchestrator_project_id !== projectId) {
-        throw createFileSystemError('ERR_PROJECT_MISMATCH');
-      }
+      checkBindingOwnerStillCurrent(token, authenticatedOwner);
       const matchingProfile = db.prepare('SELECT * FROM account_profiles WHERE project_id=? AND physical_dir_key=?')
         .get(projectId, authDirectory.physicalDirKey);
       if (matchingProfile && !commitBinding) {
@@ -6041,8 +6504,11 @@ export function createOrchestration({
       // Lease chặn dự án khác lấy cùng thư mục xác thực trong khi profile được ghi vào pool.
       const profileInput = { ...input };
       delete profileInput.bindingId;
+      profileInput.displayLabel = displayLabel;
+      // Danh tính WSL đến từ digest trong binding, không từ thông tin tự khai lúc đăng ký.
+      for (const field of ['canonicalUserId', 'workspaceId', 'workspaceName', 'planType']) delete profileInput[field];
       const persist = (writeConfiguration) => persistAccountProfile(
-        { ...profileInput, authDir: authDirectory.canonicalDir }, session, null, writeConfiguration);
+        { ...profileInput, authDir: authDirectory.canonicalDir }, session, projectId, writeConfiguration);
       return commitBinding ? commitBinding(persist) : persist();
     } finally {
       if (!quarantined) broker.releaseLease({ ...leaseClaim, cleanupVerified: true });
@@ -6286,7 +6752,7 @@ export function createOrchestration({
   /** Trả danh sách hồ sơ Global Account Pool (hoặc gộp với hồ sơ gắn projectId), kèm năng lực sống. */
   function listProjectProfiles(projectId = null) {
     return success({
-      profiles: globalAccountPool.listGlobalProfiles({ includeAccountEmail: true }),
+      profiles: globalAccountPool.listGlobalProfiles({ includeAccountEmail: true }).map(attachAntigravityOwnerMetadata),
       capabilities: globalAccountPool.getPoolCapabilities(projectId),
       antigravityBindings: listAntigravityWindowsSubsystemBindings(antigravityWindowsSubsystemProfiles),
       antigravityNativeAvailable: Boolean(nativeExecutable(tool('agy'))),
@@ -6301,11 +6767,16 @@ export function createOrchestration({
     await startupRecovery;
     const requestedId = Object.hasOwn(input, 'projectId') ? input.projectId : undefined;
     if (operation === 'antigravityWindowsSubsystemEnvironments') {
-      ownerSession(token, requestedId);
-      return success({ environments: await listAntigravityWindowsSubsystemEnvironments() });
+      const session = requireWindowsSubsystemLifecycleOwner(token, requestedId);
+      const environments = await listAntigravityWindowsSubsystemEnvironments();
+      checkBindingOwnerStillCurrent(token, session);
+      return success({ environments });
     }
     if (operation === 'inspectAntigravityWindowsSubsystemEnvironment') {
-      return serializeAntigravityBindingChange(() => inspectAntigravityWindowsSubsystemEnvironment(input, token));
+      return inspectAntigravityWindowsSubsystemEnvironment(input, token, response);
+    }
+    if (operation === 'setAntigravityWindowsSubsystemNickname') {
+      return serializeAntigravityBindingChange(() => setAntigravityWindowsSubsystemNickname(input, token));
     }
     if (operation === 'bindAntigravityWindowsSubsystem') {
       return serializeAntigravityBindingChange(() => bindAntigravityWindowsSubsystem(input, token));
@@ -6319,7 +6790,7 @@ export function createOrchestration({
       case 'startAntigravityWindowsSubsystemSignIn':
         return serializeAntigravityBindingChange(() => startAntigravityWindowsSubsystemSignIn(input, token));
       case 'readAntigravityWindowsSubsystemSignIn':
-        return success(formatWindowsSubsystemSignIn(requireWindowsSubsystemSignIn(input, token)));
+        return success(formatWindowsSubsystemSignIn(requireWindowsSubsystemSignIn(input, token).attempt));
       case 'submitAntigravityWindowsSubsystemSignInCode':
         return submitAntigravityWindowsSubsystemSignInCode(input, token);
       case 'cancelAntigravityWindowsSubsystemSignIn':
@@ -6366,7 +6837,9 @@ export function createOrchestration({
           return registerProfile(input, syntheticSession, token);
         }
         case 'updateProfile':
-          return success({ profile: globalAccountPool.updateProfile(input.profileId, input, ownerOnlySession.username) });
+          return serializeAntigravityBindingChange(async () => success({
+            profile: await updateWindowsSubsystemProfile(input, ownerOnlySession, token),
+          }));
         case 'deleteProfile':
           return serializeAntigravityBindingChange(() => deleteAccountProfile(input.profileId, token));
         case 'reorderProfiles':
@@ -6670,7 +7143,7 @@ export function createOrchestration({
   }).catch(() => {});
 
   return {
-    listRegisteredProfiles,
+    listRegisteredProfiles, attachAntigravityOwnerMetadata,
     readLaneDependencyProjection: dependencyReadiness.readLaneDependencyProjection,
     /** Báo mọi workspace đã xác thực tải lại danh sách phê duyệt toàn ứng dụng. */
     publishApprovalChange() {

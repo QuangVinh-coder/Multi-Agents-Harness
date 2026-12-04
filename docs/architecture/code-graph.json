@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "nodeCount": 77,
-  "edgeCount": 218,
+  "nodeCount": 78,
+  "edgeCount": 221,
   "nodes": [
     {
       "id": "Tools/AgentHarness/frontend/src/application/control_center.tsx",
@@ -66,8 +66,8 @@
     {
       "id": "Tools/AgentHarness/frontend/src/contracts/account_usage.ts",
       "layer": "frontend",
-      "lineCount": 682,
-      "sha256": "769b1839a25a2b272b8b922a20209facf18be186474e80819812428fece9847d"
+      "lineCount": 712,
+      "sha256": "d5bd819fabbac91419107f5e5375a733a104ecf1630fd577a3ff9b62ecf874a5"
     },
     {
       "id": "Tools/AgentHarness/frontend/src/contracts/chat_events.ts",
@@ -90,14 +90,14 @@
     {
       "id": "Tools/AgentHarness/frontend/src/panels/accounts_and_usage.tsx",
       "layer": "frontend",
-      "lineCount": 483,
-      "sha256": "73c8bfa17f9003edf07e1a2f3ed6a3048b7fc253e2d9acd28682689b2518bd06"
+      "lineCount": 502,
+      "sha256": "435d0372925410fc632fc4841bc2a0390ff895ca179a50e15d0d556161fd4b50"
     },
     {
       "id": "Tools/AgentHarness/frontend/src/panels/antigravity_wsl_environments.tsx",
       "layer": "frontend",
-      "lineCount": 535,
-      "sha256": "1b0cf25dac0d36edb86dd05d98a67ab66ecf46cfe8231396a8f26c347406e0ae"
+      "lineCount": 512,
+      "sha256": "b04e615a45545899950065f996433094f1503f99a70576d86ae487f81b739989"
     },
     {
       "id": "Tools/AgentHarness/frontend/src/panels/approvals_panel.tsx",
@@ -162,8 +162,8 @@
     {
       "id": "Tools/AgentHarness/src/controllers/hypertext_transfer_protocol_controller.mjs",
       "layer": "controller",
-      "lineCount": 1057,
-      "sha256": "8155ca711b8d04eab19ab6f4a608827f666ded29287e1e403df97662d875cf9a"
+      "lineCount": 1066,
+      "sha256": "caee0ca774862bd99aa1aefd9b04bae1708faaf634262e3b1b2b1f32a1eec7cd"
     },
     {
       "id": "Tools/AgentHarness/src/controllers/remote_access.mjs",
@@ -186,8 +186,14 @@
     {
       "id": "Tools/AgentHarness/src/core/antigravity_windows_subsystem_transport.mjs",
       "layer": "core",
-      "lineCount": 891,
-      "sha256": "7b2152f0ef22ccf82b037583145fe8de7e4e3bbe39b7eda3bd5fe569f8780256"
+      "lineCount": 927,
+      "sha256": "d1a2ab3c35376f502f13833063c4c9dbec30998432a9c5d728373f0bea11ac09"
+    },
+    {
+      "id": "Tools/AgentHarness/src/core/antigravity_windows_subsystem_ui_cache.mjs",
+      "layer": "core",
+      "lineCount": 243,
+      "sha256": "f835766d32ceb78d9b1c286046c7de7e00364b17716a3502200aa45433429496"
     },
     {
       "id": "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs",
@@ -265,7 +271,7 @@
       "id": "Tools/AgentHarness/src/core/safe_file_system_operation.mjs",
       "layer": "core",
       "lineCount": 1554,
-      "sha256": "43b03a0cddafd53e18e86582d0f855ea2ec0ad4d9df3c9d84d529f243b7ac1f6"
+      "sha256": "afb4a82a6216ef588abe4cac4b57ca1c6a4543dc0b8ef57631fe7d00e7a078b4"
     },
     {
       "id": "Tools/AgentHarness/src/core/session_authority_manager.mjs",
@@ -336,8 +342,8 @@
     {
       "id": "Tools/AgentHarness/src/models/harness_engine.mjs",
       "layer": "model",
-      "lineCount": 3708,
-      "sha256": "65cc26e027073aef29510bf707704700e171e62cdef25c31b8390794c61c0f73"
+      "lineCount": 3747,
+      "sha256": "189e312f5762935114345db327dd82de57a238646ff0864974b64e020c52b131"
     },
     {
       "id": "Tools/AgentHarness/src/models/orchestration/account_capability_coordinator.mjs",
@@ -372,14 +378,14 @@
     {
       "id": "Tools/AgentHarness/src/models/orchestration/global_account_pool_service.mjs",
       "layer": "model",
-      "lineCount": 1146,
-      "sha256": "0b4220383cf1ed616d1cce9cbce34ac47dcd303e049c1405f047058bd618aef4"
+      "lineCount": 1147,
+      "sha256": "8af10253557855d52babef8ebb1e767110a46c08d245e9fc01d4bcd48398b907"
     },
     {
       "id": "Tools/AgentHarness/src/models/orchestration/orchestration_runtime.mjs",
       "layer": "model",
-      "lineCount": 6771,
-      "sha256": "ec8d7600b7457806a630e4b60ee252e635472c70437c3354540c9bec1095b59b"
+      "lineCount": 7244,
+      "sha256": "87995f345e1fe6a3360886ea1a71bd73adfb175d3116d7960459bd91f8094d10"
     },
     {
       "id": "Tools/AgentHarness/src/models/workspace/diff_rollback_service.mjs",
@@ -883,6 +889,11 @@
       "kind": "esm_import"
     },
     {
+      "from": "Tools/AgentHarness/src/core/antigravity_windows_subsystem_ui_cache.mjs",
+      "to": "Tools/AgentHarness/src/core/safe_file_system_operation.mjs",
+      "kind": "esm_import"
+    },
+    {
       "from": "Tools/AgentHarness/src/core/codex_workspace_discovery.mjs",
       "to": "Tools/AgentHarness/src/core/safe_file_system_operation.mjs",
       "kind": "esm_import"
@@ -1184,6 +1195,11 @@
     },
     {
       "from": "Tools/AgentHarness/src/models/harness_engine.mjs",
+      "to": "Tools/AgentHarness/src/core/antigravity_windows_subsystem_ui_cache.mjs",
+      "kind": "esm_import"
+    },
+    {
+      "from": "Tools/AgentHarness/src/models/harness_engine.mjs",
       "to": "Tools/AgentHarness/src/models/orchestration/orchestration_runtime.mjs",
       "kind": "esm_import"
     },
@@ -1440,6 +1456,11 @@
     {
       "from": "Tools/AgentHarness/src/models/orchestration/orchestration_runtime.mjs",
       "to": "Tools/AgentHarness/src/core/integration_receipt_bridge.mjs",
+      "kind": "esm_import"
+    },
+    {
+      "from": "Tools/AgentHarness/src/models/orchestration/orchestration_runtime.mjs",
+      "to": "Tools/AgentHarness/src/core/antigravity_windows_subsystem_ui_cache.mjs",
       "kind": "esm_import"
     },
     {

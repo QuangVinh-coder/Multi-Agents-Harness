@@ -468,3 +468,24 @@
 - **Hồ sơ Wave 3B/3C (Chốt 3 minh bạch):** [`2026-12-03-reform-qa-s4.md`](reviews/2026-12-03-reform-qa-s4.md), [`2026-12-03-reform-cto-s5-codex-domains.md`](reviews/2026-12-03-reform-cto-s5-codex-domains.md) (`3C-1` Gemini `CTO_APPROVE` `10/10`), [`2026-12-03-reform-cto-s5-gemini-domains.md`](reviews/2026-12-03-reform-cto-s5-gemini-domains.md) (`3C-2` Codex xác nhận `0` lỗi sản phẩm / `4` `ADVISORY` ghi tại `docs/RISK_REGISTER.md` `ADV-REF-01..04`).
 - **Live Quota lúc bàn giao (`13:44 +07:00`):** `Gemini Ultra` **`7d = 33.51%`**, `5h = 90.52%` (đã bảo toàn cho **Đồ án 4 Unity Dedicated Server**); `Codex Business` `7d = 44%`, `5h = 28%`; `Gemini Pro A` `7d = 11.72%`, `5h = 100%`.
 - **Bước tiếp theo khi Owner xác nhận UAT:** Chốt `git commit` cục bộ nếu Owner yêu cầu, và mở Pilot cô lập cho **Đồ án 4 Unity Dedicated Server (`Plastic SCM` + `.meta`)** theo mục 4 & 5 của hướng dẫn UAT.
+
+
+---
+
+## 20. Context Checkpoint — HOÀN TẤT CẢI TIẾN UX LIÊN KẾT TÀI KHOẢN ANTIGRAVITY (`OL-2026-12-04-A10`) · `INTEGRATED · READY_FOR_OWNER_UAT` (`2026-12-04 16:18 +07:00`)
+
+- **Mốc commit trước đó:** `f4f8483` (commit cục bộ đợt cải tổ Wave 0–3, chưa `git push`). Thay đổi của ticket `antigravity-account-ux` hiện đã tích hợp sạch lên cây chính (chưa `git commit`/`git push`).
+- **Candidate Revision đã tích hợp:** **`8090a96a22a10c5775dbe2c1e5a2e65b0b2b17c1d0e800e01d17a8e93b0e3dc3`** (`15/15` tệp Allowed Files + `Tools/AgentHarness/frontend/dist/` đã build mới + `docs/architecture/*.json` đồng bộ `78` nodes / `221` edges, `--check` = `exit 0`).
+- **Tóm tắt 7 hạng mục đã hoàn tất theo `OL-2026-12-04-A10`:**
+  1. Ẩn toàn bộ thuật ngữ kỹ thuật (`WSL 2`, `distro`, `Distro mẫu`, `Tên distro mới`, `User Linux`) khỏi mặt chính hộp thoại; đưa vào `<details>` `Tùy chọn kỹ thuật` / `Chi tiết kỹ thuật`.
+  2. Cache bền vững Owner-only `antigravity-wsl-ui-cache.json` (`mode: 0o600` trước byte đầu + Windows NTFS ACL `inheritanceProtected: true`, chỉ 3 SID Owner/SYSTEM/Administrators), `0` email thô trong SQLite/WAL/`backups/*.bak.db`/audit/SSE, tự động quét nền các ô chưa có dữ liệu (`GET` giữ nguyên passive `[['--list', '--verbose']]`, đóng hộp thoại giữa chừng hủy hàng đợi), mở lại sau restart hiện ngay với `0` auto-inspect.
+  3. Tiêu đề thẻ luôn lấy **Gmail + huy hiệu gói (`ULTRA` / `PRO` / `FREE`)** + tên gợi nhớ tùy chọn (`nickname` đồng bộ 3 kho qua `/nickname` & `/api/account-profiles/update`, giới hạn thống nhất `80` UTF-16); ô trống hiện `Ô trống #N — Chưa đăng nhập`.
+  4. Luồng trọn gói `+ Thêm tài khoản Antigravity mới`: ưu tiên tái dùng ô trống đã xác nhận `NOT_SIGNED_IN`, hết ô trống mới tự chọn bản mẫu có `agy` & tự sinh tên nội bộ `Harness-AGY-Slot-<N>` → tự mở Google OAuth → tự nhận diện Gmail/gói → tự liên kết vào bể Harness.
+  5. Thẻ gọn 1 nút chính theo ngữ cảnh (`Gỡ khỏi Harness` / `Dùng tài khoản này` / `Đăng nhập Google`, khóa nút khi ô chưa xác minh `INSPECT_TIMEOUT`/`LINUX_USER_NOT_FOUND`); các thao tác phụ trong `<details>` `Tùy chọn khác`.
+  6. Đồng bộ Gmail + huy hiệu `ULTRA`/`PRO`/`FREE` + tên gợi nhớ ra danh sách `Tài khoản và hạn mức` bên ngoài; hỗ trợ trọn vẹn Standby Mode (`0` dự án mở) lẫn khi có dự án đang mở (`A07(c)`).
+  7. Tự tách riêng Linux cá nhân (`AGY_NOT_FOUND`, 0 nút Xóa trên UI) và chặn API xóa (`400 ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PERSONAL_LINUX_PROTECTED`) với kiểm tra CLI tươi trước mọi thao tác xóa/auto-clone.
+- **Kiểm định độc lập & Bằng chứng:**
+  - **QA S4 R1→R2 (`codex:gpt-6.2-astra-high-qa`):** Phát hiện 6 lỗi (`F-01`..`F-06`) ở R1 → xác nhận **6/6 `CLOSED`** ở R2 ([qa-r1](reviews/2026-12-04-antigravity-account-ux-qa-r1.md), [qa-r2](reviews/2026-12-04-antigravity-account-ux-qa-r2.md)).
+  - **CTO S5 (`gemini:gemini-4-neon-xhigh-cto`, `convId: d04cd60b-de94-4681-8ec7-a0e2875c9924`):** Ký **`CTO_APPROVE`** + **`ARBITRATED_PASS`** (`G1–G10`: 10/10 PASS, `7/7` AC kỹ thuật PASS, `28/28` preserved REQ PASS, `AC-AGY-UX-08` giữ `UAT_PENDING`, [cto-s5](reviews/2026-12-04-antigravity-account-ux-cto-s5.md)).
+  - **Cây chính hậu tích hợp:** `tsc --noEmit` `exit 0`, `vite build` `exit 0`, `build_architecture_graph.mjs --check` `exit 0` (`78` nodes / `221` edges), `scan_javascript_rules.mjs` `125` tệp `0` blocker / `0` BR-026 mới, `scan_secrets.mjs` `472` tệp `0/0`, `0` `__pycache__`/`.pyc`, `0` `Tools/AgentHarness/node_modules`, sanity trên cây chính `16/16` PASS (gồm Edge Mobile + Desktop `source` & `portable` `packageSha256: 7d592775...`).
+- **Bước tiếp theo:** Owner mở thử giao diện **Tài khoản và hạn mức → Antigravity → Thêm tài khoản** để kiểm trực quan & hoàn tất `AC-AGY-UX-08` (OAuth Google chính chủ / Đổi tài khoản Google trên ô thử), hoặc yêu cầu `git commit` / `git push` rồi chuyển sang **Đồ án 4 Unity Dedicated Server**.

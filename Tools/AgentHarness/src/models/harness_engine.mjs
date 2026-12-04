@@ -5,10 +5,12 @@
 import fileSystem from 'node:fs';
 import os from 'node:os';
 import filePath from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { DEFAULT_ACCOUNT_SLOTS, openHarnessDatabase } from './harness_database.mjs';
+import { DEFAULT_ACCOUNT_SLOTS, openHarnessDatabase, SCHEMA_VERSION, withImmediateTransaction } from './harness_database.mjs';
+import { containsEmailLikePattern } from '../core/antigravity_windows_subsystem_ui_cache.mjs';
 import { createOrchestration, forceUsageProbeClock, verifyPhysicalProjectRoot } from './orchestration/orchestration_runtime.mjs';
 import { hashProjectRoot } from '../core/workspace_isolation.mjs';
 import { evaluateDataBoundaryPolicy, evaluateQuotaPolicy } from '../core/provider_compliance_gate.mjs';
@@ -754,6 +756,42 @@ function projectInstructionBrief(context, { inheritGlobalCore, rules, skills }) 
   ].join('\n');
 }
 
+/** Dọn nhãn WSL cũ trước khi SQLite chép dữ liệu sang bản sao lưu nâng cấp. */
+function sanitizeLegacyAntigravityLabelsBeforeMigration(databasePath) {
+  if (!fileSystem.existsSync(databasePath)) return;
+  const database = new DatabaseSync(databasePath);
+  try {
+    database.exec('PRAGMA busy_timeout = 5000');
+    const { user_version: schemaVersion } = database.prepare('PRAGMA user_version').get();
+    if (schemaVersion <= 0 || schemaVersion >= SCHEMA_VERSION) return;
+    const columns = new Set(database.prepare('PRAGMA table_info(account_profiles)').all().map((column) => column.name));
+    if (!columns.has('profile_id') || !columns.has('display_label')) return;
+    const providerFilter = columns.has('provider') ? "provider = 'antigravity' AND " : '';
+    const directoryFilter = columns.has('auth_dir') ? " OR auth_dir LIKE '%antigravity-wsl-%'" : '';
+    database.exec('PRAGMA secure_delete = ON');
+    const changedCount = withImmediateTransaction(database, () => {
+      const profiles = database.prepare(`SELECT profile_id, display_label FROM account_profiles
+        WHERE ${providerFilter}(profile_id LIKE 'antigravity-wsl-%'${directoryFilter}) ORDER BY profile_id`).all();
+      const updateLabel = database.prepare('UPDATE account_profiles SET display_label = ? WHERE profile_id = ?');
+      let changed = 0;
+      // Giữ nguyên ID và lịch sử. Thứ tự hồ sơ chỉ dùng để cấp số cho nhãn thay thế.
+      for (const [index, profile] of profiles.entries()) {
+        if (!containsEmailLikePattern(profile.display_label)) continue;
+        changed += updateLabel.run('Antigravity (Ô #' + (index + 1) + ')', profile.profile_id).changes;
+      }
+      return changed;
+    });
+    if (!changedCount) return;
+    const checkpoint = database.prepare('PRAGMA wal_checkpoint(TRUNCATE)');
+    if (checkpoint.get().busy !== 0) throw createFileSystemError('ERR_HARNESS_DB_BUSY');
+    database.exec('VACUUM');
+    // VACUUM có thể ghi thêm vào WAL. Xóa các frame trước khi mở lại để nâng schema.
+    if (checkpoint.get().busy !== 0) throw createFileSystemError('ERR_HARNESS_DB_BUSY');
+  } finally {
+    database.close();
+  }
+}
+
 /**
  * Mở SQLite và chuẩn bị các thao tác nghiệp vụ cho controller HTTP.
  * @param [options.repoRoot] Gốc Harness dùng để tìm dự án và công cụ.
@@ -782,6 +820,7 @@ export function createHarnessEngine({
   }
   const policy = m32 === undefined ? null : loadModelPolicy(m32);
   const canonicalRepoRoot = capturePhysicalProjectRoot(filePath.resolve(repoRoot));
+  sanitizeLegacyAntigravityLabelsBeforeMigration(filePath.join(dataDir, 'harness_state.db'));
   const { db, withTransaction, close: closeDb } = openHarnessDatabase({ dataDir });
   const scriptRoot = filePath.resolve(repoRoot, '.agents', 'skills', 'agent-orchestrate', 'scripts');
   let ownerKeyHash;
@@ -3667,12 +3706,12 @@ export function createHarnessEngine({
         ? codex.accountEmail
         : null;
       const matchedAntigravityEmail = profile.profileId === 'antigravity-windows-local' ? antigravityAccountEmail : null;
-      return {
+      return orchestration.attachAntigravityOwnerMetadata({
         ...profile, usageSnapshot, windows, usedPct: usedPct(windows), accountKey: profile.profileId,
         accountEmail: profile.accountEmail ?? matchedCodexEmail ?? matchedAntigravityEmail ?? null,
         agentName: policy.providers[profile.provider]?.displayName ?? profile.provider,
         supportsFastMode: profile.provider === 'codex', source: 'REGISTERED_PROFILE',
-      };
+      });
     });
     const providers = new Set([...Object.keys(agentNames), ...registeredProfiles.map(({ provider }) => provider)]);
     const agents = Array.from(providers, (provider) => ({

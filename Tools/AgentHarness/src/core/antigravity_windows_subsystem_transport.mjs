@@ -101,7 +101,7 @@ async function executeWindowsSubsystemCommand(
       timeout: timeoutMilliseconds, maxBuffer: 128 * 1024,
     });
   } catch (error) {
-    return { exitCode: error.code ?? 1 };
+    return { exitCode: error.code ?? 1, killed: error.killed === true };
   }
 }
 
@@ -114,7 +114,9 @@ function decodeWindowsSubsystemListing(output) {
 }
 
 /** Chỉ đọc metadata của Windows. Distro ở trạng thái Stopped không bị khởi chạy. */
-export async function discoverAntigravityWindowsSubsystemDistributions({ executeCommand } = {}) {
+export async function discoverAntigravityWindowsSubsystemDistributions({
+  executeCommand, verboseOnly = false, includeHidden = false,
+} = {}) {
   if (process.platform !== 'win32' && !executeCommand) return [];
   const verbose = await executeWindowsSubsystemCommand(['--list', '--verbose'], executeCommand);
   const verboseEntries = decodeWindowsSubsystemListing(verbose.stdout).split(/\r?\n/u).flatMap((line) => {
@@ -123,13 +125,20 @@ export async function discoverAntigravityWindowsSubsystemDistributions({ execute
     const wslVersion = Number(match[3]);
     return [{ distributionName: match[1], runtimeState: match[2], wslVersion, isWsl2: wslVersion === 2 }];
   });
-  const quiet = verboseEntries.length ? null
+  const quiet = verboseOnly || (!includeHidden && verboseEntries.length) ? null
     : await executeWindowsSubsystemCommand(['--list', '--quiet'], executeCommand);
-  const entries = quiet ? decodeWindowsSubsystemListing(quiet.stdout).split(/\r?\n/u)
+  // Chế độ kiểm kê đầy đủ dùng để dọn cache. Lỗi liệt kê không chứng minh môi trường đã bị xóa.
+  if (includeHidden && ((verbose.exitCode ?? verbose.code ?? 0) !== 0 || (quiet?.exitCode ?? quiet?.code ?? 0) !== 0)) {
+    throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+  }
+  const knownNames = new Set(verboseEntries.map(({ distributionName }) => distributionName.toLowerCase()));
+  const quietEntries = quiet ? decodeWindowsSubsystemListing(quiet.stdout).split(/\r?\n/u)
     .map((line) => line.trim()).filter((line) => DISTRIBUTION_NAME_PATTERN.test(line))
+    .filter((distributionName) => !knownNames.has(distributionName.toLowerCase()))
     .map((distributionName) => ({ distributionName, runtimeState: 'UNKNOWN', wslVersion: null, isWsl2: false }))
-    : verboseEntries;
-  return entries.filter(({ distributionName }) => !/^docker-desktop/iu.test(distributionName));
+    : [];
+  const entries = [...verboseEntries, ...quietEntries];
+  return includeHidden ? entries : entries.filter(({ distributionName }) => !/^docker-desktop/iu.test(distributionName));
 }
 
 /** Kiểm tên dùng để đăng ký distro và chọn thư mục cài mới bên dưới dataDir. */
@@ -437,6 +446,8 @@ export async function inspectAntigravityWindowsSubsystemDistribution(
       accountEmail: null,
       planTier: null,
       planBadge: 'UNKNOWN',
+      hasAntigravityCli: null,
+      inspectedAtUtc: new Date().toISOString(),
       verified: false,
       reason: 'LINUX_USER_NOT_FOUND',
     };
@@ -449,23 +460,45 @@ export async function inspectAntigravityWindowsSubsystemDistribution(
     WINDOWS_SUBSYSTEM_ACCOUNT_INSPECT_TIMEOUT_MILLISECONDS,
   );
   try {
+    if (inspectionResult.killed || (inspectionResult.exitCode ?? inspectionResult.code ?? 0) !== 0) {
+      throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED');
+    }
     const stdoutText = Buffer.from(inspectionResult.stdout ?? '').toString('utf8').trim();
     const lastLine = stdoutText.split(/\r?\n/u).filter(Boolean).at(-1) ?? '';
     const parsed = JSON.parse(lastLine);
-    const accountEmail = typeof parsed?.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(parsed.email.trim())
+    const accountEmail = parsed?.ok === true && parsed.has_antigravity_cli !== false &&
+      typeof parsed.email === 'string' && parsed.email.length <= 254 &&
+      /^[^\s@\p{C}]+@[^\s@.\p{C}]+(?:\.[^\s@.\p{C}]+)+$/u.test(parsed.email.trim())
       ? parsed.email.trim()
       : null;
-    const planTier = typeof parsed?.plan_tier === 'string' && parsed.plan_tier.trim()
+    const planTier = accountEmail && typeof parsed.plan_tier === 'string' && parsed.plan_tier.length <= 80 &&
+      parsed.plan_tier.trim() && !/[\p{C}\u2028\u2029@]/u.test(parsed.plan_tier)
       ? parsed.plan_tier.trim()
       : null;
+    let reason = null;
+    let hasAntigravityCli = true;
+    if (!accountEmail) {
+      reason = 'INSPECT_PARSE_FAILED';
+      hasAntigravityCli = null;
+      if (parsed?.ok === false && parsed.has_antigravity_cli === false && parsed.reason === 'AGY_NOT_FOUND') {
+        reason = 'AGY_NOT_FOUND';
+        hasAntigravityCli = false;
+      } else if (parsed?.ok === false && parsed.has_antigravity_cli === true &&
+        ['NOT_SIGNED_IN', 'INSPECT_TIMEOUT'].includes(parsed.reason)) {
+        reason = parsed.reason;
+        hasAntigravityCli = true;
+      }
+    }
     return {
       distributionName,
       detectedLinuxUser: resolvedLinuxUser,
       accountEmail,
       planTier,
       planBadge: classifyAntigravityPlanBadge(planTier),
+      hasAntigravityCli,
+      inspectedAtUtc: new Date().toISOString(),
       verified: Boolean(accountEmail),
-      reason: accountEmail ? null : (typeof parsed?.reason === 'string' ? parsed.reason : 'NO_ACCOUNT_OR_SIGN_IN_REQUIRED'),
+      reason,
     };
   } catch {
     return {
@@ -474,8 +507,11 @@ export async function inspectAntigravityWindowsSubsystemDistribution(
       accountEmail: null,
       planTier: null,
       planBadge: 'UNKNOWN',
+      hasAntigravityCli: null,
+      inspectedAtUtc: new Date().toISOString(),
       verified: false,
-      reason: 'INSPECT_PARSE_FAILED',
+      reason: (inspectionResult.killed || (inspectionResult.exitCode ?? inspectionResult.code) === 'ETIMEDOUT')
+        ? 'INSPECT_TIMEOUT' : 'INSPECT_PARSE_FAILED',
     };
   }
 }

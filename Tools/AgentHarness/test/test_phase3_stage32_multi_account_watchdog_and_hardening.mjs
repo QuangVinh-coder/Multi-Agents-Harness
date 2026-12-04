@@ -21,8 +21,11 @@ import { readIntegrationJournal, rollbackIntegrationRun } from '../src/core/roll
 import { createAdaptiveUsageWatchdog } from '../src/core/adaptive_usage_watchdog.mjs';
 import { evaluateDataBoundaryPolicy, evaluateQuotaPolicy, selectNextPaidProfileByPriority } from '../src/core/provider_compliance_gate.mjs';
 import { assertNoAntigravityWindowsFallback, discoverAntigravityWindowsSubsystemDistributions,
+  inspectAntigravityWindowsSubsystemDistribution,
   probeAntigravityWindowsSubsystemDistributionIdentity, readAntigravityWindowsSubsystemProfileFile,
   writeAntigravityWindowsSubsystemProfileFile } from '../src/core/antigravity_windows_subsystem_transport.mjs';
+import { readAntigravityWslUiCache, validateAntigravityNickname,
+  writeAntigravityWslUiCache } from '../src/core/antigravity_windows_subsystem_ui_cache.mjs';
 
 const fixtureTime = Date.parse('2026-12-02T09:00:00Z');
 const nativeIdentifier = 'antigravity-windows-local';
@@ -35,13 +38,14 @@ const distributionListing = '  NAME                   STATE           VERSION\r\
   '  Legacy                 Stopped         1\r\n  docker-desktop-data    Running         2\r\n';
 
 /** Dựng server loopback và chỉ cấp công cụ mô phỏng cho những lệnh WSL trong ca kiểm. */
-async function createFixtureApplication(testContext, settings = {}) {
+async function createFixtureApplication(testContext, settings = {}, prepareDataDirectory = null) {
   const fixtureDirectory = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-stage32-http-'));
   const projectDirectory = filePath.join(fixtureDirectory, 'project');
   const dataDirectory = filePath.join(fixtureDirectory, 'data');
   const profilesDirectory = filePath.join(dataDirectory, 'profiles');
   fileSystem.mkdirSync(projectDirectory);
   fileSystem.mkdirSync(profilesDirectory, { recursive: true });
+  prepareDataDirectory?.(dataDirectory);
   const fixturePasscode = randomUUID();
   const application = createHarnessServer({
     repoRoot: projectDirectory,
@@ -1510,9 +1514,53 @@ test('3.2A CTO R3/R5 + QA R4 probe WSL2 cấp trần 15s và chặn POL-02 trư�
   assert.equal(fileSystem.existsSync(filePath.join(filePath.dirname(probeScriptPath), '__pycache__')), false);
 });
 
-test('A1 kiểm tra chủ động WSL2 nhận diện Gmail, gói PRO/FREE, User Linux và gắn nhãn có @ (OL-2026-12-03-A04)', async (testContext) => {
+test('F-01 loại Gmail WSL khỏi DB v29 trước khi ghi bản sao lưu nâng cấp', async (testContext) => {
+  const legacyEmail = 'legacy.owner@gmail.com';
+  const profileIdentifier = 'antigravity-wsl-legacy-fixture';
+  const fixture = await createFixtureApplication(testContext, {},
+    /** Tạo đúng schema hiện hành rồi lùi user_version để chạy đường sao lưu v29. */
+    (dataDirectory) => {
+      const database = openHarnessDatabase({ ['dataDir']: dataDirectory });
+      try {
+        database.db.prepare(`INSERT INTO account_profiles (profile_id, project_id, provider, auth_dir,
+          physical_dir_key, workspace_type, fast_mode, priority, created_at_utc, display_label, status, auth_state)
+          VALUES (?, 'global-account-pool', 'antigravity', ?, 'legacy-fixture', 'PERSONAL', 'off', 0, '2026-12-02', ?, 'DISABLED', 'UNBOUND')`)
+          .run(profileIdentifier, filePath.join(dataDirectory, 'profiles', profileIdentifier), legacyEmail + ' (PRO)');
+        database.db.exec('PRAGMA user_version = 29');
+      } finally {
+        database.close();
+      }
+      assert.equal(fileSystem.readFileSync(filePath.join(dataDirectory, 'harness_state.db')).includes(legacyEmail), true);
+    });
+  const backupDirectory = filePath.join(fixture.dataDirectory, 'backups');
+  const backups = fileSystem.readdirSync(backupDirectory).filter((name) => /^harness_state\.v29-.*\.bak\.db$/u.test(name));
+  assert.equal(backups.length, 1);
+  const databasePath = filePath.join(fixture.dataDirectory, 'harness_state.db');
+  const backupPath = filePath.join(backupDirectory, backups[0]);
+  // So byte của cả bản sao trước migration và DB đang phục vụ sau migration.
+  for (const inspectedPath of [backupPath, databasePath, databasePath + '-wal']) {
+    if (inspectedPath.endsWith('-wal') && !fileSystem.existsSync(inspectedPath)) continue;
+    assert.equal(fileSystem.readFileSync(inspectedPath).includes(legacyEmail), false, filePath.basename(inspectedPath));
+  }
+  for (const [inspectedPath, expectedVersion] of [[backupPath, 29], [databasePath, 30]]) {
+    using database = new DatabaseSync(inspectedPath, { readOnly: true });
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, expectedVersion);
+    assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.equal(database.prepare('SELECT display_label FROM account_profiles WHERE profile_id = ?')
+      .get(profileIdentifier).display_label, 'Antigravity (Ô #1)');
+  }
+});
+
+test('R03-01/14/16 chỉ chiếu Gmail và gói WSL vào hai GET Owner, giữ nhãn trung tính khi liên kết', async (testContext) => {
   const calls = [];
+  let rejectConfigurationWrite = false;
   const fixture = await createFixtureApplication(testContext, {
+    async discoverAccountsProbe() { return {}; },
+    /** Làm lỗi đúng lượt ghi tệp binding của thao tác đổi nickname. */
+    writeAntigravityBindingFile(dataDirectory, bindings) {
+      if (rejectConfigurationWrite) throw new Error('fixture-binding-write');
+      writeAntigravityWindowsSubsystemProfileFile(dataDirectory, bindings);
+    },
     async executeAntigravityWindowsSubsystemCommand(executable, argumentsList) {
       calls.push(argumentsList);
       if (argumentsList[0] === '--list') return { stdout: Buffer.from(distributionListing, 'utf16le') };
@@ -1584,8 +1632,8 @@ test('A1 kiểm tra chủ động WSL2 nhận diện Gmail, gói PRO/FREE, User 
   assert.equal(alphaEntry.accountEmail, 'owner.pro@gmail.com');
   assert.equal(alphaEntry.planBadge, 'PRO');
 
-  // Liên kết distro với nhãn chứa Gmail có ký tự '@' thành công.
-  const bound = await request(bindingsPath, {
+  // Gmail trong nhãn nhập tay bị từ chối trước khi tạo binding.
+  const rejectedBinding = await request(bindingsPath, {
     method: 'POST',
     body: {
       distributionName: 'Work-Alpha',
@@ -1594,8 +1642,389 @@ test('A1 kiểm tra chủ động WSL2 nhận diện Gmail, gói PRO/FREE, User 
       ['projectId']: projectIdentifier,
     },
   });
+  assert.equal(rejectedBinding.status, 400);
+  assert.equal(rejectedBinding.body.error, 'ERROR_ANTIGRAVITY_LABEL_CONTAINS_EMAIL');
+  const bound = await request(bindingsPath, {
+    method: 'POST', body: { distributionName: 'Work-Alpha', linuxUser: 'harness-pilot' },
+  });
   assert.equal(bound.status, 201);
-  assert.equal(bound.body.profile.displayLabel, 'owner.pro@gmail.com (PRO)');
+  assert.match(bound.body.profile.displayLabel, /^Antigravity \(Ô #[1-9][0-9]*\)$/u);
+  assert.equal(bound.body.profile.accountEmail, undefined);
+  const profileIdentifier = bound.body.profile.profileId;
+  const profiles = await request('/api/account-profiles');
+  const discovery = await request('/api/accounts/discovered');
+  for (const profilesView of [profiles.body.profiles, discovery.body.registeredProfiles]) {
+    const profile = profilesView.find((candidate) => candidate.profileId === profileIdentifier);
+    assert.equal(profile.accountEmail, 'owner.pro@gmail.com');
+    assert.equal(profile.planBadge, 'PRO');
+  }
+  assert.equal((await request('/api/accounts/discovered', { authenticated: false })).status, 401);
+  const nonceEmail = 'owner.pro@gmail.com';
+  for (const fileName of ['harness_state.db', 'harness_state.db-wal', 'antigravity-wsl-profiles.json']) {
+    const candidatePath = filePath.join(fixture.dataDirectory, fileName);
+    if (fileSystem.existsSync(candidatePath)) assert.equal(fileSystem.readFileSync(candidatePath).includes(nonceEmail), false);
+  }
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').accountEmail, nonceEmail);
+  const nicknamePath = environmentsPath + '/nickname';
+  assert.equal((await request(nicknamePath, {
+    method: 'POST', body: { distributionName: 'Work-Alpha', nickname: 'Làm việc' },
+  })).status, 200);
+  assert.equal((await request('/api/account-profiles/update', {
+    method: 'POST', body: { profileId: profileIdentifier, displayLabel: 'Tài khoản nhóm' },
+  })).status, 200);
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').nickname, 'Tài khoản nhóm');
+  assert.equal(readAntigravityWindowsSubsystemProfileFile(fixture.dataDirectory)[0].label, 'Tài khoản nhóm');
+  rejectConfigurationWrite = true;
+  assert.equal((await request(nicknamePath, {
+    method: 'POST', body: { distributionName: 'Work-Alpha', nickname: 'Chưa ghi xong' },
+  })).status, 500);
+  rejectConfigurationWrite = false;
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').nickname, 'Tài khoản nhóm');
+  assert.equal(readAntigravityWindowsSubsystemProfileFile(fixture.dataDirectory)[0].label, 'Tài khoản nhóm');
+  const database = new DatabaseSync(filePath.join(fixture.dataDirectory, 'harness_state.db'), { readOnly: true });
+  try {
+    assert.equal(database.prepare('SELECT display_label FROM account_profiles WHERE profile_id = ?')
+      .get(profileIdentifier).display_label, 'Tài khoản nhóm');
+    assert.equal(database.prepare('SELECT count(*) AS total FROM audit_events WHERE instr(details_json, ?) > 0')
+      .get(nonceEmail).total, 0);
+    assert.equal(database.prepare('SELECT count(*) AS total FROM usage_probe_snapshots WHERE instr(payload_json, ?) > 0')
+      .get(nonceEmail).total, 0);
+    assert.equal(database.prepare('PRAGMA user_version').get().user_version, 30);
+  } finally {
+    database.close();
+  }
+  const longEmojiNickname = '😀'.repeat(61);
+  const boundaryNickname = '😀'.repeat(40);
+  // F-04: kiểm cùng giới hạn UTF-16 qua cả hai đường đổi tên, đối chiếu ba kho sau mỗi lượt.
+  for (const [pathname, identity, field] of [
+    [nicknamePath, { distributionName: 'Work-Alpha' }, 'nickname'],
+    ['/api/account-profiles/update', { profileId: profileIdentifier }, 'displayLabel'],
+  ]) {
+    const previousNickname = readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').nickname;
+    const rejected = await request(pathname, { method: 'POST', body: { ...identity, [field]: longEmojiNickname } });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.body.error, 'ERROR_INVALID_ANTIGRAVITY_NICKNAME');
+    assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').nickname, previousNickname);
+    const accepted = await request(pathname, { method: 'POST', body: { ...identity, [field]: boundaryNickname } });
+    assert.equal(accepted.status, 200);
+    assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').nickname, boundaryNickname);
+    assert.equal(readAntigravityWindowsSubsystemProfileFile(fixture.dataDirectory)[0].label, boundaryNickname);
+    using database = new DatabaseSync(filePath.join(fixture.dataDirectory, 'harness_state.db'), { readOnly: true });
+    assert.equal(database.prepare('SELECT display_label FROM account_profiles WHERE profile_id = ?')
+      .get(profileIdentifier).display_label, boundaryNickname);
+  }
+  assert.equal((await request(nicknamePath, {
+    method: 'POST', body: { distributionName: 'Work-Alpha', nickname: '' },
+  })).status, 200);
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').nickname, null);
+});
+
+test('R03-02/14 verbose-only không gọi quiet và nickname kiểm Unicode, email, độ dài', async () => {
+  const commands = [];
+  const distributions = await discoverAntigravityWindowsSubsystemDistributions({
+    verboseOnly: true,
+    /** Giả lập danh sách không có dòng tên hoặc phiên bản. */
+    async executeCommand(_executable, commandArguments) {
+      commands.push(commandArguments);
+      return { stdout: 'NAME STATE VERSION\n' };
+    },
+  });
+  assert.deepEqual(distributions, []);
+  assert.deepEqual(commands, [['--list', '--verbose']]);
+  assert.deepEqual(validateAntigravityNickname('  Nhóm công việc  '),
+    { valid: true, nickname: 'Nhóm công việc', errorCode: null });
+  assert.equal(validateAntigravityNickname('  ').nickname, null);
+  assert.equal(validateAntigravityNickname('Tên\n').valid, false);
+  assert.equal(validateAntigravityNickname('Tên\u202E').valid, false);
+  assert.equal(validateAntigravityNickname('a'.repeat(81)).valid, false);
+  assert.equal(validateAntigravityNickname('a@b.example').errorCode, 'ERROR_ANTIGRAVITY_LABEL_CONTAINS_EMAIL');
+});
+
+test('R03-05 transport phân biệt CLI vắng, hết thời gian, kết quả hỏng và thiếu người dùng', async () => {
+  const inputs = [
+    [{ stdout: '{"ok":false,"has_antigravity_cli":false,"reason":"AGY_NOT_FOUND"}' }, 'AGY_NOT_FOUND', false],
+    [{ stdout: '{"ok":false,"has_antigravity_cli":true,"reason":"NOT_SIGNED_IN"}' }, 'NOT_SIGNED_IN', true],
+    [{ stdout: '{"ok":false,"has_antigravity_cli":true,"reason":"INSPECT_TIMEOUT"}' }, 'INSPECT_TIMEOUT', true],
+    [{ exitCode: 'ETIMEDOUT' }, 'INSPECT_TIMEOUT', null],
+    [{ stdout: '{invalid' }, 'INSPECT_PARSE_FAILED', null],
+  ];
+  for (const [result, reason, hasAntigravityCli] of inputs) {
+    const inspection = await inspectAntigravityWindowsSubsystemDistribution(
+      { distributionName: 'Fixture-Linux', linuxUser: 'owner' },
+      { executeCommand: async () => result });
+    assert.equal(inspection.reason, reason);
+    assert.equal(inspection.hasAntigravityCli, hasAntigravityCli);
+    assert.equal(inspection.accountEmail, null);
+    assert.equal(Number.isFinite(Date.parse(inspection.inspectedAtUtc)), true);
+  }
+  const missingUser = await inspectAntigravityWindowsSubsystemDistribution(
+    { distributionName: 'Fixture-Linux' }, { executeCommand: async () => ({ stdout: '' }) });
+  assert.equal(missingUser.reason, 'LINUX_USER_NOT_FOUND');
+  assert.equal(missingUser.hasAntigravityCli, null);
+});
+
+test('R03-03/07/08/12 Standby tạo ô tuần tự, bỏ qua tên trùng và bảo vệ Linux cá nhân', async (testContext) => {
+  const created = [];
+  const unregistered = [];
+  let templateHasCli = false;
+  const fixture = await createFixtureApplication(testContext, {
+    /** Trả các loại không gian và ghi nhận tác dụng phụ giả. */
+    async executeAntigravityWindowsSubsystemCommand(_executable, commandArguments) {
+      if (commandArguments[0] === '--list') {
+        const names = ['harness-agy-slot-1', 'Template-Linux', 'Personal-Linux', ...created];
+        const listing = commandArguments[1] === '--quiet' ? names.join('\n') :
+          names.map((name, index) => name + ' Stopped ' + (index === 0 ? '1' : '2')).join('\n');
+        return { stdout: listing };
+      }
+      if (commandArguments[0] === '--unregister') {
+        unregistered.push(commandArguments[1]);
+        return { exitCode: 0 };
+      }
+      if (commandArguments.includes('/bin/ls')) return { stdout: 'owner\n' };
+      const hasAntigravityCli = commandArguments[1] === 'Template-Linux' && templateHasCli;
+      return { stdout: JSON.stringify({ ok: false, has_antigravity_cli: hasAntigravityCli,
+        reason: hasAntigravityCli ? 'NOT_SIGNED_IN' : 'AGY_NOT_FOUND' }) };
+    },
+    /** Mô phỏng import, chỉ chấp nhận bản mẫu vừa được xác nhận. */
+    async createAntigravityWindowsSubsystemDistribution({ sourceDistributionName, newDistributionName }) {
+      assert.equal(sourceDistributionName, 'Template-Linux');
+      created.push(newDistributionName);
+    },
+  });
+  /** Gửi thao tác không kèm projectId để kiểm đường Standby. */
+  const post = (suffix, body) => fixture.request(environmentsPath + suffix, { method: 'POST', body });
+  const rejected = await post('/create', { auto: true });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_NO_TEMPLATE_AVAILABLE');
+  assert.deepEqual(created, []);
+  const protectedLinux = await post('/delete-distribution', {
+    distributionName: 'Personal-Linux', confirmDistributionName: 'Personal-Linux',
+  });
+  assert.equal(protectedLinux.status, 400);
+  assert.equal(protectedLinux.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PERSONAL_LINUX_PROTECTED');
+  assert.deepEqual(unregistered, []);
+  templateHasCli = true;
+  assert.equal((await post('/inspect', { distributionName: 'Template-Linux' })).body.environment.hasAntigravityCli, true);
+  // F-02: nguồn có cờ true cũ phải bị loại nếu CLI vừa bị gỡ.
+  templateHasCli = false;
+  const staleTemplate = await post('/create', { auto: true });
+  assert.equal(staleTemplate.status, 400);
+  assert.equal(staleTemplate.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_NO_TEMPLATE_AVAILABLE');
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('template-linux').hasAntigravityCli, false);
+  assert.deepEqual(created, []);
+  templateHasCli = true;
+  assert.equal((await post('/inspect', { distributionName: 'Template-Linux' })).body.environment.hasAntigravityCli, true);
+  const responses = await Promise.all([post('/create', { auto: true }), post('/create', { auto: true })]);
+  assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+  assert.deepEqual(created, ['Harness-AGY-Slot-2', 'Harness-AGY-Slot-3']);
+  for (const response of responses) {
+    const entry = response.body.environments.find((environment) => environment.distributionName === response.body.distributionName);
+    assert.equal(entry.inspectReason, 'NOT_SIGNED_IN');
+    assert.equal(entry.accountEmail, null);
+    assert.equal(entry.hasAntigravityCli, true);
+  }
+  const cachePath = filePath.join(fixture.dataDirectory, 'antigravity-wsl-ui-cache.json');
+  fileSystem.writeFileSync(cachePath, '{"schemaVersion":2,"entries":{}}');
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).size, 0);
+  fileSystem.writeFileSync(cachePath, Buffer.alloc(1024 * 1024 + 1, 32));
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).size, 0);
+});
+
+test('F-05 chừa chỗ trong cache trước tar và import, chỉ dọn tên đã biến mất', async (testContext) => {
+  const names = Array.from({ length: 512 }, (_, index) => 'Fixture-Linux-' + (index + 1));
+  const timestamp = new Date(fixtureTime).toISOString();
+  const orphan = names.at(-1);
+  for (const hasOrphan of [false, true]) {
+    const liveNames = hasOrphan ? names.slice(0, -1) : [...names];
+    const calls = [];
+    let inventoryUnavailable = hasOrphan;
+    const fixture = await createFixtureApplication(testContext, {
+      /** Đi qua transport thật với argv WSL và archive giả. */
+      async executeAntigravityWindowsSubsystemCommand(_executable, argumentsList, options) {
+        if (argumentsList[0] === '--list') {
+          if (inventoryUnavailable && argumentsList.includes('--quiet')) return { exitCode: 1 };
+          const listing = argumentsList.includes('--quiet') ? liveNames.join('\n') :
+            liveNames.map((name) => name + ' Stopped 2').join('\n');
+          return { stdout: listing };
+        }
+        if (argumentsList.includes('/bin/ls')) return { stdout: 'owner\n' };
+        if (argumentsList.includes('/bin/tar')) {
+          calls.push('tar');
+          fileSystem.writeSync(options.stdio[1], 'fixture archive without credentials');
+          return { exitCode: 0 };
+        }
+        if (argumentsList[0] === '--import') {
+          calls.push('import');
+          liveNames.push(argumentsList[1]);
+          return { exitCode: 0 };
+        }
+        return { stdout: '{"ok":false,"has_antigravity_cli":true,"reason":"NOT_SIGNED_IN"}' };
+      },
+    },
+    /** Nạp 512 mục trước khi runtime đọc cache lúc khởi động. */
+    (dataDirectory) => {
+      const cache = new Map(names.map((distributionName) => [distributionName.toLowerCase(), {
+        distributionName, detectedLinuxUser: 'owner', accountEmail: null, planTier: null, planBadge: 'UNKNOWN',
+        hasAntigravityCli: true, inspectReason: 'NOT_SIGNED_IN', nickname: null, inspectedAtUtc: timestamp, updatedAtUtc: timestamp,
+      }]));
+      writeAntigravityWslUiCache(dataDirectory, cache);
+    });
+    /** Gửi auto-create và để transport dùng danh sách mock ở thời điểm gọi. */
+    const create = () => fixture.request(environmentsPath + '/create', { method: 'POST', body: { auto: true } });
+    if (hasOrphan) {
+      assert.equal((await create()).status, 502);
+      assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).size, 512);
+      assert.deepEqual(calls, []);
+      inventoryUnavailable = false;
+    }
+    const response = await create();
+    assert.equal(response.status, hasOrphan ? 200 : 400);
+    assert.deepEqual(calls, hasOrphan ? ['tar', 'import'] : []);
+    const cache = readAntigravityWslUiCache(fixture.dataDirectory);
+    assert.equal(cache.size, 512);
+    assert.equal(cache.has(orphan.toLowerCase()), !hasOrphan);
+    if (hasOrphan) assert.equal(cache.has(response.body.distributionName.toLowerCase()), true);
+    else assert.equal(response.body.error, 'ERROR_ANTIGRAVITY_UI_CACHE_FULL');
+  }
+});
+
+test('R03-10/11 inspect đến muộn bị loại sau đăng xuất, đổi tài khoản và xóa', async (testContext) => {
+  let pendingInspection = null;
+  let signOutExitCode = 0;
+  let unregisterExitCode = 2;
+  let removed = false;
+  const distributionName = 'Work-Alpha';
+  const fixture = await createFixtureApplication(testContext, {
+    /** Cho phép trả kết quả CLI cũ sau khi thao tác mới đã ghi xong. */
+    async executeAntigravityWindowsSubsystemCommand(_executable, commandArguments) {
+      if (commandArguments[0] === '--list') return { stdout: removed
+        ? distributionListing.split('\r\n').filter((line) => !line.includes(distributionName)).join('\r\n')
+        : distributionListing };
+      if (commandArguments[0] === '--unregister') {
+        if (unregisterExitCode === 0) removed = true;
+        return { exitCode: unregisterExitCode };
+      }
+      if (commandArguments.includes('/bin/ls')) return { stdout: 'owner\n' };
+      if (commandArguments.includes('--sign-out')) return { exitCode: signOutExitCode };
+      const delayed = pendingInspection;
+      if (delayed) {
+        // Chỉ giữ lượt POST /inspect cũ. Lượt xác minh mới của delete phải được trả ngay.
+        pendingInspection = null;
+        delayed.started.resolve();
+        await delayed.released.promise;
+      }
+      return { stdout: JSON.stringify({
+        ok: true, has_antigravity_cli: true, email: 'late-account@example.test', plan_tier: 'Google AI Ultra',
+      }) };
+    },
+    /** Giữ OAuth giả ở bước nhập mã cho tới khi test hủy qua API. */
+    spawnAntigravityWindowsSubsystemSignIn() {
+      const childProcess = new EventEmitter();
+      childProcess.stdin = new PassThrough();
+      childProcess.stdout = new PassThrough();
+      /** Mô phỏng CLI thoát khi nhận tín hiệu hủy. */
+      const finish = () => childProcess.emit('close', 1);
+      childProcess.stdin.once('finish', finish);
+      childProcess.kill = finish;
+      queueMicrotask(() => childProcess.stdout.write(
+        '{"event":"auth_url","url":"https://accounts.google.com/o/oauth2/v2/auth?state=fixture"}\n'));
+      return childProcess;
+    },
+  });
+  /** Gửi yêu cầu vòng đời qua HTTP bằng Owner fixture. */
+  const post = (operation, body = {}) => fixture.request(environmentsPath + operation, {
+    method: 'POST', body: { distributionName, ...body },
+  });
+  assert.equal((await post('/inspect')).body.environment.planBadge, 'ULTRA');
+  assert.equal((await post('/nickname', { nickname: 'Ô thử' })).status, 200);
+  /** Giữ phản hồi quét tới sau commit vòng đời và xác nhận backend bỏ dữ liệu cũ. */
+  async function verifyStaleInspection(operation) {
+    const delay = { started: Promise.withResolvers(), released: Promise.withResolvers() };
+    pendingInspection = delay;
+    const staleResponse = post('/inspect');
+    await delay.started.promise;
+    try {
+      await operation();
+    } finally {
+      pendingInspection = null;
+      delay.released.resolve();
+    }
+    const result = await staleResponse;
+    assert.equal(result.status, 409);
+    assert.equal(result.body.error, 'ERROR_ANTIGRAVITY_INSPECT_STALE');
+  }
+  await verifyStaleInspection(async () => { assert.equal((await post('/sign-out')).status, 200); });
+  let cacheEntry = readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha');
+  assert.equal(cacheEntry.accountEmail, null);
+  assert.equal(cacheEntry.nickname, 'Ô thử');
+  assert.equal((await post('/inspect')).status, 200);
+  await verifyStaleInspection(async () => {
+    const signIn = await post('/sign-in', { replaceExisting: true });
+    assert.equal(signIn.status, 200);
+    const cancelled = await fixture.request(environmentsPath + '/sign-in/cancel', {
+      method: 'POST', body: { loginId: signIn.body.loginId },
+    });
+    assert.equal(cancelled.body.state, 'CANCELLED');
+  });
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha').accountEmail, null);
+  assert.equal((await post('/inspect')).status, 200);
+  signOutExitCode = 2;
+  assert.equal((await post('/sign-out')).status, 502);
+  cacheEntry = readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha');
+  assert.equal(cacheEntry.accountEmail, null);
+  assert.equal(cacheEntry.planBadge, 'UNKNOWN');
+  assert.equal(cacheEntry.inspectReason, 'INSPECT_TIMEOUT');
+  assert.equal((await post('/inspect')).status, 200);
+  assert.equal((await post('/delete-distribution', { confirmDistributionName: 'XOA' })).status, 400);
+  assert.equal((await post('/delete-distribution', { confirmDistributionName: distributionName })).status, 502);
+  cacheEntry = readAntigravityWslUiCache(fixture.dataDirectory).get('work-alpha');
+  assert.equal(cacheEntry.accountEmail, null);
+  assert.equal(cacheEntry.nickname, 'Ô thử');
+  assert.equal((await post('/inspect')).status, 200);
+  unregisterExitCode = 0;
+  await verifyStaleInspection(async () => {
+    assert.equal((await post('/delete-distribution', { confirmDistributionName: distributionName })).status, 200);
+  });
+  assert.equal(readAntigravityWslUiCache(fixture.dataDirectory).has('work-alpha'), false);
+});
+
+test('R03-01 khởi động ứng dụng lại giữ metadata đã quét và không đánh thức ô đang dừng', async (testContext) => {
+  const fixture = await createFixtureApplication(testContext, {
+    /** Chỉ trả list, user và kết quả statusLine cho lượt quét đầu. */
+    async executeAntigravityWindowsSubsystemCommand(_executable, commandArguments) {
+      if (commandArguments[0] === '--list') return { stdout: distributionListing };
+      if (commandArguments.includes('/bin/ls')) return { stdout: 'owner\n' };
+      return { stdout: '{"ok":true,"has_antigravity_cli":true,"email":"restart@example.test","plan_tier":"Google AI Pro"}' };
+    },
+  });
+  assert.equal((await fixture.request(environmentsPath + '/inspect', {
+    method: 'POST', body: { distributionName: 'Work-Alpha' },
+  })).status, 200);
+  await fixture.application.close();
+  const commands = [];
+  const restarted = createHarnessServer({
+    repoRoot: fixture.projectDirectory, ['dataDir']: fixture.dataDirectory, expectedPassword: fixture.fixturePasscode,
+    m32: {
+      policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)),
+      authRoots: [filePath.join(fixture.dataDirectory, 'profiles')],
+      /** Ghi argv để kiểm lần đọc cache chỉ gọi list. */
+      async executeAntigravityWindowsSubsystemCommand(_executable, commandArguments) {
+        commands.push(commandArguments);
+        return { stdout: distributionListing };
+      },
+    },
+  });
+  try {
+    const login = restarted.engine.login({ username: 'owner', password: fixture.fixturePasscode });
+    const result = await restarted.engine.orchestrationRequest('antigravityWindowsSubsystemEnvironments', login.token, {});
+    const environment = result.environments.find((entry) => entry.distributionName === 'Work-Alpha');
+    assert.equal(environment.accountEmail, 'restart@example.test');
+    assert.equal(environment.planBadge, 'PRO');
+    assert.equal(environment.runtimeState, 'Stopped');
+    assert.deepEqual(commands, [['--list', '--verbose']]);
+  } finally {
+    await restarted.close();
+  }
 });
 
 test('UAT 3.2 tạo WSL2 qua tar loại credential trước import và dọn archive khi thành công hoặc lỗi', async (testContext) => {
@@ -1667,12 +2096,14 @@ test('UAT 3.2 tạo WSL2 qua tar loại credential trước import và dọn arc
 test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và xác nhận xóa đúng distro WSL2', async (testContext) => {
   const loginPath = environmentsPath + '/sign-in';
   const authorizationUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=fixture';
-  const signedOutDistributions = new Set();
+  const signedOutDistributions = new Set(['Work-Beta']);
   const removedDistributions = new Set();
   const childProcesses = [];
   const lifecycleEvents = [];
   const receivedCodes = [];
   let issueInvalidAuthorizationUrl = false;
+  let pausedListing = null;
+  let gammaHasCli = true;
   const fixture = await createFixtureApplication(testContext, {
     /** Lệnh fixture chỉ mô phỏng phản hồi WSL, việc gỡ binding vẫn đi qua SQLite và tệp cấu hình thật của fixture. */
     async executeAntigravityWindowsSubsystemCommand(executable, commandArguments, options) {
@@ -1680,6 +2111,11 @@ test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và
       assert.equal(options.shell, false);
       const distributionName = commandArguments[1];
       if (commandArguments[0] === '--list') {
+        const pendingListing = pausedListing;
+        if (pendingListing) {
+          pendingListing.started.resolve();
+          await pendingListing.released.promise;
+        }
         const listing = distributionListing.split('\r\n').filter((line) =>
           !removedDistributions.has(line.trim().split(/\s+/u).filter((word) => word !== '*')[0])).join('\r\n');
         return { stdout: Buffer.from(listing, 'utf16le') };
@@ -1701,10 +2137,15 @@ test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và
       if (commandArguments.includes('/usr/bin/timeout')) {
         return { stdout: Buffer.from(JSON.stringify({ identity_digest: (distributionName === 'Work-Beta' ? 'b' : 'a').repeat(64) })) };
       }
-      if (signedOutDistributions.has(distributionName)) {
-        return { stdout: Buffer.from(JSON.stringify({ reason: 'NOT_SIGNED_IN' })) };
+      if (distributionName === 'Work-Gamma' && !gammaHasCli) {
+        return { stdout: '{"ok":false,"has_antigravity_cli":false,"reason":"AGY_NOT_FOUND"}' };
       }
-      return { stdout: Buffer.from(JSON.stringify({ email: 'fixture-wsl@example.test', plan_tier: 'Google AI Pro' })) };
+      if (signedOutDistributions.has(distributionName)) {
+        return { stdout: Buffer.from(JSON.stringify({ ok: false, has_antigravity_cli: true, reason: 'NOT_SIGNED_IN' })) };
+      }
+      return { stdout: Buffer.from(JSON.stringify({
+        ok: true, has_antigravity_cli: true, email: 'fixture-wsl@example.test', plan_tier: 'Google AI Pro',
+      })) };
     },
     /** Tạo tiến trình OAuth giả với stdin thật để kiểm mã được gửi qua pipe và EOF kết thúc đúng tiến trình. */
     spawnAntigravityWindowsSubsystemSignIn(executable, commandArguments, options) {
@@ -1766,7 +2207,8 @@ test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và
 
   const inspected = await post(environmentsPath + '/inspect', alpha);
   assert.equal(inspected.body.environment.accountEmail, 'fixture-wsl@example.test');
-  const started = await post(loginPath, alpha);
+  assert.equal((await post(loginPath, alpha)).status, 409);
+  const started = await post(loginPath, { ...alpha, replaceExisting: true });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   const { loginId: loginIdentifier } = started.body;
   assert.equal(started.body.authorizationUrl, authorizationUrl);
@@ -1789,6 +2231,7 @@ test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và
   childProcesses[0].finish(0);
   assert.equal((await request(loginQuery(loginIdentifier))).body.state, 'COMPLETED');
 
+  assert.equal((await post(environmentsPath + '/inspect', beta)).body.environment.hasAntigravityCli, true);
   const cancelledAttempt = await post(loginPath, beta);
   const cancelled = await post(loginPath + '/cancel', { loginId: cancelledAttempt.body.loginId });
   assert.equal(cancelled.body.state, 'CANCELLED');
@@ -1823,9 +2266,38 @@ test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và
   assert.deepEqual(lifecycleEvents.slice(-2), [['stop', beta.distributionName], ['unregister', beta.distributionName]]);
 
   const gamma = { distributionName: 'Work-Gamma', linuxUser: 'fixture-owner' };
+  assert.equal((await post(environmentsPath + '/inspect', gamma)).body.environment.hasAntigravityCli, true);
   assert.equal((await post(bindingsPath, gamma)).status, 201);
+  // F-02: CLI bị gỡ sau bind. Lượt xóa phải giữ nguyên cấu hình và không chạy unregister.
+  gammaHasCli = false;
+  const previousBindings = readAntigravityWindowsSubsystemProfileFile(dataDirectory);
+  const protectedGamma = await post(deletePath, { distributionName: gamma.distributionName, confirmDistributionName: gamma.distributionName });
+  assert.equal(protectedGamma.status, 400);
+  assert.equal(protectedGamma.body.error, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PERSONAL_LINUX_PROTECTED');
+  assert.equal(removedDistributions.has(gamma.distributionName), false);
+  assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory), previousBindings);
+  assert.equal(readAntigravityWslUiCache(dataDirectory).get('work-gamma').hasAntigravityCli, false);
+  gammaHasCli = true;
   assert.equal((await post(deletePath, { distributionName: gamma.distributionName, confirmDistributionName: gamma.distributionName })).status, 200);
   assert.deepEqual(readAntigravityWindowsSubsystemProfileFile(dataDirectory), []);
+  // F-03: một tài khoản khác còn Gmail trong danh sách khi phiên đang nộp mã bị thu hồi.
+  const anotherEnvironment = await post(environmentsPath + '/inspect', { distributionName: 'Other-Account' });
+  assert.equal(anotherEnvironment.body.environment.accountEmail, 'fixture-wsl@example.test');
+  const revokedAttempt = await post(loginPath, alpha, anotherOwner.token);
+  assert.equal(revokedAttempt.status, 200);
+  const listing = { started: Promise.withResolvers(), released: Promise.withResolvers() };
+  pausedListing = listing;
+  const pendingSubmission = post(loginPath + '/submit-code', {
+    loginId: revokedAttempt.body.loginId, authorizationCode: 'fixture/revoked',
+  }, anotherOwner.token);
+  try {
+    await Promise.race([listing.started.promise, pendingSubmission.then(() => assert.fail('Phải chờ lượt liệt kê'))]);
+    assert.equal(application.engine.logout(anotherOwner.token).ok, true);
+  } finally {
+    pausedListing = null;
+    listing.released.resolve();
+  }
+  assert.deepEqual(await pendingSubmission, { status: 401, body: { ok: false, status: 401, error: 'UNAUTHORIZED' } });
   assert.equal((await post(loginPath, alpha)).status, 200);
   await application.close();
   assert.deepEqual(lifecycleEvents.at(-1), ['stop', alpha.distributionName]);

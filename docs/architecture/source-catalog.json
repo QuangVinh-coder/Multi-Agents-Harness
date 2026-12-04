@@ -137,7 +137,7 @@
     },
     {
       "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_inspect_account.py",
-      "sha256": "d6f4408f4f9f289df1f9f9db00107b2f2bb56d99dbe7d963940f23c7559cf7f3"
+      "sha256": "a604ee4aaa439ac831908f2bc6f528687610df1f76fe49fa0a623de31a0fd447"
     },
     {
       "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_run_in_profile.sh",

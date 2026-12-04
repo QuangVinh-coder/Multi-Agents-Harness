@@ -4,6 +4,7 @@ Doc Gmail va goi (plan_tier) cua tai khoan Antigravity trong WSL2 thong qua hook
 Tuan thu POL-02 (khong mo hay doc tep OAuth) va POL-03 (chan tuyet doi binary /mnt/* hoac .exe/MZ).
 """
 import fcntl
+import errno
 import json
 import os
 import pathlib
@@ -20,6 +21,7 @@ MAX_WAIT_SECONDS = 13.0
 
 
 def resolve_linux_antigravity_binary() -> str | None:
+    """Tìm agy Linux và loại trình chạy Windows kể cả khi đi qua liên kết."""
     candidates = [
         pathlib.Path.home() / ".local" / "bin" / "agy",
         pathlib.Path("/usr/local/bin/agy"),
@@ -29,7 +31,10 @@ def resolve_linux_antigravity_binary() -> str | None:
         try:
             resolved = candidate.resolve(strict=True)
             resolved_text = str(resolved)
-            if resolved_text.startswith("/mnt/") or resolved_text.lower().endswith(".exe"):
+            if (candidate.is_symlink() and candidate.readlink().suffix.lower() == ".exe"
+                    or resolved_text.startswith("/mnt/")
+                    or resolved_text.lower().endswith(".exe")
+                    or not resolved.is_file()):
                 continue
             if not os.access(resolved_text, os.X_OK):
                 continue
@@ -42,10 +47,29 @@ def resolve_linux_antigravity_binary() -> str | None:
     return None
 
 
+def account_session_is_absent() -> bool:
+    """Chỉ kiểm sự tồn tại của dấu phiên. Nếu không thể xác nhận, giữ trạng thái chưa rõ."""
+    configuration_home = pathlib.Path.home() / ".gemini"
+    for session_file in (
+        configuration_home / "antigravity-cli" / "antigravity-oauth-token",
+        configuration_home / "antigravity" / "account_metadata.json",
+    ):
+        try:
+            session_file.lstat()
+        except OSError as error:
+            if error.errno == errno.ENOENT:
+                continue
+        return False
+    return True
+
+
 def main() -> int:
+    """Đọc địa chỉ và gói do statusLine xuất ra cho yêu cầu của Owner."""
     antigravity_binary = resolve_linux_antigravity_binary()
     if not antigravity_binary:
-        sys.stdout.write(json.dumps({"ok": False, "reason": "AGY_NOT_FOUND"}) + "\n")
+        sys.stdout.write(json.dumps({
+            "ok": False, "has_antigravity_cli": False, "reason": "AGY_NOT_FOUND"
+        }) + "\n")
         return 0
 
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -125,21 +149,21 @@ def main() -> int:
                 captured = json.loads(output_file.read_text(encoding="utf-8"))
                 email_text = captured.get("email")
                 plan_text = captured.get("plan_tier")
-                sys.stdout.write(
-                    json.dumps(
-                        {
-                            "ok": bool(email_text),
-                            "email": email_text.strip() if isinstance(email_text, str) and "@" in email_text else None,
-                            "plan_tier": plan_text.strip() if isinstance(plan_text, str) and plan_text.strip() else None,
-                        }
-                    )
-                    + "\n"
-                )
-                return 0
+                if isinstance(email_text, str) and "@" in email_text:
+                    sys.stdout.write(json.dumps({
+                        "ok": True,
+                        "has_antigravity_cli": True,
+                        "email": email_text.strip(),
+                        "plan_tier": plan_text.strip() if isinstance(plan_text, str) and plan_text.strip() else None,
+                    }) + "\n")
+                    return 0
             except Exception:
                 pass
 
-    sys.stdout.write(json.dumps({"ok": False, "reason": "NO_ACCOUNT_OR_SIGN_IN_REQUIRED"}) + "\n")
+    reason = "NOT_SIGNED_IN" if account_session_is_absent() else "INSPECT_TIMEOUT"
+    sys.stdout.write(json.dumps({
+        "ok": False, "has_antigravity_cli": True, "reason": reason
+    }) + "\n")
     return 0
 
 

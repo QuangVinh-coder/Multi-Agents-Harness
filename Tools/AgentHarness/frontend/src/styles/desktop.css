@@ -297,6 +297,36 @@ dl, pre { margin: 7px 0; }
 .provider-section summary { padding: 4px; border-radius: 5px; color: var(--muted); }
 .provider-section .account-card { margin-top: 10px; }
 .provider-section .account-card, .local-account-card { background: var(--surface); }
+.antigravity-account-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 6px 10px;
+  overflow-wrap: anywhere;
+}
+.antigravity-plan-badge {
+  display: inline-block;
+  width: fit-content;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: .75rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.antigravity-plan-badge[data-plan="ULTRA"] { color: #38186a; background: #e6d7ff; }
+.antigravity-plan-badge[data-plan="PRO"] { color: #143a70; background: #d2e6ff; }
+.antigravity-plan-badge[data-plan="FREE"] { color: #134d36; background: #d4f4e2; }
+.antigravity-environments, .antigravity-environment, .account-disclosure { min-width: 0; overflow-wrap: anywhere; }
+.antigravity-environment > .account-indicator { width: fit-content; }
+.account-disclosure {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.account-disclosure > summary { cursor: pointer; font-weight: 600; }
+.account-disclosure[open] > summary { margin-bottom: 8px; }
+.account-disclosure :is(input, select) { min-width: 0; max-width: 100%; }
 .account-indicator::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: var(--success); }
 .account-indicator.inactive::before { background: var(--warning); }
 .quota-window { margin: 8px 0; }

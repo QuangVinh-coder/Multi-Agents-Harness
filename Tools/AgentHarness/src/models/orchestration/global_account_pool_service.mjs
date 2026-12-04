@@ -656,7 +656,7 @@ export function createGlobalAccountPoolService({
   });
 
   /** Cập nhật thuộc tính hồ sơ (bật/tắt, fastMode, ưu tiên, tên hiển thị) mà không mất định danh (ACC-06). */
-  function updateProfile(profileId, patch = {}, actor = 'owner') {
+  function updateProfile(profileId, patch = {}, actor = 'owner', beforeCommit = null) {
     if (!isSafeId(profileId)) throw createFileSystemError('ERR_INVALID_PROFILE_ID');
     const existing = readProfileById.get(profileId);
     if (!existing) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
@@ -705,6 +705,7 @@ export function createGlobalAccountPoolService({
         SET status = ?, fast_mode = ?, priority = ?, display_label = ?, compliance_status = ?, updated_at_utc = ?
         WHERE profile_id = ?
       `).run(nextStatus, nextFastMode, nextPriority, nextDisplayLabel, nextComplianceStatus, updatedAtUtc, profileId);
+      beforeCommit?.();
     });
     if (nextStatus === 'DISABLED') {
       adaptiveWatchdog.untrackProfile(profileId);

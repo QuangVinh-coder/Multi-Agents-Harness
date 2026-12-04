@@ -18,6 +18,11 @@ const projectRootField = 'repoRoot';
 const dataDirectoryField = 'dataDir';
 const bannerIdentifier = 'global-approval-banner';
 const testDistribution = 'Harness-Review-Linux-Alpha';
+const freeDistribution = 'Harness-Review-Linux-Free';
+const personalDistribution = 'Owner-Personal-Linux';
+const unverifiedDistribution = 'Harness-Review-Linux-Waiting';
+const ultraAccountEmail = 'alpha@example.test';
+const proAccountEmail = 'beta@example.test';
 const secondTestDistribution = 'Harness-Review-Linux-Beta';
 
 /** Dùng gói đã qua Clean-Room nếu host cung cấp và kiểm manifest trước khi import. */
@@ -186,10 +191,26 @@ for (const target of ['source', 'portable']) {
           executeAntigravityWindowsSubsystemCommand: async (_executable, argumentsList) => {
             if (argumentsList[0] === '--list') {
               return { stdout: Buffer.from('NAME   STATE   VERSION\r\n* ' + testDistribution + '   Stopped   2\r\n  ' +
-                secondTestDistribution + '   Stopped   2\r\n', 'utf16le') };
+                secondTestDistribution + '   Stopped   2\r\n  ' + freeDistribution + '   Stopped   2\r\n  ' +
+                personalDistribution + '   Stopped   2\r\n  ' + unverifiedDistribution + '   Stopped   2\r\n', 'utf16le') };
             }
-            const accountDigest = (argumentsList[1] === secondTestDistribution ? 'b' : 'a').repeat(64);
-            return { stdout: Buffer.from(JSON.stringify({ identity_digest: accountDigest })) };
+            if (argumentsList.includes('/bin/ls')) return { stdout: 'owner\n' };
+            const distributionName = argumentsList[1];
+            if (argumentsList.includes('/usr/bin/timeout')) {
+              const accountDigest = (distributionName === secondTestDistribution ? 'b' : 'a').repeat(64);
+              return { stdout: JSON.stringify({ identity_digest: accountDigest }) };
+            }
+            if (distributionName === personalDistribution) {
+              return { stdout: JSON.stringify({ ok: false, has_antigravity_cli: false, reason: 'AGY_NOT_FOUND' }) };
+            }
+            if (distributionName === unverifiedDistribution) {
+              return { stdout: '{"ok":false,"has_antigravity_cli":true,"reason":"INSPECT_TIMEOUT"}' };
+            }
+            const email = distributionName === testDistribution ? ultraAccountEmail :
+              distributionName === secondTestDistribution ? proAccountEmail : 'free@example.test';
+            const planTier = distributionName === testDistribution ? 'Google AI Ultra' :
+              distributionName === secondTestDistribution ? 'Google AI Pro' : 'Starter Quota';
+            return { stdout: JSON.stringify({ ok: true, has_antigravity_cli: true, email, plan_tier: planTier }) };
           },
           antigravityWindowsSubsystemChatFixture: (registration) => ({
             async collect() {
@@ -247,9 +268,22 @@ for (const target of ['source', 'portable']) {
       await saveScreenshot(mobile, target, 'mobile-390x844-chat-banner-dark');
       await mobile.getByTestId('mobile-nav-accounts').tap();
       await expect(mobile.getByTestId('global-approval-banner-count')).toHaveText('1');
+      await mobile.getByTestId('btn-usage-add-account').and(mobile.locator('[data-provider="antigravity"]')).tap();
+      const mobileAccountDialog = mobile.getByRole('dialog', { name: 'Thêm tài khoản Antigravity' });
+      const mobileAlphaCard = mobileAccountDialog.getByTestId('wsl-environment-' + testDistribution);
+      await expect(mobileAlphaCard.locator('[data-plan="ULTRA"]')).toBeVisible({ timeout: 30_000 });
+      await expect(mobileAccountDialog.getByTestId('wsl-personal-linux-section')).toBeVisible({ timeout: 30_000 });
+      assert.equal(await mobileAccountDialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+      await saveScreenshot(mobile, target, 'mobile-390x844-antigravity-dark');
+      await mobileAccountDialog.getByRole('button', { name: 'Hủy', exact: true }).tap();
       await mobile.getByTestId('theme-toggle').tap();
       await expect(mobile.locator('html')).toHaveAttribute('data-theme', 'light');
       await expect(mobile.locator('body')).toHaveCSS('background-color', 'rgb(245, 247, 250)');
+      await mobile.getByTestId('btn-usage-add-account').and(mobile.locator('[data-provider="antigravity"]')).tap();
+      await expect(mobileAlphaCard.locator('[data-plan="ULTRA"]')).toBeVisible();
+      assert.equal(await mobileAccountDialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+      await saveScreenshot(mobile, target, 'mobile-390x844-antigravity-light');
+      await mobileAccountDialog.getByRole('button', { name: 'Hủy', exact: true }).tap();
       await saveScreenshot(mobile, target, 'mobile-390x844-accounts-banner-light');
       await verifyApprovalDecision(mobile, false);
       await verifyMobileTabs(mobile);
@@ -315,22 +349,56 @@ for (const target of ['source', 'portable']) {
       await expect(desktop.getByTestId('global-approval-banner-count')).toHaveText('1', { timeout: 5000 });
       await desktop.getByTestId('btn-usage-add-account').and(desktop.locator('[data-provider="antigravity"]')).click();
       const dialog = desktop.getByRole('dialog', { name: 'Thêm tài khoản Antigravity' });
-      await expect(dialog.getByText(testDistribution, { exact: true })).toBeVisible();
-      await expect(dialog.getByText(secondTestDistribution, { exact: true })).toBeVisible();
+      const alphaCard = dialog.getByTestId('wsl-environment-' + testDistribution);
+      const betaCard = dialog.getByTestId('wsl-environment-' + secondTestDistribution);
+      await expect(alphaCard.getByText(ultraAccountEmail, { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(betaCard.getByText(proAccountEmail, { exact: true })).toBeVisible({ timeout: 30_000 });
+      await expect(alphaCard.locator('[data-plan="ULTRA"]')).toBeVisible();
+      await expect(betaCard.locator('[data-plan="PRO"]')).toBeVisible();
+      await expect(dialog.getByTestId('wsl-environment-' + freeDistribution).locator('[data-plan="FREE"]'))
+        .toBeVisible({ timeout: 30_000 });
+      // F-06: chờ timeout đã hiển thị rồi kiểm hành động chính và đường quét lại.
+      const unverifiedCard = dialog.getByTestId('wsl-environment-' + unverifiedDistribution);
+      await expect(unverifiedCard.getByText('Chưa nhận diện được tài khoản trong thời gian chờ.', { exact: false }))
+        .toBeVisible({ timeout: 30_000 });
+      await expect(unverifiedCard.getByRole('button', { name: 'Chưa đủ căn cứ — Hãy quét lại', exact: true })).toBeDisabled();
+      await expect(unverifiedCard.getByRole('button', { name: 'Đăng nhập Google', exact: true })).toHaveCount(0);
+      await unverifiedCard.getByText('Tùy chọn khác', { exact: true }).click();
+      await expect(unverifiedCard.getByRole('button', { name: 'Quét lại gói', exact: true })).toBeEnabled();
+      await unverifiedCard.getByText('Tùy chọn khác', { exact: true }).click();
+      assert.doesNotMatch(await dialog.innerText(), /\bWSL 2\b|\bdistro\b|User Linux/iu);
+      const personalSection = dialog.getByTestId('wsl-personal-linux-section');
+      await expect(personalSection).toBeVisible({ timeout: 30_000 });
+      await personalSection.locator('summary').click();
+      await expect(personalSection.getByText(personalDistribution, { exact: true })).toBeVisible();
+      await expect(personalSection.getByRole('button')).toHaveCount(0);
+      await alphaCard.getByText('Tùy chọn khác', { exact: true }).click();
+      await alphaCard.getByText('Chi tiết kỹ thuật', { exact: true }).click();
+      await expect(alphaCard.getByLabel('User Linux')).toHaveValue('owner');
+      await alphaCard.getByText('Tùy chọn khác', { exact: true }).click();
+      const freeCard = dialog.getByTestId('wsl-environment-' + freeDistribution);
+      await freeCard.getByText('Tùy chọn khác', { exact: true }).click();
+      await freeCard.getByRole('button', { name: 'Xóa không gian', exact: true }).click();
+      const confirmation = freeCard.getByLabel('Nhập XOA để xác nhận');
+      const confirmButton = freeCard.getByRole('button', { name: 'Xác nhận xóa', exact: true });
+      await confirmation.fill('sai');
+      await expect(confirmButton).toBeDisabled();
+      await confirmation.fill('XOA');
+      await expect(confirmButton).toBeEnabled();
+      await freeCard.getByRole('button', { name: 'Hủy xóa', exact: true }).click();
       await saveScreenshot(desktop, target, 'desktop-1440x900-banner-wsl2');
       // F-03: Gắn hai binding WSL2 khác digest trực tiếp qua UI, kiểm tra F5 và gỡ một binding.
-      for (const [distributionName, displayName] of [[testDistribution, 'WSL Alpha UI'], [secondTestDistribution, 'WSL Beta UI']]) {
-        const card = dialog.locator('article.desktop-card').filter({ hasText: distributionName });
-        await card.locator('input[name="linuxUser"]').fill('owner');
-        await card.locator('input[name="label"]').fill(displayName);
-        await card.getByRole('button', { name: 'Liên kết WSL2', exact: true }).click();
-        await expect(card.getByRole('button', { name: 'Gỡ', exact: true })).toBeVisible({ timeout: 10_000 });
+      for (const card of [alphaCard, betaCard]) {
+        await card.getByRole('button', { name: 'Dùng tài khoản này', exact: true }).click();
+        await expect(card.getByRole('button', { name: 'Gỡ khỏi Harness', exact: true })).toBeVisible({ timeout: 10_000 });
       }
       await dialog.getByRole('button', { name: 'Hủy', exact: true }).click();
       const accountsRegion = desktop.getByTestId('discovered-accounts');
       const sidebarQuota = desktop.getByTestId('account-quota-panel');
       /** Kiểm đồng thời Accounts, Sidebar và lựa chọn hồ sơ trong Composer cho danh sách binding WSL2. */
-      async function verifyWindowsSubsystemViews(expectedLabels, absentLabels = []) {
+      async function verifyWindowsSubsystemViews(expectedEmails, expectedLabels, absentEmails = [], absentLabels = []) {
+        for (const email of expectedEmails) await expect(accountsRegion.getByText(email, { exact: true })).toBeVisible();
+        for (const email of absentEmails) await expect(accountsRegion.getByText(email, { exact: true })).toHaveCount(0);
         for (const label of expectedLabels) {
           await expect(accountsRegion.getByText(label, { exact: true })).toBeVisible();
           await expect(sidebarQuota.getByText(label, { exact: true })).toBeVisible();
@@ -346,7 +414,9 @@ for (const target of ['source', 'portable']) {
         for (const label of expectedLabels) assert.ok(optionLabels.includes(label), JSON.stringify(optionLabels));
         for (const label of absentLabels) assert.equal(optionLabels.includes(label), false, JSON.stringify(optionLabels));
       }
-      await verifyWindowsSubsystemViews(['WSL Alpha UI', 'WSL Beta UI']);
+      const alphaLabel = 'Antigravity (Ô #1)';
+      const betaLabel = 'Antigravity (Ô #2)';
+      await verifyWindowsSubsystemViews([ultraAccountEmail, proAccountEmail], [alphaLabel, betaLabel]);
       // F-04: Lưu cấu hình phân vai đa provider (Antigravity + Codex) và kiểm tra giữ nguyên sau F5.
       await desktop.getByTestId('nav-role-routing').click();
       await desktop.getByLabel('ORCHESTRATOR Provider').selectOption('antigravity');
@@ -365,15 +435,15 @@ for (const target of ['source', 'portable']) {
       await expect(desktop.getByLabel('CTO Provider')).toHaveValue('codex');
       await expect(desktop.getByTestId('routing-model-CTO')).toHaveValue('gpt-6.2-astra');
       await desktop.getByTestId('nav-accounts-usage').click();
-      await verifyWindowsSubsystemViews(['WSL Alpha UI', 'WSL Beta UI']);
+      await verifyWindowsSubsystemViews([ultraAccountEmail, proAccountEmail], [alphaLabel, betaLabel]);
       await desktop.getByTestId('nav-accounts-usage').click();
       await desktop.getByTestId('btn-usage-add-account').and(desktop.locator('[data-provider="antigravity"]')).click();
       const reopenedDialog = desktop.getByRole('dialog', { name: 'Thêm tài khoản Antigravity' });
-      const betaCard = reopenedDialog.locator('article.desktop-card').filter({ hasText: secondTestDistribution });
-      await betaCard.getByRole('button', { name: 'Gỡ', exact: true }).click();
-      await expect(betaCard.getByRole('button', { name: 'Liên kết WSL2', exact: true })).toBeVisible({ timeout: 10_000 });
+      const reopenedBetaCard = reopenedDialog.getByTestId('wsl-environment-' + secondTestDistribution);
+      await reopenedBetaCard.getByRole('button', { name: 'Gỡ khỏi Harness', exact: true }).click();
+      await expect(reopenedBetaCard.getByRole('button', { name: 'Dùng tài khoản này', exact: true })).toBeVisible({ timeout: 10_000 });
       await reopenedDialog.getByRole('button', { name: 'Hủy', exact: true }).click();
-      await verifyWindowsSubsystemViews(['WSL Alpha UI'], ['WSL Beta UI']);
+      await verifyWindowsSubsystemViews([ultraAccountEmail], [alphaLabel], [proAccountEmail], [betaLabel]);
       await desktop.getByTestId('toggle-control').click();
       await verifyApprovalDecision(desktop, true);
       assert.deepEqual(desktopFailures, []);

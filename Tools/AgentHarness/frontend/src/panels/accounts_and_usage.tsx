@@ -206,7 +206,11 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
     return [profile.profileId, {
       ...profile,
       windows: discovery?.windows ?? profile.windows,
-      accountEmail: profile.accountEmail ?? discovery?.accountEmail ?? null,
+      accountEmail: Object.hasOwn(profile, 'accountEmail') ? profile.accountEmail : discovery?.accountEmail ?? null,
+      planTier: Object.hasOwn(profile, 'planTier') ? profile.planTier : discovery?.planTier ?? null,
+      planBadge: Object.hasOwn(profile, 'planBadge') ? profile.planBadge : discovery?.planBadge ?? null,
+      nickname: Object.hasOwn(profile, 'nickname') ? profile.nickname : discovery?.nickname ?? null,
+      distributionName: Object.hasOwn(profile, 'distributionName') ? profile.distributionName : discovery?.distributionName ?? null,
       emailMasked: profile.emailMasked ?? discovery?.emailMasked ?? null,
       capabilities: profile.capabilities ?? discovery?.capabilities ?? null,
       capabilitySnapshot: profile.capabilitySnapshot ?? discovery?.capabilitySnapshot ?? null,
@@ -322,6 +326,12 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
           const rank = profileOrder.indexOf(profileId);
           const showing = expanded.has(profileId);
           const label = profile.displayLabel ?? profile.workspaceName ?? profileId;
+          const antigravityEmail = provider === 'antigravity' ? profile.accountEmail : null;
+          const accountTitle = antigravityEmail ?? profile.nickname ?? label;
+          const rememberedName = profile.nickname ?? (profile.displayLabel &&
+            ![profileId, profile.distributionName, antigravityEmail].includes(profile.displayLabel) &&
+            !/^Harness-(?:AGY|Antigravity)-/iu.test(profile.displayLabel) ? profile.displayLabel : null);
+          const planBadge = provider === 'antigravity' && profile.planBadge !== 'UNKNOWN' ? profile.planBadge : null;
           const inactive = profile.status !== 'ACTIVE';
           const snapshotSummary = readCapabilitySnapshotSummary(profile);
           const observedLabel = formatTimestamp(snapshotSummary.observedAtUtc);
@@ -339,8 +349,16 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
             draggable={!saving} onDragStart={(event) => { setDraggedIdentifier(profileId); event.dataTransfer.setData('text/plain', profileId); }}
             onDragEnd={() => setDraggedIdentifier('')} onDragOver={(event) => { if (draggedIdentifier) event.preventDefault(); }}
             onDrop={(event) => { event.preventDefault(); void moveProfile(draggedIdentifier, rank); setDraggedIdentifier(''); }}>
-            <div className="panel-heading"><div><strong>{label}</strong>
-              {(profile.accountEmail ?? profile.emailMasked) && (profile.accountEmail ?? profile.emailMasked) !== label &&
+            <div className="panel-heading"><div>
+              <div className="antigravity-account-title"><strong
+                data-testid={antigravityEmail ? `profile-account-email-${profileId}` : undefined}>{accountTitle}</strong>
+                {planBadge && <span data-testid={`profile-plan-badge-${profileId}`}
+                  className="antigravity-plan-badge" data-plan={planBadge}>{planBadge}</span>}
+              </div>
+              {provider === 'antigravity' && rememberedName && rememberedName !== accountTitle &&
+                <p className="muted">{rememberedName}</p>}
+              {!antigravityEmail && (profile.accountEmail ?? profile.emailMasked) &&
+                (profile.accountEmail ?? profile.emailMasked) !== accountTitle &&
                 <p className="muted" data-testid={`profile-account-email-${profileId}`}>{profile.accountEmail ?? profile.emailMasked}</p>}
             </div>
               <span className={`account-indicator ${inactive ? 'inactive' : ''}`}>{inactive ? 'Đang tắt' : 'Đang hoạt động'}</span>
@@ -450,8 +468,9 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
       {authorizationUrl && <a href={authorizationUrl} target="_blank"
         {...{ [linkRelationshipAttribute]: 'noopener noreferrer' }}>Mở trang đăng nhập Codex</a>}
       {signInProvider === 'antigravity' && <>
-        <section aria-label="Antigravity Windows">
-          <h3>Antigravity Windows (agy.exe)</h3>
+        <section aria-label="Antigravity mặc định trên Windows">
+          <h3>Antigravity mặc định trên Windows</h3>
+          <p>Dùng tài khoản Antigravity đang đăng nhập sẵn trên Windows (chỉ giữ được 1 tài khoản chính; thêm nhiều tài khoản độc lập ở danh sách bên dưới).</p>
           {nativeProfileRegistered ? <p role="status">Đã liên kết tài khoản Windows.</p>
             : antigravityNativeAvailable ? <div className="stack">
               <label>Tên hiển thị / Gmail nhận diện
@@ -461,12 +480,12 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
               </label>
               <button type="button" className="primary" data-testid="btn-add-antigravity-native"
                 disabled={saving} onClick={() => {
-                  const chosenLabel = nativeDisplayLabel.trim() || 'Antigravity Windows (agy.exe)';
+                  const chosenLabel = nativeDisplayLabel.trim() || 'Antigravity mặc định trên Windows';
                   void updateProfile('/api/account-profiles', { provider: 'antigravity', workspaceType: 'PERSONAL',
                     profileId: nativeAntigravityProfileIdentifier, displayLabel: chosenLabel }, true);
-                }}>Liên kết tài khoản Antigravity trên Windows (agy.exe)</button>
+                }}>Liên kết tài khoản Windows</button>
             </div>
-              : <p>{antigravityNativeAvailable === null ? 'Đang kiểm tra agy.exe…' : 'Chưa tìm thấy agy.exe trên Windows.'}</p>}
+              : <p>{antigravityNativeAvailable === null ? 'Đang kiểm tra tài khoản Windows…' : 'Antigravity trên Windows chưa sẵn sàng.'}</p>}
         </section>
         <AntigravityWindowsSubsystemEnvironments client={client} saving={saving} setSaving={setSaving}
           setErrorMessage={setErrorMessage} setSignInMessage={setSignInMessage} onRefresh={onRefresh} onDiscover={discover} />

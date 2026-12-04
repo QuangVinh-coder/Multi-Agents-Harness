@@ -73,12 +73,18 @@ export interface CapabilitySnapshotSummary {
   reasonCode: string | null;
 }
 
+export type AntigravityPlanBadge = 'ULTRA' | 'PRO' | 'FREE' | 'UNKNOWN';
+
 export interface AccountProfile {
   profileId: string;
   projectId?: string;
   provider: string;
   displayLabel?: string | null;
   accountEmail?: string | null;
+  distributionName?: string | null;
+  planTier?: string | null;
+  planBadge?: AntigravityPlanBadge | null;
+  nickname?: string | null;
   emailMasked?: string | null;
   workspaceType?: string | null;
   workspaceName?: string | null;
@@ -119,8 +125,12 @@ export interface AntigravityWindowsSubsystemEnvironment {
   detectedLinuxUser?: string | null;
   accountEmail?: string | null;
   planTier?: string | null;
-  planBadge?: string | null;
+  planBadge?: AntigravityPlanBadge | null;
   inspectReason?: string | null;
+  hasAntigravityCli?: boolean | null;
+  nickname?: string | null;
+  inspectedAtUtc?: string | null;
+  slotNumber?: number | null;
 }
 
 const windowsSubsystemSignInStates = ['STARTING', 'WAITING_FOR_CODE', 'VERIFYING', 'COMPLETED', 'FAILED', 'CANCELLED'] as const;
@@ -285,8 +295,27 @@ export function isAntigravityWindowsSubsystemEnvironment(value: unknown): value 
     (value.detectedLinuxUser === undefined || value.detectedLinuxUser === null || typeof value.detectedLinuxUser === 'string') &&
     (value.accountEmail === undefined || value.accountEmail === null || typeof value.accountEmail === 'string') &&
     (value.planTier === undefined || value.planTier === null || typeof value.planTier === 'string') &&
-    (value.planBadge === undefined || value.planBadge === null || typeof value.planBadge === 'string') &&
-    (value.inspectReason === undefined || value.inspectReason === null || typeof value.inspectReason === 'string');
+    isOptionalAntigravityPlanBadge(value.planBadge) && isOptionalAntigravityNickname(value.nickname) &&
+    (value.inspectReason == null || ['NOT_SIGNED_IN', 'INSPECT_TIMEOUT', 'INSPECT_PARSE_FAILED',
+      'AGY_NOT_FOUND', 'LINUX_USER_NOT_FOUND'].some((reason) => reason === value.inspectReason)) &&
+    (value.hasAntigravityCli == null || typeof value.hasAntigravityCli === 'boolean') &&
+    (value.inspectedAtUtc == null || typeof value.inspectedAtUtc === 'string' &&
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u.test(value.inspectedAtUtc) &&
+      Number.isFinite(Date.parse(value.inspectedAtUtc))) &&
+    (value.slotNumber == null || typeof value.slotNumber === 'number' &&
+      Number.isSafeInteger(value.slotNumber) && value.slotNumber > 0);
+}
+
+/** Chấp nhận bốn giá trị do backend cấp, gồm trạng thái chưa xác định. */
+function isOptionalAntigravityPlanBadge(value: unknown): boolean {
+  return value == null || value === 'ULTRA' || value === 'PRO' || value === 'FREE' || value === 'UNKNOWN';
+}
+
+/** Kiểm tên hiển thị nhận qua API trước khi đưa lên thẻ tài khoản. */
+function isOptionalAntigravityNickname(value: unknown): boolean {
+  return value == null || typeof value === 'string' && value.trim() === value &&
+    value.length > 0 && value.length <= 80 && !/[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(value) &&
+    !/[^\s@<>]+@[^\s@<>.]+\.[^\s@<>.]+/u.test(value);
 }
 
 /** Kiểm khoảng 0–100 rồi làm tròn phần trăm để hiển thị. Giá trị 0% vẫn là số liệu đã biết. */
@@ -302,10 +331,11 @@ export function isAccountProfile(value: unknown): value is AccountProfile {
   if (!isRecord(value) || !isNonemptyText(value.profileId) || !isNonemptyText(value.provider)) return false;
   const optionalText = [
     'displayLabel', 'accountEmail', 'emailMasked', 'workspaceType', 'workspaceName',
-    'fastMode', 'capabilityVerificationState', 'lastErrorCode', 'updatedAtUtc',
+    'fastMode', 'capabilityVerificationState', 'lastErrorCode', 'updatedAtUtc', 'distributionName', 'planTier',
   ];
   const optionalStatus = ['projectId', 'status', 'policyStatus', authenticationStateField, 'quotaState'];
   return optionalText.every((field) => value[field] == null || typeof value[field] === 'string') &&
+    isOptionalAntigravityPlanBadge(value.planBadge) && isOptionalAntigravityNickname(value.nickname) &&
     optionalStatus.every((field) => value[field] === undefined || typeof value[field] === 'string') &&
     (value.quotaStatus === undefined || isAccountQuotaStatus(value.quotaStatus)) &&
     (value.capable === undefined || typeof value.capable === 'boolean') &&

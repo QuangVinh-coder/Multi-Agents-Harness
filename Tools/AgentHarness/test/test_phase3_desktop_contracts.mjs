@@ -14,7 +14,8 @@ import {
   isChatDeltaEvent, isChatHistorySnapshot, isChatMessageEvent, isChatRunEvent, readChatContextUsage,
 } from '../frontend/src/contracts/chat_events.ts';
 import { isWorkspaceState, isProjectSelection } from '../frontend/src/contracts/workspace_state.ts';
-import { isAccountProfiles, readAccountModels, readQuotaWindow } from '../frontend/src/contracts/account_usage.ts';
+import { isAccountProfile, isAccountProfiles, isAntigravityWindowsSubsystemEnvironment, readAccountModels,
+  readQuotaWindow } from '../frontend/src/contracts/account_usage.ts';
 import { createChatState, reduceChat } from '../frontend/src/chat/chat_reducer.ts';
 import {
   desktopPreferenceKey, readDesktopPreferences, readProjectRouting, roleRoutingKey, writeDesktopPreferences, writeProjectRouting,
@@ -141,6 +142,26 @@ test('Workspace và bể tài khoản phân biệt trạng thái rỗng, giá tr
   assert.equal(readQuotaWindow(null), null);
   assert.equal(readQuotaWindow({ ...quota, [remainingPercentageField]: 101 }), null);
   assert.deepEqual(readAccountModels({ capabilities: { models: [null, { id: 'blocked', provider: 'claude' }] } }), []);
+});
+
+test('Antigravity nhận metadata Owner có thể xóa và từ chối giá trị ngoài hợp đồng', () => {
+  const profile = { profileId: 'fixture-account', provider: 'antigravity', accountEmail: null, planTier: null,
+    planBadge: 'UNKNOWN', nickname: null, distributionName: null };
+  const environment = { distributionName: 'Fixture-Alpha', runtimeState: 'Stopped', wslVersion: 2, isWsl2: true,
+    bindingId: null, status: 'unbound', label: null, verificationState: 'UNVERIFIED', accountEmail: null,
+    nickname: 'Tài khoản thử', hasAntigravityCli: true, inspectedAtUtc: '2026-12-04T07:00:00.000Z',
+    slotNumber: 1, inspectReason: 'NOT_SIGNED_IN', planBadge: 'UNKNOWN' };
+  assert.equal(isAccountProfile(profile), true);
+  assert.equal(Object.hasOwn(profile, 'accountEmail'), true);
+  assert.equal(isAccountProfile({ ...profile, planBadge: 'VIP' }), false);
+  assert.equal(isAccountProfile({ ...profile, nickname: 'fixture@example.test' }), false);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment(environment), true);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment({ ...environment, inspectedAtUtc: null, hasAntigravityCli: null }), true);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment({ ...environment, hasAntigravityCli: 'true' }), false);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment({ ...environment, inspectedAtUtc: '2026-12-04' }), false);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment({ ...environment, planBadge: 'VIP' }), false);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment({ ...environment, slotNumber: 0 }), false);
+  assert.equal(isAntigravityWindowsSubsystemEnvironment({ ...environment, inspectReason: 'OTHER' }), false);
 });
 
 test('Lưu layout có phiên bản, cho phép khóa storage và clamp cả hai cột theo viewport', () => {

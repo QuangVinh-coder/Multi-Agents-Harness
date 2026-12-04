@@ -665,7 +665,7 @@ function writeFileAtomicallyOnSameVolume(targetPath, content, {
 
   try {
     // Cờ wx chỉ tạo tệp mới; nếu một tệp đã chiếm tên tạm thì thao tác dừng và không ghi đè nó.
-    const temporaryFileDescriptor = fileSystem.openSync(temporaryFilePath, 'wx', 0o666);
+    const temporaryFileDescriptor = fileSystem.openSync(temporaryFilePath, 'wx', requestedFileMode ?? 0o666);
     // Đóng tệp trước khi đổi tên, kể cả khi callback hoặc thao tác ghi ném lỗi.
     try {
       originalTemporaryFileInformation =

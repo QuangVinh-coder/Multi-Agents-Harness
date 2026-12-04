@@ -272,7 +272,9 @@ const orchestrationRoutes = new Map([
   ['POST /api/account-profiles/antigravity/wsl-environments/inspect', ['inspectAntigravityWindowsSubsystemEnvironment',
     ['distributionName'], ['projectId', 'linuxUser']]],
   ['POST /api/account-profiles/antigravity/wsl-environments/create', ['createAntigravityWindowsSubsystemEnvironment',
-    ['sourceDistributionName', 'newDistributionName'], ['projectId']]],
+    [], ['auto', 'sourceDistributionName', 'newDistributionName', 'projectId']]],
+  ['POST /api/account-profiles/antigravity/wsl-environments/nickname', ['setAntigravityWindowsSubsystemNickname',
+    ['distributionName', 'nickname'], ['projectId']]],
   ['POST /api/account-profiles/antigravity/wsl-environments/sign-in', ['startAntigravityWindowsSubsystemSignIn',
     ['distributionName'], ['linuxUser', 'replaceExisting', 'projectId']]],
   ['GET /api/account-profiles/antigravity/wsl-environments/sign-in', ['readAntigravityWindowsSubsystemSignIn', ['loginId']]],
@@ -341,6 +343,7 @@ function errorResponse(error) {
    * @returns {{ok: boolean, status: number, error: string}} Nội dung lỗi chuẩn hóa.
    */
   const fail = (status, name = code) => ({ ok: false, status, error: name });
+  if (code === 'UNAUTHORIZED') return fail(401);
   if (error?.errcode === 5 || error?.errcode === 6 || code === 'ERR_HARNESS_DB_BUSY') return fail(503, 'ERR_HARNESS_DB_BUSY');
   if (['ERR_M32_NOT_CONFIGURED', 'ERR_BROKER_BUSY', 'ERR_WORKERS_CLOSING', 'ERR_ORCHESTRATOR_CLOSING',
     'ERR_JANITOR_CLOSING', 'ERR_PROVIDER_ADAPTER_UNAVAILABLE', 'ERR_PROCESS_IDENTITY_UNKNOWN',
@@ -348,6 +351,12 @@ function errorResponse(error) {
   if (code === 'ERR_SUBAGENT_SPAWN_LOCKED') return fail(429);
   if (code === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE') return fail(503);
   if (code === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_VERSION_REQUIRED') return fail(400);
+  if (['ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_NO_TEMPLATE_AVAILABLE',
+    'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PERSONAL_LINUX_PROTECTED',
+    'ERROR_ANTIGRAVITY_UI_CACHE_FULL',
+    'ERROR_ANTIGRAVITY_LABEL_CONTAINS_EMAIL'].includes(code)) return fail(400);
+  if (code === 'ERROR_ANTIGRAVITY_INSPECT_STALE') return fail(409);
+  if (code === 'ERROR_ANTIGRAVITY_UI_CACHE_UNSAFE') return fail(503);
   if (['ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED', 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_DISTRIBUTION_EXISTS',
     'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_IN_PROGRESS', 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_REPLACE_REQUIRED',
     'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_NOT_WAITING'].includes(code)) return fail(409);
