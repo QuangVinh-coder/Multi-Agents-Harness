@@ -103,11 +103,12 @@ export function createAccountCapabilityCoordinator({ database, pool, now, isClos
   /** Ghi kết quả AGY đã đọc lúc liên kết nếu hồ sơ vẫn giữ danh tính và chưa có kết quả mới hơn. */
   function saveNativeCatalog(profile, catalog, usage) {
     const identityRevision = readIdentityRevision(profile);
-    const freshUsage = usage?.probeStatus === 'LIVE' && Date.parse(usage.validUntilUtc) > now();
+    const entitlementExpiryUtc = usage?.entitlementGroups?.validUntilUtc ?? usage?.validUntilUtc;
+    const freshUsage = usage?.probeStatus === 'LIVE' && Date.parse(entitlementExpiryUtc) > now();
     const entitlementGroups = freshUsage && usage.entitlementGroups ? {
       ...usage.entitlementGroups,
       entitlementObservedAtUtc: usage.entitlementGroups.entitlementObservedAtUtc ?? usage.observedAtUtc,
-      validUntilUtc: usage.entitlementGroups.validUntilUtc ?? usage.validUntilUtc,
+      validUntilUtc: entitlementExpiryUtc,
     } : null;
     const capabilities = buildCapabilitySnapshotV2({
       profileId: profile.profile_id, provider: 'antigravity', identityRevision,

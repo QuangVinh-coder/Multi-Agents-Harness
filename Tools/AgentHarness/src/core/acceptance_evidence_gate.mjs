@@ -20,12 +20,15 @@ const REQUIRED_ENVIRONMENTS = new Set(['REAL_RUNTIME', 'MOCK_ALLOWED']);
 const VALID_VERIFIER_KINDS = new Set([
   'WEB_BROWSER_E2E', 'WEB_REAL_SERVER_SMOKE', 'VISUAL_PARITY',
   'UNITY_EDITMODE', 'UNITY_PLAYMODE', 'UNITY_CLIENT_BUILD', 'UNITY_DEDICATED_SERVER', 'UNITY_MULTIPLAYER',
-  'DESKTOP_OS_INTERACTION', 'CLI_PROCESS_E2E', 'BACKEND_INTEGRATION', 'PORTABLE_CLEAN_ROOM', 'UNIT_TEST', 'STATIC_ANALYSIS',
+  'GAME_ENGINE_RUNTIME', 'DESKTOP_OS_INTERACTION', 'CLI_PROCESS_E2E', 'BACKEND_INTEGRATION',
+  'DATABASE_INTEGRATION', 'CLOUD_RUNTIME_VERIFICATION', 'DISTRIBUTED_SYSTEM_E2E', 'EXTERNAL_API_INTEGRATION',
+  'PORTABLE_CLEAN_ROOM', 'UNIT_TEST', 'STATIC_ANALYSIS',
 ]);
 const MOCK_OR_SYNTHETIC_ENVIRONMENTS = ['MOCKED_FIXTURE', 'API_FIXTURE', 'UNIT_MOCK', 'STATIC_READ', 'CODE_REVIEW'];
 const REAL_RUNTIME_ENVIRONMENTS = new Set([
   'REAL_SERVER_UNMOCKED', 'REAL_CLI_PROCESS', 'REAL_PORTABLE_PACKAGE', 'REAL_BROWSER_UNMOCKED', 'REAL_DESKTOP_OS',
   'REAL_BACKEND_DB', 'REAL_UNITY_EDITOR', 'REAL_UNITY_CLIENT_BUILD', 'REAL_UNITY_DEDICATED_SERVER', 'REAL_UNITY_MULTIPLAYER',
+  'REAL_GAME_ENGINE', 'REAL_CLOUD_STAGING', 'REAL_DISTRIBUTED_CLUSTER', 'REAL_EXTERNAL_SANDBOX',
 ]);
 const STATIC_OR_UNIT_VERIFIERS = new Set(['UNIT_TEST', 'STATIC_ANALYSIS']);
 const SYNTHETIC_EVIDENCE_LEVELS = new Set([...MOCK_OR_SYNTHETIC_ENVIRONMENTS, 'UNIT', ...STATIC_OR_UNIT_VERIFIERS]);
@@ -41,9 +44,14 @@ const REAL_INTERACTION_EVIDENCE_LEVELS = new Set([
   'UNITY_BUILD_REAL',
   'UNITY_DEDICATED_SERVER_REAL',
   'UNITY_MULTIPLAYER_REAL',
+  'GAME_ENGINE_REAL',
   'DESKTOP_REAL_INTERACTION',
   'CLI_REAL_PROCESS',
   'BACKEND_REAL_RUNTIME',
+  'DATABASE_REAL_RUNTIME',
+  'CLOUD_REAL_RUNTIME',
+  'DISTRIBUTED_REAL_RUNTIME',
+  'EXTERNAL_API_REAL',
   'VISUAL_PARITY_REAL',
 ]);
 
@@ -78,10 +86,12 @@ export function normalizeRequiredAcceptanceCriteria(rawCriteriaList, { includeDe
       );
     }
     const {
-      mandatory = true, requireRealInteraction = false, requiredEnvironment = 'MOCK_ALLOWED', requiredVerifierKinds,
+      mandatory = true, requireRealInteraction = false, requireRealUserJourney = false,
+      requiredEnvironment = 'MOCK_ALLOWED', requiredVerifierKinds,
       requireAllVerifierKinds, evidenceClass,
     } = criterionObject;
     if (typeof mandatory !== 'boolean' || typeof requireRealInteraction !== 'boolean' ||
+        typeof requireRealUserJourney !== 'boolean' ||
         (Object.hasOwn(criterionObject, 'requireAllVerifierKinds') && typeof requireAllVerifierKinds !== 'boolean') ||
         (Object.hasOwn(criterionObject, 'evidenceClass') && !EVIDENCE_CLASSES.includes(evidenceClass)) ||
         !REQUIRED_ENVIRONMENTS.has(requiredEnvironment) ||
@@ -100,9 +110,12 @@ export function normalizeRequiredAcceptanceCriteria(rawCriteriaList, { includeDe
     seenIdentifiers.add(lowerKey);
     normalizedList.push({
       id: identifier,
-      requireRealInteraction,
+      requireRealInteraction: requireRealInteraction || requireRealUserJourney,
+      ...(Object.hasOwn(criterionObject, 'requireRealUserJourney') ? { requireRealUserJourney } : {}),
       ...(includeDefaults || Object.hasOwn(criterionObject, 'mandatory') ? { mandatory } : {}),
-      ...(includeDefaults || Object.hasOwn(criterionObject, 'requiredEnvironment') ? { requiredEnvironment } : {}),
+      ...(includeDefaults || Object.hasOwn(criterionObject, 'requiredEnvironment')
+        ? { requiredEnvironment: requireRealUserJourney ? 'REAL_RUNTIME' : requiredEnvironment }
+        : {}),
       ...(requireAllVerifierKinds === undefined ? {} : { requireAllVerifierKinds }),
       ...(evidenceClass === undefined ? {} : { evidenceClass }),
       ...(requiredVerifierKinds === undefined ? {} : { requiredVerifierKinds: [...requiredVerifierKinds] }),
@@ -369,9 +382,11 @@ export function verifyAcceptanceEvidencePacket({
   const executionContext = resolvedPacket.executionContext ?? {};
   if (resolvedPacket.bypassMandatoryGates === true || resolvedPacket.skipGate === true ||
       resolvedPacket.trackBypass === true || resolvedPacket.bypassRequested === true ||
-      Boolean(executionContext.bypassReason) || executionContext.bypassRequested === true) {
+      resolvedPacket.skippedForQuota === true || resolvedPacket.quotaSavingSkip === true ||
+      Boolean(executionContext.bypassReason) || executionContext.bypassRequested === true ||
+      executionContext.skippedForQuota === true || executionContext.quotaSavingSkip === true) {
     throw createAcceptanceGateError('ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN',
-      'Gói bằng chứng yêu cầu bỏ qua cổng nghiệm thu bắt buộc.');
+      'Gói bằng chứng yêu cầu bỏ qua cổng nghiệm thu bắt buộc hoặc né kiểm thử để tiết kiệm quota.');
   }
   // Cấp gói chỉ chấp nhận PASS khi có khai trạng thái, kể cả khi mọi dòng bắt buộc đều đạt.
   if (Object.hasOwn(resolvedPacket, 'status') && resolvedPacket.status !== undefined) {
@@ -455,9 +470,10 @@ export function verifyAcceptanceEvidencePacket({
       );
     }
 
-    if (matchedResult.bypassRequested === true || matchedResult.skipGate === true) {
+    if (matchedResult.bypassRequested === true || matchedResult.skipGate === true ||
+        matchedResult.skippedForQuota === true || matchedResult.quotaSavingSkip === true) {
       throw createAcceptanceGateError('ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN',
-        `Gói bằng chứng yêu cầu bỏ qua tiêu chí bắt buộc "${requiredCriterion.id}".`);
+        `Gói bằng chứng yêu cầu bỏ qua tiêu chí bắt buộc "${requiredCriterion.id}" hoặc né kiểm thử để tiết kiệm quota.`);
     }
     if (matchedResult.downgradedToAdvisory === true) {
       throw createAcceptanceGateError('ERROR_MANDATORY_CRITERION_DOWNGRADE_FORBIDDEN',
@@ -484,6 +500,30 @@ export function verifyAcceptanceEvidencePacket({
         !REAL_RUNTIME_ENVIRONMENTS.has(matchedResult.environmentKind)) {
       throw createAcceptanceGateError('ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME',
         `Tiêu chí "${requiredCriterion.id}" cần môi trường chạy thật đã khai báo trong environmentKind.`);
+    }
+    if (requiredCriterion.requiredEnvironment === 'REAL_RUNTIME') {
+      const hasMockedComponents = Array.isArray(matchedResult.mockedComponents) && matchedResult.mockedComponents.length > 0;
+      const hasBypassedBoundaries = Array.isArray(matchedResult.bypassedBoundaries) && matchedResult.bypassedBoundaries.length > 0;
+      if (matchedResult.usedFixtureBypass === true || hasMockedComponents || hasBypassedBoundaries) {
+        throw createAcceptanceGateError('ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME',
+          `Tiêu chí REAL_RUNTIME "${requiredCriterion.id}" không được đi vòng ranh giới thật hoặc dùng thành phần mock.`);
+      }
+      if (Object.hasOwn(matchedResult, 'realComponents') &&
+          (!Array.isArray(matchedResult.realComponents) || matchedResult.realComponents.length === 0)) {
+        throw createAcceptanceGateError('ERROR_REAL_USER_JOURNEY_EVIDENCE_INCOMPLETE',
+          `Tiêu chí REAL_RUNTIME "${requiredCriterion.id}" khai báo realComponents nhưng không có thành phần thật nào.`);
+      }
+    }
+    if (requiredCriterion.requireRealUserJourney === true) {
+      const hasUserAction = typeof matchedResult.userAction === 'string' && matchedResult.userAction.trim().length > 0;
+      const hasBeforeState = typeof matchedResult.beforeState === 'string' && matchedResult.beforeState.trim().length > 0;
+      const hasAfterState = typeof matchedResult.afterState === 'string' && matchedResult.afterState.trim().length > 0;
+      const hasRealComponents = Array.isArray(matchedResult.realComponents) &&
+        matchedResult.realComponents.some((componentName) => typeof componentName === 'string' && componentName.trim().length > 0);
+      if (!hasUserAction || !hasBeforeState || !hasAfterState || !hasRealComponents) {
+        throw createAcceptanceGateError('ERROR_REAL_USER_JOURNEY_EVIDENCE_INCOMPLETE',
+          `Tiêu chí hành trình người dùng thật "${requiredCriterion.id}" phải ghi đủ userAction, beforeState, afterState và realComponents.`);
+      }
     }
     if (requiredCriterion.requiredVerifierKinds?.length > 0 &&
         !(requiredCriterion.requireAllVerifierKinds

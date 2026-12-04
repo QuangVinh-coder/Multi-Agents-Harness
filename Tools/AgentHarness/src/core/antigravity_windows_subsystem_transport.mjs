@@ -38,6 +38,53 @@ const ROOT_FILE_SYSTEM_EXCLUSIONS = Object.freeze([
 const WINDOWS_SUBSYSTEM_CONFIGURATION_FILENAME = 'antigravity-wsl-profiles.json';
 const runWindowsSubsystemCommand = promisify(execFile);
 export const NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER = 'antigravity-windows-local';
+// Khóa rõ command(*) và write_file(*) ở chế độ chỉ đọc an toàn bằng đúng khóa quyền thật của agy 1.5.24.
+export const ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: ['read_file(*)'],
+    deny: ['command(*)', 'write_file(*)'],
+  },
+});
+// Ở Plan Only + Toàn quyền, mở toàn quyền đọc/quét dự án (kể cả lệnh ghép ls/find/rg) nhưng khóa cứng write_file(*) và lệnh sửa/xóa tệp.
+export const ANTIGRAVITY_READ_ONLY_FULL_ACCESS_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: ['read_file(*)', 'command(*)', 'read_url(*)'],
+    deny: [
+      'write_file(*)',
+      'command(rm*)', 'command(mv*)', 'command(cp*)', 'command(mkdir*)', 'command(rmdir*)',
+      'command(touch*)', 'command(chmod*)', 'command(chown*)', 'command(sed*)', 'command(tee*)',
+      'command(dd*)', 'command(git commit*)', 'command(git push*)', 'command(git reset*)',
+      'command(git checkout*)', 'command(git clean*)', 'command(git merge*)',
+      'command(git rebase*)', 'command(cm checkin*)', 'command(cm undo*)',
+    ],
+  },
+});
+// Ở Workspace Write + An toàn (trong làn cách ly), cho đọc/ghi/chạy lệnh nhưng chặn đẩy remote và lệnh phá hủy hệ thống.
+export const ANTIGRAVITY_WORKSPACE_WRITE_SAFE_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: ['read_file(*)', 'write_file(*)', 'command(*)'],
+    deny: ['command(git push*)', 'command(cm checkin*)', 'command(rm -rf /*)', 'command(sudo*)'],
+  },
+});
+// Ở Workspace Write + Toàn quyền (trong làn cách ly), mở toàn quyền lệnh, đọc/ghi và mạng trong sandbox của làn.
+export const ANTIGRAVITY_WORKSPACE_WRITE_FULL_ACCESS_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'download_url(*)'],
+  },
+});
+
+/** Chọn chuỗi JSON --settings tương ứng giữa chế độ chỉ đọc/ghi làn và mức quyền An toàn/Toàn quyền. */
+export function resolveAntigravityPermissionSettings({ workspaceWrite = false, accessLevel = 'safe' } = {}) {
+  const fullAccess = accessLevel === 'full';
+  if (workspaceWrite) {
+    return fullAccess
+      ? ANTIGRAVITY_WORKSPACE_WRITE_FULL_ACCESS_SETTINGS
+      : ANTIGRAVITY_WORKSPACE_WRITE_SAFE_SETTINGS;
+  }
+  return fullAccess
+    ? ANTIGRAVITY_READ_ONLY_FULL_ACCESS_SETTINGS
+    : ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS;
+}
 const CHAT_RUNTIME_LIMIT = '30m';
 const CHAT_STOP_TIMEOUT_MILLISECONDS = 5_000;
 const CHAT_HELP_TIMEOUT_MILLISECONDS = 4_000;
@@ -689,7 +736,7 @@ export function resolveAccountProfileTransport(registeredProfiles, profile) {
 
 /** Kiểm tra đường dẫn làm việc Linux và sinh argv cho một lượt chat thuộc đúng binding. */
 export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId, linuxWorkingDirectory,
-  model, effort, worker = false, workspaceWrite = false }) {
+  model, effort, worker = false, workspaceWrite = false, accessLevel = 'safe' }) {
   if (!registration || typeof registration !== 'object' ||
     typeof runId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(runId) ||
     typeof linuxWorkingDirectory !== 'string' || !linuxWorkingDirectory.startsWith('/') ||
@@ -705,8 +752,21 @@ export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId
   const identityProbe = linuxHomeDirectory + '/.local/state/harness-wsl-pilot/drive-identity-tui.py';
   const windowsSubsystemArguments = ['--distribution', registration.distributionName,
     '--user', registration.linuxUser, '--cd', linuxHomeDirectory, '--exec'];
-  const antigravityArguments = ['agy', ...(worker && workspaceWrite ? [] : ['--mode', 'plan']), '--sandbox', '--disable-slash-commands',
-    '--model', model, '--effort', effort, '--input-format', 'text', '--print'];
+  // agy CLI nhận prompt text trực tiếp qua stdin khi chạy không tương tác với --input-format text;
+  // cấu hình --settings bám đúng 4 tổ hợp (chỉ đọc / ghi làn) × (An toàn / Toàn quyền) để không treo request-review.
+  const isReadOnlyMode = !workspaceWrite;
+  const permissionSettings = resolveAntigravityPermissionSettings({ workspaceWrite, accessLevel });
+  const antigravityArguments = [
+    'agy',
+    '--mode', isReadOnlyMode ? 'plan' : 'auto',
+    '--sandbox',
+    '--disable-slash-commands',
+    '--model', model,
+    '--effort', effort,
+    '--settings', permissionSettings,
+    '--input-format', 'text',
+    '--output-format', 'text',
+  ];
   const identityCommand = registration.usePackagedHelpers
     ? ['/usr/bin/python3', '-c', PACKAGED_CHAT_IDENTITY_GATE, readPackagedWindowsSubsystemIdentityScript(),
       registration.accountDigest, ...buildPackagedAntigravityCommand(registration, antigravityArguments.slice(1))]

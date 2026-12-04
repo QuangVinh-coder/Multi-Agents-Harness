@@ -44,6 +44,6 @@ Executor cập nhật chú thích cùng mã theo chuẩn dự án. Với JavaScr
    - **Tệp Markdown hướng dẫn nghiệm thu step-by-step (`OL-2026-12-02-A01`):** Mọi chức năng mới, bản sửa hành vi hoặc chặng bàn giao cho Owner đều phải kèm 1 tệp `docs/owner_review/YYYY-MM-DD-huong-dan-nghiem-thu-<slug>.md` nêu rõ cần bấm nút nào / chạy lệnh nào và tiêu chí PASS đo được cho từng bước (và cập nhật `docs/owner_review/README.md`).
    - **Cấm tuyệt đối** chạy `cm checkin`, `cm undo`, `cm switch` hay các lệnh Git.
 
-## Sửa toàn bộ đường thực thi cùng invariant
+## Sửa toàn bộ đường thực thi cùng invariant & Core User Journey Smoke Test
 
-Theo `OL-2026-12-04-A05`, trước khi đổi code, liệt kê điểm vào, đường gọi, helper, regex, early return và fallback cùng quyết định một invariant. Đối chiếu cả dạng đầu vào lồng, lỗi và đường hợp lệ. Chứng minh RED trên revision lỗi rồi GREEN trên revision sửa bằng cùng phép kiểm và ca hợp lệ đối chứng. Ghi revision, lệnh, oracle và kết quả theo đường đi trong handoff. Báo điểm chặn phạm vi nếu một đường nằm ngoài grant.
+Theo `OL-2026-12-04-A05` và `OL-2026-12-04-A14`, trước khi đổi code, liệt kê điểm vào, đường gọi, helper, regex, early return và fallback cùng quyết định một invariant. Đối chiếu cả dạng đầu vào lồng, lỗi và đường hợp lệ. Chứng minh RED trên revision lỗi rồi GREEN trên revision sửa bằng cùng phép kiểm và ca hợp lệ đối chứng. Với tính năng chạm hành trình người dùng cốt lõi, chạy sớm **Core User Journey Smoke Test** qua đường thực thi thật (không né kiểm thử để tiết kiệm quota, không dùng fixture đi vòng ranh giới thật làm bằng chứng `REAL_RUNTIME`). Ghi revision, lệnh, oracle, `realComponents` vs `mockedComponents` và kết quả theo đường đi trong handoff. Báo điểm chặn phạm vi nếu một đường nằm ngoài grant.

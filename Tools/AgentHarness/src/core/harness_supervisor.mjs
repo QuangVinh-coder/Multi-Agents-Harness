@@ -61,7 +61,8 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
   // Các câu truy vấn luôn giới hạn theo phiên OWNER hoặc theo cặp hồ sơ-dự án.
   const read = db.prepare("SELECT * FROM sessions WHERE session_id = ? AND role = 'OWNER'");
   const profile = db.prepare(`SELECT * FROM account_profiles WHERE profile_id = ?
-    AND (project_id = ? OR project_id = 'global-account-pool')`);
+    AND (project_id = ? OR project_id = 'global-account-pool'
+      OR (provider = 'antigravity' AND profile_id LIKE 'antigravity-wsl-%'))`);
 
   // Lấy số đo mới nhất và checkpoint mới nhất để quyết định quota hoặc nhận diện lần báo 429 đã ghi xong.
   const latest = db.prepare('SELECT payload_json FROM usage_probe_snapshots WHERE profile_id = ? ORDER BY snapshot_id DESC LIMIT 1');
@@ -341,7 +342,9 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
    */
   async function evaluatePool(session, original, { cooldown, wake, watchdogSnapshot }) {
     const candidatePool = wake ? [original] : db.prepare(`SELECT * FROM account_profiles
-      WHERE (project_id = ? OR project_id = 'global-account-pool') AND provider = ? AND status = 'ACTIVE'`)
+      WHERE (project_id = ? OR project_id = 'global-account-pool'
+        OR (provider = 'antigravity' AND profile_id LIKE 'antigravity-wsl-%'))
+        AND provider = ? AND status = 'ACTIVE'`)
       .all(session.orchestrator_project_id, original.provider);
 
     // Đọc snapshot của từng hồ sơ song song. Lúc thức dậy hoặc chưa có snapshot thì xin phép đo mới.

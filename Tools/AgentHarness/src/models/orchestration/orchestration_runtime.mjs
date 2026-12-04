@@ -48,7 +48,9 @@ import { findAntigravityWindowsSubsystemBinding, listAntigravityWindowsSubsystem
   readAntigravityWindowsSubsystemProfileFile,
   writeAntigravityWindowsSubsystemProfileFile, resolveAccountProfileTransport,
   computeAntigravityIdentityRevision, getAntigravityWindowsSubsystemUnitName,
-  NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER } from '../../core/antigravity_windows_subsystem_transport.mjs';
+  NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER,
+  ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS,
+  resolveAntigravityPermissionSettings } from '../../core/antigravity_windows_subsystem_transport.mjs';
 import { openProfileBroker } from '../../core/profile_broker.mjs';
 import { openWorkerSupervisor } from '../../core/worker_supervisor.mjs';
 import { createSteeringRouter } from '../../core/steering_router.mjs';
@@ -74,7 +76,7 @@ import { buildAppliedDiffView, buildCandidateDiffView, DIFF_SOURCE_MAX_BYTES } f
 // Mỗi lần mở liên kết đăng nhập có tối đa năm phút để người dùng hoàn tất trên trình duyệt.
 const ACCOUNT_LOGIN_TIMEOUT_MILLISECONDS = 5 * 60_000;
 const MAXIMUM_ACCOUNT_LOGIN_OUTPUT_BYTES = 524_288;
-const ANTIGRAVITY_IDENTITY_VERIFICATION_TIMEOUT_MILLISECONDS = 8_000;
+const ANTIGRAVITY_IDENTITY_VERIFICATION_TIMEOUT_MILLISECONDS = 15_000;
 const ANTIGRAVITY_IDENTITY_VERIFICATION_MAXIMUM_OUTPUT_BYTES = 4_096;
 /** Giới hạn phần yêu cầu A và câu trả lời dở được đưa vào lượt Coordinator chỉ đọc. */
 const MAXIMUM_COORDINATOR_REQUEST_CONTEXT_CHARACTERS = 6_000;
@@ -353,7 +355,10 @@ export function createOrchestration({
   const folder = m32.brokerDir ?? filePath.join(filePath.resolve(dataDir), 'broker');
   const getProfile = db.prepare(`
     SELECT * FROM account_profiles
-    WHERE profile_id=? AND (project_id=? OR project_id='${GLOBAL_ACCOUNT_POOL_PROJECT_ID}')
+    WHERE profile_id=? AND (
+      project_id=? OR project_id='${GLOBAL_ACCOUNT_POOL_PROJECT_ID}'
+      OR (provider='antigravity' AND profile_id LIKE 'antigravity-wsl-%')
+    )
     LIMIT 1
   `);
   const projectPaths = db.prepare('SELECT project_path FROM projects');
@@ -656,7 +661,7 @@ export function createOrchestration({
 
   /** Ghi preimages riêng theo project/task/run; lỗi snapshot chỉ tắt khả năng hoàn tác tệp cho lượt đó. */
   function captureChatFileHistoryBeforeRun(input, physicalProjectRoot) {
-    if (input.mode !== 'workspace_write' || input.provider !== 'codex' || !isSafeId(input.taskId) ||
+    if (input.mode !== 'workspace_write' || !['codex', 'antigravity'].includes(input.provider) || !isSafeId(input.taskId) ||
       !isSafeId(input.laneId) || !isSafeId(input.runId) || !isSha256(input.projectId) ||
       !isRecord(input.approvedWorkingRootIdentity)) return null;
     const workspace = authorizeWorkspaceWrite(input, physicalProjectRoot,
@@ -1353,11 +1358,24 @@ export function createOrchestration({
       { allowLegacyFixture: typeof m32.spawnWorkerProcess === 'function' || typeof m32.resolveLaunchSpec === 'function' }).rawVariant : null;
     let args;
     if (profile.provider === 'codex') {
-      args = ['exec', '--model', model, '-c', 'model_reasoning_effort=' + JSON.stringify(effort)];
+      const workerSandboxMode = slot.role === 'EXECUTOR' ? 'workspace-write' : 'read-only';
+      args = ['exec', '--sandbox', workerSandboxMode, '--skip-git-repo-check',
+        '--model', model, '-c', 'model_reasoning_effort=' + JSON.stringify(effort)];
+      // Hồ sơ CODEX_HOME do Harness quản lý không chứa [windows].sandbox; bật sandbox unelevated để worker ghi được đúng lane được cấp phép.
+      if (workerSandboxMode === 'workspace-write' && process.platform === 'win32') {
+        args.push('-c', 'windows.sandbox="unelevated"', '-c', 'approval_policy="never"');
+      }
       if (fastMode.enabled) args.push('-c', 'service_tier="fast"');
       args.push('-');
     } else if (profile.provider === 'antigravity') {
-      args = ['--app-data-dir', profile.auth_dir, ...buildAntigravityModelArguments(model, effort, rawVariant), '--print'];
+      const workerReadOnly = slot.role !== 'EXECUTOR';
+      args = [
+        ...(workerReadOnly ? ['--mode', 'plan', '--sandbox', '--disable-slash-commands'] : []),
+        '--app-data-dir', profile.auth_dir,
+        ...buildAntigravityModelArguments(model, effort, rawVariant),
+        ...(workerReadOnly ? ['--settings', ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS] : []),
+        '--input-format', 'text', '--output-format', 'text',
+      ];
     } else if (profile.provider === 'claude') {
       args = ['--print', '--model', model, '--effort', effort];
     } else {
@@ -2370,7 +2388,10 @@ export function createOrchestration({
       lane.status === 'INTEGRATED') {
       throw createFileSystemError('ERR_CHAT_LANE_NOT_APPROVED');
     }
-    if (!profile || profile.project_id !== input.projectId || profile.status !== 'ACTIVE' || profile.provider !== 'codex') {
+    const profileMatchesProject = Boolean(profile) &&
+      (profile.project_id === input.projectId || profile.project_id === GLOBAL_ACCOUNT_POOL_PROJECT_ID ||
+        resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, profile) === 'wsl_isolated');
+    if (!profileMatchesProject || profile.status !== 'ACTIVE' || !['codex', 'antigravity'].includes(profile.provider)) {
       throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
     }
 
@@ -2847,7 +2868,9 @@ export function createOrchestration({
   function validateChatInput(input, context, { discoverProviderCapabilities = false,
     allowedQuotaProfileIds = null, expectedUserMessageId = null } = {}) {
     const allowedModes = new Set(['plan_only', 'workspace_write', 'auto_orchestrate']);
+    const allowedAccessLevels = new Set(['safe', 'full']);
     if (!hasText(input.requestId) || !hasText(input.text) || !allowedModes.has(input.mode) ||
+      (input.accessLevel !== undefined && !allowedAccessLevels.has(input.accessLevel)) ||
       !hasText(input.model) || !hasText(input.effort) || !isSafeId(input.profileId) || typeof input.fast !== 'boolean') {
       throw createFileSystemError('ERR_INVALID_CHAT_PAYLOAD');
     }
@@ -2887,7 +2910,7 @@ export function createOrchestration({
         throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
       }
       if (!['plan_only', 'workspace_write'].includes(input.mode) ||
-        (profile.provider !== 'codex' && input.mode !== 'plan_only')) {
+        (!['codex', 'antigravity'].includes(profile.provider) && input.mode !== 'plan_only')) {
         throw createFileSystemError('ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED');
       }
       if (process.platform !== 'win32') throw createFileSystemError('ERR_CHAT_NATIVE_PLATFORM_UNSUPPORTED');
@@ -2960,7 +2983,8 @@ export function createOrchestration({
         const alternateProfiles = allowSameProviderAutomaticRotation
           ? db.prepare(`
               SELECT * FROM account_profiles
-              WHERE project_id = ? AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
+              WHERE (project_id = ? OR project_id = '${GLOBAL_ACCOUNT_POOL_PROJECT_ID}')
+                AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
                 AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
               ORDER BY priority DESC, profile_id
             `).all(context.projectId, profile.provider, profile.workspace_type, profile.physical_dir_key, iso())
@@ -3011,10 +3035,11 @@ export function createOrchestration({
       throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
     }
     const usesAntigravityWindowsSubsystem = resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, profile) === 'wsl_isolated';
-    if (profile.provider !== 'codex' && (input.mode !== 'plan_only' ||
-      (input.attachmentIds?.length ?? 0) > 0 || (input.fileRefs?.length ?? 0) > 0)) {
-      throw createFileSystemError(input.mode !== 'plan_only'
-        ? 'ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED' : 'ERR_INVALID_CHAT_MEDIA_TRANSPORT');
+    if (!['codex', 'antigravity'].includes(profile.provider) && input.mode !== 'plan_only') {
+      throw createFileSystemError('ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED');
+    }
+    if (profile.provider !== 'codex' && ((input.attachmentIds?.length ?? 0) > 0 || (input.fileRefs?.length ?? 0) > 0)) {
+      throw createFileSystemError('ERR_INVALID_CHAT_MEDIA_TRANSPORT');
     }
     const providerAdapter = policy.providers[profile.provider];
     if (!providerAdapter) throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
@@ -3092,6 +3117,7 @@ export function createOrchestration({
       const historyBlock = readBoundedChatHistoryContext(input);
       const standardInput = buildChatStandardInput(input.text, fileReferences, historyBlock);
       const writeWorkspace = input.mode === 'workspace_write';
+      const accessLevel = input.accessLevel === 'full' ? 'full' : 'safe';
       let workingDirectory = physicalProjectRoot;
       let sandboxMode = 'read-only';
       let resumedThreadIdentifier;
@@ -3105,7 +3131,7 @@ export function createOrchestration({
           throw createFileSystemError('ERR_WORKSPACE_SOURCE_CHANGED');
         }
         workingDirectory = workspace.workingRoot;
-        sandboxMode = 'workspace-write';
+        sandboxMode = accessLevel === 'full' ? 'danger-full-access' : 'workspace-write';
         if (input.sourceRunId) {
           const saved = validateCodexHandoffSource(input, { projectRoot: physicalProjectRoot, claimedByRunId: input.runId,
             sameProfileResume: input.resumeSavedProviderSession === true });
@@ -3155,7 +3181,8 @@ export function createOrchestration({
         }
         const launch = await prepareAntigravityWindowsSubsystemChatLaunch({
           transport: antigravityWindowsSubsystemChatTransport, processOptions: antigravityWindowsSubsystemProcessOptions,
-          runId: input.runId, projectRoot: physicalProjectRoot, validatedSlot: input.validatedSlot,
+          runId: input.runId, projectRoot: workingDirectory, validatedSlot: input.validatedSlot,
+          workspaceWrite: writeWorkspace, accessLevel,
           /** Kiểm tra broker sau mỗi probe trước khi chuẩn bị bước tiếp theo. */
           assertProbeStopped() {
             if (leaseRecord.quarantined) throw createFileSystemError('ERR_CHAT_NATIVE_STOP_UNVERIFIED');
@@ -3200,14 +3227,23 @@ export function createOrchestration({
           '--sandbox', sandboxMode, '--skip-git-repo-check',
           '--model', input.validatedSlot.model, '-c',
           'model_reasoning_effort=' + JSON.stringify(input.validatedSlot.effort)];
+        // Hồ sơ CODEX_HOME do Harness tạo chưa khai báo [windows].sandbox; giữ sandbox Windows an toàn thay vì rơi về chỉ đọc khi ghi lane.
+        if (sandboxMode === 'workspace-write' && process.platform === 'win32') {
+          commandArguments.push('-c', 'windows.sandbox="unelevated"', '-c', 'approval_policy="never"');
+        } else if (sandboxMode === 'danger-full-access') {
+          commandArguments.push('-c', 'approval_policy="never"');
+        }
         if (input.fastModeEnabled) commandArguments.push('-c', 'service_tier="fast"');
         if (resumedThreadIdentifier) commandArguments.push('--cd', workingDirectory, 'resume', resumedThreadIdentifier);
         commandArguments.push('-');
       } else if (profile.provider === 'antigravity') {
-        // Giữ AGY ở Plan, bật sandbox và gửi đúng một prompt dạng text qua stdin.
-        commandArguments = ['--mode', 'plan', '--sandbox', '--disable-slash-commands',
+        // Áp đúng --mode và --settings theo tổ hợp (chỉ đọc / ghi làn cách ly) × (An toàn / Toàn quyền).
+        const permissionSettings = resolveAntigravityPermissionSettings({ workspaceWrite: writeWorkspace, accessLevel });
+        commandArguments = ['--mode', writeWorkspace ? 'auto' : 'plan', '--sandbox', '--disable-slash-commands',
           '--app-data-dir', profile.auth_dir, ...buildAntigravityModelArguments(input.validatedSlot.model,
-            input.validatedSlot.effort, input.validatedSlot.antigravityRawVariant), '--input-format', 'text', '--print'];
+            input.validatedSlot.effort, input.validatedSlot.antigravityRawVariant),
+          '--settings', permissionSettings,
+          '--input-format', 'text', '--output-format', 'text'];
       } else {
         // Claude chỉ thấy công cụ đọc; không nạp MCP hoặc lệnh tùy chọn từ project.
         commandArguments = ['--print', '--permission-mode', 'plan', '--tools', 'Read,Glob,Grep',
@@ -3743,6 +3779,7 @@ export function createOrchestration({
     const isSafeDirectiveValue = (value) => typeof value === 'string' && value.trim().length > 0 &&
       value.length <= 160 && !/[\u0000-\u001f\u007f]/.test(value);
     if (!isRecord(input) || !isSafeId(input.projectId) || !isSafeId(input.requestId) || !hasText(input.text) ||
+      (input.accessLevel !== undefined && input.accessLevel !== 'safe' && input.accessLevel !== 'full') ||
       !isSafeModelIdentifier(input.model) || !isSafeDirectiveValue(input.effort) || typeof input.fast !== 'boolean' ||
       (input.profileId !== undefined && !isSafeId(input.profileId)) ||
       (input.taskId !== undefined && input.taskId !== null && !isSafeId(input.taskId)) ||
@@ -4640,7 +4677,7 @@ export function createOrchestration({
 
     let replacementOptions = null;
     if (hasReplacementOptions) {
-      const optionFields = ['mode', 'model', 'effort', 'fast', 'profileId', 'laneId', 'attachmentIds', 'fileRefs'];
+      const optionFields = ['mode', 'accessLevel', 'model', 'effort', 'fast', 'profileId', 'laneId', 'attachmentIds', 'fileRefs'];
       const requiredOptionFields = ['mode', 'model', 'effort', 'fast', 'profileId'];
       const candidateOptions = input.replacementOptions;
       if (!isRecord(candidateOptions) || Object.keys(candidateOptions).some((fieldName) => !optionFields.includes(fieldName)) ||
@@ -4857,7 +4894,7 @@ export function createOrchestration({
         if (!isRecord(input) || input.projectId !== pendingIntent.project_id || input.taskId !== pendingIntent.task_id ||
           input.previewId !== pendingIntent.preview_id || input.requestId !== pendingIntent.request_id || input.restoreFiles !== true) continue;
         const stableReplacementOptions = input.replacementOptions == null ? null : Object.fromEntries(
-          ['mode', 'model', 'effort', 'fast', 'profileId', 'laneId', 'attachmentIds', 'fileRefs']
+          ['mode', 'accessLevel', 'model', 'effort', 'fast', 'profileId', 'laneId', 'attachmentIds', 'fileRefs']
             .filter(fieldName => Object.hasOwn(input.replacementOptions, fieldName))
             .map(fieldName => [fieldName, input.replacementOptions[fieldName]]));
         const payloadDigest = createHash('sha256').update(JSON.stringify({
@@ -5713,37 +5750,90 @@ export function createOrchestration({
     return validation.nickname;
   }
 
+  /** Tách số ô từ nhãn trung tính Antigravity (Ô #N) nếu khớp mẫu chuẩn. */
+  function extractNeutralWindowsSubsystemSlotNumber(label) {
+    if (typeof label !== 'string') return null;
+    const matched = /^Antigravity \(Ô #([1-9][0-9]*)\)$/u.exec(label.trim());
+    if (!matched) return null;
+    const parsedNumber = Number(matched[1]);
+    return Number.isSafeInteger(parsedNumber) ? parsedNumber : null;
+  }
+
+  /** Gom toàn bộ số ô trung tính đang được giữ bởi các binding hiện có để tránh cấp trùng. */
+  function collectReservedNeutralSlotNumbers(bindings) {
+    const reservedNumbers = new Set();
+    for (const binding of bindings) {
+      const numberFromLabel = extractNeutralWindowsSubsystemSlotNumber(binding?.label);
+      if (numberFromLabel !== null) reservedNumbers.add(numberFromLabel);
+    }
+    return reservedNumbers;
+  }
+
   /** Tạo nhãn cho ô chưa được đặt tên. */
   function neutralWindowsSubsystemLabel(slotNumber = 1) {
     return 'Antigravity (Ô #' + slotNumber + ')';
   }
 
-  /** Thay nhãn email cũ bằng nhãn trung tính ổn định theo thứ tự không gian đã cấu hình. */
-  function cleanWindowsSubsystemBindingLabels(bindings) {
-    const slotNumbers = orderWindowsSubsystemSlots(bindings.map((binding) => ({ ...binding, isWsl2: true })));
-    return bindings.map((binding) => containsEmailLikePattern(binding.label) ? {
-      ...binding, label: neutralWindowsSubsystemLabel(slotNumbers.get(binding.distributionName.toLowerCase())),
-    } : binding);
+  /** Chọn số ô trung tính không trùng với các binding hiện có. */
+  function pickUniqueNeutralSlotNumber(preferredSlotNumber, reservedNumbers) {
+    if (Number.isSafeInteger(preferredSlotNumber) && preferredSlotNumber >= 1 && !reservedNumbers.has(preferredSlotNumber)) {
+      reservedNumbers.add(preferredSlotNumber);
+      return preferredSlotNumber;
+    }
+    let candidateNumber = 1;
+    while (reservedNumbers.has(candidateNumber)) candidateNumber += 1;
+    reservedNumbers.add(candidateNumber);
+    return candidateNumber;
   }
 
-  /** Dọn nhãn WSL email trong cấu hình và hồ sơ hiện hành trước khi phục vụ request. */
+  /** Thay nhãn email cũ và tách các nhãn trung tính Antigravity (Ô #N) bị cấp trùng giữa hai ô khác nhau. */
+  function cleanWindowsSubsystemBindingLabels(bindings) {
+    const slotNumbers = orderWindowsSubsystemSlots(bindings.map((binding) => ({ ...binding, isWsl2: true })));
+    const usedNeutralNumbers = new Set();
+    return bindings.map((binding) => {
+      if (containsEmailLikePattern(binding.label)) {
+        const preferred = slotNumbers.get(binding.distributionName.toLowerCase());
+        return { ...binding, label: neutralWindowsSubsystemLabel(pickUniqueNeutralSlotNumber(preferred, usedNeutralNumbers)) };
+      }
+      const existingNumber = extractNeutralWindowsSubsystemSlotNumber(binding.label);
+      if (existingNumber !== null) {
+        if (!usedNeutralNumbers.has(existingNumber)) {
+          usedNeutralNumbers.add(existingNumber);
+          return binding;
+        }
+        return { ...binding, label: neutralWindowsSubsystemLabel(pickUniqueNeutralSlotNumber(null, usedNeutralNumbers)) };
+      }
+      return binding;
+    });
+  }
+
+  /** Dọn nhãn WSL email cũ và tách nhãn trung tính trùng nhau trong cấu hình và SQLite trước khi phục vụ request. */
   function normalizeLegacyWindowsSubsystemLabels() {
     const bindings = [...antigravityWindowsSubsystemProfiles.values()];
     const cleanedBindings = cleanWindowsSubsystemBindingLabels(bindings);
     const changedBindings = cleanedBindings.some((binding, index) => binding !== bindings[index]);
-    const legacyProfiles = db.prepare("SELECT * FROM account_profiles WHERE provider = 'antigravity'").all()
-      .filter((profile) => isWindowsSubsystemAccountProfile(profile) && containsEmailLikePattern(profile.display_label));
-    if (legacyProfiles.length) {
-      const cleanedByPath = new Map(cleanedBindings.map((binding) => [filePath.normalize(binding.profileDirectory).toLowerCase(), binding]));
-      const slotNumbers = orderWindowsSubsystemSlots(bindings.map((binding) => ({ ...binding, isWsl2: true })));
+    const cleanedByPath = new Map(cleanedBindings.map((binding) => [filePath.normalize(binding.profileDirectory).toLowerCase(), binding]));
+    const slotNumbers = orderWindowsSubsystemSlots(bindings.map((binding) => ({ ...binding, isWsl2: true })));
+    const wslProfiles = db.prepare("SELECT * FROM account_profiles WHERE provider = 'antigravity'").all()
+      .filter((profile) => isWindowsSubsystemAccountProfile(profile));
+    const pendingLabelUpdates = [];
+    for (const profile of wslProfiles) {
+      const binding = cleanedByPath.get(filePath.normalize(profile.auth_dir).toLowerCase());
+      if (containsEmailLikePattern(profile.display_label)) {
+        const nextLabel = binding?.label ?? neutralWindowsSubsystemLabel(binding && slotNumbers.get(binding.distributionName.toLowerCase()));
+        pendingLabelUpdates.push({ profileIdentifier: profile.profile_id, nextLabel });
+      } else if (binding && extractNeutralWindowsSubsystemSlotNumber(profile.display_label) !== null &&
+        typeof binding.label === 'string' && binding.label !== profile.display_label) {
+        pendingLabelUpdates.push({ profileIdentifier: profile.profile_id, nextLabel: binding.label });
+      }
+    }
+    if (pendingLabelUpdates.length) {
       db.exec('PRAGMA secure_delete = ON');
       withTransaction(() => {
         const updateLabel = db.prepare('UPDATE account_profiles SET display_label = ? WHERE profile_id = ?');
         // Chỉ thay nhãn, giữ nguyên trạng thái và định danh của các hàng đang dùng hoặc đã gỡ.
-        for (const profile of legacyProfiles) {
-          const binding = cleanedByPath.get(filePath.normalize(profile.auth_dir).toLowerCase());
-          const slotNumber = binding && slotNumbers.get(binding.distributionName.toLowerCase());
-          updateLabel.run(neutralWindowsSubsystemLabel(slotNumber), profile.profile_id);
+        for (const pending of pendingLabelUpdates) {
+          updateLabel.run(pending.nextLabel, pending.profileIdentifier);
         }
       });
       db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -5917,10 +6007,12 @@ export function createOrchestration({
     const profilesDirectory = ensureTreeDirectory(physicalDataDirectory, 'profiles');
     const profileDirectory = ensureTreeDirectory(physicalDataDirectory, 'profiles/antigravity-wsl-' + directorySlug);
     if (!isPathWithin(profilesDirectory, profileDirectory)) throw createFileSystemError('ERR_AUTH_DIR_NOT_ALLOWED');
+    const reservedSlotNumbers = collectReservedNeutralSlotNumbers(previous);
+    const preferredSlotNumber = orderWindowsSubsystemSlots(discovered).get(distributionName.toLowerCase());
     const candidateProfiles = registerAntigravityWindowsSubsystemProfiles([
       ...previous, { profileDirectory, distributionName: distribution.distributionName, linuxUser,
         label: explicitLabel ?? inspectedWindowsSubsystemEnvironments.get(distributionName.toLowerCase())?.nickname ??
-          neutralWindowsSubsystemLabel(orderWindowsSubsystemSlots(discovered).get(distributionName.toLowerCase())),
+          neutralWindowsSubsystemLabel(pickUniqueNeutralSlotNumber(preferredSlotNumber, reservedSlotNumbers)),
         antigravityExecutable, usePackagedHelpers: true, ...identity },
     ]);
     const binding = listAntigravityWindowsSubsystemBindings(candidateProfiles).at(-1);
@@ -6175,8 +6267,9 @@ export function createOrchestration({
   /** Lấy tên trống thấp nhất từ toàn bộ danh sách Windows, gồm các tên bị ẩn trên UI. */
   function nextWindowsSubsystemSlotName(distributions) {
     const existingNames = new Set(distributions.map((entry) => entry.distributionName.toLowerCase()));
+    const reservedNumbers = collectReservedNeutralSlotNumbers([...antigravityWindowsSubsystemProfiles.values()]);
     let slotNumber = 1;
-    while (existingNames.has('harness-agy-slot-' + slotNumber)) slotNumber += 1;
+    while (existingNames.has('harness-agy-slot-' + slotNumber) || reservedNumbers.has(slotNumber)) slotNumber += 1;
     return 'Harness-AGY-Slot-' + slotNumber;
   }
 
@@ -6952,7 +7045,10 @@ export function createOrchestration({
         const profile = getProfile.get(input.profileId, projectId);
         if (profile?.auth_state === 'UNBOUND') throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
         if (!profile || profile.status !== 'ACTIVE') throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
-        const { usage, quotaCursor } = await probeProfile(profile);
+        const forceRefresh = input.force === '1' || input.force === 'true' || input.force === true;
+        const refreshCapabilitiesRequested = input.refreshCapabilities === '1' ||
+          input.refreshCapabilities === 'true' || input.refreshCapabilities === true;
+        const { usage, quotaCursor } = await probeProfile(profile, { forceRefresh });
         const current = getSession.get(token);
         if (current?.session_id !== sessionId) throw createFileSystemError('ERR_OWNER_REQUIRED');
         // Probe có thể hoàn tất sau khi Owner đổi dự án. Bỏ kết quả ở tầng phiên để tránh tác động sang binding mới.
@@ -6967,8 +7063,15 @@ export function createOrchestration({
           await supervisor.applyUsage({ sessionId, orchestratorGeneration: current.orchestrator_generation,
             profileId: input.profileId, snapshot: usage });
         }
+        const capabilityRefresh = refreshCapabilitiesRequested && !closing
+          ? await accountCapabilities.refreshRegisteredProfile(profile.profile_id)
+          : null;
         publish({ projectId, type: 'profile-usage', data: { profileId: input.profileId, ...usage } });
-        return success({ profileId: input.profileId, ...usage });
+        return success({
+          profileId: input.profileId,
+          ...usage,
+          ...(capabilityRefresh ? { capabilityRefresh } : {}),
+        });
       }
       case 'grant':
         return dynamicGrant(input, session, project);

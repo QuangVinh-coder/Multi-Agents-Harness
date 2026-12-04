@@ -2302,3 +2302,36 @@ test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và
   await application.close();
   assert.deepEqual(lifecycleEvents.at(-1), ['stop', alpha.distributionName]);
 });
+
+// Kiểm tự tách nhãn trung tính trùng nhau Antigravity (Ô #1) khi khởi động lại trên cả JSON lẫn SQLite (OL-2026-12-04-A16).
+test('OL-2026-12-04-A16 · tự tách nhãn trung tính trùng nhau Antigravity (Ô #1) khi khởi động lại', async (testContext) => {
+  const fixture = await createFixtureApplication(testContext, {}, (dataDirectory) => {
+    const firstProfileDirectory = filePath.join(dataDirectory, 'profiles', 'antigravity-wsl-slot-a');
+    const secondProfileDirectory = filePath.join(dataDirectory, 'profiles', 'antigravity-wsl-slot-b');
+    fileSystem.mkdirSync(firstProfileDirectory, { recursive: true });
+    fileSystem.mkdirSync(secondProfileDirectory, { recursive: true });
+    writeAntigravityWindowsSubsystemProfileFile(dataDirectory, [
+      {
+        profileDirectory: firstProfileDirectory,
+        distributionName: 'Harness-Antigravity-Test-A',
+        linuxUser: 'harness-pilot',
+        accountDigest: '1'.repeat(64),
+        label: 'Antigravity (Ô #1)',
+        usePackagedHelpers: true,
+      },
+      {
+        profileDirectory: secondProfileDirectory,
+        distributionName: 'Harness-AGY-Slot-1',
+        linuxUser: 'harness-pilot',
+        accountDigest: '2'.repeat(64),
+        label: 'Antigravity (Ô #1)',
+        usePackagedHelpers: true,
+      },
+    ]);
+  });
+  const normalizedBindings = readAntigravityWindowsSubsystemProfileFile(fixture.dataDirectory);
+  assert.deepEqual(normalizedBindings.map((binding) => binding.label), [
+    'Antigravity (Ô #1)',
+    'Antigravity (Ô #2)',
+  ]);
+});

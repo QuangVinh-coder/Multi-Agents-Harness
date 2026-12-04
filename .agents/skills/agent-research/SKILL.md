@@ -21,7 +21,7 @@ Trong Company Mode, Researcher nhận [hai lượt việc](../../rules/company-w
 
 ## Researcher làm gì khi nhận Plan
 
-**Lượt 1, trước khi lập Plan.** Nhận yêu cầu và kiến trúc Owner đang bàn. Đọc mã nguồn, giao diện, luồng nghiệp vụ, cấu hình, dữ liệu, thành phần phụ thuộc, tài liệu, luật, skill và các Plan liên quan, sau đó tra cứu GitHub và Internet. Trả hiện trạng, xung đột, rủi ro và bằng chứng về Orchestrator để hiệu chỉnh đầu vào trước khi giao Planner.
+**Lượt 1, trước khi lập Plan.** Nhận yêu cầu và kiến trúc Owner đang bàn. Đọc mã nguồn, giao diện, luồng nghiệp vụ, cấu hình, dữ liệu, thành phần phụ thuộc, tài liệu, luật, skill và các Plan liên quan, sau đó tra cứu GitHub và Internet. Áp dụng **Business-Driven Testing (`OL-2026-12-04-A14`)**: chỉ rõ hành trình người dùng cốt lõi, kết quả nghiệp vụ cuối cùng, các ranh giới tích hợp bắt buộc kiểm thật, môi trường chạy thật của stack dự án, trạng thái dữ liệu trước/sau và nguy cơ vòng phụ thuộc hoặc bypass fixture. Trả hiện trạng, xung đột, rủi ro và bằng chứng về Orchestrator để hiệu chỉnh đầu vào trước khi giao Planner.
 
 **Lượt 2, Gate 7.** Nhận đúng bản Plan Planner đã soạn. Đọc bản Plan, tra cứu lại trên GitHub và Internet, rà độc lập rồi trả báo cáo về Orchestrator.
 

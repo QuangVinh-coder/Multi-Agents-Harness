@@ -6,6 +6,7 @@ import { isList, isNonemptyText, isRecord, isWorkspaceTask, type WorkspaceLane }
 import { readEventStream, ResyncRequiredError } from '../services/chat_event_stream.ts';
 import { createRequestIdentifier, describeRequestError, endpoint, HarnessRequestError, type HarnessClient } from '../services/harness_client.ts';
 import { ChatComposer, type ChatOptions } from './chat_composer.tsx';
+import { resolveWriteLaneEffort } from './chat_composer_helpers.ts';
 import { createChatState, isActiveChatRun, reduceChat, type ChatState } from './chat_reducer.ts';
 import { ExecutionTimeline } from './execution_timeline.tsx';
 import { OrchestratorResponse } from './orchestrator_response.tsx';
@@ -20,6 +21,7 @@ interface ChatSessionProperties {
   models: AccountModel[];
   profiles: AccountProfile[];
   lanes: WorkspaceLane[];
+  policy?: unknown;
   preferredModel?: { model: string; effort: string };
   fast: boolean;
   onFastChange: (enabled: boolean) => void;
@@ -75,14 +77,21 @@ function rewindFilePaths(value: unknown): string[] {
 
 /** Chỉ lấy snapshot khi mở phiên, có sự kiện làm đổi lịch sử, hoặc khi phát hiện lệch chuỗi. */
 export function ChatSession({
-  client, projectId, projectPath, projectLabel, taskId, models, profiles, lanes, preferredModel, fast, onFastChange, onOpenAccounts, onSessionCreated,
+  client, projectId, projectPath, projectLabel, taskId, models, profiles, lanes, policy, preferredModel, fast, onFastChange, onOpenAccounts, onSessionCreated,
   onWorkspaceRefresh, onAuthenticationLost,
 }: ChatSessionProperties) {
   const [conversation, setConversation] = useState(() => createChatState(taskId ?? ''));
   const currentConversation = useRef(conversation);
   const currentOptions = useRef<ChatOptions | null>(null);
   const operationLifetime = useRef<AbortController | null>(null);
-  const pendingRequest = useRef<{ fingerprint: string; requestId: string; imageTaskId?: string; attachments?: string[] } | null>(null);
+  const pendingRequest = useRef<{
+    fingerprint: string;
+    requestId: string;
+    imageTaskId?: string;
+    attachments?: string[];
+    autoLaneId?: string;
+    autoLaneEffort?: string;
+  } | null>(null);
   const pendingResume = useRef<{ sourceRunId: string; profileId: string; requestId: string } | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [requestedRunId, setRequestedRunId] = useState('');
@@ -207,7 +216,7 @@ export function ChatSession({
     }).finally(() => setCompacting(false));
   }
 
-  /** Giữ cùng requestId khi thử lại cùng nội dung, kể cả khi đã tạo phiên để đính kèm ảnh. */
+  /** Giữ cùng requestId khi thử lại cùng nội dung; tự tạo ngầm làn cách ly nếu Workspace Write chưa có làn. */
   function send(text: string, images: File[], options: ChatOptions | null, fileReferences: string[]) {
     if (text.trim() === '/status') {
       setNotice(currentRunId ? 'Phiên có lượt đang chạy.' : 'Phiên không có lượt đang chạy.');
@@ -221,14 +230,59 @@ export function ChatSession({
       const request = previousRequest?.fingerprint === fingerprint ? previousRequest : { fingerprint, requestId: createRequestIdentifier() };
       pendingRequest.current = request;
       let targetTaskId = taskId ?? request.imageTaskId;
-      if (images.length && !targetTaskId) {
+      const needsAutoWriteLane = options.mode === 'workspace_write' && !options.laneId;
+      if ((images.length > 0 || needsAutoWriteLane) && !targetTaskId) {
         const result = await client.request('/api/tasks', { body: {
-          clientRequestId: request.requestId, title: text.trim().slice(0, 90) || 'Ảnh đính kèm',
-          prompt: text || 'Ảnh đính kèm', taskType: 'UI_ONLY', projectPath, activateProject: false,
+          clientRequestId: request.requestId, title: text.trim().slice(0, 90) || 'Phiên làm việc',
+          prompt: text || 'Phiên làm việc', taskType: 'UI_ONLY', projectPath, activateProject: false,
         }, signal });
-        if (!isRecord(result) || !isWorkspaceTask(result.task)) throw new Error('Máy chủ chưa tạo phiên để đính kèm ảnh.');
+        signal.throwIfAborted();
+        if (!isRecord(result) || !isWorkspaceTask(result.task)) throw new Error('Máy chủ chưa tạo phiên làm việc.');
         targetTaskId = result.task.taskId;
         request.imageTaskId = targetTaskId;
+      }
+      let effectiveOptions = options;
+      if (needsAutoWriteLane && targetTaskId) {
+        if (!request.autoLaneId) {
+          const selectedProfile = profiles.find((entry) => entry.profileId === options.profileId);
+          const selectedProvider = selectedProfile?.provider === 'antigravity' ? 'antigravity' : 'codex';
+          const laneEffort = resolveWriteLaneEffort(options.model, options.effort);
+          const approvalStamp = String(Date.now());
+          const laneIdentifier = `lane-write-${approvalStamp}`;
+          await client.request('/api/grants/approve', {
+            body: {
+              taskId: targetTaskId,
+              ownerApprovalOlId: `OL-UI-${approvalStamp}`,
+              slots: [{
+                role: 'EXECUTOR',
+                provider: selectedProvider,
+                model: options.model,
+                effort: laneEffort,
+                workerCount: 1,
+              }],
+            },
+            signal,
+          });
+          signal.throwIfAborted();
+          await client.request('/api/lanes/dispatch', {
+            body: {
+              taskId: targetTaskId,
+              laneId: laneIdentifier,
+              role: 'EXECUTOR',
+              model: options.model,
+              effort: laneEffort,
+            },
+            signal,
+          });
+          signal.throwIfAborted();
+          request.autoLaneId = laneIdentifier;
+          request.autoLaneEffort = laneEffort;
+        }
+        effectiveOptions = {
+          ...options,
+          effort: request.autoLaneEffort ?? options.effort,
+          laneId: request.autoLaneId,
+        };
       }
       if (images.length && !request.attachments) {
         request.attachments = await Promise.all(images.map(async (image) => {
@@ -240,7 +294,7 @@ export function ChatSession({
       }
       const fileReferenceField = 'fileRefs';
       const result = await client.request('/api/chat/stream', { body: {
-        ...options, projectId, ...(targetTaskId ? { taskId: targetTaskId } : {}), text: text.trim() ? text : 'Ảnh đính kèm',
+        ...effectiveOptions, projectId, ...(targetTaskId ? { taskId: targetTaskId } : {}), text: text.trim() ? text : 'Ảnh đính kèm',
         title: text.trim().slice(0, 90) || 'Ảnh đính kèm', requestId: request.requestId,
         ...(request.attachments ? { attachmentIds: request.attachments } : {}),
         ...(fileReferences.length ? { [fileReferenceField]: fileReferences } : {}),
@@ -251,6 +305,7 @@ export function ChatSession({
       }
       pendingRequest.current = null;
       if (isNonemptyText(result.notice)) setNotice(result.notice);
+      if (needsAutoWriteLane) void onWorkspaceRefresh().catch(() => undefined);
       if (result.taskId !== taskId) onSessionCreated(result.taskId);
       else acknowledgeRun(result);
       if (images.length || !result.runId) setRefreshVersion((version) => version + 1);
@@ -306,7 +361,7 @@ export function ChatSession({
   const waitingDependencyLanes = lanes.filter((lane) =>
     lane.status === 'WAIT_DEPENDENCY' || lane.dependencyStatus === 'WAIT_DEPENDENCY');
   return <section className="chat-session" aria-label="Chat">
-    <ChatComposer client={client} projectId={projectId} projectLabel={projectLabel} models={models} profiles={profiles} lanes={lanes} preferredModel={preferredModel}
+    <ChatComposer client={client} projectId={projectId} projectLabel={projectLabel} models={models} profiles={profiles} lanes={lanes} policy={policy} preferredModel={preferredModel}
       fast={fast} onFastChange={onFastChange}
       activeRun={Boolean(currentRunId)} runningModel={activeRun?.model && activeRun.effort ? `${activeRun.model} · ${activeRun.effort}` : null}
       contextUsage={activeRun?.contextUsage}

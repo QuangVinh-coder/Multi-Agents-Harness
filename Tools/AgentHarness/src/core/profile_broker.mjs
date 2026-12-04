@@ -357,7 +357,7 @@ export function openProfileBroker({ brokerDir, authRoots = [], localAccountDirec
         let cleanupMembers = claim.phase === 'QUARANTINED' ? claim.members : undefined;
         if (claim.phase === 'QUARANTINED' && previous.pid && previousProcessStatus !== 'DEAD' &&
           !cleanupMembers.some((member) => member.pid === previous.pid && member.startTimeMs === previous.startTimeMs)) {
-          cleanupMembers = cleanupMembers.length > 0 && cleanupMembers.length < 256
+          cleanupMembers = cleanupMembers.length < 256
             ? [{ pid: previous.pid, startTimeMs: previous.startTimeMs }, ...cleanupMembers]
             : [];
         }
@@ -410,18 +410,25 @@ export function openProfileBroker({ brokerDir, authRoots = [], localAccountDirec
     if (closed) return { inspected: 0, reclaimed: 0, preserved: 0 };
     return transaction(() => {
       const leaseRows = db.prepare('SELECT * FROM profile_leases').all();
+      const currentTimeMilliseconds = now();
       let reclaimed = 0;
       let preserved = 0;
       for (const leaseRow of leaseRows) {
         if (!leaseRow.owner_project_id) continue;
         const claims = Object.assign(Object.create(null), JSON.parse(leaseRow.claims_json || '{}'));
         const ownerState = status(leaseRow.owner_pid, leaseRow.owner_process_start_ms);
+        const leaseExpired = Number.isFinite(Date.parse(leaseRow.expires_at_utc)) &&
+          Date.parse(leaseRow.expires_at_utc) <= currentTimeMilliseconds;
         let claimsChanged = false;
         let hasLiveOrUnknownClaim = false;
         for (const [claimKey, claim] of Object.entries(claims)) {
           if (claim.phase === 'QUARANTINED') {
             const members = Array.isArray(claim.members) ? claim.members : [];
-            if (members.length > 0 && members.every(({ pid, startTimeMs }) => status(pid, startTimeMs) === 'DEAD')) {
+            const allMembersDead = members.length > 0 &&
+              members.every(({ pid, startTimeMs }) => status(pid, startTimeMs) === 'DEAD');
+            // Claim cách ly rỗng thuộc chủ đã thoát và quá hạn TTL là trạng thái mồ côi cần giải phóng khi khởi động lại.
+            const orphanedEmptyQuarantine = members.length === 0 && ownerState === 'DEAD' && leaseExpired;
+            if (allMembersDead || orphanedEmptyQuarantine) {
               delete claims[claimKey];
               claimsChanged = true;
             } else {

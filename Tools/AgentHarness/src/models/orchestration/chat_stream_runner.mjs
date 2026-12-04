@@ -86,7 +86,7 @@ export function discoverAntigravityChatCapabilities({ executablePath, workingDir
 
 /** Chọn cú pháp model đã xác minh trước khi hỏi CLI WSL về kiểu truyền effort bằng cờ riêng. */
 export async function prepareAntigravityWindowsSubsystemChatLaunch({ transport, processOptions, runId,
-  projectRoot, validatedSlot, assertProbeStopped }) {
+  projectRoot, validatedSlot, workspaceWrite = false, accessLevel = 'safe', assertProbeStopped }) {
   const { model, effort, antigravityRawVariant } = validatedSlot;
   const capability = await transport.discoverChatCapabilities({ ...processOptions, requireEffortFlag: !antigravityRawVariant });
   assertProbeStopped();
@@ -97,7 +97,7 @@ export async function prepareAntigravityWindowsSubsystemChatLaunch({ transport, 
   assertProbeStopped();
   if (typeof directory?.value !== 'string') throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
   const launch = buildAntigravityWindowsSubsystemChatLaunch(transport.registration,
-    { runId, linuxWorkingDirectory: directory.value, model, effort });
+    { runId, linuxWorkingDirectory: directory.value, model, effort, workspaceWrite, accessLevel });
   return { ...launch, commandArguments: applyAntigravityWindowsSubsystemModelArguments(
     launch.commandArguments, model, effort, antigravityRawVariant) };
 }
@@ -149,6 +149,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       text: input.text,
       title: input.title ?? null,
       mode: input.mode,
+      ...(input.accessLevel !== undefined ? { accessLevel: input.accessLevel } : {}),
       model: input.model,
       effort: input.effort,
       fast: input.fast,
@@ -170,6 +171,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       text: input.text,
       title: input.title ?? null,
       mode: input.mode,
+      ...(input.accessLevel !== undefined ? { accessLevel: input.accessLevel } : {}),
       model: input.model,
       effort: input.effort,
       fast: input.fast,
@@ -406,6 +408,9 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
           if (execution.controller.signal.aborted) markStopUnverified(execution);
           else finishRun(execution, 'FAILED', 'ERR_CHAT_NATIVE_OUTCOME_UNVERIFIED');
         } else if (result.exitCode === 130 && result.stopConfirmed === true) finishRun(execution, 'STOPPED');
+        else if (result.exitCode === 0 && result.stopConfirmed === false && result.noOutputDiagnostic === 'ERR_CHAT_PROVIDER_NO_OUTPUT') {
+          finishRun(execution, 'FAILED', 'ERR_CHAT_PROVIDER_NO_OUTPUT');
+        }
         else if (result.exitCode === 0 && result.stopConfirmed === false) finishRun(execution, 'COMPLETED');
         else if (result.quotaFailure === 'PROVIDER_QUOTA' && !execution.controller.signal.aborted) {
           finishRun(execution, 'PAUSED_QUOTA', 'ERR_CHAT_PROVIDER_QUOTA');
@@ -974,6 +979,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
       let capturedStandardErrorBytes = 0;
       let codexOutputLineBuffer = '';
       let codexReportedQuota = false;
+      let emittedStandardOutputLength = 0;
       const emittedTextByItemId = new Map();
 
       const removeAbortListener = () => {
@@ -1065,6 +1071,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
           return;
         }
         if (typeof onStandardOutput !== 'function') return;
+        emittedStandardOutputLength += text.length;
         try {
           onStandardOutput(text);
         } catch (error) {
@@ -1104,6 +1111,10 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
         const processExited = processExitObserved &&
           (processExitCode === closeExitCode || (processExitCode === null && processExitSignal === closeSignal));
         const stderrText = Buffer.concat(standardErrorChunks, capturedStandardErrorBytes).toString('utf8');
+        const noOutputDiagnostic = !abortRequested && processExited && processExitCode === 0 &&
+          !parseCodexJsonl && emittedStandardOutputLength === 0 && /no output produced/iu.test(stderrText)
+          ? 'ERR_CHAT_PROVIDER_NO_OUTPUT'
+          : null;
         resolve({
           exitCode: processExited ? processExitCode : null,
           processExited,
@@ -1111,6 +1122,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
           stopConfirmed: abortRequested && processExited && processExitCode === 130,
           quotaFailure: !abortRequested && processExited && Number.isInteger(processExitCode) && processExitCode !== 0 &&
             (codexReportedQuota || hasProviderQuotaMarker(stderrText, provider)) ? 'PROVIDER_QUOTA' : null,
+          ...(noOutputDiagnostic ? { noOutputDiagnostic } : {}),
         });
       });
 

@@ -217,6 +217,7 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
       modelChoices: profile.modelChoices ?? discovery?.modelChoices,
       quotaStatus: profile.quotaStatus ?? discovery?.quotaStatus,
       capabilityVerificationState: profile.capabilityVerificationState ?? discovery?.capabilityVerificationState ?? null,
+      capabilityReasonCode: profile.capabilityReasonCode ?? discovery?.capabilityReasonCode ?? null,
       lastErrorCode: profile.lastErrorCode ?? discovery?.lastErrorCode ?? null,
       updatedAtUtc: profile.updatedAtUtc ?? discovery?.updatedAtUtc ?? null,
     }];
@@ -252,18 +253,38 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
     finally { setOrderedIdentifiers(null); setSaving(false); }
   }
 
+  /** Trích thông báo lỗi rõ ràng khi API làm mới hồ sơ trả trạng thái UNKNOWN hoặc FAILED. */
+  function describeProfileRefreshIssue(profileLabel: string, result: unknown): string | null {
+    if (!isRecord(result)) return null;
+    if (result.probeStatus === 'UNKNOWN') {
+      const reasonText = typeof result.reason === 'string' && result.reason ? result.reason : 'UNKNOWN';
+      return `Không đọc được hạn mức live của ${profileLabel} (${reasonText}).`;
+    }
+    if (isRecord(result.capabilityRefresh) && result.capabilityRefresh.status === 'FAILED') {
+      const reasonText = typeof result.capabilityRefresh.reasonCode === 'string' && result.capabilityRefresh.reasonCode
+        ? result.capabilityRefresh.reasonCode
+        : 'CAPABILITY_PROBE_FAILED';
+      return `Không xác minh được danh sách model của ${profileLabel} (${reasonText}).`;
+    }
+    return null;
+  }
+
   /** Cập nhật tài khoản rồi đọc lại capability và quota thay vì sửa dữ liệu xác nhận trên client. */
-  async function updateProfile(pathname: string, body: object, forceDiscovery = false) {
+  async function updateProfile(pathname: string, body: object, forceDiscovery = false, profileLabel = '') {
     setSaving(true);
     setErrorMessage('');
     try {
-      await client.request(pathname, { body });
+      const responsePayload = await client.request(pathname, { body });
       await Promise.all([onRefresh(), discover(forceDiscovery)]);
+      if (pathname === '/api/account-profiles/refresh') {
+        const issueMessage = describeProfileRefreshIssue(profileLabel || 'hồ sơ', responsePayload);
+        if (issueMessage) setErrorMessage(issueMessage);
+      }
     } catch (error) { setErrorMessage(describeRequestError(error)); }
     finally { setSaving(false); }
   }
 
-  /** Làm mới đồng bộ cả capability lẫn quota cho toàn bộ hồ sơ đang hoạt động trong bể. */
+  /** Làm mới lần lượt cả capability lẫn quota cho toàn bộ hồ sơ đang hoạt động để tránh nghẽn đồng thời trên WSL2. */
   async function refreshAllAccounts() {
     if (saving) return;
     setSaving(true);
@@ -271,15 +292,21 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
     try {
       const activeProfiles = orderedProfiles.filter((profile) =>
         profile.status === 'ACTIVE' && (profile.provider === 'codex' || profile.provider === 'antigravity'));
-      if (activeProfiles.length > 0) {
-        const refreshResults = await Promise.allSettled(activeProfiles.map((profile) =>
-          client.request('/api/account-profiles/refresh', {
+      const issues: string[] = [];
+      for (const profile of activeProfiles) {
+        const profileLabel = profile.accountEmail ?? profile.displayLabel ?? profile.profileId;
+        try {
+          const responsePayload = await client.request('/api/account-profiles/refresh', {
             body: { profileId: profile.profileId, force: true, refreshCapabilities: true },
-          })));
-        const failedResult = refreshResults.find((entry) => entry.status === 'rejected');
-        if (failedResult?.status === 'rejected') setErrorMessage(describeRequestError(failedResult.reason));
+          });
+          const issueMessage = describeProfileRefreshIssue(profileLabel, responsePayload);
+          if (issueMessage) issues.push(issueMessage);
+        } catch (error) {
+          issues.push(`${profileLabel}: ${describeRequestError(error)}`);
+        }
       }
       await Promise.all([onRefresh(), discover(true)]);
+      if (issues.length > 0) setErrorMessage(issues.join(' '));
     } catch (error) { setErrorMessage(describeRequestError(error)); }
     finally { setSaving(false); }
   }
@@ -339,9 +366,13 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
           const availableChoices = visibleChoices.filter((choice) => choice.status === 'AVAILABLE');
           const unverifiedChoices = visibleChoices.filter((choice) => choice.status === 'ENTITLEMENT_UNVERIFIED');
           const unsupportedChoices = visibleChoices.filter((choice) => choice.status === 'UNSUPPORTED_BY_ACCOUNT');
-          const entitlementLabel = snapshotSummary.entitlementStatus
-            ? (entitlementStatusLabels[snapshotSummary.entitlementStatus] ?? snapshotSummary.entitlementStatus)
+          const effectiveEntitlementStatus = profile.capabilityVerificationState === 'ENTITLEMENT_UNVERIFIED'
+            ? 'UNVERIFIED'
+            : snapshotSummary.entitlementStatus;
+          const entitlementLabel = effectiveEntitlementStatus
+            ? (entitlementStatusLabels[effectiveEntitlementStatus] ?? effectiveEntitlementStatus)
             : (availableChoices.length > 0 ? 'Đã có danh sách live' : 'Chưa xác minh quyền');
+          const verificationReasonCode = snapshotSummary.reasonCode ?? profile.capabilityReasonCode ?? null;
           const quotaStatusLabel = profile.quotaStatus
             ? (quotaStatusLabels[profile.quotaStatus] ?? profile.quotaStatus)
             : null;
@@ -400,7 +431,7 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
                 {observedLabel && snapshotSummary.observedAtUtc
                   ? <>Đo lúc <time dateTime={snapshotSummary.observedAtUtc}>{observedLabel}</time></>
                   : 'Chưa ghi nhận mốc đo capability'}
-                {snapshotSummary.reasonCode ? ` · Mã xác minh: ${snapshotSummary.reasonCode}` : ''}
+                {verificationReasonCode ? ` · Mã xác minh: ${verificationReasonCode}` : ''}
                 {unverifiedChoices.length > 0 ? ` · ${unverifiedChoices.length} model chưa xác minh quyền` : ''}
                 {unsupportedChoices.length > 0 ? ` · ${unsupportedChoices.length} model chưa mở trên tài khoản` : ''}
               </p>
@@ -425,7 +456,7 @@ export function AccountsAndUsage({ client, profiles, onRefresh, onClose, quickAd
                 void updateProfile('/api/account-profiles/update', { profileId, status: inactive ? 'ACTIVE' : 'DISABLED' });
               }}>{inactive ? 'Bật' : 'Tạm tắt'}</button>
               <button type="button" disabled={saving} data-testid={`profile-refresh-${profileId}`} onClick={() => {
-                void updateProfile('/api/account-profiles/refresh', { profileId, force: true, refreshCapabilities: true }, true);
+                void updateProfile('/api/account-profiles/refresh', { profileId, force: true, refreshCapabilities: true }, true, accountTitle);
               }}>Làm mới</button>
               <button type="button" disabled={saving} data-testid={`profile-delete-${profileId}`} onClick={() => {
                 void updateProfile('/api/account-profiles/delete', { profileId });

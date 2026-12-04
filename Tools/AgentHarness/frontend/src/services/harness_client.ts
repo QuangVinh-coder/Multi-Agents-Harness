@@ -8,13 +8,21 @@ export class HarnessRequestError extends Error {
       403: 'Máy chủ từ chối quyền thực hiện thao tác này.',
       429: 'Máy chủ đang giới hạn yêu cầu. Hãy thử lại sau.',
     };
-    const accountMessages: Record<string, string> = {
-      ERROR_ACCOUNT_SIGN_IN_UNAVAILABLE: 'Không tìm thấy codex.exe native hoặc môi trường đăng nhập Codex chưa sẵn sàng. Hãy kiểm tra cài đặt Codex CLI rồi thử lại.',
-      ERROR_ANTIGRAVITY_NATIVE_UNAVAILABLE: 'Không tìm thấy agy.exe trên Windows. Hãy kiểm tra cài đặt Antigravity CLI.',
-      ERROR_ANTIGRAVITY_NATIVE_SIGN_IN_REQUIRED: 'Chưa phát hiện phiên đăng nhập Antigravity hợp lệ trên Windows. Hãy đăng nhập Antigravity CLI (agy) rồi thử lại.',
-      ERROR_ANTIGRAVITY_NATIVE_SINGLE_ACCOUNT_LIMIT: 'Windows agy.exe chỉ hỗ trợ một tài khoản gốc. Để thêm nhiều tài khoản Antigravity độc lập, hãy cấu hình hồ sơ WSL2.',
-    };
-    super(`${(Object.hasOwn(accountMessages, code) ? accountMessages[code] : messages[status]) ?? 'Máy chủ không hoàn tất thao tác.'} (${code})`);
+    const accountMessages = new Map<string, string>([
+      ['ERROR_ACCOUNT_SIGN_IN_UNAVAILABLE', 'Không tìm thấy codex.exe native hoặc môi trường đăng nhập Codex chưa sẵn sàng. Hãy kiểm tra cài đặt Codex CLI rồi thử lại.'],
+      ['ERROR_ANTIGRAVITY_NATIVE_UNAVAILABLE', 'Không tìm thấy agy.exe trên Windows. Hãy kiểm tra cài đặt Antigravity CLI.'],
+      ['ERROR_ANTIGRAVITY_NATIVE_SIGN_IN_REQUIRED', 'Chưa phát hiện phiên đăng nhập Antigravity hợp lệ trên Windows. Hãy đăng nhập Antigravity CLI (agy) rồi thử lại.'],
+      ['ERROR_ANTIGRAVITY_NATIVE_SINGLE_ACCOUNT_LIMIT', 'Windows agy.exe chỉ hỗ trợ một tài khoản gốc. Để thêm nhiều tài khoản Antigravity độc lập, hãy cấu hình hồ sơ WSL2.'],
+      ['ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE', 'Thiếu tệp thực thi cục bộ (windows_m4_guard.exe, codex.exe hoặc wsl.exe). Hãy chạy npm run build:guard hoặc kiểm tra cài đặt CLI.'],
+      ['ERR_WINDOWS_GUARD_UNAVAILABLE', 'Thiếu windows_m4_guard.exe. Hãy chạy npm run build:guard rồi thử lại.'],
+      ['QUOTA_THRESHOLD_BLOCKED', 'Tài khoản đang chọn đã chạm ngưỡng hạn mức an toàn. Hãy chọn tài khoản khác hoặc chờ hồi hạn mức.'],
+      ['ERR_CHAT_USAGE_EXHAUSTED', 'Tài khoản đang chọn tạm hết hạn mức. Hãy chọn tài khoản khác hoặc chờ hồi hạn mức.'],
+      ['ERR_PROFILE_NOT_FOUND', 'Không tìm thấy hồ sơ tài khoản phù hợp cho dự án đang mở.'],
+      ['ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED', 'Nhà cung cấp này hiện chỉ hỗ trợ chế độ Plan Only trong khung Chat.'],
+      ['ERR_CHAT_SESSION_BUSY', 'Phiên chat hiện có một lượt đang chạy. Hãy chờ hoàn tất hoặc bấm Dừng trước khi gửi tiếp.'],
+      ['ERR_CHAT_PROVIDER_NO_OUTPUT', 'Agent không trả về nội dung do thao tác bị chặn quyền ở chế độ không tương tác.'],
+    ]);
+    super(`${(accountMessages.get(code) ?? messages[status]) ?? 'Máy chủ không hoàn tất thao tác.'} (${code})`);
     this.name = 'HarnessRequestError';
   }
 }

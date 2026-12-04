@@ -27,12 +27,12 @@ Chấm trên ứng viên cô lập sau Commenter. Với cụm conflict, đợi �
 | **G2 Compile** | Build hoặc syntax check theo stack và Plan | 0 lỗi chặn |
 | **G3 Test** | Bộ test và ca mới theo Plan. Với Harness dùng `node --test` | Đủ ca và 0 thất bại |
 | **G4 Test có thật** | Kiểm cặp bằng chứng **RED → GREEN** theo **nhóm hành vi / đợt sửa** (không đòi log RED rời từng micro-test lẻ trên cây đang dùng để tích hợp) | Có bằng chứng RED → GREEN ở mức tính năng/đợt vá |
-| **G5 Truy vết AC** | Đối chiếu từng AC và xác minh đầu ra thật của `acceptance_evidence_gate.mjs` (cả Direct Mode lẫn Company Mode) theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được) | Tất cả AC bắt buộc tại mốc đạt `PASS` đúng `requiredEnvironment`, đúng `verifierKind` và đúng revision; không hạ `ADVISORY`, không gộp `PARTIAL`/`MOCK_VERIFIED`, không vượt cổng qua Track/Custom Role/provider/resume |
+| **G5 Truy vết AC** | Đối chiếu từng AC và xác minh đầu ra thật của `acceptance_evidence_gate.mjs` (cả Direct Mode lẫn Company Mode) theo [CE-09](../../rules/codex-execution-contract.md#ce-09--tiêu-chí-nghiệm-thu-phải-đo-được) | Tất cả AC bắt buộc tại mốc đạt `PASS` đúng `requiredEnvironment`, đúng `verifierKind`, đúng revision, không có `mockedComponents`/`usedFixtureBypass`/`quotaSavingSkip` cho `REAL_RUNTIME`, đủ `userAction`/`beforeState`/`afterState`/`realComponents` cho `requireRealUserJourney` |
 | **G6 Phạm vi** | Đối chiếu revision và trạng thái VCS hoặc danh mục workspace với Allowed Files | 0 tệp ngoài phạm vi |
 | **G7 Rủi ro tĩnh & Chú thích** | Scanner và chuẩn dự án. Với Harness chạy scanner JavaScript và bí mật | 0 lỗi chặn, cảnh báo liên quan đã được đối chiếu |
 | **G8 Hồ sơ** | STATUS, handoff, Plan, mã Owner và Pre-CTO trên đúng revision | Có đủ bằng chứng để tiếp tục |
 | **G9 Finding nặng** | Áp Threat Tier, giới hạn finding và khóa CTO sau `QA_PASS` theo [RS-01](../../rules/review-scorecard.md#rs-01--nguyên-tắc) | `0` finding `Critical` / `Required` trong đúng Threat Tier |
-| **G10 Runtime** | Kiểm từ điểm vào thực tế đến kết quả cuối theo [RS-02](../../rules/review-scorecard.md#rs-02--bảng-cổng) | Đủ bằng chứng đạt cho mọi bước bắt buộc tại mốc. Bước `OWNER-ONLY` chưa có kết quả giữ cổng `BLOCKED` |
+| **G10 Runtime** | Kiểm hành trình người dùng thật từ điểm vào sản phẩm đến kết quả nghiệp vụ cuối theo [RS-02](../../rules/review-scorecard.md#rs-02--bảng-cổng) & `OL-2026-12-04-A14` | Đủ bằng chứng chạy thật không đi vòng fixture/API thay GUI, không đánh đồng compile/HTTP 200/exit 0 với nghiệp vụ hoàn thành; bước `OWNER-ONLY` hoặc thiếu công cụ giữ cổng `BLOCKED` |
 
 ## 4. Trọng tài (`company-arbitrate`) & Đóng Review (`RS-04`, `RS-05`)
 

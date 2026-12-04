@@ -3,9 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { DesktopIcon } from '../application/desktop_icons.tsx';
 import {
   formatDisabledModelOptionLabel,
-  isModelHiddenFromDropdown,
   providerDisplayLabel,
-  readProfileModelChoices,
   type AccountModel,
   type AccountProfile,
   type ModelAvailabilityStatus,
@@ -14,22 +12,35 @@ import {
 import type { ChatContextUsage } from '../contracts/chat_events.ts';
 import { isList, isNonemptyText, isRecord, type WorkspaceLane } from '../contracts/workspace_state.ts';
 import { endpoint, type HarnessClient } from '../services/harness_client.ts';
+import {
+  applyComposerModeRolePolicy,
+  availableEffortsForChoice,
+  buildChoicesByProfileId,
+  isChoiceFastAvailable,
+  readStoredComposerSelection,
+  resolveEffortForChoice,
+  writeStoredComposerSelection,
+  type ComposerAccessLevel,
+  type StoredComposerSelection,
+} from './chat_composer_helpers.ts';
+
+export {
+  buildChoicesByProfileId,
+  isChoiceFastAvailable,
+  readStoredComposerSelection,
+  writeStoredComposerSelection,
+  type ComposerAccessLevel,
+  type StoredComposerSelection,
+};
 
 export interface ChatOptions {
   model: string;
   effort: string;
   mode: 'plan_only' | 'workspace_write' | 'auto_orchestrate';
+  accessLevel: ComposerAccessLevel;
   fast: boolean;
   profileId: string;
   laneId?: string;
-}
-
-export interface StoredComposerSelection {
-  profileId: string;
-  model: string;
-  effort: string;
-  mode: ChatOptions['mode'];
-  fast: boolean;
 }
 
 interface ComposerModelOption {
@@ -48,11 +59,13 @@ interface ComposerModelGroup {
 interface ChatComposerProperties {
   client: HarnessClient;
   projectId: string | null;
+  taskId?: string | null;
   projectLabel: string;
   children: ReactNode;
   models: AccountModel[];
   profiles: AccountProfile[];
   lanes: WorkspaceLane[];
+  policy?: unknown;
   preferredModel?: { model: string; effort: string };
   fast: boolean;
   onFastChange: (enabled: boolean) => void;
@@ -70,115 +83,10 @@ interface ChatComposerProperties {
 
 const imageSourceAttribute = 'src';
 const minimumComposerHeight = 56;
-const composerSelectionStoragePrefix = 'harness.desktop.composerSelection.v1';
 const supportedComposerProviders = ['codex', 'antigravity'] as const;
 const tokenNumberFormatter = new Intl.NumberFormat('vi-VN', {
   useGrouping: true, maximumFractionDigits: 0,
 });
-
-/** Đọc lựa chọn gần nhất của composer theo projectId để giữ qua F5. */
-export function readStoredComposerSelection(projectId: string | null): StoredComposerSelection | null {
-  if (!projectId) return null;
-  try {
-    const serialized = window.localStorage.getItem(`${composerSelectionStoragePrefix}.${projectId}`);
-    const parsed: unknown = serialized === null ? null : JSON.parse(serialized);
-    if (!isRecord(parsed)) return null;
-    const { profileId, model, effort, mode, fast } = parsed;
-    if (typeof profileId !== 'string' ||
-      typeof model !== 'string' ||
-      typeof effort !== 'string' ||
-      (mode !== 'plan_only' && mode !== 'workspace_write' && mode !== 'auto_orchestrate') ||
-      (fast !== undefined && typeof fast !== 'boolean')) {
-      return null;
-    }
-    return { profileId, model, effort, mode, fast: fast === true };
-  } catch {
-    return null;
-  }
-}
-
-/** Lưu lựa chọn composer theo projectId; bỏ qua an toàn khi trình duyệt chặn storage. */
-export function writeStoredComposerSelection(projectId: string | null, selection: StoredComposerSelection) {
-  if (!projectId) return;
-  try {
-    window.localStorage.setItem(`${composerSelectionStoragePrefix}.${projectId}`, JSON.stringify(selection));
-  } catch {
-    // Trình duyệt có thể chặn localStorage hoặc đã hết dung lượng.
-  }
-}
-
-/** Kiểm một lựa chọn model và mức suy luận cụ thể có hỗ trợ Fast 1.5x hay không. */
-export function isChoiceFastAvailable(choice: ModelChoice | undefined, effortValue?: string): boolean {
-  if (!choice || choice.status !== 'AVAILABLE') return false;
-  if (effortValue) {
-    const effortChoice = choice.efforts.find((entry) => entry.value === effortValue);
-    if (effortChoice) return effortChoice.fastStatus === 'AVAILABLE';
-  }
-  return choice.fastStatus === 'AVAILABLE';
-}
-
-/** Lấy danh sách effort khả dụng thực sự cho một ModelChoice cụ thể. */
-function availableEffortsForChoice(choice: ModelChoice | undefined): string[] {
-  if (!choice || choice.status !== 'AVAILABLE') return [];
-  return choice.efforts
-    .filter((effortEntry) => effortEntry.status === 'AVAILABLE')
-    .map((effortEntry) => effortEntry.value);
-}
-
-/** Chọn mức effort hợp lệ theo lựa chọn hiện tại hoặc mặc định của danh mục. */
-function resolveEffortForChoice(choice: ModelChoice | undefined, requestedEffort: string): string {
-  const efforts = availableEffortsForChoice(choice);
-  if (efforts.length === 0) return '';
-  if (efforts.includes(requestedEffort)) return requestedEffort;
-  if (choice?.defaultEffort && efforts.includes(choice.defaultEffort)) return choice.defaultEffort;
-  return efforts[0] ?? '';
-}
-
-/** Tổng hợp danh sách ModelChoice theo từng hồ sơ từ dữ liệu v2 và fallback fixture cũ. */
-export function buildChoicesByProfileId(
-  candidateProfiles: AccountProfile[],
-  models: AccountModel[],
-): Map<string, ModelChoice[]> {
-  const legacyCapabilitiesPayload = {
-    capabilities: {
-      models: models.map((model) => ({
-        id: model.value,
-        provider: model.provider,
-        displayName: model.label,
-        supportedEfforts: model.efforts,
-        fastSupported: model.fastAvailable,
-        profileIds: model.profileIds,
-      })),
-    },
-  };
-  const fallbackMap = readProfileModelChoices(legacyCapabilitiesPayload, candidateProfiles);
-  const result = new Map<string, ModelChoice[]>();
-
-  for (const candidateProfile of candidateProfiles) {
-    const choiceMap = new Map<string, ModelChoice>();
-    for (const choice of candidateProfile.modelChoices ?? []) {
-      if (!isModelHiddenFromDropdown(choice) && !choiceMap.has(choice.modelId)) {
-        choiceMap.set(choice.modelId, choice);
-      }
-    }
-    for (const model of models) {
-      const modelChoice = model.choicesByProfile?.[candidateProfile.profileId];
-      if (modelChoice && !isModelHiddenFromDropdown(modelChoice) && !choiceMap.has(modelChoice.modelId)) {
-        choiceMap.set(modelChoice.modelId, modelChoice);
-      }
-    }
-    if (choiceMap.size === 0) {
-      for (const fallbackChoice of fallbackMap[candidateProfile.profileId] ?? []) {
-        if (!isModelHiddenFromDropdown(fallbackChoice) && !choiceMap.has(fallbackChoice.modelId)) {
-          choiceMap.set(fallbackChoice.modelId, fallbackChoice);
-        }
-      }
-    }
-    result.set(candidateProfile.profileId, [...choiceMap.values()]);
-  }
-
-  return result;
-}
 
 /** Giới hạn chiều cao chỉnh tay và tự giãn theo cùng kích thước cửa sổ. */
 function maximumComposerHeight() {
@@ -199,8 +107,9 @@ function DraftImage({ image }: { image: File }) {
 /** Gắn form thật với composer và chỉ gửi tối đa một request cho mỗi lần submit. */
 export function ChatComposer(properties: ChatComposerProperties) {
   const {
-    client, projectId, projectLabel, children, models, profiles, lanes, preferredModel, fast, onFastChange,
-    activeRun, canCompact, runningModel, contextUsage, onSend, onOptions, onOpenAccounts, onVoiceDraft, onStop, onCompact,
+    client, projectId, projectLabel, children, models, profiles, lanes, policy, preferredModel, fast, onFastChange,
+    activeRun, canCompact, runningModel, contextUsage, onSend, onOptions,
+    onOpenAccounts, onVoiceDraft, onStop, onCompact,
   } = properties;
   const initialStoredSelection = useRef<StoredComposerSelection | null>(readStoredComposerSelection(projectId));
   const previousPreferredModel = useRef<{ model: string; effort: string } | undefined>(preferredModel);
@@ -213,6 +122,9 @@ export function ChatComposer(properties: ChatComposerProperties) {
   );
   const [mode, setMode] = useState<ChatOptions['mode']>(
     () => initialStoredSelection.current?.mode ?? 'plan_only',
+  );
+  const [accessLevel, setAccessLevel] = useState<ComposerAccessLevel>(
+    () => initialStoredSelection.current?.accessLevel ?? 'safe',
   );
   const [profileId, setProfileId] = useState(
     () => initialStoredSelection.current?.profileId ?? '',
@@ -236,10 +148,15 @@ export function ChatComposer(properties: ChatComposerProperties) {
     entry.policyStatus !== 'DENIED',
   );
   const scopedProfiles = activePoolProfiles.filter((entry) =>
-    !entry.projectId || entry.projectId === 'global-account-pool' || entry.projectId === projectId,
+    !entry.projectId || entry.projectId === 'global-account-pool' || entry.projectId === projectId ||
+    (entry.provider === 'antigravity' && entry.profileId.startsWith('antigravity-wsl-')),
   );
   const candidateProfiles = scopedProfiles.length > 0 ? scopedProfiles : activePoolProfiles;
-  const choicesByProfileId = buildChoicesByProfileId(candidateProfiles, models);
+  const choicesByProfileId = applyComposerModeRolePolicy(
+    buildChoicesByProfileId(candidateProfiles, models),
+    mode,
+    policy,
+  );
 
   /** Tìm hồ sơ hỗ trợ trực tiếp model đang chọn khi chưa có profileId hợp lệ. */
   const modelMatchingProfile = selectedModel
@@ -370,6 +287,7 @@ export function ChatComposer(properties: ChatComposerProperties) {
       model: nextModel,
       effort: nextEffort || selectedEffort,
       mode,
+      accessLevel,
       fast: nextFast,
     });
   }
@@ -401,6 +319,7 @@ export function ChatComposer(properties: ChatComposerProperties) {
       model: nextModelId,
       effort: nextEffort || selectedEffort,
       mode,
+      accessLevel,
       fast: nextFast,
     });
   }
@@ -415,6 +334,7 @@ export function ChatComposer(properties: ChatComposerProperties) {
       model: activeChoice?.modelId ?? selectedModel,
       effort: nextEffort,
       mode,
+      accessLevel,
       fast: nextFast,
     });
   }
@@ -427,6 +347,20 @@ export function ChatComposer(properties: ChatComposerProperties) {
       model: activeChoice?.modelId ?? selectedModel,
       effort: effort || selectedEffort,
       mode: nextMode,
+      accessLevel,
+      fast: canUseFast && fast,
+    });
+  }
+
+  /** Đổi mức quyền truy cập (An toàn / Toàn quyền) và lưu nhớ theo dự án qua F5. */
+  function handleAccessLevelChange(nextAccessLevel: ComposerAccessLevel) {
+    setAccessLevel(nextAccessLevel);
+    persistSelection({
+      profileId: profile?.profileId ?? profileId,
+      model: activeChoice?.modelId ?? selectedModel,
+      effort: effort || selectedEffort,
+      mode,
+      accessLevel: nextAccessLevel,
       fast: canUseFast && fast,
     });
   }
@@ -441,6 +375,7 @@ export function ChatComposer(properties: ChatComposerProperties) {
       model: activeChoice?.modelId ?? selectedModel,
       effort: effort || selectedEffort,
       mode,
+      accessLevel,
       fast: nextFast,
     });
   }
@@ -448,11 +383,11 @@ export function ChatComposer(properties: ChatComposerProperties) {
   // Đổi phiên có thể tháo composer trước khi người dùng nhả chuột.
   useEffect(() => () => composerDrag.current?.abort(), []);
 
-  /** Lấy cấu hình tại thời điểm bấm gửi hoặc sửa tin, theo capability và lane đang còn hiệu lực. */
+  /** Lấy cấu hình tại thời điểm bấm gửi hoặc sửa tin; nếu Workspace Write chưa có làn sẽ tự tạo ngầm khi bấm Gửi. */
   function selectedOptions(): ChatOptions | null {
-    if (!activeChoice || !profile || !effort || (mode === 'workspace_write' && !selectedLane)) return null;
+    if (!activeChoice || !profile || !effort) return null;
     return {
-      model: activeChoice.modelId, effort, mode, profileId: profile.profileId, fast: canUseFast && fast,
+      model: activeChoice.modelId, effort, mode, accessLevel, profileId: profile.profileId, fast: canUseFast && fast,
       ...(mode === 'workspace_write' && selectedLane ? { laneId: selectedLane.laneId } : {}),
     };
   }
@@ -641,6 +576,18 @@ export function ChatComposer(properties: ChatComposerProperties) {
             <option value="plan_only">Plan Only</option>
             <option value="workspace_write">Workspace Write</option>
           </select></label>
+          <label className="composer-field"><span>Quyền truy cập</span><select data-testid="composer-access-level"
+            className={accessLevel === 'full' ? 'composer-access-full' : undefined}
+            title={accessLevel === 'full'
+              ? 'Toàn quyền: Plan Only đọc toàn dự án không sửa tệp; Workspace Write chạy toàn quyền trong làn cách ly.'
+              : 'An toàn: giới hạn lệnh mặc định; ghi tệp luôn đi qua làn cách ly.'}
+            value={accessLevel} onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value === 'safe' || value === 'full') handleAccessLevelChange(value);
+            }}>
+            <option value="safe">An toàn</option>
+            <option value="full">Toàn quyền</option>
+          </select></label>
           <label className="composer-field"><span>Model</span><select data-testid="composer-model" value={activeChoice?.modelId ?? ''}
             disabled={!totalModelOptions} onChange={(event) => handleModelChange(event.currentTarget.value)}>
             {!totalModelOptions && <option value="">Chưa có model khả dụng</option>}
@@ -661,7 +608,7 @@ export function ChatComposer(properties: ChatComposerProperties) {
               {account.displayLabel ?? account.profileId}
             </option>)}
           </select></label>}
-          {mode === 'workspace_write' && <label className="composer-field"><span>Làn</span><select data-testid="composer-lane" value={selectedLane?.laneId ?? ''}
+          {mode === 'workspace_write' && eligibleLanes.length > 0 && <label className="composer-field"><span>Làn</span><select data-testid="composer-lane" value={selectedLane?.laneId ?? ''}
             onChange={(event) => setLaneId(event.currentTarget.value)}>
             <option value="">Chọn làn được cấp quyền</option>
             {eligibleLanes.map((lane) => <option key={lane.laneId} value={lane.laneId}>{lane.laneId}</option>)}

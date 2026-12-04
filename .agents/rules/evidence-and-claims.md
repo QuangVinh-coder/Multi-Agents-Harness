@@ -64,9 +64,19 @@ Giữ nguồn, mốc kiểm và mức bằng chứng cho từng kết luận. Kh
 
 Kiểm bằng fixture, bản đóng gói cục bộ và môi trường triển khai cho kết luận khác nhau. Chỉ ghi đã xác minh trên môi trường thực sự chạy, nêu hệ điều hành, cấu hình và dữ liệu kiểm cần thiết.
 
-## EV-08 — Báo cáo phạm vi kiểm chứng & Trạng thái trung thực (`OL-2026-12-02-A23`)
+## EV-08 — Báo cáo phạm vi kiểm chứng, 5 Cấp độ Kiểm thử & Trạng thái trung thực (`OL-2026-12-02-A23`, `OL-2026-12-04-A14`)
 
-Nêu revision, lệnh, mã thoát, số ca, bằng chứng và bước chờ Owner. Khi cần kiểm thủ công, ghi điểm vào, thao tác và kết quả mong đợi đủ để thực hiện lại. Phân biệt rành mạch các trạng thái sau khi báo cáo từng AC hoặc chức năng:
+Nêu revision, lệnh, mã thoát, số ca, bằng chứng (`userAction`, `beforeState`/`afterState`, `realComponents` vs `mockedComponents`) và bước chờ Owner. Phân biệt rành mạch **5 cấp độ kiểm thử** và không dùng cấp độ thấp để tuyên bố cấp độ cao đã `PASS`:
+
+| Cấp độ kiểm thử | Mục tiêu | Mock / Stub / Fixture | Phạm vi chứng minh |
+|---|---|---|---|
+| **1. Unit Testing** | Logic hàm/validator/parser cô lập, tất định | Được phép dùng đúng mục đích | Không chứng minh tích hợp hay production |
+| **2. Integration Testing** | Hợp đồng giữa các module/tầng gần nhau, fault injection | Được phép ở ranh giới ngoài phạm vi | Không chứng minh hành trình người dùng cuối |
+| **3. System Testing** | Đường thực thi thật của ứng dụng/server/DB/CLI/runtime | **Cấm** đi vòng ranh giới thật đang kiểm | Hành vi hệ thống trong môi trường thật |
+| **4. End-to-End (Real User Journey)** | Thao tác người dùng thật từ điểm vào đến kết quả cuối + F5/restart | **Cấm tuyệt đối** cho tiêu chí `REAL_RUNTIME` | Nghiệp vụ người dùng thực tế hoạt động |
+| **5. Owner UAT** | Xác nhận sản phẩm của Owner (OAuth/MFA/thiết bị thật/trải nghiệm) | Không thay thế kiểm thử kỹ thuật bắt buộc | Phê duyệt cuối của Owner (`UAT_PENDING` cho tới khi Owner xác nhận) |
+
+Phân biệt rành mạch các trạng thái sau khi báo cáo từng AC hoặc chức năng:
 
 | Trạng thái | Ý nghĩa bắt buộc | Được tính `PASS` nghiệm thu? |
 |---|---|---|
@@ -79,7 +89,8 @@ Nêu revision, lệnh, mã thoát, số ca, bằng chứng và bước chờ Own
 | `UAT_PENDING` | Cần thao tác thật của Owner (OAuth/MFA/thiết bị thật/tài khoản thật/production) | Không tự ký thay Owner |
 
 - `QA_PASS` trong một phạm vi kiểm thử **không** đồng nghĩa toàn bộ chức năng/sản phẩm đã được nghiệm thu.
-- **Không** tiêu hao quota thật, thay đổi tài khoản thật hay thực hiện thao tác nguy hiểm chỉ để làm đủ bằng chứng kiểm thử; khi bị giới hạn môi trường, báo trung thực `ENV_UNAVAILABLE` hoặc `UAT_PENDING`.
+- **Nguyên tắc bất biến Real User Journey (`OL-2026-12-04-A14`):** **Cấm** bỏ qua kiểm thử `REAL_RUNTIME` bắt buộc để tiết kiệm quota, token, thời gian hoặc tài nguyên — dùng lượt kiểm chứng thật ngắn gọn, có mục tiêu thay vì né kiểm thử hoặc thay bằng fixture. **Cấm** gọi trực tiếp handler/API rồi tuyên bố thao tác GUI `PASS`, **cấm** đánh đồng compile/HTTP 200/exit 0/khởi chạy tiến trình với nghiệp vụ hoàn thành, và **cấm** chuyển kiểm thử kỹ thuật bắt buộc sang Owner UAT.
+- **An toàn dữ liệu thật:** Vẫn **cấm** sửa/xóa hủy hoại tài khoản thật, kho dữ liệu đang chạy của Owner hoặc tài nguyên sản xuất; dùng bản sao cô lập hợp lệ cho kiểm chứng thật và chỉ ghi `ENV_UNAVAILABLE` / `UAT_PENDING` khi thực sự thiếu quyền/môi trường hoặc thuộc thao tác chỉ Owner mới làm được.
 
 ## EV-09 — Không tin báo cáo của agent trước như tin bằng chứng
 

@@ -15,11 +15,16 @@ import { analyzeArchitectureAndBusinessImpact } from '../../AIControlPlane/build
 import { createIntegrationReceiptBridge, hashPhysicalProjectRoot, readPhysicalManifest } from '../src/core/integration_receipt_bridge.mjs';
 import { evaluateModelAvailability, loadModelPolicy } from '../src/core/model_policy.mjs';
 import { openProfileBroker } from '../src/core/profile_broker.mjs';
-import { buildCapabilitySnapshotV2, probeCodexCapabilitiesLive, projectProfileModelChoices } from '../src/core/provider_capability_discovery.mjs';
+import {
+  buildCapabilitySnapshotV2,
+  hydrateAntigravitySnapshotEntitlement,
+  probeCodexCapabilitiesLive,
+  projectProfileModelChoices,
+} from '../src/core/provider_capability_discovery.mjs';
 import { executeCrossStoreLedgerSync, reconcileCrossStoreLedger } from '../src/core/remediation_attempt_ledger.mjs';
 import { readIntegrationJournal } from '../src/core/rollback_journal.mjs';
 import { computeThreeWayPlan, executeThreeWayIntegration } from '../src/core/three_way_synchronization.mjs';
-import { extractAntigravityUsageEntitlementGroups } from '../src/core/usage_probes.mjs';
+import { extractAntigravityUsageEntitlementGroups, probeAgyUsageLive, runBoundedCli } from '../src/core/usage_probes.mjs';
 import { openWorkerSupervisor } from '../src/core/worker_supervisor.mjs';
 import { openHarnessDatabase } from '../src/models/harness_database.mjs';
 import { createGlobalAccountPoolService } from '../src/models/orchestration/global_account_pool_service.mjs';
@@ -585,5 +590,296 @@ test('A12-7 · Business Spec → Assignment Grant → SQLite v30 → Global Acco
       ['AVAILABLE', 'ENTITLEMENT_UNVERIFIED', 'POLICY_BLOCKED']);
   } finally {
     await application.close();
+  }
+});
+
+test('OL-2026-12-04-A14 · runBoundedCli không cách ly giả tiến trình đã thoát và giữ PID gốc khi cây tiến trình trống', async (testContext) => {
+  const directory = makeFixture(testContext);
+  const sleeperScript = filePath.join(directory, 'sleep-fixture.mjs');
+  fileSystem.writeFileSync(sleeperScript, 'setTimeout(() => {}, 5000);');
+
+  let inspectCallCount = 0;
+  let uncertainCleanupCalled = false;
+  let deadSpawnProcessIdentifier = null;
+  const deadResult = await runBoundedCli({
+    executable: process.execPath,
+    args: [sleeperScript],
+    cwd: operatingSystem.tmpdir(),
+    env: process.env,
+    timeoutMs: 80,
+    maxBytes: 4096,
+    onSpawn(processIdentifier) {
+      deadSpawnProcessIdentifier = processIdentifier;
+    },
+    inspectProcess() {
+      inspectCallCount += 1;
+      return inspectCallCount === 1 ? { status: 'ALIVE', startTimeMs: 4242 } : { status: 'DEAD' };
+    },
+    inspectTree: () => [],
+    onUncertainCleanup() {
+      uncertainCleanupCalled = true;
+    },
+  });
+  if (Number.isSafeInteger(deadSpawnProcessIdentifier)) {
+    try { process.kill(deadSpawnProcessIdentifier, 'SIGKILL'); } catch { /* Tiến trình fixture đã thoát. */ }
+  }
+  assert.equal(deadResult.reason, 'TIMEOUT');
+  assert.equal(uncertainCleanupCalled, false);
+
+  let recordedMembers = null;
+  let spawnProcessIdentifier = null;
+  const aliveResult = await runBoundedCli({
+    executable: process.execPath,
+    args: [sleeperScript],
+    cwd: operatingSystem.tmpdir(),
+    env: process.env,
+    timeoutMs: 80,
+    maxBytes: 4096,
+    onSpawn(processIdentifier) {
+      spawnProcessIdentifier = processIdentifier;
+    },
+    inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 7777 }),
+    inspectTree: () => [],
+    onUncertainCleanup(members) {
+      recordedMembers = members;
+    },
+  });
+  assert.equal(aliveResult.reason, 'TIMEOUT');
+  assert.ok(Array.isArray(recordedMembers) && recordedMembers.length === 1);
+  assert.deepEqual(recordedMembers[0], { pid: spawnProcessIdentifier, startTimeMs: 7777 });
+  if (Number.isSafeInteger(spawnProcessIdentifier)) {
+    try { process.kill(spawnProcessIdentifier, 'SIGKILL'); } catch { /* Tiến trình fixture đã thoát. */ }
+  }
+});
+
+test('OL-2026-12-04-A14 · profile_broker bảo toàn PID khi QUARANTINED rỗng và chỉ thu hồi rác cách ly rỗng đã quá hạn của chủ đã chết', (testContext) => {
+  const directory = makeFixture(testContext);
+  const authenticationRoot = filePath.join(directory, 'auth-root');
+  const profileDirectory = filePath.join(authenticationRoot, 'antigravity-alpha');
+  const orphanDirectory = filePath.join(authenticationRoot, 'antigravity-orphan');
+  const liveMemberDirectory = filePath.join(authenticationRoot, 'antigravity-live-member');
+  for (const targetDirectory of [profileDirectory, orphanDirectory, liveMemberDirectory]) {
+    fileSystem.mkdirSync(targetDirectory, { recursive: true });
+  }
+  const brokerDirectory = filePath.join(directory, 'broker');
+  let clockMilliseconds = observedMilliseconds;
+  const aliveProcesses = new Map([[501, 5010], [502, 5020], [601, 6010], [602, 6020], [701, 7010], [702, 7020]]);
+  /** Trả định danh tiến trình fixture cho broker. */
+  const inspectProcess = (processIdentifier) => (
+    aliveProcesses.has(processIdentifier)
+      ? { status: 'ALIVE', startTimeMs: aliveProcesses.get(processIdentifier) }
+      : { status: 'DEAD' }
+  );
+  const broker = openProfileBroker({
+    brokerDir: brokerDirectory,
+    authRoots: [authenticationRoot],
+    now: () => clockMilliseconds,
+    inspectProcess,
+  });
+  try {
+    // 1. Khi previous.pid còn sống, renewLease QUARANTINED với members rỗng phải bảo toàn previous.pid thay vì xóa thành [].
+    const liveOwner = { projectId: 'project-a', ownerPid: 501, ownerProcessStartMs: 5010, claimId: 'probe-a', authDir: profileDirectory };
+    const leaseA = broker.acquireLease(liveOwner);
+    const claimA = { ...liveOwner, physicalDirKey: leaseA.physicalDirKey, leaseVersion: leaseA.leaseVersion };
+    broker.renewLease({ ...claimA, claim: { claimId: 'probe-a', phase: 'PROBING', pid: 502, startTimeMs: 5020 } });
+    broker.renewLease({ ...claimA, claim: { claimId: 'probe-a', phase: 'QUARANTINED', members: [] } });
+    const quarantinedA = broker.listLeases().find((entry) => entry.physicalDirKey === leaseA.physicalDirKey).claims[0];
+    assert.deepEqual(quarantinedA.members, [{ pid: 502, startTimeMs: 5020 }]);
+    aliveProcesses.delete(502);
+    const reclaimedA = broker.acquireLease({ ...liveOwner, claimId: 'probe-a-after-dead' });
+    assert.equal(reclaimedA.claims[0].claimId, 'probe-a-after-dead');
+
+    // 2. Claim QUARANTINED rỗng thuộc chủ đã chết: chưa hết hạn thì giữ nguyên; quá hạn TTL thì reconcileLeases thu hồi được.
+    const orphanOwner = { projectId: 'project-b', ownerPid: 601, ownerProcessStartMs: 6010, claimId: 'orphan-probe', authDir: orphanDirectory };
+    const leaseB = broker.acquireLease(orphanOwner);
+    broker.renewLease({
+      ...orphanOwner,
+      physicalDirKey: leaseB.physicalDirKey,
+      leaseVersion: leaseB.leaseVersion,
+      claim: { claimId: 'orphan-probe', phase: 'QUARANTINED', members: [] },
+    });
+    assert.equal(broker.reconcileLeases().reclaimed, 0);
+    aliveProcesses.delete(601);
+    assert.equal(broker.reconcileLeases().reclaimed, 0);
+
+    // 3. Đối chứng âm: Claim QUARANTINED còn thành viên đang sống KHÔNG được thu hồi dù chủ chết và hết TTL.
+    const guardedOwner = { projectId: 'project-c', ownerPid: 701, ownerProcessStartMs: 7010, claimId: 'live-member-probe', authDir: liveMemberDirectory };
+    const leaseC = broker.acquireLease(guardedOwner);
+    broker.renewLease({
+      ...guardedOwner,
+      physicalDirKey: leaseC.physicalDirKey,
+      leaseVersion: leaseC.leaseVersion,
+      claim: { claimId: 'live-member-probe', phase: 'QUARANTINED', members: [{ pid: 702, startTimeMs: 7020 }] },
+    });
+    aliveProcesses.delete(701);
+
+    clockMilliseconds = Date.parse(leaseB.expiresAtUtc) + 1000;
+    const reconciled = broker.reconcileLeases();
+    assert.equal(reconciled.reclaimed, 1);
+    const freshLeaseB = broker.acquireLease({
+      projectId: 'project-b-new', ownerPid: 602, ownerProcessStartMs: 6020, claimId: 'fresh-claim', authDir: orphanDirectory,
+    });
+    assert.equal(freshLeaseB.ownerPid, 602);
+    assert.throws(() => broker.acquireLease({
+      projectId: 'project-c-new', ownerPid: 602, ownerProcessStartMs: 6020, claimId: 'blocked-claim', authDir: liveMemberDirectory,
+    }), { code: 'ERR_PROFILE_LEASE_BUSY' });
+  } finally {
+    broker.close();
+  }
+});
+
+test('OL-2026-12-04-A14 · Antigravity giữ quyền model đủ 15 phút sau khi cache quota 60 giây hết hạn, vẫn khóa fail-closed khi quá 15 phút và tự hydrate khi watchdog chạy', async (testContext) => {
+  const directory = makeFixture(testContext);
+  const usageFixtureScript = filePath.join(directory, 'agy-usage-fixture.mjs');
+  const futureResetUtc = new Date(observedMilliseconds + 3_600_000).toISOString();
+  fileSystem.writeFileSync(usageFixtureScript, `
+    console.log(JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            {
+              description: 'Models: Gemini 4 Neon, Gemini 4 Hydrogen',
+              quotas: [
+                { id: 'gemini-5h', remaining_fraction: 0.9, reset_time: ${JSON.stringify(futureResetUtc)} },
+                { id: 'gemini-weekly', remaining_fraction: 0.8, reset_time: ${JSON.stringify(futureResetUtc)} },
+              ],
+            },
+          ],
+        },
+      },
+    }));
+  `);
+  let clockMilliseconds = observedMilliseconds;
+  const usageSnapshot = await probeAgyUsageLive({
+    authDir: directory,
+    policy,
+    executable: process.execPath,
+    executableArgs: [usageFixtureScript],
+    now: () => clockMilliseconds,
+  });
+  assert.equal(usageSnapshot.probeStatus, 'LIVE');
+  assert.equal(Date.parse(usageSnapshot.validUntilUtc), observedMilliseconds + 60_000);
+  assert.equal(Date.parse(usageSnapshot.entitlementGroups.validUntilUtc), observedMilliseconds + 900_000);
+
+  const initialSnapshot = buildCapabilitySnapshotV2({
+    profileId: 'antigravity-wsl-pro',
+    provider: 'antigravity',
+    transportKind: 'windows_subsystem_linux',
+    catalogModels,
+    entitlementGroups: usageSnapshot.entitlementGroups,
+    observedAtMilliseconds: observedMilliseconds,
+  });
+
+  // Sau 2 phút (quá cache quota 60s nhưng trong hạn capability 15 phút): model có quyền vẫn AVAILABLE, model không có quyền vẫn khóa.
+  const twoMinutesLater = observedMilliseconds + 120_000;
+  const hydratedAtTwoMinutes = hydrateAntigravitySnapshotEntitlement(
+    initialSnapshot,
+    usageSnapshot.entitlementGroups,
+    'antigravity-wsl-pro',
+    { nowUtcMs: twoMinutesLater, usageSnapshot },
+  );
+  assert.equal(hydratedAtTwoMinutes.entitlement.status, 'VERIFIED');
+  const choicesAtTwoMinutes = new Map(projectProfileModelChoices({
+    profile: {
+      profileId: 'antigravity-wsl-pro',
+      provider: 'antigravity',
+      workspaceType: 'PERSONAL',
+      capabilities: hydratedAtTwoMinutes,
+      usageSnapshot,
+    },
+    policy,
+    nowUtcMs: twoMinutesLater,
+  }).map((choice) => [choice.modelId, choice]));
+  assert.equal(choicesAtTwoMinutes.get(neon.modelId).status, 'AVAILABLE');
+  assert.equal(choicesAtTwoMinutes.get(hydrogen.modelId).status, 'AVAILABLE');
+  assert.equal(choicesAtTwoMinutes.get(carbon.modelId).status, 'ENTITLEMENT_UNVERIFIED');
+
+  // Sau 15 phút + 1 giây: bắt buộc fail-closed ENTITLEMENT_SNAPSHOT_EXPIRED.
+  const pastFifteenMinutes = observedMilliseconds + 901_000;
+  const expiredAtFifteenMinutes = hydrateAntigravitySnapshotEntitlement(
+    initialSnapshot,
+    usageSnapshot.entitlementGroups,
+    'antigravity-wsl-pro',
+    { nowUtcMs: pastFifteenMinutes, usageSnapshot },
+  );
+  assert.equal(expiredAtFifteenMinutes.entitlement.status, 'UNVERIFIED');
+  assert.equal(expiredAtFifteenMinutes.entitlement.reasonCode, 'ENTITLEMENT_SNAPSHOT_EXPIRED');
+
+  // Đối chứng âm legacy fixture: entitlementGroups không có validUntilUtc và usageSnapshot đã quá hạn 60s vẫn bị từ chối fail-closed.
+  const legacyUsageSnapshot = {
+    ...usageSnapshot,
+    entitlementGroups: {
+      source: 'AGY_USAGE_GROUPS',
+      status: 'VERIFIED',
+      verifiedGroupDescriptions: usageSnapshot.entitlementGroups.verifiedGroupDescriptions,
+      normalizedModelLabels: usageSnapshot.entitlementGroups.normalizedModelLabels,
+    },
+  };
+  const expiredLegacy = hydrateAntigravitySnapshotEntitlement(
+    initialSnapshot,
+    legacyUsageSnapshot.entitlementGroups,
+    'antigravity-wsl-pro',
+    { nowUtcMs: twoMinutesLater, usageSnapshot: legacyUsageSnapshot },
+  );
+  assert.equal(expiredLegacy.entitlement.status, 'UNVERIFIED');
+  assert.equal(expiredLegacy.entitlement.reasonCode, 'ENTITLEMENT_SNAPSHOT_EXPIRED');
+
+  // Watchdog chạy probe LIVE mới tự hydrate capabilities_json trong SQLite khi catalog còn hạn.
+  const modelsFixtureScript = filePath.join(directory, 'agy-models-fixture.mjs');
+  fileSystem.writeFileSync(modelsFixtureScript, `
+    console.log([
+      'gemini-4-hydrogen-high\\tGemini 4 Hydrogen (High)',
+      'gemini-4-neon-high\\tGemini 4 Neon (High)',
+      'gemini-4-carbon-high\\tGemini 4 Carbon (High)',
+    ].join('\\n'));
+  `);
+  const databaseHandle = openHarnessDatabase({ dataDir: directory });
+  let shouldReturnLiveUsage = false;
+  const service = createGlobalAccountPoolService({
+    database: databaseHandle.db,
+    policy,
+    now: () => clockMilliseconds,
+    acquireProbeLease: () => () => {},
+    probeProfileUsage: async () => ({
+      usage: shouldReturnLiveUsage
+        ? usageSnapshot
+        : { probeStatus: 'UNKNOWN', quotaState: 'UNKNOWN', reason: 'TIMEOUT', windows: { '5h': null, '7d': null }, buckets: [] },
+    }),
+  });
+  try {
+    addProfile(databaseHandle.db, directory, {
+      identifier: 'antigravity-windows-local',
+      provider: 'antigravity',
+      projectIdentifier: 'global-account-pool',
+      workspaceType: 'PERSONAL',
+    });
+    await service.refreshProfileCapabilities('antigravity-windows-local', {
+      executableOverride: process.execPath,
+      executableArgs: [modelsFixtureScript],
+    });
+    const beforeWatchdog = JSON.parse(databaseHandle.db.prepare('SELECT capabilities_json FROM account_profiles WHERE profile_id = ?')
+      .get('antigravity-windows-local').capabilities_json);
+    assert.equal(beforeWatchdog.entitlement.status, 'UNVERIFIED');
+    shouldReturnLiveUsage = true;
+    clockMilliseconds = observedMilliseconds + 10_000;
+    const fresherUsageSnapshot = {
+      ...usageSnapshot,
+      observedAtUtc: new Date(clockMilliseconds).toISOString(),
+      validUntilUtc: new Date(clockMilliseconds + 60_000).toISOString(),
+      entitlementGroups: {
+        ...usageSnapshot.entitlementGroups,
+        entitlementObservedAtUtc: new Date(clockMilliseconds).toISOString(),
+        validUntilUtc: new Date(clockMilliseconds + 900_000).toISOString(),
+      },
+    };
+    Object.assign(usageSnapshot, fresherUsageSnapshot);
+    await service.watchdog.triggerManualRefresh('antigravity-windows-local', { force: true });
+    const persisted = JSON.parse(databaseHandle.db.prepare('SELECT capabilities_json FROM account_profiles WHERE profile_id = ?')
+      .get('antigravity-windows-local').capabilities_json);
+    assert.equal(persisted.entitlement.status, 'VERIFIED');
+    assert.deepEqual(persisted.entitlement.verifiedModelIdentifiers.sort(), [hydrogen.modelId, neon.modelId]);
+  } finally {
+    await service.close();
+    databaseHandle.close();
   }
 });

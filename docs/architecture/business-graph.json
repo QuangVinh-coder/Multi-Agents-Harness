@@ -1007,6 +1007,36 @@
         "trong",
         "verifyplancompleteness"
       ]
+    },
+    {
+      "lessonId": "EL-033",
+      "recordedAt": "2026-12-04 / Antigravity (`OL-2026-12-04-A12..A13`, P0 Release Blocker)",
+      "symptom": "Bấm **Gửi** trên GUI thật (`node Tools/AgentHarness/src/server.mjs`) trả `500 INTERNAL_SERVER_ERROR`, Agent không chạy được; chuyển dự án sang `D:\\Test` ẩn/lỗi hồ sơ Antigravity WSL; và chat Antigravity WSL kết thúc `Thất bại` (`status=2`)",
+      "rootCause": "(1) `Tools/AgentHarness/scripts/windows_m4_guard.exe` chỉ được `package_windows.mjs` biên dịch vào thư mục đích Portable, không tồn tại trong cây nguồn dù `npm start` và hướng dẫn UAT chạy từ mã nguồn (`orchestration_runtime.mjs:2938` ném `ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE`); (2) `errorResponse()` trong `hypertext_transfer_protocol_controller.mjs` không ánh xạ `ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE` và các mã `ERR_CHAT_*`, nuốt thành `500 INTERNAL_SERVER_ERROR` không log; (3) `getProfile` (SQL) cùng `chat_composer.tsx`/`desktop_workspace.tsx` lọc `project_id IN (?, 'global-account-pool')` trong khi `bindAntigravityWindowsSubsystem` ghi `project_id` của Dự án A, làm ẩn hoặc trả `404 ERR_PROFILE_NOT_FOUND` ở Dự án B; (4) `antigravity_windows_subsystem_transport.mjs:709` truyền cờ `--print` trần không đối số cuối argv khiến `agy 1.5.24` thoát `status=2` (`flag needs an argument: -print`) thay vì đọc stdin với `--input-format text --output-format text`; (5) Toàn bộ QA/CTO/Evidence Gate trước đó lọt lỗi vì mọi bộ test chat tự động đều tiêm `chatExecutor`/`windowsM4GuardPath: process.execPath`/mock `existsSync`, Clean-Room chỉ kiểm `windows_m4_guard.exe` trong gói Portable, còn audit `server.mjs` thực không bấm **Gửi** thật để tránh tốn quota",
+      "prevention": "(1) Xuất `ensureWindowsGuardExecutable` + `npm run build:guard` và tự biên dịch `windows_m4_guard.exe` khi `server.mjs` khởi chạy từ mã nguồn Windows (0 bước build runtime trong Portable); (2) Ánh xạ đầy đủ mọi `ERR_CHAT_*`/`ERR_WINDOWS_GUARD_UNAVAILABLE` trong `errorResponse()` + thông điệp tiếng Việt trong `harness_client.ts` + log 1 dòng không chứa bí mật cho 500 ngoài danh mục; (3) Mở phạm vi `getProfile`, `chat_composer.tsx` và `desktop_workspace.tsx` cho hồ sơ `antigravity-wsl-*` toàn cục đồng bộ với Global Account Pool (giữ nguyên kiểm tuân thủ `F-24`); (4) Sửa argv chat WSL sang `--input-format text --output-format text` (bỏ `--print` trần); (5) Cấm kết luận sẵn sàng chat bằng fixture/mock: bắt buộc kiểm bấm **Gửi** thật trên GUI + server thật + CLI thật (đa lượt + F5, Codex & Antigravity, bản source & Portable)",
+      "verification": "Chạy `node --test Tools/AgentHarness/test/test_live_chat_and_file_difference_endpoints.mjs` (`14/14` PASS gồm 3 chốt hồi quy mới) + chạy Playwright Microsoft Edge không mock trên `server.mjs` bản source (tự build `windows_m4_guard.exe`) và Portable bấm **Gửi** thật cho Codex và Antigravity WSL đa lượt + F5 + kiểm ảnh chụp màn hình",
+      "keywords": [
+        "--input-format",
+        "--output-format",
+        "--print",
+        "-print",
+        "1.5.24",
+        "2938",
+        "account",
+        "agent",
+        "agentharness",
+        "antigravity",
+        "antigravity_windows_subsystem_transport.mjs",
+        "antigravity-wsl-",
+        "argument",
+        "argv",
+        "audit",
+        "bindantigravitywindowssubsystem",
+        "build",
+        "chat",
+        "chat_composer.tsx",
+        "chatexecutor"
+      ]
     }
   ],
   "nodeCount": 36,

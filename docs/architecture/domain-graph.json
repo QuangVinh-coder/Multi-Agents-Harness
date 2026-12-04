@@ -64,6 +64,7 @@
         "Tools/AgentHarness/frontend/src/application/desktop_workspace.tsx",
         "Tools/AgentHarness/frontend/src/application/login_screen.tsx",
         "Tools/AgentHarness/frontend/src/application/project_sidebar.tsx",
+        "Tools/AgentHarness/frontend/src/chat/chat_composer_helpers.ts",
         "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx",
         "Tools/AgentHarness/frontend/src/chat/chat_reducer.ts",
         "Tools/AgentHarness/frontend/src/chat/chat_session.tsx",

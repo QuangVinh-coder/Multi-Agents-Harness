@@ -16,6 +16,7 @@ import {
 import { normalizeAntigravityModelLabel, runBoundedCli } from './usage_probes.mjs';
 
 const DEFAULT_CAPABILITY_TIMEOUT_MILLISECONDS = 8_000;
+const DEFAULT_WINDOWS_SUBSYSTEM_CAPABILITY_TIMEOUT_MILLISECONDS = 20_000;
 const MAXIMUM_CAPABILITY_OUTPUT_BYTES = 524_288;
 export const DEFAULT_CAPABILITY_TTL_MILLISECONDS = 15 * 60 * 1000;
 export const MAXIMUM_CODEX_MODEL_LIST_PAGES = 16;
@@ -185,7 +186,7 @@ export function canHydrateAfterUsageRefreshFailure(
   }
   if (usageObservedMilliseconds <= snapshotObservedMilliseconds) return false;
   if (nowUtcMs >= validUntilMilliseconds) return false;
-  if (isAntigravityEntitlementExpired(usageSnapshot, nowUtcMs)) return false;
+  if (entitlementGroups.validUntilUtc === undefined && isAntigravityEntitlementExpired(usageSnapshot, nowUtcMs)) return false;
   if (isAntigravityEntitlementExpired(entitlementGroups, nowUtcMs)) return false;
   return true;
 }
@@ -896,7 +897,7 @@ export async function probeAntigravityCapabilitiesLive({
   authDir,
   executable,
   executableArgs = [],
-  timeoutMs = DEFAULT_CAPABILITY_TIMEOUT_MILLISECONDS,
+  timeoutMs,
   now = Date.now,
   antigravityUsageTransport = null,
   profileId = null,
@@ -905,6 +906,11 @@ export async function probeAntigravityCapabilitiesLive({
   ttlMs = DEFAULT_CAPABILITY_TTL_MILLISECONDS,
 } = {}) {
   const transportKind = antigravityUsageTransport ? 'windows_subsystem_linux' : 'native';
+  const resolvedTimeoutMilliseconds = timeoutMs !== undefined
+    ? timeoutMs
+    : (antigravityUsageTransport?.registration
+      ? DEFAULT_WINDOWS_SUBSYSTEM_CAPABILITY_TIMEOUT_MILLISECONDS
+      : DEFAULT_CAPABILITY_TIMEOUT_MILLISECONDS);
   const resolvedExecutable = nativeExecutable(executable);
   let canonicalDirectory = null;
   if (typeof authDir === 'string' && filePath.isAbsolute(authDir)) {
@@ -948,7 +954,7 @@ export async function probeAntigravityCapabilitiesLive({
     args: [...executableArgs, 'models'],
     cwd: canonicalDirectory,
     env: isolatedCliEnv(null, canonicalDirectory),
-    timeoutMs,
+    timeoutMs: resolvedTimeoutMilliseconds,
     maxBytes: MAXIMUM_CAPABILITY_OUTPUT_BYTES,
     protocol: null,
   };
@@ -1141,7 +1147,7 @@ export function hydrateAntigravitySnapshotEntitlement(
     entitlementGroups === usageSnapshot.entitlementGroups &&
     (
       (usageSnapshot.probeStatus !== undefined && usageSnapshot.probeStatus !== 'LIVE') ||
-      isAntigravityEntitlementExpired(usageSnapshot, effectiveNowUtcMs)
+      (entitlementGroups.validUntilUtc === undefined && isAntigravityEntitlementExpired(usageSnapshot, effectiveNowUtcMs))
     ),
   );
   const hasGroupsExpired = Boolean(

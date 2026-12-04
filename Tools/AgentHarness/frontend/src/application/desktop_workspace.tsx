@@ -60,7 +60,8 @@ function resolveRestoredFast(
     entry.policyStatus !== 'DENIED',
   );
   const scopedProfiles = activePoolProfiles.filter((entry) =>
-    !entry.projectId || entry.projectId === 'global-account-pool' || entry.projectId === projectId,
+    !entry.projectId || entry.projectId === 'global-account-pool' || entry.projectId === projectId ||
+    (entry.provider === 'antigravity' && entry.profileId.startsWith('antigravity-wsl-')),
   );
   const candidateProfiles = scopedProfiles.length > 0 ? scopedProfiles : activePoolProfiles;
   if (candidateProfiles.length === 0) return false;
@@ -537,7 +538,7 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
         <div className="chat-view" hidden={view !== 'chat'}>
           {workspaceInitialized && accountsInitialized ? <ChatSession key={`${projectId ?? ''}/${taskId ?? ''}`} client={client} projectPath={projectPath}
             projectId={projectId} projectLabel={projectLabel} taskId={taskId} models={models} profiles={profiles} lanes={lanes.filter((lane) => lane.taskId === taskId)}
-            preferredModel={projectRouting?.routes.ORCHESTRATOR} fast={fast} onFastChange={handleFastChange}
+            policy={policy} preferredModel={projectRouting?.routes.ORCHESTRATOR} fast={fast} onFastChange={handleFastChange}
             onOpenAccounts={() => navigate('accounts')} onAuthenticationLost={onAuthenticationLost}
              onWorkspaceRefresh={refreshWorkspaceAndApprovals}
             onSessionCreated={(identifier) => {

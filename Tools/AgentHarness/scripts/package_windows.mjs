@@ -177,6 +177,22 @@ function compileWindowsGuard(scriptsDirectory) {
   }
 }
 
+/** Biên dịch helper Win32 nếu thiếu hoặc nguồn C mới hơn; không chạy lại khi bản đã khớp. */
+export function ensureWindowsGuardExecutable(scriptsDirectory = filePath.join(defaultSourceRoot, 'scripts')) {
+  const sourcePath = filePath.join(scriptsDirectory, WINDOWS_M4_GUARD_SOURCE);
+  const executablePath = filePath.join(scriptsDirectory, WINDOWS_M4_GUARD_EXECUTABLE);
+  if (!fileSystem.existsSync(sourcePath)) throw new Error('ERR_WINDOWS_M4_GUARD_SOURCE_MISSING');
+  if (fileSystem.existsSync(executablePath)) {
+    const sourceStats = fileSystem.statSync(sourcePath);
+    const executableStats = fileSystem.statSync(executablePath);
+    if (executableStats.isFile() && executableStats.size > 0 && executableStats.mtimeMs >= sourceStats.mtimeMs) {
+      return { compiled: false, executablePath };
+    }
+  }
+  compileWindowsGuard(scriptsDirectory);
+  return { compiled: true, executablePath };
+}
+
 /**
  * Chép mã và launcher vào `outDir`, ghi manifest rồi trả manifest đó cho bên đóng gói.
  * @param {object} options Nguồn, đích và thông tin revision sẽ ghi vào manifest.
@@ -228,17 +244,28 @@ export function packageWindowsPortable({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
+    'build-guard': { type: 'boolean', default: false },
     'out-dir': { type: 'string' }, stage: { type: 'string' }, revision: { type: 'string' },
   } });
-  const outDir = values['out-dir'] ?? fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'AgentHarness-Release-'));
-  try {
-    const manifest = packageWindowsPortable({
-      outDir, releaseStage: values.stage, candidateRevision: values.revision,
-    });
-    console.log(JSON.stringify({ outDir: filePath.resolve(outDir), ...manifest }, null, 2));
-  } catch (error) {
-    if (values['out-dir'] === undefined) fileSystem.rmSync(outDir, { recursive: true, force: true, maxRetries: 3 });
-    console.error(error);
-    process.exitCode = 1;
+  if (values['build-guard']) {
+    try {
+      const result = ensureWindowsGuardExecutable();
+      console.log(JSON.stringify({ ok: true, ...result }, null, 2));
+    } catch (error) {
+      console.error(error);
+      process.exitCode = 1;
+    }
+  } else {
+    const outDir = values['out-dir'] ?? fileSystem.mkdtempSync(filePath.join(os.tmpdir(), 'AgentHarness-Release-'));
+    try {
+      const manifest = packageWindowsPortable({
+        outDir, releaseStage: values.stage, candidateRevision: values.revision,
+      });
+      console.log(JSON.stringify({ outDir: filePath.resolve(outDir), ...manifest }, null, 2));
+    } catch (error) {
+      if (values['out-dir'] === undefined) fileSystem.rmSync(outDir, { recursive: true, force: true, maxRetries: 3 });
+      console.error(error);
+      process.exitCode = 1;
+    }
   }
 }

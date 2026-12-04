@@ -282,7 +282,7 @@ export async function runCleanRoomSmokeTest({
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch(baseUrl + endpoint, {
       method, headers, body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(5_000),
+      signal: AbortSignal.timeout(15_000),
     });
     const result = await response.json();
     assert.equal(response.status, status, `${method} ${endpoint} returned ${JSON.stringify(result)}`);

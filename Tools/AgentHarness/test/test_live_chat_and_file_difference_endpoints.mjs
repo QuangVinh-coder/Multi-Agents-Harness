@@ -292,6 +292,14 @@ test('M4.1 Antigravity WSL chat · bound launch and confirmed unit stop', async 
         assert.ok(request.commandArguments.includes('--property=KillMode=control-group'));
         assert.ok(request.commandArguments.includes('--property=WorkingDirectory=/mnt/c/fixture/project-a'));
         assert.equal(request.commandArguments.some((argument) => argument === '--app-data-dir'), false);
+        assert.equal(request.commandArguments.includes('--print'), false);
+        assert.ok(request.commandArguments.includes('--settings'));
+        const settingsIndex = request.commandArguments.indexOf('--settings');
+        assert.deepEqual(JSON.parse(request.commandArguments[settingsIndex + 1]), {
+          permissions: { allow: ['read_file(*)'], deny: ['command(*)', 'write_file(*)'] },
+        });
+        assert.ok(request.commandArguments.includes('--input-format'));
+        assert.ok(request.commandArguments.includes('--output-format'));
 
         const cancellationMarker = ['cancel WSL uncertain', 'cancel WSL confirmed']
           .find((marker) => request.standardInput.includes(marker));
@@ -977,7 +985,7 @@ test('M4.1 Chat runner · idempotent send and partial stop stay in one task sess
 });
 
 /** Chạy child giả để kiểm bằng chứng exit/drain mà không mở CLI nhà cung cấp. */
-async function runWindowsChatRunnerFixture({ stderrText, exitCode = 1 }) {
+async function runWindowsChatRunnerFixture({ stderrText, exitCode = 1, stdoutText = 'partial answer' }) {
   const child = new EventEmitter();
   child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
   child.stdout = new PassThrough();
@@ -991,7 +999,7 @@ async function runWindowsChatRunnerFixture({ stderrText, exitCode = 1 }) {
   child.stderr.once('end', closeAfterDrain);
   const runner = createWindowsChatProcessRunner({ spawnProcess: () => {
     setImmediate(() => {
-      child.stdout.write('partial answer');
+      if (stdoutText.length > 0) child.stdout.write(stdoutText);
       child.stderr.write(stderrText);
       child.emit('exit', exitCode, null);
       child.stdout.end();
@@ -1181,4 +1189,226 @@ test('M4.1 quota handoff · skips empty and stale profiles before choosing a ver
   };
   assert.equal(selectVerifiedCodexHandoffCandidate(selectOptions)?.profileId, 'ready-profile');
   assert.equal(selectVerifiedCodexHandoffCandidate({ ...selectOptions, expectedTargetProfileId: 'empty-profile' }), undefined);
+});
+
+// Kiểm lỗi thiếu windows_m4_guard.exe phải trả 503 ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE, không nuốt thành 500.
+test('M4.1 Chat HTTP · thiếu windows_m4_guard.exe trả 503 ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE thay vì 500', async (testContext) => {
+  const { hashProjectRoot } = await import('../src/core/workspace_isolation.mjs');
+  const fixture = await createChatHttpFixture(testContext, {
+    m32Options: (directories) => ({
+      windowsM4GuardPath: filePath.join(directories.baseDirectory, 'missing_windows_m4_guard.exe'),
+      windowsChatProcessRunner() {
+        throw new Error('must not spawn without guard');
+      },
+    }),
+  });
+  const openedProjectA = await fixture.requestJson('/api/projects/open', { projectPath: fixture.projectAPath });
+  assert.equal(openedProjectA.status, 200, JSON.stringify(openedProjectA));
+  const projectAId = hashProjectRoot(canonicalPath(fixture.projectAPath));
+  const profileDirectory = filePath.join(fixture.authDirectory, 'codex-guard-missing');
+  fileSystem.mkdirSync(profileDirectory, { recursive: true });
+  const profileId = 'codex-guard-missing';
+  const registered = await fixture.requestJson('/api/account-profiles', {
+    projectId: projectAId, profileId, provider: 'codex', workspaceType: 'BUSINESS',
+    authDir: canonicalPath(profileDirectory),
+  });
+  assert.equal(registered.status, 201, JSON.stringify(registered));
+  const response = await fixture.requestJson('/api/chat/stream', {
+    projectId: projectAId, requestId: 'guard-missing-req-1',
+    text: 'xin chào', title: 'xin chào', mode: 'plan_only',
+    model: 'gpt-6.2-sol', effort: 'medium', fast: false, profileId,
+  });
+  assert.equal(response.status, 503, JSON.stringify(response));
+  assert.equal(response.body.error, 'ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE');
+});
+
+// Kiểm hồ sơ Antigravity WSL gắn khi mở dự án A vẫn gửi chat được ở dự án B trong cùng Global Account Pool.
+test('M4.1 Chat cross-project · hồ sơ Antigravity WSL gắn ở dự án A vẫn dùng được khi mở dự án B', async (testContext) => {
+  const { hashProjectRoot } = await import('../src/core/workspace_isolation.mjs');
+  let registeredWslDirectory = '';
+  const fixture = await createChatHttpFixture(testContext, {
+    async chatExecutor({ onOutput }) {
+      onOutput('OK từ Antigravity WSL');
+      return { exitCode: 0 };
+    },
+    m32Options(paths) {
+      registeredWslDirectory = filePath.join(paths.authDirectory, 'antigravity-wsl-cross-project');
+      fileSystem.mkdirSync(registeredWslDirectory, { recursive: true });
+      return {
+        antigravityWindowsSubsystemProfiles: [{
+          profileDirectory: canonicalPath(registeredWslDirectory),
+          distributionName: 'Ubuntu-CrossProject',
+          linuxUser: 'fixtureuser',
+          accountDigest: 'b'.repeat(64),
+          label: 'Antigravity Cross Project',
+        }],
+        antigravityBindingVerifier: () => ({ verified: true }),
+      };
+    },
+  });
+  const openedProjectA = await fixture.requestJson('/api/projects/open', { projectPath: fixture.projectAPath });
+  assert.equal(openedProjectA.status, 200, JSON.stringify(openedProjectA));
+  const projectAId = hashProjectRoot(canonicalPath(fixture.projectAPath));
+  const openedProjectB = await fixture.requestJson('/api/projects/open', { projectPath: fixture.projectBPath });
+  assert.equal(openedProjectB.status, 200, JSON.stringify(openedProjectB));
+  const projectBId = hashProjectRoot(canonicalPath(fixture.projectBPath));
+  assert.notEqual(projectBId, projectAId);
+  const bindings = await fixture.requestJson('/api/account-profiles?projectId=' + encodeURIComponent(projectAId));
+  assert.equal(bindings.status, 200, JSON.stringify(bindings));
+  const bindingId = bindings.body.antigravityBindings[0].bindingId;
+  const profileId = 'antigravity-wsl-' + bindingId;
+  const registered = await fixture.requestJson('/api/account-profiles', {
+    projectId: projectAId, profileId, provider: 'antigravity', workspaceType: 'PERSONAL', bindingId,
+  });
+  assert.equal(registered.status, 201, JSON.stringify(registered));
+  const response = await fixture.requestJson('/api/chat/stream', {
+    projectId: projectBId, requestId: 'ag-wsl-cross-req-1',
+    text: 'xin chào từ dự án B', title: 'xin chào', mode: 'plan_only',
+    model: 'gemini-4-neon', effort: 'high', fast: false, profileId,
+  });
+  assert.equal(response.status, 202, JSON.stringify(response));
+  assert.equal(response.body.ok, true);
+  assert.equal(response.body.provider, 'antigravity');
+
+  const startedOrchestrator = await fixture.requestJson('/api/orchestration/start', {
+    projectId: projectBId, profileId, orchestratorGeneration: 0,
+  });
+  assert.equal(startedOrchestrator.status, 200, JSON.stringify(startedOrchestrator));
+  assert.equal(startedOrchestrator.body.supervisorState, 'ACTIVE');
+});
+
+// Kiểm hồ sơ Codex trong Global Account Pool chạy được Workspace Write và bật đúng Windows sandbox unelevated (OL-2026-12-04-A14).
+test('OL-2026-12-04-A14 · Global Account Pool Codex ghi lane với windows.sandbox=unelevated và giữ Plan Only chỉ đọc', async (testContext) => {
+  const { hashProjectRoot } = await import('../src/core/workspace_isolation.mjs');
+  const capturedRequests = [];
+  const fixture = await createChatHttpFixture(testContext, {
+    m32Options: () => ({
+      windowsM4GuardPath: process.execPath,
+      async windowsChatProcessRunner(launchRequest) {
+        capturedRequests.push(launchRequest);
+        launchRequest.onStandardOutput?.('OK');
+        return { exitCode: 0, processExited: true, outputDrained: true, stopConfirmed: false, quotaFailure: null };
+      },
+    }),
+  });
+  const openedProjectA = await fixture.requestJson('/api/projects/open', { projectPath: fixture.projectAPath });
+  assert.equal(openedProjectA.status, 200, JSON.stringify(openedProjectA));
+  const projectAIdentifier = hashProjectRoot(canonicalPath(fixture.projectAPath));
+  const profileDirectory = filePath.join(fixture.authDirectory, 'codex-global-workspace-write');
+  fileSystem.mkdirSync(profileDirectory, { recursive: true });
+  const profileIdentifier = 'codex-global-workspace-write';
+  const registeredProfile = await fixture.requestJson('/api/account-profiles', {
+    projectId: 'global-account-pool', profileId: profileIdentifier, provider: 'codex', workspaceType: 'BUSINESS',
+    authDir: canonicalPath(profileDirectory),
+  });
+  assert.equal(registeredProfile.status, 201, JSON.stringify(registeredProfile));
+
+  const createdTask = await fixture.requestJson('/api/tasks', {
+    clientRequestId: 'global-pool-write-task-1', title: 'Global Pool Write Test',
+    prompt: 'Tạo tệp kiểm thử trên lane', taskType: 'UI_ONLY',
+  });
+  assert.equal(createdTask.status, 201, JSON.stringify(createdTask));
+  const taskIdentifier = createdTask.body.task.taskId;
+  const approvedGrant = await fixture.requestJson('/api/grants/approve', {
+    taskId: taskIdentifier, ownerApprovalOlId: 'OL-2026-12-04-A14',
+    slots: [{ role: 'EXECUTOR', provider: 'codex', model: 'gpt-6.2-sol', effort: 'high', workerCount: 1 }],
+  });
+  assert.equal(approvedGrant.status, 200, JSON.stringify(approvedGrant));
+  const dispatchedLane = await fixture.requestJson('/api/lanes/dispatch', {
+    taskId: taskIdentifier, laneId: 'lane-global-pool-write',
+    role: 'EXECUTOR', model: 'gpt-6.2-sol', effort: 'high',
+  });
+  assert.equal(dispatchedLane.status, 201, JSON.stringify(dispatchedLane));
+
+  const database = new DatabaseSync(filePath.join(fixture.dataDirectory, 'harness_state.db'));
+  try {
+    const writeResponse = await fixture.requestJson('/api/chat/stream', {
+      projectId: projectAIdentifier, taskId: taskIdentifier, laneId: 'lane-global-pool-write',
+      requestId: 'global-pool-write-chat-1', text: 'Ghi tệp trong lane', title: 'Ghi tệp trong lane',
+      mode: 'workspace_write', model: 'gpt-6.2-sol', effort: 'high', fast: false, profileId: profileIdentifier,
+    });
+    assert.equal(writeResponse.status, 202, JSON.stringify(writeResponse));
+    await waitForChatRunStatus(database, writeResponse.body.runId, 'COMPLETED');
+
+    const planResponse = await fixture.requestJson('/api/chat/stream', {
+      projectId: projectAIdentifier, taskId: taskIdentifier,
+      requestId: 'global-pool-plan-chat-2', text: 'Chỉ đọc để kiểm tra', title: 'Chỉ đọc để kiểm tra',
+      mode: 'plan_only', model: 'gpt-6.2-sol', effort: 'high', fast: false, profileId: profileIdentifier,
+    });
+    assert.equal(planResponse.status, 202, JSON.stringify(planResponse));
+    await waitForChatRunStatus(database, planResponse.body.runId, 'COMPLETED');
+  } finally {
+    database.close();
+  }
+
+  assert.equal(capturedRequests.length, 2, `Expected 2 native chat launches, got ${capturedRequests.length}`);
+  const [workspaceWriteRequest, planOnlyRequest] = capturedRequests;
+  assert.ok(workspaceWriteRequest.commandArguments.includes('workspace-write'));
+  if (process.platform === 'win32') {
+    assert.ok(workspaceWriteRequest.commandArguments.includes('windows.sandbox="unelevated"'));
+    assert.ok(workspaceWriteRequest.commandArguments.includes('approval_policy="never"'));
+  }
+  assert.ok(planOnlyRequest.commandArguments.includes('read-only'));
+  assert.equal(planOnlyRequest.commandArguments.includes('windows.sandbox="unelevated"'), false);
+  assert.equal(planOnlyRequest.commandArguments.includes('approval_policy="never"'), false);
+});
+
+// Kiểm runner báo ERR_CHAT_PROVIDER_NO_OUTPUT thay vì hoàn tất rỗng khi CLI thoát 0 với stderr no output produced (OL-2026-12-04-A16).
+test('OL-2026-12-04-A16 · createWindowsChatProcessRunner báo ERR_CHAT_PROVIDER_NO_OUTPUT khi agy thoát 0 mà 0 byte stdout', async () => {
+  const { outcome, outputChunks } = await runWindowsChatRunnerFixture({
+    stderrText: 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.\n',
+    exitCode: 0,
+    stdoutText: '',
+  });
+  assert.deepEqual(outputChunks, []);
+  assert.equal(outcome.exitCode, 0);
+  assert.equal(outcome.noOutputDiagnostic, 'ERR_CHAT_PROVIDER_NO_OUTPUT');
+});
+
+// Kiểm ma trận 4 tổ hợp (Plan Only / Workspace Write) × (An toàn / Toàn quyền) cho Antigravity và từ chối accessLevel lạ (OL-2026-12-04-A17).
+test('OL-2026-12-04-A17 · resolveAntigravityPermissionSettings và buildAntigravityWindowsSubsystemChatLaunch áp đúng 4 tổ hợp quyền', async () => {
+  const {
+    ANTIGRAVITY_READ_ONLY_FULL_ACCESS_SETTINGS,
+    ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS,
+    ANTIGRAVITY_WORKSPACE_WRITE_FULL_ACCESS_SETTINGS,
+    ANTIGRAVITY_WORKSPACE_WRITE_SAFE_SETTINGS,
+    buildAntigravityWindowsSubsystemChatLaunch,
+    resolveAntigravityPermissionSettings,
+  } = await import('../src/core/antigravity_windows_subsystem_transport.mjs');
+
+  assert.equal(resolveAntigravityPermissionSettings({ workspaceWrite: false, accessLevel: 'safe' }), ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS);
+  assert.equal(resolveAntigravityPermissionSettings({ workspaceWrite: false, accessLevel: 'full' }), ANTIGRAVITY_READ_ONLY_FULL_ACCESS_SETTINGS);
+  assert.equal(resolveAntigravityPermissionSettings({ workspaceWrite: true, accessLevel: 'safe' }), ANTIGRAVITY_WORKSPACE_WRITE_SAFE_SETTINGS);
+  assert.equal(resolveAntigravityPermissionSettings({ workspaceWrite: true, accessLevel: 'full' }), ANTIGRAVITY_WORKSPACE_WRITE_FULL_ACCESS_SETTINGS);
+
+  const readOnlySafe = JSON.parse(ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS);
+  assert.ok(readOnlySafe.permissions.allow.includes('read_file(*)'));
+  assert.ok(readOnlySafe.permissions.deny.includes('command(*)'));
+  assert.ok(readOnlySafe.permissions.deny.includes('write_file(*)'));
+
+  const readOnlyFull = JSON.parse(ANTIGRAVITY_READ_ONLY_FULL_ACCESS_SETTINGS);
+  assert.ok(readOnlyFull.permissions.allow.includes('read_file(*)'));
+  assert.ok(readOnlyFull.permissions.allow.includes('command(*)'));
+  assert.ok(readOnlyFull.permissions.deny.includes('write_file(*)'));
+  assert.ok(readOnlyFull.permissions.deny.includes('command(rm*)'));
+
+  const registration = {
+    distributionName: 'Harness-AGY-Slot-1',
+    linuxUser: 'harness-pilot',
+    accountDigest: 'a'.repeat(64),
+    usePackagedHelpers: true,
+  };
+  const planFullLaunch = buildAntigravityWindowsSubsystemChatLaunch(registration, {
+    runId: 'run-plan-full', linuxWorkingDirectory: '/mnt/d/project', model: 'gemini-4-neon', effort: 'high',
+    workspaceWrite: false, accessLevel: 'full',
+  });
+  assert.ok(planFullLaunch.commandArguments.includes('plan'));
+  assert.ok(planFullLaunch.commandArguments.includes(ANTIGRAVITY_READ_ONLY_FULL_ACCESS_SETTINGS));
+
+  const writeFullLaunch = buildAntigravityWindowsSubsystemChatLaunch(registration, {
+    runId: 'run-write-full', linuxWorkingDirectory: '/mnt/d/lane', model: 'gemini-4-neon', effort: 'high',
+    workspaceWrite: true, accessLevel: 'full',
+  });
+  assert.ok(writeFullLaunch.commandArguments.includes('auto'));
+  assert.ok(writeFullLaunch.commandArguments.includes(ANTIGRAVITY_WORKSPACE_WRITE_FULL_ACCESS_SETTINGS));
 });

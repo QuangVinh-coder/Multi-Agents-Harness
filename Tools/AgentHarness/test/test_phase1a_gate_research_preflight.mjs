@@ -884,3 +884,81 @@ test('N08 · run_research khóa planSha256 (chặn reuse báo cáo stale khi Pla
     workspace.cleanup();
   }
 });
+
+test('OL-2026-12-04-A14 · Real User Journey Verification chặn fixture bypass, né kiểm thử tiết kiệm quota và hỗ trợ đa stack', () => {
+  const candidateRevision = 'f'.repeat(64);
+  const journeyCriteria = [
+    {
+      id: 'RUJ-CHAT-SEND',
+      requireRealUserJourney: true,
+      requiredVerifierKinds: ['WEB_BROWSER_E2E'],
+    },
+    {
+      id: 'RUJ-MULTI-STACK-CLOUD',
+      requireRealUserJourney: true,
+      requiredVerifierKinds: ['DATABASE_INTEGRATION', 'CLOUD_RUNTIME_VERIFICATION'],
+      requireAllVerifierKinds: true,
+    },
+  ];
+  const validResults = [
+    {
+      id: 'RUJ-CHAT-SEND',
+      status: 'PASS',
+      environmentKind: 'REAL_BROWSER_UNMOCKED',
+      verifierKind: 'WEB_BROWSER_E2E',
+      evidenceLevel: 'USER_JOURNEY',
+      userAction: 'Nhấp nút Gửi trên Chat Composer Microsoft Edge với tài khoản thật',
+      beforeState: 'Chưa có phản hồi trợ lý trong phiên',
+      afterState: 'Hiển thị phản hồi thật từ CLI và bền vững sau F5/restart',
+      realComponents: ['GUI', 'HTTP', 'NativeRuntime', 'AgentCLI', 'SQLite'],
+      mockedComponents: [],
+      command: 'node real-journey-chat.mjs',
+      exitCode: 0,
+      rawOutputSha256: candidateRevision,
+    },
+    {
+      id: 'RUJ-MULTI-STACK-CLOUD',
+      status: 'PASS',
+      environmentKind: 'REAL_CLOUD_STAGING',
+      verifierKind: 'DATABASE_INTEGRATION',
+      verifierKinds: ['DATABASE_INTEGRATION', 'CLOUD_RUNTIME_VERIFICATION'],
+      evidenceLevel: 'CLOUD_REAL_RUNTIME',
+      userAction: 'Ghi bản ghi thật từ dịch vụ API vào cơ sở dữ liệu staging',
+      beforeState: 'Bản ghi chưa tồn tại',
+      afterState: 'Bản ghi tồn tại và đọc lại khớp dữ liệu trên staging',
+      realComponents: ['BackendAPI', 'Database', 'CloudStaging'],
+      mockedComponents: [],
+      command: 'node verify-staging-db.mjs',
+      exitCode: 0,
+      rawOutputSha256: candidateRevision,
+    },
+  ];
+
+  // Các ca RED: đi vòng fixture/mock, né kiểm thử tiết kiệm quota, thiếu ngữ cảnh hành trình thật đều phải bị chặn.
+  const rejectedVariants = [
+    [{ acceptanceResults: [{ ...validResults[0], mockedComponents: ['chatExecutor'] }, validResults[1]] }, 'ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME'],
+    [{ acceptanceResults: [{ ...validResults[0], bypassedBoundaries: ['windowsM4GuardPath'] }, validResults[1]] }, 'ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME'],
+    [{ acceptanceResults: [{ ...validResults[0], usedFixtureBypass: true }, validResults[1]] }, 'ERROR_MOCK_CANNOT_SATISFY_REAL_RUNTIME'],
+    [{ acceptanceResults: [{ ...validResults[0], quotaSavingSkip: true }, validResults[1]] }, 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN'],
+    [{ skippedForQuota: true, acceptanceResults: validResults }, 'ERROR_MANDATORY_GATE_BYPASS_FORBIDDEN'],
+    [{ acceptanceResults: [{ ...validResults[0], userAction: '' }, validResults[1]] }, 'ERROR_REAL_USER_JOURNEY_EVIDENCE_INCOMPLETE'],
+    [{ acceptanceResults: [{ ...validResults[0], beforeState: '  ' }, validResults[1]] }, 'ERROR_REAL_USER_JOURNEY_EVIDENCE_INCOMPLETE'],
+    [{ acceptanceResults: [{ ...validResults[0], realComponents: [] }, validResults[1]] }, 'ERROR_REAL_USER_JOURNEY_EVIDENCE_INCOMPLETE'],
+  ];
+  for (const [packetPatch, expectedErrorCode] of rejectedVariants) {
+    assert.throws(() => verifyAcceptanceEvidencePacket({
+      requiredAcceptanceCriteria: journeyCriteria,
+      expectedCandidateRevision: candidateRevision,
+      packet: { candidateRevision, ...packetPatch },
+    }), { code: expectedErrorCode });
+  }
+
+  // Ca GREEN: đủ bằng chứng hành trình người dùng thật, không mock ranh giới bắt buộc, hỗ trợ đa stack.
+  const verified = verifyAcceptanceEvidencePacket({
+    requiredAcceptanceCriteria: journeyCriteria,
+    expectedCandidateRevision: candidateRevision,
+    packet: { candidateRevision, acceptanceResults: validResults },
+  });
+  assert.equal(verified.verified, true);
+  assert.deepEqual(verified.verifiedCriteriaIds, ['RUJ-CHAT-SEND', 'RUJ-MULTI-STACK-CLOUD']);
+});

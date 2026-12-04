@@ -41,7 +41,7 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
     return () => { controller.abort(); lifetime.current = null; };
   }, [client, projectId]);
 
-  /** Cập nhật hạn mức và capability trong cùng phiên, bỏ phản hồi khi sidebar đã rời dự án. */
+  /** Cập nhật hạn mức và capability lần lượt cho từng hồ sơ để tránh tranh chấp WSL2, bỏ phản hồi khi sidebar rời dự án. */
   async function update(fastMode?: { profileId: string; value: string }) {
     const signal = lifetime.current?.signal;
     if (!signal || pending) return;
@@ -50,16 +50,45 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
       if (fastMode) {
         await client.request('/api/account-profiles/update', { body: { profileId: fastMode.profileId, fastMode: fastMode.value }, signal });
       } else {
-        const results = await Promise.allSettled(profiles.filter((profile) => profile.status === 'ACTIVE').map(async ({ profileId }) => {
-          const result = projectId
-            ? await client.request(endpoint('/api/account-profiles/usage', { projectId, profileId }), { signal })
-            : await client.request('/api/account-profiles/refresh', { body: { profileId, force: true }, signal });
-          return [profileId, isRecord(result) && isRecord(result.windows) ? result.windows : {}] as const;
-        }));
+        const nextSamples = new Map<string, Record<string, unknown>>();
+        const issues: string[] = [];
+        const activeProfiles = profiles.filter((profile) => profile.status === 'ACTIVE');
+        for (const profile of activeProfiles) {
+          if (signal.aborted) break;
+          const profileLabel = profile.displayLabel ?? profile.profileId;
+          try {
+            const result = projectId
+              ? await client.request(endpoint('/api/account-profiles/usage', {
+                projectId,
+                profileId: profile.profileId,
+                force: '1',
+                refreshCapabilities: '1',
+              }), { signal })
+              : await client.request('/api/account-profiles/refresh', {
+                body: { profileId: profile.profileId, force: true, refreshCapabilities: true },
+                signal,
+              });
+            if (signal.aborted) break;
+            if (isRecord(result) && isRecord(result.windows)) {
+              nextSamples.set(profile.profileId, result.windows);
+            }
+            if (isRecord(result) && result.probeStatus === 'UNKNOWN') {
+              const reasonText = typeof result.reason === 'string' && result.reason ? result.reason : 'UNKNOWN';
+              issues.push(`Không đọc được hạn mức ${profileLabel} (${reasonText}).`);
+            } else if (isRecord(result) && isRecord(result.capabilityRefresh) && result.capabilityRefresh.status === 'FAILED') {
+              const reasonText = typeof result.capabilityRefresh.reasonCode === 'string' && result.capabilityRefresh.reasonCode
+                ? result.capabilityRefresh.reasonCode
+                : 'CAPABILITY_PROBE_FAILED';
+              issues.push(`Không xác minh được danh sách model ${profileLabel} (${reasonText}).`);
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+            issues.push(`${profileLabel}: ${describeRequestError(error)}`);
+          }
+        }
         signal.throwIfAborted();
-        setSamples(new Map(results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])));
-        const failed = results.find((result) => result.status === 'rejected');
-        if (failed?.status === 'rejected') setErrorMessage(describeRequestError(failed.reason));
+        setSamples(nextSamples);
+        if (issues.length > 0) setErrorMessage(issues.join(' '));
       }
       await onRefresh(signal);
     } catch (error) {

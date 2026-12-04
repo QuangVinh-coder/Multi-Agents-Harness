@@ -191,8 +191,11 @@ export function openWorkerSupervisor({
       const session = fenceOrchestrator(db, sessionId, orchestratorGeneration);
       const projectId = session.orchestrator_project_id;
       assertProfileRouting(session, profile);
+      const isGlobalAntigravityWindowsSubsystem = profile.provider === 'antigravity' &&
+        typeof profile.profile_id === 'string' && profile.profile_id.startsWith('antigravity-wsl-');
       if (!projectId || current.projectId !== projectId ||
-        (profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL && profile.project_id !== projectId)) {
+        (!isGlobalAntigravityWindowsSubsystem && profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL &&
+          profile.project_id !== projectId)) {
         throw createFileSystemError('ERR_PROJECT_MISMATCH');
       }
       assertWorkerProfileCompliance(getProfile.get(profile.profile_id), projectId);
@@ -309,8 +312,11 @@ export function openWorkerSupervisor({
     try { projectRoot = fileSystem.realpathSync.native(JSON.parse(task.project_context_json).projectPath); }
     catch { throw createFileSystemError('ERR_PROJECT_MISMATCH'); }
     const projectId = hashProjectRoot(projectRoot);
+    const isGlobalAntigravityWindowsSubsystem = profile.provider === 'antigravity' &&
+      typeof profile.profile_id === 'string' && profile.profile_id.startsWith('antigravity-wsl-');
     if (session.orchestrator_project_id !== projectId ||
-      (profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL && profile.project_id !== projectId)) {
+      (!isGlobalAntigravityWindowsSubsystem && profile.project_id !== GLOBAL_ACCOUNT_POOL_PROJECT_SENTINEL &&
+        profile.project_id !== projectId)) {
       throw createFileSystemError('ERR_PROJECT_MISMATCH');
     }
     assertWorkerProfileCompliance(profile, projectId);

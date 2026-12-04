@@ -621,7 +621,35 @@ export function createGlobalAccountPoolService({
       const probeResult = await probeProfileUsage(profileRow, { forceRefresh: true });
       const usageSnapshot = probeResult?.usage ?? null;
       if (usageSnapshot && !closed) {
+        const currentTimeMilliseconds = now();
         withImmediateTransaction(database, () => {
+          const currentRow = readProfileById.get(profileId);
+          let nextCapabilitiesJson = currentRow?.capabilities_json ?? null;
+          if (
+            currentRow?.status === 'ACTIVE' &&
+            currentRow.provider === 'antigravity' &&
+            usageSnapshot.probeStatus === 'LIVE' &&
+            usageSnapshot.entitlementGroups?.status === 'VERIFIED'
+          ) {
+            const existingCapabilities = parseJsonSafely(currentRow.capabilities_json, null);
+            const currentFencing = resolveProfileIdentityFencing(currentRow);
+            const existingCatalogStillFresh = existingCapabilities?.schemaVersion === 2 &&
+              existingCapabilities.catalog?.completeness === 'COMPLETE' &&
+              existingCapabilities.identityRevision === currentFencing.identityRevision &&
+              Number.isFinite(Date.parse(existingCapabilities.validUntilUtc)) &&
+              Date.parse(existingCapabilities.validUntilUtc) > currentTimeMilliseconds;
+            if (existingCatalogStillFresh) {
+              const hydratedCapabilities = hydrateAntigravitySnapshotEntitlement(
+                existingCapabilities,
+                usageSnapshot.entitlementGroups,
+                profileId,
+                { nowUtcMs: currentTimeMilliseconds, usageSnapshot },
+              );
+              if (hydratedCapabilities?.entitlement?.status === 'VERIFIED') {
+                nextCapabilitiesJson = JSON.stringify(hydratedCapabilities);
+              }
+            }
+          }
           database.prepare(`
             UPDATE account_profiles
             SET plan_type = COALESCE(?, plan_type),
@@ -629,6 +657,7 @@ export function createGlobalAccountPoolService({
                 email_hash = COALESCE(?, email_hash),
                 auth_state = ?,
                 last_error_code = ?,
+                capabilities_json = COALESCE(?, capabilities_json),
                 updated_at_utc = ?
             WHERE profile_id = ? AND status = 'ACTIVE'
           `).run(
@@ -637,7 +666,8 @@ export function createGlobalAccountPoolService({
             usageSnapshot.emailHash ?? null,
             usageSnapshot.errorCategory === 'AUTH_REQUIRED' ? 'AUTH_REQUIRED' : 'AUTHENTICATED',
             usageSnapshot.errorCategory ?? null,
-            new Date(now()).toISOString(),
+            nextCapabilitiesJson,
+            new Date(currentTimeMilliseconds).toISOString(),
             profileId,
           );
         });
@@ -817,16 +847,18 @@ export function createGlobalAccountPoolService({
         }
         const latestUsage = parseJsonSafely(readLatestUsageSnapshot.get(profileId)?.payload_json, null);
         const nowBeforeUsageCheck = now();
+        const latestEntitlementExpiryUtc = latestUsage?.entitlementGroups?.validUntilUtc ?? latestUsage?.validUntilUtc;
         const hasFreshEntitlementGroups = latestUsage?.probeStatus === 'LIVE' &&
           latestUsage?.entitlementGroups?.status === 'VERIFIED' &&
-          Number.isFinite(Date.parse(latestUsage?.validUntilUtc)) &&
-          Date.parse(latestUsage.validUntilUtc) > nowBeforeUsageCheck &&
-          !isAntigravityEntitlementExpired(latestUsage, nowBeforeUsageCheck) &&
+          Number.isFinite(Date.parse(latestEntitlementExpiryUtc)) &&
+          Date.parse(latestEntitlementExpiryUtc) > nowBeforeUsageCheck &&
+          (latestUsage.entitlementGroups.validUntilUtc !== undefined ||
+            !isAntigravityEntitlementExpired(latestUsage, nowBeforeUsageCheck)) &&
           !isAntigravityEntitlementExpired(latestUsage.entitlementGroups, nowBeforeUsageCheck);
         let entitlementGroups = hasFreshEntitlementGroups
           ? {
             ...latestUsage.entitlementGroups,
-            validUntilUtc: latestUsage.entitlementGroups.validUntilUtc ?? latestUsage.validUntilUtc,
+            validUntilUtc: latestEntitlementExpiryUtc,
             ...(latestUsage.entitlementGroups.entitlementObservedAtUtc ??
               latestUsage.entitlementGroups.observedAtUtc ??
               latestUsage.observedAtUtc
@@ -847,10 +879,12 @@ export function createGlobalAccountPoolService({
             const usageRefreshSucceeded = probedUsageSnapshot?.probeStatus === 'LIVE' &&
               probedUsageSnapshot?.entitlementGroups?.status === 'VERIFIED' &&
               (
-                hasValidAntigravityEntitlementFreshness(probedUsageSnapshot, nowAfterUsageProbe) ||
-                hasValidAntigravityEntitlementFreshness(probedUsageSnapshot.entitlementGroups, nowAfterUsageProbe)
+                hasValidAntigravityEntitlementFreshness(probedUsageSnapshot.entitlementGroups, nowAfterUsageProbe) ||
+                (probedUsageSnapshot.entitlementGroups.validUntilUtc === undefined &&
+                  hasValidAntigravityEntitlementFreshness(probedUsageSnapshot, nowAfterUsageProbe))
               ) &&
-              !isAntigravityEntitlementExpired(probedUsageSnapshot, nowAfterUsageProbe) &&
+              (probedUsageSnapshot.entitlementGroups.validUntilUtc !== undefined ||
+                !isAntigravityEntitlementExpired(probedUsageSnapshot, nowAfterUsageProbe)) &&
               !isAntigravityEntitlementExpired(probedUsageSnapshot.entitlementGroups, nowAfterUsageProbe);
             if (usageRefreshSucceeded) {
               entitlementGroups = {

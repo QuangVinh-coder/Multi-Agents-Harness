@@ -210,6 +210,25 @@ async function runCli() {
       return;
     }
     const { pid, instanceId } = handle;
+    const isPortablePackage = fileSystem.existsSync(filePath.join(appRoot, '.portable'));
+    // Khi chạy trực tiếp từ mã nguồn Windows, tự biên dịch windows_m4_guard.exe nếu thiếu để chat/worker chạy ngay.
+    if (process.platform === 'win32' && !isPortablePackage && defaultRepoRoot !== appRoot) {
+      const scriptsDirectory = filePath.join(appRoot, 'scripts');
+      const guardExecutablePath = filePath.join(scriptsDirectory, 'windows_m4_guard.exe');
+      const guardSourcePath = filePath.join(scriptsDirectory, 'windows_m4_guard.c');
+      const needsGuardCompile = fileSystem.existsSync(guardSourcePath) && (
+        !fileSystem.existsSync(guardExecutablePath) ||
+        fileSystem.statSync(guardExecutablePath).mtimeMs < fileSystem.statSync(guardSourcePath).mtimeMs
+      );
+      if (needsGuardCompile) {
+        try {
+          const { ensureWindowsGuardExecutable } = await import('../scripts/package_windows.mjs');
+          ensureWindowsGuardExecutable(scriptsDirectory);
+        } catch (error) {
+          console.error('WARN_WINDOWS_M4_GUARD_BUILD_SKIPPED:', error?.message ?? String(error));
+        }
+      }
+    }
     const repoRoot = projectPath ?? defaultRepoRoot;
     const m32 = productionOrchestration(repoRoot, handle.dataDir);
     app = createHarnessServer({ repoRoot, dataDir: handle.dataDir, m32 },

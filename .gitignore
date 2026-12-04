@@ -15,6 +15,7 @@ data/
 /.antigravitycli/
 /.agents/.skill-lock.json
 /.claude/scheduled_tasks.lock
+Tools/AgentHarness/scripts/windows_m4_guard.exe
 
 # OS & editor junk
 node_modules/

@@ -109,6 +109,7 @@ export interface AccountProfile {
   capabilitySnapshot?: CapabilitySnapshotSummary | null;
   modelChoices?: ModelChoice[];
   capabilityVerificationState?: string | null;
+  capabilityReasonCode?: string | null;
   lastErrorCode?: string | null;
   updatedAtUtc?: string | null;
 }
@@ -264,7 +265,9 @@ export function readCapabilitySnapshotSummary(profile: AccountProfile): Capabili
     : isNonemptyText(profile.capabilityVerificationState) ? profile.capabilityVerificationState : null;
   const reasonCode = isNonemptyText(entitlement?.reasonCode)
     ? entitlement.reasonCode
-    : isNonemptyText(profile.lastErrorCode) ? profile.lastErrorCode : null;
+    : isNonemptyText(profile.capabilityReasonCode)
+      ? profile.capabilityReasonCode
+      : isNonemptyText(profile.lastErrorCode) ? profile.lastErrorCode : null;
   return { observedAtUtc, validUntilUtc, source, entitlementStatus, reasonCode };
 }
 
@@ -331,7 +334,7 @@ export function isAccountProfile(value: unknown): value is AccountProfile {
   if (!isRecord(value) || !isNonemptyText(value.profileId) || !isNonemptyText(value.provider)) return false;
   const optionalText = [
     'displayLabel', 'accountEmail', 'emailMasked', 'workspaceType', 'workspaceName',
-    'fastMode', 'capabilityVerificationState', 'lastErrorCode', 'updatedAtUtc', 'distributionName', 'planTier',
+    'fastMode', 'capabilityVerificationState', 'capabilityReasonCode', 'lastErrorCode', 'updatedAtUtc', 'distributionName', 'planTier',
   ];
   const optionalStatus = ['projectId', 'status', 'policyStatus', authenticationStateField, 'quotaState'];
   return optionalText.every((field) => value[field] == null || typeof value[field] === 'string') &&

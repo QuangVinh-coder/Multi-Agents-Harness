@@ -13,6 +13,8 @@ import { inspectProcessIdentity, inspectWindowsProcessTree } from './profile_bro
 const cache = new Map();
 const MAX_PROBE_OUTPUT_BYTES = 524_288;
 const DEFAULT_PROBE_TIMEOUT_MS = 8_000;
+const DEFAULT_WINDOWS_SUBSYSTEM_PROBE_TIMEOUT_MILLISECONDS = 20_000;
+const DEFAULT_ENTITLEMENT_TTL_MILLISECONDS = 15 * 60 * 1000;
 const PROCESS_CLEANUP_TIMEOUT_MS = 2_500;
 const MIN_CACHE_TTL_MS = 60_000;
 const MIN_RETRY_DELAY_MS = 5_000;
@@ -68,6 +70,12 @@ export function classifyUsageProbeFailure(rawReason, stderrText = '') {
   return { reason: rawReason ?? 'INVALID_RESPONSE', errorCategory: rawReason ?? 'INVALID_RESPONSE' };
 }
 
+/** Xác nhận tiến trình đã thoát hẳn hoặc PID đã được hệ điều hành cấp lại cho tiến trình khác. */
+function isProcessStopped(identity, expectedStartTimeMilliseconds) {
+  return identity?.status === 'DEAD' ||
+    (identity?.status === 'ALIVE' && identity.startTimeMs !== expectedStartTimeMilliseconds);
+}
+
 /**
  * Dừng cây tiến trình CLI sau khi xác minh PID và thời điểm khởi chạy còn khớp.
  * @param child Tiến trình CLI do phép đo quota mở.
@@ -77,9 +85,15 @@ export function classifyUsageProbeFailure(rawReason, stderrText = '') {
  */
 function stopTree(child, members, inspectProcess) {
   if (!members?.length) return Promise.resolve(false);
+  const allMembersStopped = () => members.every(({ pid, startTimeMs }) =>
+    isProcessStopped(inspectProcess(pid), startTimeMs));
   const root = inspectProcess(child.pid);
-  // PID có thể được cấp lại trong lúc dọn. Đối chiếu thời điểm khởi chạy trước khi gửi tín hiệu.
-  if (root?.status !== 'ALIVE' || root.startTimeMs !== members[0].startTimeMs) return Promise.resolve(false);
+  // PID có thể được cấp lại hoặc tiến trình đã tự kết thúc trước khi dọn.
+  // Nếu cả gốc lẫn mọi tiến trình con đã ghi nhận đều không còn chạy thì xác nhận đã dừng sạch.
+  if (isProcessStopped(root, members[0].startTimeMs)) {
+    return Promise.resolve(allMembersStopped());
+  }
+  if (root?.status !== 'ALIVE') return Promise.resolve(false);
   if (!windows) {
     try {
       process.kill(-child.pid, 'SIGKILL');
@@ -123,11 +137,8 @@ function stopTree(child, members, inspectProcess) {
     killer.once('error', () => { clearTimeout(timeout); fallback(); });
     killer.once('exit', (code) => {
       clearTimeout(timeout);
-      if (code === 0) resolve(members.every(({ pid, startTimeMs }) => {
-        const identity = inspectProcess(pid);
-        return identity?.status === 'DEAD' ||
-          identity?.status === 'ALIVE' && identity.startTimeMs !== startTimeMs;
-      }));
+      if (allMembersStopped()) resolve(true);
+      else if (code === 0) resolve(false);
       else fallback();
     });
   });
@@ -175,9 +186,17 @@ export async function runBoundedCli({ executable, args, cwd, env, timeoutMs, max
         let members = null;
         let stopped = false;
         try {
-          if (!exited && Number.isSafeInteger(startTimeMs)) {
-            const tree = windows ? inspectTree(child.pid) : [{ pid: child.pid, startTimeMs }];
-            if (tree?.[0]?.pid === child.pid && tree[0].startTimeMs === startTimeMs) members = tree;
+          if (Number.isSafeInteger(startTimeMs)) {
+            const rootIdentity = inspectProcess(child.pid);
+            const rootAlreadyStopped = isProcessStopped(rootIdentity, startTimeMs);
+            if (!exited && !rootAlreadyStopped) {
+              const tree = windows ? inspectTree(child.pid) : [{ pid: child.pid, startTimeMs }];
+              members = tree?.[0]?.pid === child.pid && tree[0].startTimeMs === startTimeMs
+                ? tree
+                : [{ pid: child.pid, startTimeMs }];
+            } else if (rootAlreadyStopped) {
+              members = [{ pid: child.pid, startTimeMs }];
+            }
           }
           onCleanupStart?.(members ?? []);
           stopped = await stopTree(child, members, inspectProcess);
@@ -693,15 +712,20 @@ function codexProtocol(onQuota429) {
  * @returns Snapshot LIVE hoặc UNKNOWN; request đồng thời cùng profile dùng chung một phép đo.
  * @throws ERR_INVALID_PROBE_OPTIONS nếu thư mục, lệnh hoặc thời hạn không hợp lệ.
  */
-async function probe(provider, { authDir, policy, executable, executableArgs = [], timeoutMs = DEFAULT_PROBE_TIMEOUT_MS,
+async function probe(provider, { authDir, policy, executable, executableArgs = [], timeoutMs,
   now = Date.now, workspaceType, onSpawn, onCleanupStart, onUncertainCleanup, onQuota429, inspectProcess, inspectTree, antigravityUsageTransport } = {}) {
+  const resolvedTimeoutMilliseconds = timeoutMs !== undefined
+    ? timeoutMs
+    : (provider === 'antigravity' && antigravityUsageTransport?.registration
+      ? DEFAULT_WINDOWS_SUBSYSTEM_PROBE_TIMEOUT_MILLISECONDS
+      : DEFAULT_PROBE_TIMEOUT_MS);
   const ttlMs = Math.max(MIN_CACHE_TTL_MS, policy?.routingPolicy?.usageProbeMinCacheSeconds * 1000);
   const exe = nativeExecutable(executable);
   /** Dùng chung mã lỗi cho mọi tùy chọn không đạt điều kiện đo quota. */
   const reject = () => { throw createFileSystemError('ERR_INVALID_PROBE_OPTIONS'); };
   if (typeof authDir !== 'string' || !filePath.isAbsolute(authDir) || !Number.isFinite(ttlMs) ||
     (executable != null && !exe) || !Array.isArray(executableArgs) || !executableArgs.every((arg) => typeof arg === 'string') ||
-    !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || typeof now !== 'function' || !iso(now())) reject();
+    !Number.isSafeInteger(resolvedTimeoutMilliseconds) || resolvedTimeoutMilliseconds < 1 || typeof now !== 'function' || !iso(now())) reject();
   let canonical;
   try {
     canonical = fileSystem.realpathSync.native(authDir);
@@ -731,7 +755,7 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
     }
     const commandOptions = {
       executable: exe, args: [...executableArgs, ...command], cwd: canonical,
-      env: environment, timeoutMs, maxBytes: MAX_PROBE_OUTPUT_BYTES,
+      env: environment, timeoutMs: resolvedTimeoutMilliseconds, maxBytes: MAX_PROBE_OUTPUT_BYTES,
       protocol: provider === 'codex' ? codexProtocol(onQuota429) : null,
       onSpawn, onCleanupStart, onUncertainCleanup, inspectProcess, inspectTree,
     };
@@ -760,8 +784,19 @@ async function probe(provider, { authDir, policy, executable, executableArgs = [
       value.buckets.every((bucketItem) => isCurrentUsageBucket(bucketItem, completedAt, provider)),
     );
     if (hasCurrentBuckets) {
-      entry.result = { provider, probeStatus: 'LIVE', observedAtUtc: iso(completedAt),
-        validUntilUtc: iso(completedAt + ttlMs), ...value, reason: null, errorCategory: null, staleSnapshot: null };
+      const observedUtc = iso(completedAt);
+      const enrichedValue = value.entitlementGroups?.status === 'VERIFIED'
+        ? {
+          ...value,
+          entitlementGroups: {
+            ...value.entitlementGroups,
+            entitlementObservedAtUtc: observedUtc,
+            validUntilUtc: iso(completedAt + DEFAULT_ENTITLEMENT_TTL_MILLISECONDS),
+          },
+        }
+        : value;
+      entry.result = { provider, probeStatus: 'LIVE', observedAtUtc: observedUtc,
+        validUntilUtc: iso(completedAt + ttlMs), ...enrichedValue, reason: null, errorCategory: null, staleSnapshot: null };
       entry.last = entry.result;
       entry.retryAt = completedAt + ttlMs;
     } else {

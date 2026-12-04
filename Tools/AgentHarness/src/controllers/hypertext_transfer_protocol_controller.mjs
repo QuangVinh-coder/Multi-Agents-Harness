@@ -290,7 +290,7 @@ const orchestrationRoutes = new Map([
   ['POST /api/account-profiles', ['registerProfile', ['profileId', 'provider', 'workspaceType'],
     ['projectId', 'authDir', 'autoCreateAuthDir', 'bindingId', 'fastMode', 'priority',
       'canonicalUserId', 'workspaceId', 'workspaceName', 'displayLabel', 'planType', 'complianceStatus']]],
-  ['GET /api/account-profiles/usage', ['profileUsage', ['projectId', 'profileId']]],
+  ['GET /api/account-profiles/usage', ['profileUsage', ['projectId', 'profileId'], ['force', 'refreshCapabilities']]],
   ['GET /api/account-profiles/capabilities', ['poolCapabilities', [], ['projectId']]],
   ['POST /api/account-profiles/update', ['updateProfile', ['profileId'],
     ['status', 'fastMode', 'priority', 'displayLabel', 'complianceStatus']]],
@@ -347,8 +347,10 @@ function errorResponse(error) {
   if (error?.errcode === 5 || error?.errcode === 6 || code === 'ERR_HARNESS_DB_BUSY') return fail(503, 'ERR_HARNESS_DB_BUSY');
   if (['ERR_M32_NOT_CONFIGURED', 'ERR_BROKER_BUSY', 'ERR_WORKERS_CLOSING', 'ERR_ORCHESTRATOR_CLOSING',
     'ERR_JANITOR_CLOSING', 'ERR_PROVIDER_ADAPTER_UNAVAILABLE', 'ERR_PROCESS_IDENTITY_UNKNOWN',
-    'ERR_DOCTOR_PROJECT_UNAVAILABLE'].includes(code)) return fail(503);
-  if (code === 'ERR_SUBAGENT_SPAWN_LOCKED') return fail(429);
+    'ERR_DOCTOR_PROJECT_UNAVAILABLE', 'ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE', 'ERR_WINDOWS_GUARD_UNAVAILABLE',
+    'ERR_CHAT_EXECUTOR_UNAVAILABLE', 'ERR_CHAT_RUNNER_CLOSING', 'ERR_CHAT_ORCHESTRATOR_STATE_UNAVAILABLE',
+    'ERR_CHAT_STEERING_UNAVAILABLE'].includes(code)) return fail(503);
+  if (code === 'ERR_SUBAGENT_SPAWN_LOCKED' || code === 'ERR_CHAT_USAGE_EXHAUSTED') return fail(429);
   if (code === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_UNAVAILABLE') return fail(503);
   if (code === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_VERSION_REQUIRED') return fail(400);
   if (['ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_NO_TEMPLATE_AVAILABLE',
@@ -363,6 +365,10 @@ function errorResponse(error) {
   if (['ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_COMMAND_FAILED',
     'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_FAILED'].includes(code)) return fail(502);
   if (['ERR_PROFILE_WORKSPACE_MISMATCH', 'ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED',
+    'ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED', 'ERR_CHAT_NATIVE_PLATFORM_UNSUPPORTED',
+    'ERR_CHAT_PLAN_ONLY_READ_ONLY', 'ERR_CHAT_LANE_REQUIRED', 'ERR_CHAT_LANE_NOT_APPROVED',
+    'ERR_CHAT_COMPANY_TASK_REQUIRED', 'ERR_CHAT_SESSION_BUSY', 'ERR_CHAT_IDEMPOTENCY_CONFLICT',
+    'ERR_CHAT_RUN_ACTIVE', 'ERR_CHAT_REWIND_INTENT_ACTIVE', 'ERR_CHAT_PROFILE_CHANGED',
     'ERROR_ANTIGRAVITY_NATIVE_SINGLE_ACCOUNT_LIMIT'].includes(code)) return fail(409);
   if (['ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED', 'ERR_ANTIGRAVITY_BINDING_REQUIRED',
     'ERROR_COMPLIANCE_PROHIBITED', 'ERROR_COMPLIANCE_REVOKED', 'ERROR_COMPLIANCE_UNKNOWN_POLICY',
@@ -1029,7 +1035,12 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, certif
         response.destroy();
         return;
       }
-      sendJson(response, errorResponse(error));
+      const mapped = errorResponse(error);
+      if (mapped.status === 500) {
+        const pathname = typeof request.url === 'string' ? request.url.split('?', 1)[0] : '';
+        console.error(`[Harness HTTP 500] ${request.method ?? 'UNKNOWN'} ${pathname} code=${error?.code ?? error?.name ?? 'UNKNOWN'}`);
+      }
+      sendJson(response, mapped);
     });
   }
 
