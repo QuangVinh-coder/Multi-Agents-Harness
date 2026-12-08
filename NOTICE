@@ -1,0 +1,11 @@
+Multi-Agents-Harness (Orchestrator Integration Edition)
+Copyright 2026 Multi-Agents-Harness Contributors
+
+This product includes software and UI components derived from Agent Orchestrator
+(https://github.com/OrchestratorInc/agent-orchestrator), Copyright 2026 Untrivial,
+licensed under the Apache License, Version 2.0 (base commit 3bb5062fc20b2333f6114b79158c98ac6b9982b0).
+
+Modifications made for Multi-Agents-Harness integration:
+- Added Harness role routing & Phase 2 Assignment Grant approval workflow (Go daemon + SQLite + React UI).
+- Disabled Antigravity (agy) local OAuth token file probing by default per POL-02 security boundary.
+- Updated product branding and metadata to Multi-Agents-Harness while retaining Apache-2.0 notices.
