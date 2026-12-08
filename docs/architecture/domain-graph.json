@@ -68,7 +68,9 @@
         "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx",
         "Tools/AgentHarness/frontend/src/chat/chat_reducer.ts",
         "Tools/AgentHarness/frontend/src/chat/chat_session.tsx",
+        "Tools/AgentHarness/frontend/src/chat/collapsible_message.tsx",
         "Tools/AgentHarness/frontend/src/chat/execution_timeline.tsx",
+        "Tools/AgentHarness/frontend/src/chat/markdown_renderer.tsx",
         "Tools/AgentHarness/frontend/src/chat/orchestrator_response.tsx",
         "Tools/AgentHarness/frontend/src/contracts/account_usage.ts",
         "Tools/AgentHarness/frontend/src/contracts/chat_events.ts",
@@ -82,7 +84,8 @@
         "Tools/AgentHarness/frontend/src/panels/workspace_tools.tsx",
         "Tools/AgentHarness/frontend/src/services/chat_event_stream.ts",
         "Tools/AgentHarness/frontend/src/services/desktop_preferences.ts",
-        "Tools/AgentHarness/frontend/src/services/harness_client.ts"
+        "Tools/AgentHarness/frontend/src/services/harness_client.ts",
+        "Tools/AgentHarness/frontend/src/viewer/file_viewer_page.tsx"
       ]
     },
     {

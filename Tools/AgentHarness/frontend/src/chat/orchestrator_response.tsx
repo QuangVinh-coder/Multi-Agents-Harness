@@ -1,51 +1,50 @@
-/** Dựng từng phản hồi từ nút React và văn bản thuần để nội dung provider không chạy như HTML. */
-import { memo, useState } from 'react';
+/** Dựng phản hồi Orchestrator bằng Markdown thuần React và khung thu gọn hai đầu. */
+import { memo, useRef, useState } from 'react';
+import { CollapsibleMessage } from './collapsible_message.tsx';
+import { MarkdownRenderer, type MarkdownFileLink } from './markdown_renderer.tsx';
 
 interface OrchestratorResponseProperties {
   messageId: string;
   text: string;
   collapsed: boolean;
   onToggle: (messageId: string) => void;
+  onOpenFileLink?: (fileLink: MarkdownFileLink) => void;
 }
 
-/** Giữ nguyên bản văn trong vùng phản hồi. Code block có nút sao chép riêng cho từng khối. */
-function ResponseText({ text, onCopyError }: { text: string; onCopyError: (errorMessage: string) => void }) {
-  const blocks = text.split(/(```[^\r\n]*\r?\n[\s\S]*?```)/u);
-  return <>
-    {blocks.map((block, index) => {
-      const codeBlock = /^```[^\r\n]*\r?\n([\s\S]*?)```$/u.exec(block);
-      if (!codeBlock) return <span key={index}>{block}</span>;
-      const code = (codeBlock[1] ?? '').replace(/\r?\n$/u, '');
-      return <span key={index} className="chat-code"><code>{block}</code>
-        <button type="button" data-testid="copy-chat-code" aria-label="Sao chép mã" className="copy-code" onClick={() => {
-          if (!navigator.clipboard) { onCopyError('Không sao chép được mã.'); return; }
-          void navigator.clipboard.writeText(code).then(() => onCopyError(''),
-            () => onCopyError('Không sao chép được mã.'));
-        }} />
-      </span>;
-    })}
-  </>;
-}
-
-/** Thu gọn đúng vùng văn bản của một tin. Nút giữ nguyên vị trí và focus khi nhận delta. */
+/** Hiển thị nút thu gọn ở cả đầu và cuối khi phản hồi đạt ngưỡng dài, đồng thời giữ nút mở rộng nếu tin đang thu gọn. */
 export const OrchestratorResponse = memo(function OrchestratorResponse({
-  messageId, text, collapsed, onToggle,
+  messageId, text, collapsed, onToggle, onOpenFileLink,
 }: OrchestratorResponseProperties) {
   const [copyError, setCopyError] = useState('');
+  const articleReference = useRef<HTMLElement | null>(null);
   const responseIdentifier = `stream-response-${messageId}`;
-  return <article className="chat-message message orchestrator-message" data-message-id={messageId}>
-    <span className="avatar agent" aria-hidden="true">AI</span>
-    <div className="message-body card">
-      <header><strong>Orchestrator</strong>
-        <button type="button" className="ghost compact-button response-toggle" aria-controls={responseIdentifier} aria-expanded={!collapsed}
-          data-testid={`toggle-orchestrator-response-${messageId}`} onClick={() => onToggle(messageId)}>
-          {collapsed ? 'Mở rộng phản hồi' : 'Thu gọn phản hồi'}
-        </button>
-      </header>
-      <div id={responseIdentifier} data-testid="stream-response" className="message-text" hidden={collapsed}>
-        <ResponseText text={text} onCopyError={setCopyError} />
+
+  return (
+    <article
+      ref={articleReference}
+      className="chat-message message orchestrator-message"
+      data-message-id={messageId}
+    >
+      <span className="avatar agent" aria-hidden="true">AI</span>
+      <div className="message-body card">
+        <CollapsibleMessage
+          messageId={messageId}
+          text={text}
+          collapsed={collapsed}
+          onToggle={onToggle}
+          topToggleLabel={{ collapse: 'Thu gọn phản hồi', expand: 'Mở rộng phản hồi' }}
+          topTestId={`toggle-orchestrator-response-${messageId}`}
+          bottomTestId={`toggle-orchestrator-response-bottom-${messageId}`}
+          bodyId={responseIdentifier}
+          bodyTestId="stream-response"
+          bodyClassName="message-text"
+          articleRef={articleReference}
+          headerPrefix={<strong>Orchestrator</strong>}
+        >
+          <MarkdownRenderer text={text} onOpenFileLink={onOpenFileLink} onCopyError={setCopyError} />
+        </CollapsibleMessage>
+        {copyError && !collapsed && <p role="alert">{copyError}</p>}
       </div>
-      {copyError && !collapsed && <p role="alert">{copyError}</p>}
-      </div>
-  </article>;
+    </article>
+  );
 });

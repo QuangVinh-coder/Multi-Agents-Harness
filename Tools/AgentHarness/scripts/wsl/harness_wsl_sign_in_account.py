@@ -2,6 +2,7 @@
 """Điều khiển màn hình OAuth của CLI agy trong Linux và chỉ trả sự kiện đã lọc."""
 
 from contextlib import contextmanager
+import errno
 import fcntl
 import json
 import os
@@ -78,16 +79,26 @@ def sign_out(home: Path) -> int:
     return 0
 
 
-def credential_scope_stamp(home: Path) -> tuple[int, int, int] | None:
-    """Chỉ lấy inode và thời điểm thay đổi của tệp đánh dấu agy."""
+def session_file_stamp(home: Path, relative_path: tuple[str, ...]) -> tuple[int, int, int] | None:
+    """Chỉ lấy metadata của tệp phiên thông thường, không mở tệp hoặc theo symlink."""
     try:
-        with open_session_parent(home, CREDENTIAL_SCOPE) as directory:
-            information = os.stat(CREDENTIAL_SCOPE[-1], dir_fd=directory, follow_symlinks=False)
+        with open_session_parent(home, relative_path) as directory:
+            information = os.stat(relative_path[-1], dir_fd=directory, follow_symlinks=False)
         if stat.S_ISREG(information.st_mode) and information.st_size > 0:
             return information.st_ino, information.st_mtime_ns, information.st_ctime_ns
     except FileNotFoundError:
         pass
     return None
+
+
+def credential_scope_stamp(home: Path) -> tuple[int, int, int] | None:
+    """Đọc dấu phạm vi mà agy tạo sau khi hoàn tất thiết lập."""
+    return session_file_stamp(home, CREDENTIAL_SCOPE)
+
+
+def oauth_token_stamp(home: Path) -> tuple[int, int, int] | None:
+    """Đối chiếu dấu thay đổi của tệp OAuth mà không đọc nội dung."""
+    return session_file_stamp(home, SESSION_FILES[0])
 
 
 def antigravity_executable(home: Path) -> Path | None:
@@ -118,7 +129,7 @@ def abort_sign_in(_signal_number, _frame) -> None:
 
 
 def sign_in(home: Path, executable: Path) -> int:
-    """Chọn Google OAuth, gửi mã từ stdin vào agy rồi xác nhận tệp đánh dấu đã đổi."""
+    """Chọn Google OAuth, gửi mã và tiếp tục onboarding cho tới khi xác nhận phiên."""
     child_identifier, terminal = pty.fork()
     if child_identifier == 0:
         environment = dict(os.environ, HOME=str(home), TERM="xterm-256color",
@@ -136,10 +147,13 @@ def sign_in(home: Path, executable: Path) -> int:
         terminal_output = b""
         pending_input = b""
         selected_theme = False
+        accepted_terms = False
+        trusted_workspace = False
         selected_login = False
         exposed_url = False
         submitted_code = False
         previous_scope = None
+        previous_token = None
         while time.monotonic() < deadline:
             if submitted_code:
                 current_scope = credential_scope_stamp(home)
@@ -162,6 +176,7 @@ def sign_in(home: Path, executable: Path) -> int:
                     if not isinstance(code, str) or not AUTHORIZATION_CODE.fullmatch(code):
                         return 1
                     previous_scope = credential_scope_stamp(home)
+                    previous_token = oauth_token_stamp(home)
                     os.write(terminal, code.encode("ascii") + b"\r")
                     pending_input = b""
                     submitted_code = True
@@ -169,29 +184,42 @@ def sign_in(home: Path, executable: Path) -> int:
                 continue
             try:
                 output = os.read(terminal, 16384)
-            except OSError:
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
                 output = b""
             if not output:
-                current_scope = credential_scope_stamp(home) if submitted_code else None
-                if current_scope is not None and current_scope != previous_scope:
-                    publish("completed")
-                    return 0
+                if submitted_code:
+                    current_scope = credential_scope_stamp(home)
+                    if current_scope is not None and current_scope != previous_scope:
+                        publish("completed")
+                        return 0
+                    # Chỉ dùng dấu OAuth dự phòng khi PTY đã đóng. agy có thể ghi token trước các bước còn lại.
+                    current_token = oauth_token_stamp(home)
+                    if current_token is not None and current_token != previous_token:
+                        publish("completed")
+                        return 0
                 return 1
             terminal_output = (terminal_output + output)[-65536:]
-            if exposed_url:
-                continue
             visible = TERMINAL_CONTROL.sub(b"", terminal_output)
             prompt = visible.lower()
-            if not selected_login and b"select login method" in prompt:
+            if not selected_login and not submitted_code and b"select login method" in prompt:
                 os.write(terminal, b"\r")
                 selected_login = True
-            elif not selected_theme and not selected_login and b"tokyo night" in prompt:
+            if not selected_theme and (b"tokyo night" in prompt or b"choose your color scheme" in prompt):
                 os.write(terminal, b"\r")
                 selected_theme = True
-            link = GOOGLE_OAUTH_URL.search(visible)
-            if link:
-                publish("auth_url", url=link.group().decode("ascii"))
-                exposed_url = True
+            if not accepted_terms and b"terms of service" in prompt and b"[done]" in prompt:
+                os.write(terminal, b"\x1b[B\r")
+                accepted_terms = True
+            if not trusted_workspace and b"do you trust the contents of this project" in prompt:
+                os.write(terminal, b"\r")
+                trusted_workspace = True
+            if not exposed_url:
+                link = GOOGLE_OAUTH_URL.search(visible)
+                if link:
+                    publish("auth_url", url=link.group().decode("ascii"))
+                    exposed_url = True
         return 1
     finally:
         try:

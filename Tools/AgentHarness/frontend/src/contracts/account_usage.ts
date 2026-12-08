@@ -4,73 +4,52 @@ import { isList, isNonemptyText, isRecord } from './workspace_state.ts';
 export const authenticationStateField = 'authState';
 
 export const modelAvailabilityStatuses = [
-  'AVAILABLE',
-  'POLICY_BLOCKED',
-  'UNSUPPORTED_BY_ACCOUNT',
-  'ENTITLEMENT_UNVERIFIED',
+  'AVAILABLE', 'POLICY_BLOCKED', 'UNSUPPORTED_BY_ACCOUNT', 'ENTITLEMENT_UNVERIFIED',
 ] as const;
-
 export type ModelAvailabilityStatus = typeof modelAvailabilityStatuses[number];
 
-export const accountQuotaStatuses = [
-  'QUOTA_OK',
-  'WAIT_RESOURCE',
-  'QUOTA_THRESHOLD_BLOCKED',
-] as const;
-
+export const accountQuotaStatuses = ['QUOTA_OK', 'WAIT_RESOURCE', 'QUOTA_THRESHOLD_BLOCKED'] as const;
 export type AccountQuotaStatus = typeof accountQuotaStatuses[number];
 
-const sunsetModelIdentifiers = new Set([
-  'gemini-4-argon',
-  'gemini-pro-orchestrator-argon',
-]);
+const sunsetModelIdentifiers = new Set(['gemini-4-argon', 'gemini-pro-orchestrator-argon']);
+const hiddenPolicyReasonCodes = new Set(['MODEL_SUNSET', 'CROSS_ECOSYSTEM_BLOCKED']);
+const providerLabels: Record<string, string> = { codex: 'Codex', antigravity: 'Antigravity' };
 
-const hiddenPolicyReasonCodes = new Set([
-  'MODEL_SUNSET',
-  'CROSS_ECOSYSTEM_BLOCKED',
-]);
+export interface QuotaWindow { remainingPercentage: number; resetAtUtc: string | null; }
 
-const providerLabels: Record<string, string> = {
-  codex: 'Codex',
-  antigravity: 'Antigravity',
-};
-
-export interface QuotaWindow {
-  remainingPercentage: number;
-  resetAtUtc: string | null;
+export interface OwnerRotationPolicy {
+  schemaVersion?: number;
+  sameProviderPaidAutoRotationEnabled: boolean;
+  thresholdPercent: number;
+  jitterMinSeconds: number;
+  jitterMaxSeconds: number;
+  updatedAtUtc: string | null;
 }
 
+export const DEFAULT_OWNER_ROTATION_POLICY: OwnerRotationPolicy = {
+  sameProviderPaidAutoRotationEnabled: false,
+  thresholdPercent: 10,
+  jitterMinSeconds: 20,
+  jitterMaxSeconds: 45,
+  updatedAtUtc: null,
+};
+
 export interface ModelChoiceEffort {
-  value: string;
-  status: ModelAvailabilityStatus;
-  reasonCode: string;
-  fastStatus: ModelAvailabilityStatus;
-  fastReasonCode: string;
+  value: string; status: ModelAvailabilityStatus; reasonCode: string;
+  fastStatus: ModelAvailabilityStatus; fastReasonCode: string;
 }
 
 export interface ModelChoice {
-  profileId: string;
-  provider: string;
-  providerLabel: string;
-  modelId: string;
-  label: string;
-  status: ModelAvailabilityStatus;
-  reasonCode: string;
-  reasonMessage: string | null;
-  efforts: ModelChoiceEffort[];
-  defaultEffort: string | null;
-  fastStatus: ModelAvailabilityStatus;
-  fastReasonCode: string;
-  snapshotRevision: string | null;
-  policyRevision: string;
+  profileId: string; provider: string; providerLabel: string; modelId: string; label: string;
+  status: ModelAvailabilityStatus; reasonCode: string; reasonMessage: string | null;
+  efforts: ModelChoiceEffort[]; defaultEffort: string | null;
+  fastStatus: ModelAvailabilityStatus; fastReasonCode: string;
+  snapshotRevision: string | null; policyRevision: string;
 }
 
 export interface CapabilitySnapshotSummary {
-  observedAtUtc: string | null;
-  validUntilUtc: string | null;
-  source: string | null;
-  entitlementStatus: string | null;
-  reasonCode: string | null;
+  observedAtUtc: string | null; validUntilUtc: string | null;
+  source: string | null; entitlementStatus: string | null; reasonCode: string | null;
 }
 
 export type AntigravityPlanBadge = 'ULTRA' | 'PRO' | 'FREE' | 'UNKNOWN';
@@ -95,7 +74,12 @@ export interface AccountProfile {
   quotaState?: string;
   quotaStatus?: AccountQuotaStatus;
   fastMode?: string | null;
+  priority?: number;
+  providerPriorityRank?: number | null;
   windows?: Record<string, unknown>;
+  staleWindows?: Record<string, unknown> | null;
+  staleObservedAtUtc?: string | null;
+  quotaStale?: boolean;
   capabilities?: {
     schemaVersion?: number;
     snapshotRevision?: string | null;
@@ -112,6 +96,15 @@ export interface AccountProfile {
   capabilityReasonCode?: string | null;
   lastErrorCode?: string | null;
   updatedAtUtc?: string | null;
+}
+
+export type AccountProfileSummary = AccountProfile;
+
+export interface DiscoveredAccount {
+  accountKey: string; provider: 'codex' | 'antigravity'; workspaceName: string;
+  accountEmail: string | null; emailMasked: string | null; workspaceType: string; status: string;
+  providerPriorityRank?: number | null; windows: Record<string, unknown>;
+  staleWindows?: Record<string, unknown> | null; staleObservedAtUtc?: string | null; quotaStale?: boolean;
 }
 
 export interface AntigravityWindowsSubsystemEnvironment {
@@ -329,6 +322,57 @@ export function readQuotaWindow(value: unknown): QuotaWindow | null {
   return { remainingPercentage: Math.round(value.remainingPct), resetAtUtc: value.resetAtUtc };
 }
 
+/** Kiểm tập cửa sổ hạn mức có ít nhất một số đo 5h hoặc 7d hợp lệ để tránh ghi đè rỗng. */
+export function hasAnyValidQuotaWindow(windows: Record<string, unknown> | null | undefined): boolean {
+  if (!isRecord(windows)) return false;
+  return readQuotaWindow(windows['5h']) !== null || readQuotaWindow(windows['7d']) !== null;
+}
+
+/** Giữ lại số đo hiện có khi bản khám phá mới trả cửa sổ rỗng toàn null. */
+export function mergeQuotaWindows(
+  profileWindows: Record<string, unknown> | null | undefined,
+  discoveredWindows: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | undefined {
+  if (hasAnyValidQuotaWindow(discoveredWindows)) return discoveredWindows ?? undefined;
+  if (hasAnyValidQuotaWindow(profileWindows)) return profileWindows ?? undefined;
+  return (profileWindows ?? discoveredWindows) ?? undefined;
+}
+
+/** Đọc chặt chính sách tự xoay tài khoản trả phí cùng hãng từ payload policy hoặc phản hồi bọc. */
+export function parseOwnerRotationPolicy(payload: unknown): OwnerRotationPolicy | null {
+  if (!isRecord(payload)) return null;
+  const candidate = !Object.hasOwn(payload, 'sameProviderPaidAutoRotationEnabled') && isRecord(payload.policy)
+    ? payload.policy
+    : !Object.hasOwn(payload, 'sameProviderPaidAutoRotationEnabled') && isRecord(payload.rotationPolicy)
+      ? payload.rotationPolicy
+      : payload;
+  const enabled = candidate.sameProviderPaidAutoRotationEnabled;
+  const thresholdPercent = candidate.thresholdPercent;
+  const jitterMinSeconds = candidate.jitterMinSeconds;
+  const jitterMaxSeconds = candidate.jitterMaxSeconds;
+  const updatedAtUtc = candidate.updatedAtUtc;
+  const schemaVersion = candidate.schemaVersion;
+  if (
+    typeof enabled !== 'boolean' ||
+    typeof thresholdPercent !== 'number' || !Number.isFinite(thresholdPercent) || thresholdPercent < 0 || thresholdPercent > 100 ||
+    typeof jitterMinSeconds !== 'number' || !Number.isFinite(jitterMinSeconds) || jitterMinSeconds < 0 ||
+    typeof jitterMaxSeconds !== 'number' || !Number.isFinite(jitterMaxSeconds) || jitterMaxSeconds < jitterMinSeconds ||
+    (updatedAtUtc !== null && (typeof updatedAtUtc !== 'string' || !Number.isFinite(Date.parse(updatedAtUtc)))) ||
+    (schemaVersion !== undefined && (typeof schemaVersion !== 'number' || !Number.isSafeInteger(schemaVersion) || schemaVersion < 1))
+  ) return null;
+  return {
+    ...(schemaVersion !== undefined ? { schemaVersion } : {}),
+    sameProviderPaidAutoRotationEnabled: enabled,
+    thresholdPercent, jitterMinSeconds, jitterMaxSeconds, updatedAtUtc,
+  };
+}
+
+/** Kiểm cấu trúc bản ghi cửa sổ hạn mức 5h/7d do backend hoặc bản lưu cũ cung cấp. */
+function isQuotaWindowsRecord(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) &&
+    Object.values(value).every((windowEntry) => windowEntry === null || readQuotaWindow(windowEntry) !== null);
+}
+
 /** Kiểm hồ sơ và các cửa sổ quota được trả kèm, giữ null cho trường hợp chưa đo được. */
 export function isAccountProfile(value: unknown): value is AccountProfile {
   if (!isRecord(value) || !isNonemptyText(value.profileId) || !isNonemptyText(value.provider)) return false;
@@ -341,20 +385,27 @@ export function isAccountProfile(value: unknown): value is AccountProfile {
     isOptionalAntigravityPlanBadge(value.planBadge) && isOptionalAntigravityNickname(value.nickname) &&
     optionalStatus.every((field) => value[field] === undefined || typeof value[field] === 'string') &&
     (value.quotaStatus === undefined || isAccountQuotaStatus(value.quotaStatus)) &&
+    (value.priority === undefined || (typeof value.priority === 'number' && Number.isSafeInteger(value.priority))) &&
+    (value.providerPriorityRank === undefined || value.providerPriorityRank === null ||
+      (typeof value.providerPriorityRank === 'number' && Number.isSafeInteger(value.providerPriorityRank) && value.providerPriorityRank >= 1)) &&
     (value.capable === undefined || typeof value.capable === 'boolean') &&
     (value.capabilities == null || (isRecord(value.capabilities) &&
       (value.capabilities.models === undefined || Array.isArray(value.capabilities.models)))) &&
     (value.capabilitySnapshot === undefined || value.capabilitySnapshot === null ||
       isCapabilitySnapshotSummary(value.capabilitySnapshot)) &&
     (value.modelChoices === undefined || isList(value.modelChoices, isModelChoice)) &&
-    (value.windows === undefined || (isRecord(value.windows) &&
-      Object.values(value.windows).every((windowEntry) => windowEntry === null || readQuotaWindow(windowEntry) !== null)));
+    (value.windows === undefined || isQuotaWindowsRecord(value.windows)) &&
+    (value.staleWindows === undefined || value.staleWindows === null || isQuotaWindowsRecord(value.staleWindows)) &&
+    (value.staleObservedAtUtc === undefined || value.staleObservedAtUtc === null ||
+      (typeof value.staleObservedAtUtc === 'string' && Number.isFinite(Date.parse(value.staleObservedAtUtc)))) &&
+    (value.quotaStale === undefined || typeof value.quotaStale === 'boolean');
 }
 
 /** Kiểm danh sách đã sắp xếp mà API bể tài khoản trả về. */
-export function isAccountProfiles(value: unknown): value is { profiles: AccountProfile[] } {
+export function isAccountProfiles(value: unknown): value is { profiles: AccountProfile[]; rotationPolicy?: OwnerRotationPolicy } {
   return isRecord(value) && isList(value.profiles, isAccountProfile) &&
-    new Set(value.profiles.map((profile) => profile.profileId)).size === value.profiles.length;
+    new Set(value.profiles.map((profile) => profile.profileId)).size === value.profiles.length &&
+    (value.rotationPolicy === undefined || parseOwnerRotationPolicy(value.rotationPolicy) !== null);
 }
 
 interface LegacyCatalogRecord {

@@ -162,9 +162,13 @@ export function AntigravityWindowsSubsystemEnvironments({
       scanInProgress.current = null;
       const loginId = activeLoginIdentifier.current;
       activeLoginIdentifier.current = '';
+      if (actionRunning.current || completedLogins.current.has(loginId)) {
+        actionRunning.current = false;
+        setSaving(false);
+      }
       if (loginId) void client.request(signInPath + '/cancel', { body: { loginId } }).catch(() => undefined);
     };
-  }, [applyEnvironments, client, scanEnvironments, setErrorMessage]);
+  }, [applyEnvironments, client, scanEnvironments, setErrorMessage, setSaving]);
 
   /** Liên kết một ô bằng danh tính backend vừa nhận diện, rồi làm mới các thẻ dùng chung. */
   const bindEnvironment = useCallback(async (environment: AntigravityWindowsSubsystemEnvironment, signal: AbortSignal) => {
@@ -212,8 +216,11 @@ export function AntigravityWindowsSubsystemEnvironments({
               setErrorMessage(describeEnvironmentError(error) + ' Khi đã nhận diện tài khoản, hãy bấm Dùng tài khoản này.');
             }
           } finally {
-            activeLoginIdentifier.current = '';
-            if (!signal.aborted) { setSignIn(null); setSaving(false); }
+            if (!signal.aborted) {
+              activeLoginIdentifier.current = '';
+              setSignIn(null);
+              setSaving(false);
+            }
           }
           return;
         }
@@ -251,8 +258,11 @@ export function AntigravityWindowsSubsystemEnvironments({
         if (!lifetime.signal.aborted) setErrorMessage(describeEnvironmentError(error));
       }
     } finally {
-      actionRunning.current = false;
-      setSaving(false);
+      // Cleanup của hộp thoại giải phóng trạng thái khi hủy. Phản hồi cũ không được mở khóa lượt mới.
+      if (!lifetime.signal.aborted) {
+        actionRunning.current = false;
+        setSaving(false);
+      }
     }
   }
 
@@ -260,8 +270,10 @@ export function AntigravityWindowsSubsystemEnvironments({
   async function openGoogleSignIn(environment: AntigravityWindowsSubsystemEnvironment, replaceExisting: boolean, signal: AbortSignal) {
     if (signal.aborted) return;
     const { distributionName, detectedLinuxUser } = environment;
+    setSignInMessage('Bước 2/3: Đang mở cổng đăng nhập Google (vài giây)…');
     const result = await client.request(signInPath, {
       body: { distributionName, replaceExisting, ...(detectedLinuxUser ? { linuxUser: detectedLinuxUser } : {}) },
+      signal,
     });
     if (!isAntigravityWindowsSubsystemSignIn(result) || result.distributionName !== distributionName) {
       throw new Error('Máy chủ chưa mở được trang đăng nhập Google.');
@@ -293,6 +305,7 @@ export function AntigravityWindowsSubsystemEnvironments({
     if (!environment) {
       setSignInMessage('Bước 1/3: Đang tạo không gian riêng cho tài khoản mới (khoảng 1 phút, không ảnh hưởng các nick đang có)…');
       const result = await client.request(environmentsPath + '/create', { body: { auto: true }, signal });
+      if (signal.aborted) return;
       const updated = applyEnvironments(result, signal);
       const distributionName = isRecord(result) ? result.distributionName : null;
       environment = updated.find((entry) => entry.distributionName === distributionName);

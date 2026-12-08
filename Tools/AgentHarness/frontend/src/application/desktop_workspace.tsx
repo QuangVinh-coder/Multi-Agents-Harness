@@ -1,7 +1,15 @@
 /** Dựng workspace ba vùng, điều phối phiên đăng nhập và lưu bố cục Desktop. */
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { fallbackModelPolicy } from '../../../src/controllers/browser/workspace_controller.js';
-import { isAccountProfiles, readAccountModels, type AccountModel, type AccountProfile } from '../contracts/account_usage.ts';
+import {
+  DEFAULT_OWNER_ROTATION_POLICY,
+  isAccountProfiles,
+  parseOwnerRotationPolicy,
+  readAccountModels,
+  type AccountModel,
+  type AccountProfile,
+  type OwnerRotationPolicy,
+} from '../contracts/account_usage.ts';
 import { isList, isNonemptyText, isProjectSelection, isRecord, isWorkspaceState, type ProjectSelection, type WorkspaceState } from '../contracts/workspace_state.ts';
 import { buildChoicesByProfileId, isChoiceFastAvailable, readStoredComposerSelection } from '../chat/chat_composer.tsx';
 import { ChatSession } from '../chat/chat_session.tsx';
@@ -169,6 +177,7 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
   const [quickAddVersion, setQuickAddVersion] = useState(0);
   const [profiles, setProfiles] = useState<AccountProfile[]>([]);
   const [models, setModels] = useState<AccountModel[]>([]);
+  const [rotationPolicy, setRotationPolicy] = useState<OwnerRotationPolicy>(DEFAULT_OWNER_ROTATION_POLICY);
   const accountRequestSequence = useRef(0);
   // Giữ lựa chọn Fast qua F5 và khi lượt đầu tạo task mới làm ChatSession dựng lại.
   const [fast, setFast] = useState(false);
@@ -301,6 +310,8 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
     if (!signal?.aborted && sequence === accountRequestSequence.current) {
       setProfiles(result.profiles);
       setModels(result.profiles.length > 0 ? readAccountModels(result, result.profiles) : []);
+      const parsedRotationPolicy = parseOwnerRotationPolicy(result.rotationPolicy);
+      if (parsedRotationPolicy) setRotationPolicy(parsedRotationPolicy);
     }
   }, [client, projectId]);
 
@@ -552,7 +563,8 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
           <button type="button" onClick={() => navigate('routing')} aria-pressed={view === 'routing'}>Phân vai</button>
         </nav>}
         {view === 'accounts' && <AccountsAndUsage key={quickAddVersion} quickAddVersion={quickAddVersion}
-          client={client} profiles={profiles} onRefresh={refreshAccounts} onClose={() => navigate('chat')}
+          client={client} profiles={profiles} rotationPolicy={rotationPolicy}
+          onRotationPolicyChange={setRotationPolicy} onRefresh={refreshAccounts} onClose={() => navigate('chat')}
           approvals={showControl && controlTab === 'approvals' ? undefined : approvals} onApprovalsChanged={refreshApprovals} />}
         {view === 'routing' && <RoleRoutingMatrix key={projectId ?? 'standby'} policy={policy} models={models} profiles={profiles}
           routing={projectRouting ?? null} onChange={changeRouting} projectOpen={Boolean(projectId)}

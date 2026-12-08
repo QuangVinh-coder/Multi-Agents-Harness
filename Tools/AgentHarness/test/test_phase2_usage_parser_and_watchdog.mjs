@@ -3,6 +3,11 @@
  * Capability Discovery (model/list, agy models) và Adaptive Usage Watchdog (Q5 / ACC-04 / ACC-05 / ACC-08 / POL-04 / POL-09 / N09).
  */
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { syncBuiltinESMExports } from 'node:module';
+import filePath from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import {
@@ -11,6 +16,7 @@ import {
   parseCodexRateLimitsPayload,
   probeAgyUsageLive,
   quotaFloor,
+  runBoundedCli,
 } from '../src/core/usage_probes.mjs';
 import {
   computeAdaptiveBackoffDelay,
@@ -23,6 +29,83 @@ import {
   synthesizeGlobalPoolCapabilities,
 } from '../src/core/provider_capability_discovery.mjs';
 import { readVerifiedChatUsage } from '../src/models/orchestration/orchestration_runtime.mjs';
+import { selectAntigravityWindowsSubsystemUsage } from '../src/core/antigravity_windows_subsystem_transport.mjs';
+
+test('D7 giữ riêng mã thoát 77 và 78 của cổng xác minh WSL', async (testContext) => {
+  let reportedExitCode;
+  /** Phát hai sự kiện tiến trình theo thứ tự của Node và giữ nội dung stderr chẩn đoán. */
+  function simulateProcess() {
+    const processHandle = new EventEmitter();
+    processHandle.stdout = new PassThrough();
+    processHandle.stderr = new PassThrough();
+    queueMicrotask(() => {
+      processHandle.emit('spawn');
+      processHandle.stderr.write('fixture stderr');
+      processHandle.emit('exit', reportedExitCode);
+      processHandle.emit('close', reportedExitCode);
+    });
+    return processHandle;
+  }
+  testContext.mock.method(childProcess, 'spawn', simulateProcess);
+  syncBuiltinESMExports();
+  testContext.after(() => {
+    testContext.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+  // Kiểm cả hai mã tại sự kiện close của bộ chạy giới hạn.
+  for (const exitCode of [77, 78]) {
+    reportedExitCode = exitCode;
+    const result = await runBoundedCli({
+      executable: process.execPath,
+      args: [],
+      cwd: process.cwd(),
+      timeoutMs: 5_000,
+      maxBytes: 1024,
+    });
+    assert.equal(result.reason, 'EXIT_NONZERO');
+    assert.equal(result.exitCode, exitCode);
+    assert.equal(result.stderr.toString(), 'fixture stderr');
+  }
+});
+
+test('D7 xác minh digest và đọc quota trong một lệnh WSL cho cả hai loại binding', async () => {
+  const profileDirectory = process.cwd();
+  const accountDigest = 'a'.repeat(64);
+  // Kiểm phiên bản đóng gói và phiên bản cũ cùng hợp đồng mã thoát.
+  for (const usePackagedHelpers of [true, false]) {
+    let launches = [];
+    let exitCode = 0;
+    const registration = { distributionName: 'Work-Alpha', linuxUser: 'pilot', accountDigest, usePackagedHelpers };
+    const transport = selectAntigravityWindowsSubsystemUsage(
+      new Map([[filePath.normalize(profileDirectory).toLowerCase(), registration]]), profileDirectory, null, {
+        /** Ghi lại lệnh WSL dự kiến mà không mở distro thật. */
+        async runCommand(options) {
+          launches.push(options);
+          return exitCode === 0 ? { value: Buffer.from('{}') } : { exitCode, reason: 'EXIT_NONZERO' };
+        },
+      },
+    );
+    // Mỗi kết quả phải đến từ đúng một lần gọi transport.
+    for (const [expectedExitCode, reason] of [
+      [0, undefined], [77, 'ERROR_ANTIGRAVITY_ACCOUNT_IDENTITY_NOT_VERIFIED'],
+      [78, 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED'],
+    ]) {
+      launches = [];
+      exitCode = expectedExitCode;
+      const result = await transport.collect({ timeoutMs: 20_000 });
+      assert.equal(result.reason, reason);
+      assert.equal(launches.length, 1);
+      assert.match(launches[0].executable, /wsl\.exe$/iu);
+      const commandArguments = launches[0].args;
+      assert.deepEqual(commandArguments.slice(11, 14), ['-B', '-c', commandArguments[13]]);
+      assert.match(commandArguments[13], /subprocess\.run[\s\S]+SystemExit\(78\)[\s\S]+SystemExit\(77\)[\s\S]+os\.execv/u);
+      assert.equal(commandArguments[14], usePackagedHelpers ? 'packaged' : 'legacy');
+      assert.equal(commandArguments[16], accountDigest);
+      assert.deepEqual(commandArguments.slice(usePackagedHelpers ? -3 : -4),
+        usePackagedHelpers ? ['usage', '--output-format', 'json'] : ['--print', '/usage', '--output-format', 'json']);
+    }
+  }
+});
 
 test('A23 · Usage của agy 1.5.22 giữ cửa sổ Gemini và chấp nhận epoch zero khi quota còn nguyên', async () => {
   const nowMilliseconds = Date.parse('2026-12-02T15:00:00Z');

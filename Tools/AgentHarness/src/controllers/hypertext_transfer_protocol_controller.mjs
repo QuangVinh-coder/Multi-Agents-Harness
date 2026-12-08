@@ -265,9 +265,16 @@ const staticFiles = new Map([
   ['/controllers/browser/workspace_controller.js', ['controllers/browser/workspace_controller.js', 'text/javascript; charset=utf-8']],
   ['/controllers/browser/chat_controller.js', ['controllers/browser/chat_controller.js', 'text/javascript; charset=utf-8']],
 ]);
+const viewerSecurityHeaders = Object.freeze({
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+  'Referrer-Policy': 'no-referrer',
+});
 const orchestrationRoutes = new Map([
   ['GET /api/model-policy', ['modelPolicy', []]],
   ['GET /api/account-profiles', ['profiles', [], ['projectId']]],
+  ['GET /api/account-profiles/rotation-policy', ['getRotationPolicy', []]],
+  ['POST /api/account-profiles/rotation-policy', ['updateRotationPolicy', ['sameProviderPaidAutoRotationEnabled']]],
+  ['POST /api/project/file-content', ['projectFileContent', ['projectId', 'path']]],
   ['GET /api/account-profiles/antigravity/wsl-environments', ['antigravityWindowsSubsystemEnvironments', [], ['projectId']]],
   ['POST /api/account-profiles/antigravity/wsl-environments/inspect', ['inspectAntigravityWindowsSubsystemEnvironment',
     ['distributionName'], ['projectId', 'linuxUser']]],
@@ -295,9 +302,9 @@ const orchestrationRoutes = new Map([
   ['POST /api/account-profiles/update', ['updateProfile', ['profileId'],
     ['status', 'fastMode', 'priority', 'displayLabel', 'complianceStatus']]],
   ['POST /api/account-profiles/delete', ['deleteProfile', ['profileId']]],
-  ['POST /api/account-profiles/reorder', ['reorderProfiles', ['orderedProfileIds']]],
-  ['POST /api/account-profiles/refresh', ['refreshProfileUsage', [], ['profileId', 'force', 'refreshCapabilities']]],
-  ['POST /api/account-profiles/capabilities/refresh', ['refreshProfileCapabilities', ['profileId']]],
+  ['POST /api/account-profiles/reorder', ['reorderProfiles', ['orderedProfileIds'], ['provider']]],
+  ['POST /api/account-profiles/refresh', ['refreshProfileUsage', [], ['profileId', 'force', 'refreshCapabilities', 'forceCatalogRescan']]],
+  ['POST /api/account-profiles/capabilities/refresh', ['refreshProfileCapabilities', ['profileId'], ['forceCatalogRescan']]],
   ['POST /api/account-profiles/discover-workspaces', ['discoverWorkspaces', ['profileId']]],
   ['POST /api/account-profiles/sign-in', ['startAccountLogin', ['provider'], ['projectId']]],
   ['GET /api/account-profiles/sign-in', ['readAccountLogin', ['loginId'], ['projectId']]],
@@ -344,6 +351,8 @@ function errorResponse(error) {
    */
   const fail = (status, name = code) => ({ ok: false, status, error: name });
   if (code === 'UNAUTHORIZED') return fail(401);
+  if (code === 'ERR_FILE_VIEW_FORBIDDEN') return fail(403);
+  if (code === 'ERR_FILE_TOO_LARGE') return fail(413);
   if (error?.errcode === 5 || error?.errcode === 6 || code === 'ERR_HARNESS_DB_BUSY') return fail(503, 'ERR_HARNESS_DB_BUSY');
   if (['ERR_M32_NOT_CONFIGURED', 'ERR_BROKER_BUSY', 'ERR_WORKERS_CLOSING', 'ERR_ORCHESTRATOR_CLOSING',
     'ERR_JANITOR_CLOSING', 'ERR_PROVIDER_ADAPTER_UNAVAILABLE', 'ERR_PROCESS_IDENTITY_UNKNOWN',
@@ -719,7 +728,12 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, certif
     ['/api/chat/history', (token, url) => engine.getChatHistory(token, Object.fromEntries(url.searchParams))],
     ['/api/chat/events', (token, url, response, request) => engine.streamChatEvents(token,
       { ...Object.fromEntries(url.searchParams), lastEventId: request.headers['last-event-id'] }, response)],
-    ['/api/accounts/discovered', (token, url) => engine.discoverLocalCliAccounts(token, { forceRefresh: url.searchParams.get('refresh') === '1' })],
+    ['/api/accounts/discovered', async (token, url) => {
+      const discovery = await engine.discoverLocalCliAccounts(token, { forceRefresh: url.searchParams.get('refresh') === '1' });
+      if (!discovery.ok || m32 === undefined) return discovery;
+      const rotation = await engine.orchestrationRequest('getRotationPolicy', token, {});
+      return rotation.ok ? { ...discovery, rotationPolicy: rotation.policy } : rotation;
+    }],
     ['/api/remediation/ledger', (token, url) => engine.getRemediationLedger(token, Object.fromEntries(url.searchParams))],
     ['/api/project/rules-and-skills/merged', (token, url) => engine.getMergedRulesAndSkills(token, { projectPath: url.searchParams.get('projectPath') })],
     ['/api/remote/web-access', remoteAccess.getStatus],
@@ -769,8 +783,10 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, certif
     let input;
     if (request.method === 'POST') {
       const payload = await readBody(request);
-      if (payload.error) return sendJson(response, { ok: false, status: payload.status, error: payload.error });
-      if (url.search) throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
+      if (payload.error) return sendJson(response, { ok: false, status: payload.status,
+        error: operation === 'updateRotationPolicy' && payload.status === 400 ? 'ERR_INVALID_PROFILE_PAYLOAD' : payload.error });
+      if (url.search) throw createFileSystemError(operation === 'updateRotationPolicy'
+        ? 'ERR_INVALID_PROFILE_PAYLOAD' : 'ERR_INVALID_ORCHESTRATION_PAYLOAD');
       input = payload.body;
     } else {
       input = Object.fromEntries(url.searchParams);
@@ -779,7 +795,8 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, certif
     if ((operation === 'dispatch' && !Object.hasOwn(input, 'requestId') && !Object.hasOwn(input, 'resumeIntentId')) ||
       required.some((key) => !Object.hasOwn(input, key)) ||
       Object.keys(input).some((key) => !required.includes(key) && !optional.includes(key))) {
-      throw createFileSystemError('ERR_INVALID_ORCHESTRATION_PAYLOAD');
+      throw createFileSystemError(operation === 'updateRotationPolicy'
+        ? 'ERR_INVALID_PROFILE_PAYLOAD' : 'ERR_INVALID_ORCHESTRATION_PAYLOAD');
     }
     if (operation === 'stream' && request.headers['last-event-id'] !== undefined) input.lastEventId = request.headers['last-event-id'];
     const result = await engine.orchestrationRequest(operation, token, { ...input, ...pathFields }, response);
@@ -900,6 +917,7 @@ export function createHttpHarnessServer({ repoRoot, dataDir, system = {}, certif
       const contents = await fileSystem.promises.readFile(asset.filePath);
       response.writeHead(200, {
         'Content-Type': asset.contentType, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        ...(url.pathname === '/viewer' ? viewerSecurityHeaders : {}),
       });
       return response.end(contents);
     }

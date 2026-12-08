@@ -532,8 +532,16 @@ internal static class PortableChatFixture {
     return 0;
   }
 
+  // Giữ cùng mã item để parser ghép hai phần và đối chiếu với nội dung khi hoàn tất.
+  private static void WriteAgentMessageEvent(string eventType, string textProperty, string text) {
+    string escapedText = text.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
+    Console.WriteLine("{\"type\":\"" + eventType + "\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"" +
+      textProperty + "\":\"" + escapedText + "\"}}");
+  }
+
   private static int Main(string[] arguments) {
     if (Array.IndexOf(arguments, "app-server") >= 0) return RunCapabilityProbe();
+    bool jsonOutput = Array.IndexOf(arguments, "--json") >= 0;
     string prompt = Console.In.ReadToEnd();
     int imageArgument = Array.IndexOf(arguments, "--image");
     string imageDigest = "NO_IMAGE";
@@ -542,8 +550,15 @@ internal static class PortableChatFixture {
         imageDigest = BitConverter.ToString(digest.ComputeHash(File.ReadAllBytes(arguments[imageArgument + 1]))).Replace("-", "");
       }
     }
-    Console.WriteLine("PORTABLE_CHAT_FIRST " + imageDigest);
-    Console.WriteLine();
+    string firstText = "PORTABLE_CHAT_FIRST " + imageDigest;
+    if (jsonOutput) {
+      Console.WriteLine("{\"type\":\"turn.started\"}");
+      WriteAgentMessageEvent("item.updated", "text_delta", firstText);
+      Console.Out.Flush();
+    } else {
+      Console.WriteLine(firstText);
+      Console.WriteLine();
+    }
     if (prompt.Contains("PORTABLE_CHAT_WAIT")) Thread.Sleep(120000);
     else {
       string release = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "portable_chat_release.txt");
@@ -551,9 +566,16 @@ internal static class PortableChatFixture {
       while (checks++ < 240 && !File.Exists(release)) Thread.Sleep(50);
     }
     string codeFence = new String((char)96, 3);
-    Console.WriteLine(codeFence + "html");
-    Console.WriteLine("<img src=x onerror=alert(1)>");
-    Console.WriteLine(codeFence);
+    string fencedBlock = codeFence + "html" + Environment.NewLine +
+      "<img src=x onerror=alert(1)>" + Environment.NewLine + codeFence;
+    if (jsonOutput) {
+      string secondDelta = Environment.NewLine + Environment.NewLine + fencedBlock;
+      WriteAgentMessageEvent("item.updated", "text_delta", secondDelta);
+      WriteAgentMessageEvent("item.completed", "text", firstText + secondDelta);
+      Console.WriteLine("{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":0,\"cached_input_tokens\":0,\"output_tokens\":0}}");
+    } else {
+      Console.WriteLine(fencedBlock);
+    }
     return 0;
   }
 }

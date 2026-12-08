@@ -8,6 +8,30 @@ const CHAT_RUN_STATUSES = [
 export type ChatRunStatus = typeof CHAT_RUN_STATUSES[number];
 type ChatRole = 'USER' | 'ASSISTANT';
 
+export const CHAT_ACTIVITY_PHASES = [
+  'PREPARING', 'THINKING', 'READING_FILE', 'RUNNING_COMMAND', 'WRITING_FILE', 'COMPOSING', 'ROTATING',
+] as const;
+
+export type ChatActivityPhase = typeof CHAT_ACTIVITY_PHASES[number];
+
+export interface ChatActivityEvent {
+  taskId: string;
+  runId: string;
+  sequence: number;
+  phase: ChatActivityPhase;
+  label: string;
+  detail?: string;
+  startedAtUtc: string;
+  timestampUtc: string;
+}
+
+export interface ChatRunRotationNotice {
+  reason: string;
+  fromProfileId: string;
+  toProfileId?: string;
+  resumeAtUtc?: string;
+}
+
 export interface ChatContextUsage {
   usedTokens: number;
   maximumTokens: number;
@@ -59,6 +83,8 @@ export interface ChatRunEvent extends ChatRunSelection {
   sequenceNumber?: number;
   error?: string;
   nextCheckAtUtc?: string;
+  startedAtUtc?: string | null;
+  rotationNotice?: ChatRunRotationNotice | null;
 }
 
 interface ChatHistoryAttachment {
@@ -92,7 +118,10 @@ export interface ChatHistoryRun extends ChatRunSelection {
   createdAt: string;
   updatedAt: string;
   startedAt: string | null;
+  startedAtUtc?: string | null;
   finishedAt: string | null;
+  nextCheckAtUtc?: string | null;
+  rotationNotice?: ChatRunRotationNotice | null;
 }
 
 export interface ChatHistorySnapshot {
@@ -150,6 +179,79 @@ function isChatRunStatus(value: unknown): value is ChatRunStatus {
   return CHAT_RUN_STATUSES.some((status) => status === value);
 }
 
+/** Kiểm pha hoạt động tiến trình CLI theo đúng danh mục cố định của hợp đồng SSE. */
+function isChatActivityPhase(value: unknown): value is ChatActivityPhase {
+  return CHAT_ACTIVITY_PHASES.some((phase) => phase === value);
+}
+
+/** Kiểm mốc ISO có múi giờ và loại ngày mà Date.parse tự chuyển sang tháng sau. */
+function isValidUtcTimestamp(value: unknown): value is string {
+  if (!isNonemptyString(value)) return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u.exec(value);
+  if (!match) return false;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+  // Date.UTC cộng 1900 vào năm 0–99. Đặt lại cả tháng và ngày để kiểm đúng năm nhuận.
+  if (year < 100) date.setUTCFullYear(year, month - 1, day);
+  return date.getUTCFullYear() === year && date.getUTCMonth() + 1 === month && date.getUTCDate() === day &&
+    Number.isFinite(Date.parse(value));
+}
+
+/** Đọc an toàn thông báo chuyển tài khoản kèm đếm ngược jitter từ sự kiện chat-run. */
+export function parseChatRunRotationNotice(value: unknown): ChatRunRotationNotice | null {
+  if (!isRecord(value) || !isNonemptyString(value.reason) || !isNonemptyString(value.fromProfileId)) {
+    return null;
+  }
+  if (value.toProfileId !== undefined && value.toProfileId !== null && !isNonemptyString(value.toProfileId)) {
+    return null;
+  }
+  if (value.resumeAtUtc !== undefined && value.resumeAtUtc !== null && !isValidUtcTimestamp(value.resumeAtUtc)) {
+    return null;
+  }
+  return {
+    reason: value.reason,
+    fromProfileId: value.fromProfileId,
+    ...(isNonemptyString(value.toProfileId) ? { toProfileId: value.toProfileId } : {}),
+    ...(isValidUtcTimestamp(value.resumeAtUtc) ? { resumeAtUtc: value.resumeAtUtc } : {}),
+  };
+}
+
+/** Phân tích chặt một sự kiện tiến trình sống chat-activity; payload lạ trả null để bỏ qua an toàn. */
+export function parseChatActivityEvent(payload: unknown): ChatActivityEvent | null {
+  if (
+    !isRecord(payload) ||
+    !isNonemptyString(payload.taskId) ||
+    !isNonemptyString(payload.runId) ||
+    !isNonnegativeInteger(payload.sequence) ||
+    payload.sequence < 1 ||
+    !isChatActivityPhase(payload.phase) ||
+    !isNonemptyString(payload.label) ||
+    !isValidUtcTimestamp(payload.startedAtUtc) ||
+    !isValidUtcTimestamp(payload.timestampUtc)
+  ) {
+    return null;
+  }
+  if (payload.detail !== undefined && payload.detail !== null && typeof payload.detail !== 'string') {
+    return null;
+  }
+  const detailText = typeof payload.detail === 'string' && payload.detail.length > 0 ? payload.detail : undefined;
+  return {
+    taskId: payload.taskId,
+    runId: payload.runId,
+    sequence: payload.sequence,
+    phase: payload.phase,
+    label: payload.label,
+    ...(detailText !== undefined ? { detail: detailText } : {}),
+    startedAtUtc: payload.startedAtUtc,
+    timestampUtc: payload.timestampUtc,
+  };
+}
+
 /** Kiểm vai của tin nhắn cho cả lịch sử lẫn sự kiện. */
 function isChatRole(value: unknown): value is ChatRole {
   return value === 'USER' || value === 'ASSISTANT';
@@ -187,7 +289,10 @@ export function isChatRunEvent(value: unknown): value is ChatRunEvent {
     (value.messageId === undefined || isNonemptyString(value.messageId)) &&
     (value.sequenceNumber === undefined || isNonnegativeInteger(value.sequenceNumber)) &&
     (value.error === undefined || isNonemptyString(value.error)) &&
-    (value.nextCheckAtUtc === undefined || isNonemptyString(value.nextCheckAtUtc));
+    (value.nextCheckAtUtc === undefined || isValidUtcTimestamp(value.nextCheckAtUtc)) &&
+    (value.startedAtUtc === undefined || value.startedAtUtc === null || isValidUtcTimestamp(value.startedAtUtc)) &&
+    (value.rotationNotice === undefined || value.rotationNotice === null ||
+      parseChatRunRotationNotice(value.rotationNotice) !== null);
 }
 
 /** Kiểm metadata ảnh do history công khai. */
@@ -214,7 +319,11 @@ function isChatHistoryRun(value: unknown): value is ChatHistoryRun {
     (value.profileReference === null || typeof value.profileReference === 'string') &&
     isNonemptyString(value.createdAt) && isNonemptyString(value.updatedAt) &&
     (value.startedAt === null || isNonemptyString(value.startedAt)) &&
-    (value.finishedAt === null || isNonemptyString(value.finishedAt));
+    (value.startedAtUtc === undefined || value.startedAtUtc === null || isValidUtcTimestamp(value.startedAtUtc)) &&
+    (value.finishedAt === null || isNonemptyString(value.finishedAt)) &&
+    (value.nextCheckAtUtc === undefined || value.nextCheckAtUtc === null || isValidUtcTimestamp(value.nextCheckAtUtc)) &&
+    (value.rotationNotice === undefined || value.rotationNotice === null ||
+      parseChatRunRotationNotice(value.rotationNotice) !== null);
 }
 
 /** Kiểm snapshot trước khi dùng văn bản và cursor làm điểm bắt đầu kết nối SSE. */

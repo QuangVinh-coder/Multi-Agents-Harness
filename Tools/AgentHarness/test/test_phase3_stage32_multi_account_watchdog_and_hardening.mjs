@@ -19,8 +19,13 @@ import { createIsolatedLaneWorkspace, hashProjectRoot } from '../src/core/worksp
 import { computeThreeWayPlan, executeThreeWayIntegration } from '../src/core/three_way_synchronization.mjs';
 import { readIntegrationJournal, rollbackIntegrationRun } from '../src/core/rollback_journal.mjs';
 import { createAdaptiveUsageWatchdog } from '../src/core/adaptive_usage_watchdog.mjs';
+import { loadModelPolicy } from '../src/core/model_policy.mjs';
+import { buildCapabilitySnapshotV2 } from '../src/core/provider_capability_discovery.mjs';
+import { extractAntigravityUsageEntitlementGroups } from '../src/core/usage_probes.mjs';
 import { evaluateDataBoundaryPolicy, evaluateQuotaPolicy, selectNextPaidProfileByPriority } from '../src/core/provider_compliance_gate.mjs';
-import { assertNoAntigravityWindowsFallback, discoverAntigravityWindowsSubsystemDistributions,
+import { revalidateExecutionModelTuple } from '../src/models/orchestration/account_capability_coordinator.mjs';
+import { readVerifiedChatUsage } from '../src/models/orchestration/orchestration_runtime.mjs';
+import { assertNoAntigravityWindowsFallback, computeAntigravityIdentityRevision, discoverAntigravityWindowsSubsystemDistributions,
   inspectAntigravityWindowsSubsystemDistribution,
   probeAntigravityWindowsSubsystemDistributionIdentity, readAntigravityWindowsSubsystemProfileFile,
   writeAntigravityWindowsSubsystemProfileFile } from '../src/core/antigravity_windows_subsystem_transport.mjs';
@@ -479,6 +484,20 @@ test('F-24 và quota độc lập theo phân loại, hãng, transport, gói và 
   assert.equal(selectNextPaidProfileByPriority(candidates, { ...settings, dataClassification: 'WORK_CONFIDENTIAL' }), null);
 });
 
+test('Lane 1 chỉ mở ngoại lệ vùng xám khi Owner bật và cả hãng lẫn gói hợp lệ', () => {
+  const policyOptions = { provider: 'codex', transport: 'official_cli', planType: 'PRO',
+    ownerOptInSameProviderPaidRotation: true, nowMilliseconds: fixtureTime };
+  assert.equal(evaluateQuotaPolicy(policyOptions).reason, 'OWNER_OPT_IN_OL_2026_12_04_A18');
+  assert.equal(evaluateQuotaPolicy({ ...policyOptions, ownerOptInSameProviderPaidRotation: false }).allowed, false);
+  for (const planType of ['FREE', 'UNKNOWN']) {
+    assert.equal(evaluateQuotaPolicy({ ...policyOptions, planType }).errorCode, 'ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN');
+  }
+  assert.equal(evaluateQuotaPolicy({ ...policyOptions, sourceProvider: 'antigravity' }).errorCode,
+    'ERROR_CROSS_PROVIDER_HANDOFF_REMOVED');
+  assert.equal(evaluateQuotaPolicy({ ...policyOptions, revocations: [{ policyKey: 'codex:same_provider_quota_auto_rotation' }] })
+    .errorCode, 'ERROR_COMPLIANCE_REVOKED');
+});
+
 test('F-24 cập nhật phân loại bằng Owner và C1-A giữ approval SQLite cũ vô hiệu qua bốn route', async (testContext) => {
   const { request, projectIdentifier, dataDirectory } = await createFixtureApplication(testContext);
   const classificationPath = '/api/projects/' + projectIdentifier + '/data-classification';
@@ -848,6 +867,805 @@ async function waitForCompletedRuns(database, expectedCount) {
     audit: database.prepare("SELECT outcome FROM audit_events WHERE action = 'CHAT_QUOTA_RESUME_BLOCKED'").all(),
   }));
 }
+
+/** Mở backend với dữ liệu riêng và cho phép mở lại trên cùng SQLite để kiểm tra trạng thái đã lưu. */
+async function withRotationApplication(settings, verify) {
+  const fixtureDirectory = fileSystem.mkdtempSync(filePath.join(operatingSystem.tmpdir(), 'harness-rotation-'));
+  const projectDirectory = filePath.join(fixtureDirectory, 'project');
+  const dataDirectory = filePath.join(fixtureDirectory, 'data');
+  const profilesDirectory = filePath.join(dataDirectory, 'profiles');
+  let application;
+  try {
+    fileSystem.mkdirSync(projectDirectory);
+    fileSystem.mkdirSync(profilesDirectory, { recursive: true });
+    const projectIdentifier = hashProjectRoot(fileSystem.realpathSync.native(projectDirectory));
+    const fixturePasscode = randomUUID();
+    /** Đóng phiên trước khi mở lại dữ liệu cũ và đăng nhập Owner mới. */
+    async function openApplication() {
+      if (application) await application.close();
+      application = createHarnessServer({
+        repoRoot: projectDirectory,
+        ['dataDir']: dataDirectory,
+        expectedPassword: fixturePasscode,
+        m32: {
+          policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)),
+          authRoots: [profilesDirectory],
+          now: () => fixtureTime,
+          inspectProcess: () => ({ status: 'ALIVE', startTimeMs: 91230 }),
+          ...settings,
+        },
+      });
+      const { engine } = application;
+      const login = engine.login({ username: 'owner', password: fixturePasscode });
+      assert.equal(login.ok, true);
+      return {
+        application,
+        /** Gọi operation Lane 1 qua đường xác thực Owner của backend. */
+        request(operation, input = {}) { return engine.orchestrationRequest(operation, login.token, input); },
+        /** Đọc trạng thái lượt chat như khi Owner mở lại hội thoại. */
+        readChatHistory(taskIdentifier) {
+          return engine.getChatHistory(login.token, { ['projectId']: projectIdentifier, ['taskId']: taskIdentifier });
+        },
+        /** Gửi lượt chỉ đọc và để runner tự quyết định chạy ngay hay chờ quota. */
+        sendChat(profileIdentifier, requestIdentifier, model = 'gpt-6.2-sol') {
+          return engine.sendChatMessage(login.token, {
+            ['projectId']: projectIdentifier, ['profileId']: profileIdentifier, ['requestId']: requestIdentifier,
+            mode: 'plan_only', model, effort: 'high', fast: false, text: 'Kiểm định tuyến theo hạn mức',
+          });
+        },
+        /** Đổi phân loại bằng cùng thao tác Owner dùng qua HTTP. */
+        classifyProject(dataClassification) {
+          return engine.setProjectDataClassification(login.token, projectIdentifier, { dataClassification });
+        },
+      };
+    }
+    await verify({ openApplication, dataDirectory, projectIdentifier });
+  } finally {
+    try {
+      if (application) await application.close();
+    } finally {
+      fileSystem.rmSync(fixtureDirectory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  }
+}
+
+/** Đăng ký một hồ sơ Codex qua backend, với thư mục auth riêng trong fixture. */
+async function registerRotationCodex(request, profileIdentifier, priority, workspaceType = 'BUSINESS') {
+  const result = await request('registerProfile', {
+    ['profileId']: profileIdentifier, provider: 'codex', ['autoCreateAuthDir']: true, workspaceType, priority,
+  });
+  assert.equal(result.status, 201, JSON.stringify(result));
+}
+
+/** Giả lập kết quả liệt kê và xác minh danh tính cho ba distro mà các ca Antigravity dùng. */
+function createRotationAntigravitySettings(transportFixture) {
+  const accountDigests = new Map([['Work-Alpha', 'a'], ['Work-Beta', 'b'], ['Work-Gamma', 'c']]);
+  return {
+    /** Trả dữ liệu tại ranh giới gọi lệnh để thao tác gắn hồ sơ đi qua kiểm tra thật của backend. */
+    async executeAntigravityWindowsSubsystemCommand(executable, argumentsList) {
+      if (argumentsList[0] === '--list') return { stdout: Buffer.from(distributionListing, 'utf16le') };
+      const digestLetter = accountDigests.get(argumentsList[1]);
+      assert.ok(digestLetter, JSON.stringify(argumentsList));
+      return { stdout: Buffer.from(JSON.stringify({ identity_digest: digestLetter.repeat(64) })) };
+    },
+    /** Cấp phép đo và danh mục do ca kiểm điều khiển cho đúng binding đã xác minh. */
+    antigravityWindowsSubsystemChatFixture() { return transportFixture; },
+  };
+}
+
+/** Gắn một distro bằng dữ liệu xác minh của fixture và lấy hồ sơ vừa đăng ký. */
+async function bindRotationAntigravity(request, distributionName) {
+  const result = await request('bindAntigravityWindowsSubsystem', { distributionName, linuxUser: 'owner' });
+  assert.equal(result.status, 201, JSON.stringify(result));
+  return result.profile;
+}
+
+/** So thứ tự và số hạng thực tế của một hãng với danh sách hồ sơ dự kiến. */
+function assertProviderPriority(profiles, provider, orderedIdentifiers) {
+  const actual = profiles.filter((profile) => profile.provider === provider)
+    .sort((first, second) => first.providerPriorityRank - second.providerPriorityRank)
+    .map((profile) => [profile.profileId, profile.providerPriorityRank]);
+  assert.deepEqual(actual, orderedIdentifiers.map((identifier, position) => [identifier, position + 1]));
+}
+
+test('Lane 1 E-06 đổi hạng riêng từng hãng, giữ qua restart và nhận cách gọi reorder cũ', async () => {
+  const settings = createRotationAntigravitySettings({
+    /** Danh mục tối thiểu cho ba hồ sơ trong ca đổi hạng. */
+    async listModels() { return { value: Buffer.from('gemini-4-neon\tGemini 4 Neon\n') }; },
+  });
+  settings.probeProfileSnapshot = async () => ({
+    ...createUsageSnapshot(fixtureTime, 80), provider: 'antigravity', workspaceType: 'PERSONAL',
+  });
+  await withRotationApplication(settings, async ({ openApplication }) => {
+    const { request } = await openApplication();
+    const codexOrder = ['codex-first', 'codex-second'];
+    await registerRotationCodex(request, codexOrder[0], 20);
+    await registerRotationCodex(request, codexOrder[1], 10);
+    const antigravityProfiles = [];
+    // Gắn lần lượt để mọi hồ sơ có danh tính và thư mục vật lý riêng.
+    for (const distributionName of ['Work-Alpha', 'Work-Beta', 'Work-Gamma']) {
+      antigravityProfiles.push(await bindRotationAntigravity(request, distributionName));
+    }
+    const initial = await request('profiles');
+    const antigravityOrder = initial.profiles.filter((profile) => profile.provider === 'antigravity')
+      .sort((first, second) => first.providerPriorityRank - second.providerPriorityRank)
+      .map((profile) => profile.profileId);
+    assert.deepEqual(new Set(antigravityOrder), new Set(antigravityProfiles.map((profile) => profile.profileId)));
+    assertProviderPriority(initial.profiles, 'codex', codexOrder);
+    assertProviderPriority(initial.profiles, 'antigravity', antigravityOrder);
+
+    const reordered = [antigravityOrder[1], antigravityOrder[0], antigravityOrder[2]];
+    const result = await request('reorderProfiles', { provider: 'antigravity', orderedProfileIds: reordered });
+    assert.equal(result.ok, true);
+    assertProviderPriority(result.profiles, 'codex', codexOrder);
+    assertProviderPriority(result.profiles, 'antigravity', reordered);
+
+    const reopened = await openApplication();
+    const persisted = await reopened.request('profiles');
+    assertProviderPriority(persisted.profiles, 'codex', codexOrder);
+    assertProviderPriority(persisted.profiles, 'antigravity', reordered);
+
+    // Caller cũ có thể gửi xen kẽ hai hãng. Mỗi hãng giữ thứ tự tương đối của chính nó.
+    const legacy = await reopened.request('reorderProfiles', {
+      orderedProfileIds: [codexOrder[1], antigravityOrder[2], codexOrder[0], antigravityOrder[0], antigravityOrder[1]],
+    });
+    assert.equal(legacy.ok, true);
+    assertProviderPriority(legacy.profiles, 'codex', [codexOrder[1], codexOrder[0]]);
+    assertProviderPriority(legacy.profiles, 'antigravity', [antigravityOrder[2], antigravityOrder[0], antigravityOrder[1]]);
+  });
+});
+
+test('Lane 1 E-01 công tắc mặc định tắt, giữ khi khởi động lại và có hiệu lực ngay khi tắt', async () => {
+  await withRotationApplication({}, async ({ openApplication, dataDirectory }) => {
+    const { request } = await openApplication();
+    const policyPath = filePath.join(dataDirectory, 'owner-rotation-policy.json');
+    assert.equal(fileSystem.existsSync(policyPath), false);
+    assert.equal((await request('getRotationPolicy')).policy.sameProviderPaidAutoRotationEnabled, false);
+    fileSystem.writeFileSync(policyPath, '{"schemaVersion":', 'utf8');
+    assert.equal((await request('getRotationPolicy')).policy.sameProviderPaidAutoRotationEnabled, false);
+
+    const enabled = await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: true });
+    assert.equal(enabled.policy.sameProviderPaidAutoRotationEnabled, true);
+    assert.equal(enabled.policy.thresholdPercent, 10);
+    assert.equal(enabled.policy.jitterMinSeconds, 20);
+    assert.equal(enabled.policy.jitterMaxSeconds, 45);
+    assert.deepEqual(JSON.parse(fileSystem.readFileSync(policyPath, 'utf8')), enabled.policy);
+    const reopened = await openApplication();
+    assert.deepEqual((await reopened.request('getRotationPolicy')).policy, enabled.policy);
+    await reopened.request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: false });
+    assert.equal((await reopened.request('getRotationPolicy')).policy.sameProviderPaidAutoRotationEnabled, false);
+    assert.equal(JSON.parse(fileSystem.readFileSync(policyPath, 'utf8')).sameProviderPaidAutoRotationEnabled, false);
+  });
+});
+
+const ROTATION_JITTER_MILLISECONDS = 20_000;
+const SOURCE_ROTATION_PROFILE = 'rotation-source';
+const TARGET_ROTATION_PROFILE = 'rotation-target';
+
+/** Giữ timer của Harness trong bộ nhớ để ca kiểm tự quyết định thời điểm gọi từng callback. */
+function createRotationClock() {
+  let currentTime = fixtureTime;
+  const timers = new Set();
+  return {
+    /** Đọc thời điểm mô phỏng hiện tại. */
+    now() { return currentTime; },
+    /** Lưu callback cùng hạn và cấp hàm hủy cho watchdog hoặc runtime. */
+    schedule(callback, milliseconds) {
+      const timer = { callback, deadline: currentTime + milliseconds };
+      timers.add(timer);
+      return () => timers.delete(timer);
+    },
+    /** Liệt kê các deadline để kiểm riêng lịch jitter và lịch reset quota. */
+    deadlines() { return [...timers].map((timer) => timer.deadline).sort((first, second) => first - second); },
+    /** Kích hoạt lịch đã đăng ký ở đúng deadline, không chờ thời gian thực. */
+    fireAt(deadline) {
+      const timer = [...timers].find((item) => item.deadline === deadline);
+      assert.ok(timer, 'Thiếu lịch hẹn tại ' + new Date(deadline).toISOString());
+      currentTime = deadline;
+      timers.delete(timer);
+      timer.callback();
+    },
+  };
+}
+
+/** Cấp hai hồ sơ Codex và giữ lại mọi lần probe hoặc dispatch của runtime. */
+async function withCodexRotation(verify, { jitterMilliseconds = ROTATION_JITTER_MILLISECONDS,
+  readTargetPercentage = () => 75, reportSourceQuotaError = false, targetWorkspaceType = 'PERSONAL' } = {}) {
+  const clock = createRotationClock();
+  const launches = [];
+  const probes = [];
+  await withRotationApplication({
+    now: clock.now, schedule: clock.schedule, rotationJitterMs: jitterMilliseconds,
+    /** Trả giá trị lúc đo và phát tín hiệu 429 qua callback của backend khi ca kiểm yêu cầu. */
+    async probeProfileSnapshot(profile, { onQuota429 }) {
+      probes.push(profile.profile_id);
+      const isSource = profile.profile_id === SOURCE_ROTATION_PROFILE;
+      if (isSource && reportSourceQuotaError) {
+        onQuota429('rotation-source-quota-error');
+        return { ...createUsageSnapshot(clock.now(), 0), probeStatus: 'UNKNOWN', planType: null, windows: {} };
+      }
+      return { ...createUsageSnapshot(clock.now(), isSource ? 10 : readTargetPercentage()), workspaceType: profile.workspace_type };
+    },
+    /** Ghi hồ sơ mà runner thực sự giao lượt cho trước khi trả lời fixture. */
+    async chatExecutor(input) {
+      launches.push(input.profileId);
+      return 'Đã hoàn tất kiểm thử xoay tài khoản';
+    },
+  }, async ({ openApplication, dataDirectory, projectIdentifier }) => {
+    const backend = await openApplication();
+    await registerRotationCodex(backend.request, SOURCE_ROTATION_PROFILE, 20);
+    await registerRotationCodex(backend.request, TARGET_ROTATION_PROFILE, 10, targetWorkspaceType);
+    const policy = await backend.request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: true });
+    assert.equal(policy.policy.sameProviderPaidAutoRotationEnabled, true);
+    const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+    try {
+      await verify({ ...backend, clock, launches, probes, database, projectIdentifier });
+    } finally {
+      database.close();
+    }
+  });
+}
+
+/** Lưu số đo LIVE với mốc reset riêng, để lịch watchdog bắt đầu từ chính lựa chọn của runtime. */
+function storeRotationUsage(database, profileIdentifier, snapshot) {
+  database.prepare(`INSERT INTO usage_probe_snapshots (profile_id, probe_status, observed_at_utc, valid_until_utc, payload_json)
+    VALUES (?, 'LIVE', ?, ?, ?)`).run(profileIdentifier, snapshot.observedAtUtc, snapshot.validUntilUtc, JSON.stringify(snapshot));
+}
+
+/** Đọc lượt chờ, hồ sơ mà backend đã lưu và mã ứng viên theo dõi cho đúng lượt chat. */
+function readRotationWait(database, runIdentifier) {
+  const saved = database.prepare(`SELECT wait.state, wait.next_check_at_utc, wait.profile_candidates_json,
+    run.status, run.profile_reference FROM chat_usage_waits AS wait
+    JOIN chat_runs AS run ON run.run_id = wait.run_id WHERE wait.run_id = ?`).get(runIdentifier);
+  return { ...saved, candidateIdentifiers: JSON.parse(saved.profile_candidates_json).map((candidate) => candidate.profileId) };
+}
+
+/** Ghi danh mục v2 theo danh tính thật của hàng SQLite hoặc binding WSL2 đã đăng ký trong fixture. */
+function storeRotationCapabilities(database, profileIdentifier, model, bindings = []) {
+  const profile = database.prepare('SELECT * FROM account_profiles WHERE profile_id = ?').get(profileIdentifier);
+  const binding = bindings.find((entry) => entry.profileDirectory === fileSystem.realpathSync.native(profile.auth_dir));
+  if (profile.provider === 'antigravity') assert.ok(binding, profileIdentifier);
+  const identityRevision = binding ? computeAntigravityIdentityRevision(binding) : createHash('sha256').update([
+    profile.provider, 'official_cli', profile.physical_dir_key, profile.workspace_id ?? '', profile.canonical_user_id ?? '',
+  ].join('\0')).digest('hex');
+  const capabilities = buildCapabilitySnapshotV2({ ['profileId']: profileIdentifier, provider: profile.provider,
+    ...(binding ? { transportKind: 'wsl_isolated' } : {}), identityRevision, observedAtMilliseconds: fixtureTime,
+    catalogModels: [{ modelId: model, label: binding ? 'Gemini 4 Neon' : model, supportedEfforts: ['high'] }],
+    entitlement: { status: 'VERIFIED', verifiedModelIdentifiers: [model],
+      entitlementObservedAtUtc: new Date(fixtureTime).toISOString(),
+      validUntilUtc: new Date(fixtureTime + 60_000).toISOString() } });
+  assert.equal(capabilities.catalog.completeness, 'COMPLETE');
+  database.prepare("UPDATE account_profiles SET capabilities_json = ?, auth_state = 'AUTHENTICATED' WHERE profile_id = ?")
+    .run(JSON.stringify(capabilities), profileIdentifier);
+}
+
+test('Lane 1 R2 F-01 429 ghi UNKNOWN và Watchdog vẫn theo dõi cả hai hồ sơ trả phí', async () => {
+  await withCodexRotation(async ({ request, sendChat, clock, probes, database, projectIdentifier }) => {
+    const sourceReset = fixtureTime + 40_000;
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 80, sourceReset));
+    assert.equal((await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-before-quota-error')).status, 202);
+    await waitForCompletedRuns(database, 1);
+    const started = await request('start', {
+      ['projectId']: projectIdentifier, ['profileId']: SOURCE_ROTATION_PROFILE, orchestratorGeneration: 0,
+    });
+    assert.equal(started.supervisorState, 'ACTIVE');
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10, sourceReset));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+      ...createUsageSnapshot(fixtureTime, 80), workspaceType: 'PERSONAL',
+    });
+    database.prepare('UPDATE account_profiles SET plan_type = NULL WHERE profile_id = ?').run(SOURCE_ROTATION_PROFILE);
+    assert.equal((await request('profileUsage', { ['profileId']: SOURCE_ROTATION_PROFILE })).probeStatus, 'UNKNOWN');
+    const latestSource = database.prepare('SELECT probe_status FROM usage_probe_snapshots WHERE profile_id = ? ORDER BY snapshot_id DESC')
+      .get(SOURCE_ROTATION_PROFILE);
+    assert.equal(latestSource.probe_status, 'UNKNOWN');
+    const checkpoint = database.prepare('SELECT payload_json FROM orchestrator_checkpoints').get();
+    assert.equal(JSON.parse(checkpoint.payload_json).policyBlockedReason, undefined);
+    const deadline = fixtureTime + ROTATION_JITTER_MILLISECONDS;
+    assert.deepEqual(clock.deadlines(), [deadline, sourceReset]);
+    clock.fireAt(deadline);
+    await new Promise((resolve) => setImmediate(resolve));
+    const resumed = await request('orchestrationStatus', { ['projectId']: projectIdentifier });
+    assert.equal(resumed.activeProfileId, TARGET_ROTATION_PROFILE);
+    assert.deepEqual(probes, [SOURCE_ROTATION_PROFILE, TARGET_ROTATION_PROFILE]);
+    assert.ok(clock.deadlines().includes(sourceReset));
+  }, { reportSourceQuotaError: true });
+});
+
+test('Lane 1 R2 F-03 runner xoay Codex và Antigravity WSL2 có danh mục v2 COMPLETE', async () => {
+  // Mỗi hãng có hai hồ sơ riêng. Dùng đúng model của hãng ở cả tiền kiểm lẫn lúc dispatch.
+  for (const [provider, model] of [['codex', 'gpt-6.2-sol'], ['antigravity', 'gemini-4-neon']]) {
+    const clock = createRotationClock();
+    const launches = [];
+    /** Antigravity xác minh model từ nhóm usage, cùng cấu trúc được parser nhận khi đo thật. */
+    function createUsageForProvider(remainingPercentage, workspaceType) {
+      const usage = { ...createUsageSnapshot(clock.now(), remainingPercentage), provider, workspaceType };
+      usage.buckets = Object.values(usage.windows);
+      if (provider === 'antigravity') {
+        usage.entitlementGroups = extractAntigravityUsageEntitlementGroups({
+          command: { data: { groups: [{ description: 'Models: Gemini 4 Neon', buckets: usage.buckets }] } },
+        });
+        assert.equal(usage.entitlementGroups.status, 'VERIFIED');
+      }
+      return usage;
+    }
+    await withRotationApplication({
+      ...createRotationAntigravitySettings({}), now: clock.now, schedule: clock.schedule,
+      rotationJitterMs: ROTATION_JITTER_MILLISECONDS,
+      /** Trả số đo của hồ sơ đích khi timer yêu cầu đo lại. */
+      async probeProfileSnapshot(profile) {
+        return createUsageForProvider(80, profile.workspace_type);
+      },
+      /** Ghi hồ sơ và model mà runner thực sự chuyển sang bước thực thi. */
+      async chatExecutor(input) { launches.push([input.profileId, input.model]); return 'Đã chọn đúng hồ sơ'; },
+    }, async ({ openApplication, dataDirectory }) => {
+      const { request, sendChat } = await openApplication();
+      let sourceIdentifier = SOURCE_ROTATION_PROFILE;
+      let targetIdentifier = TARGET_ROTATION_PROFILE;
+      let bindings = [];
+      if (provider === 'codex') {
+        await registerRotationCodex(request, sourceIdentifier, 20, 'PERSONAL');
+        await registerRotationCodex(request, targetIdentifier, 10, 'PERSONAL');
+      } else {
+        sourceIdentifier = (await bindRotationAntigravity(request, 'Work-Alpha')).profileId;
+        targetIdentifier = (await bindRotationAntigravity(request, 'Work-Beta')).profileId;
+        bindings = readAntigravityWindowsSubsystemProfileFile(dataDirectory);
+      }
+      await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: true });
+      const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+      try {
+        // Nhóm usage của Antigravity còn hiệu lực lúc xếp hàng và hết hạn trong lúc chờ jitter.
+        for (const [identifier, percentage] of [[sourceIdentifier, 10], [targetIdentifier, 80]]) {
+          storeRotationCapabilities(database, identifier, model, bindings);
+          const usage = createUsageForProvider(percentage, 'PERSONAL');
+          if (provider === 'antigravity' && identifier === targetIdentifier) {
+            usage.observedAtUtc = new Date(fixtureTime - 50_000).toISOString();
+            usage.validUntilUtc = new Date(fixtureTime + 10_000).toISOString();
+          }
+          storeRotationUsage(database, identifier, usage);
+        }
+        await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: false });
+        await assert.rejects(() => sendChat(sourceIdentifier, 'rotation-complete-catalog-quota-blocked', model),
+          { code: 'QUOTA_THRESHOLD_BLOCKED' });
+        await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: true });
+        const started = await sendChat(sourceIdentifier, 'rotation-complete-catalog', model);
+        assert.equal(started.state, 'WAITING_USAGE', JSON.stringify(started));
+        assert.deepEqual(launches, []);
+        clock.fireAt(fixtureTime + ROTATION_JITTER_MILLISECONDS);
+        await waitForCompletedRuns(database, 1);
+        assert.deepEqual(launches, [[targetIdentifier, model]]);
+        assert.equal(readRotationWait(database, started.runId).profile_reference, targetIdentifier);
+      } finally {
+        database.close();
+      }
+    });
+  }
+});
+
+test('OL-2026-12-05-A03 · interactive chat quota 11%..23% dead-zone regression', async () => {
+  const clock = createRotationClock();
+  const launches = [];
+  const model = 'gpt-6.2-sol';
+  const policy = loadModelPolicy({ policyPath: fileURLToPath(new URL('../../../.agents/config/model-policy.json', import.meta.url)) });
+
+  /** Đặt hai cửa sổ Codex Business trong cả dạng hiển thị và danh sách dùng tính trạng thái hồ sơ. */
+  function createBusinessUsage(fiveHourPercentage, weeklyPercentage) {
+    const usage = createUsageSnapshot(clock.now(), fiveHourPercentage);
+    usage.planType = 'BUSINESS';
+    usage.windows['7d'].remainingPct = weeklyPercentage;
+    usage.buckets = Object.entries(usage.windows).map(([windowKey, window]) => ({ windowKey, ...window }));
+    return usage;
+  }
+
+  await withRotationApplication({
+    now: clock.now, schedule: clock.schedule, rotationJitterMs: ROTATION_JITTER_MILLISECONDS,
+    /** Watchdog đo lại hồ sơ đích sau jitter và nhận cùng số dư đã dùng khi chọn đích. */
+    async probeProfileSnapshot() { return createBusinessUsage(100, 75); },
+    /** Ghi hồ sơ thực sự đến runner sau lần kiểm tra cuối trước khi thực thi. */
+    async chatExecutor(input) { launches.push(input.profileId); return 'Đã chạy lượt chat theo hạn mức'; },
+  }, async ({ openApplication, dataDirectory }) => {
+    const { request, sendChat, readChatHistory } = await openApplication();
+    await registerRotationCodex(request, SOURCE_ROTATION_PROFILE, 20);
+    await registerRotationCodex(request, TARGET_ROTATION_PROFILE, 10);
+    const database = new DatabaseSync(filePath.join(dataDirectory, 'harness_state.db'));
+    try {
+      storeRotationCapabilities(database, SOURCE_ROTATION_PROFILE, model);
+      storeRotationCapabilities(database, TARGET_ROTATION_PROFILE, model);
+      storeRotationUsage(database, TARGET_ROTATION_PROFILE, createBusinessUsage(100, 75));
+      const readCompletedProfile = database.prepare("SELECT profile_reference FROM chat_runs WHERE run_id = ? AND status = 'COMPLETED'");
+      let completedRuns = 0;
+
+      // Cả hai trạng thái công tắc đều phải chạy tại #1 khi mỗi cửa sổ còn trên 10%.
+      for (const enabled of [false, true]) {
+        await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: enabled });
+        // Hai số dư trong báo cáo lỗi và hai đầu dải đều qua cả bước nhận yêu cầu và thực thi.
+        for (const percentage of [19, 12, 11, 23]) {
+          storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createBusinessUsage(percentage, 24));
+          const started = await sendChat(SOURCE_ROTATION_PROFILE, `rotation-chat-${enabled}-${percentage}`, model);
+          assert.equal(started.status, 202);
+          assert.notEqual(started.state, 'WAITING_USAGE');
+          completedRuns += 1;
+          await waitForCompletedRuns(database, completedRuns);
+          assert.equal(readCompletedProfile.get(started.runId)?.profile_reference, SOURCE_ROTATION_PROFILE);
+        }
+      }
+      assert.deepEqual(launches, Array(8).fill(SOURCE_ROTATION_PROFILE));
+
+      storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createBusinessUsage(19, 24));
+      const { profiles } = await request('profiles');
+      const sourceProfile = profiles.find((profile) => profile.profileId === SOURCE_ROTATION_PROFILE);
+      assert.equal(sourceProfile.quotaStatus, 'QUOTA_OK');
+      assert.throws(() => revalidateExecutionModelTuple({ policy, profile: sourceProfile, model, effort: 'high',
+        role: 'ORCHESTRATOR', projectSecurityClassification: 'STANDARD', nowUtcMs: clock.now() }),
+        { code: 'WAIT_RESOURCE', reasonCode: 'ERR_QUOTA_FLOOR_PROTECTED', blockingWindow: '5h' });
+
+      await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: false });
+      const setCooldown = database.prepare('UPDATE account_profiles SET cooldown_until_utc = ? WHERE profile_id = ?');
+      setCooldown.run(new Date(fixtureTime + 60_000).toISOString(), SOURCE_ROTATION_PROFILE);
+      await assert.rejects(() => sendChat(SOURCE_ROTATION_PROFILE, 'rotation-hard-cooldown', model),
+        { code: 'WAIT_RESOURCE' });
+      setCooldown.run(null, SOURCE_ROTATION_PROFILE);
+      storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createBusinessUsage(19, 10));
+      await assert.rejects(() => sendChat(SOURCE_ROTATION_PROFILE, 'rotation-weekly-floor-off', model),
+        { code: 'QUOTA_THRESHOLD_BLOCKED' });
+      storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createBusinessUsage(10, 24));
+      await assert.rejects(() => sendChat(SOURCE_ROTATION_PROFILE, 'rotation-chat-floor-off', model),
+        { code: 'QUOTA_THRESHOLD_BLOCKED' });
+
+      await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: true });
+      const waiting = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-chat-floor-on', model);
+      assert.equal(waiting.state, 'WAITING_USAGE');
+      const deadline = fixtureTime + ROTATION_JITTER_MILLISECONDS;
+      const history = await readChatHistory(waiting.taskId);
+      assert.deepEqual(history.runs.find((run) => run.runId === waiting.runId)?.rotationNotice, {
+        reason: 'ROTATION_JITTER_COOLDOWN', fromProfileId: SOURCE_ROTATION_PROFILE,
+        toProfileId: TARGET_ROTATION_PROFILE, resumeAtUtc: new Date(deadline).toISOString(),
+      });
+      assert.equal(launches.length, completedRuns);
+      clock.fireAt(deadline);
+      await waitForCompletedRuns(database, completedRuns + 1);
+      assert.deepEqual(launches, [...Array(completedRuns).fill(SOURCE_ROTATION_PROFILE), TARGET_ROTATION_PROFILE]);
+      assert.equal(readCompletedProfile.get(waiting.runId)?.profile_reference, TARGET_ROTATION_PROFILE);
+    } finally {
+      database.close();
+    }
+  });
+});
+
+test('Lane 1 R2 F-04A đo lại sau jitter 35 giây khi kết quả cũ đã hết hạn', async () => {
+  await withCodexRotation(async ({ sendChat, clock, probes, launches, database }) => {
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+      ...createUsageSnapshot(fixtureTime - 30_000, 80), workspaceType: 'PERSONAL',
+    });
+    const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-expired-during-jitter');
+    assert.equal(started.state, 'WAITING_USAGE');
+    assert.deepEqual(probes, []);
+    clock.fireAt(fixtureTime + 35_000);
+    await waitForCompletedRuns(database, 1);
+    assert.deepEqual(probes, [TARGET_ROTATION_PROFILE]);
+    assert.deepEqual(launches, [TARGET_ROTATION_PROFILE]);
+  }, { jitterMilliseconds: 35_000 });
+});
+
+test('Lane 1 R2 F-04B quota đích tụt còn 5 phần trăm trong jitter dù kết quả cũ còn hạn', async () => {
+  let targetPercentage = 80;
+  await withCodexRotation(async ({ sendChat, clock, probes, launches, database }) => {
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+      ...createUsageSnapshot(fixtureTime, targetPercentage), workspaceType: 'PERSONAL',
+    });
+    const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-new-quota-below-threshold');
+    assert.equal(started.state, 'WAITING_USAGE');
+    assert.deepEqual(probes, []);
+    targetPercentage = 5;
+    clock.fireAt(fixtureTime + ROTATION_JITTER_MILLISECONDS);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(probes, [TARGET_ROTATION_PROFILE]);
+    assert.deepEqual(launches, []);
+    const waiting = readRotationWait(database, started.runId);
+    assert.equal(waiting.status, 'WAITING_USAGE');
+    assert.deepEqual(waiting.candidateIdentifiers, [SOURCE_ROTATION_PROFILE, TARGET_ROTATION_PROFILE]);
+    const targetReset = fixtureTime + ROTATION_JITTER_MILLISECONDS + 120_000;
+    assert.ok(clock.deadlines().includes(targetReset));
+    targetPercentage = 80;
+    clock.fireAt(targetReset);
+    await waitForCompletedRuns(database, 1);
+    assert.deepEqual(launches, [TARGET_ROTATION_PROFILE]);
+  }, { readTargetPercentage: () => targetPercentage });
+});
+
+test('Lane 1 R2 F-05 bỏ qua hồ sơ v2 không có model và chọn ngay hồ sơ thứ ba', async () => {
+  await withCodexRotation(async ({ request, sendChat, clock, launches, database }) => {
+    const thirdIdentifier = 'rotation-third';
+    await registerRotationCodex(request, thirdIdentifier, 1, 'PERSONAL');
+    storeRotationCapabilities(database, TARGET_ROTATION_PROFILE, 'gpt-6.2-astra');
+    storeRotationCapabilities(database, thirdIdentifier, 'gpt-6.2-sol');
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10));
+    // Cả hai hồ sơ phụ đều còn quota. Danh mục v2 quyết định hồ sơ nào được theo dõi.
+    for (const identifier of [TARGET_ROTATION_PROFILE, thirdIdentifier]) {
+      storeRotationUsage(database, identifier, { ...createUsageSnapshot(fixtureTime, 80), workspaceType: 'PERSONAL' });
+    }
+    const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-model-present-only-on-third');
+    assert.equal(started.state, 'WAITING_USAGE');
+    assert.deepEqual(readRotationWait(database, started.runId).candidateIdentifiers,
+      [SOURCE_ROTATION_PROFILE, thirdIdentifier]);
+    clock.fireAt(fixtureTime + ROTATION_JITTER_MILLISECONDS);
+    await waitForCompletedRuns(database, 1);
+    assert.deepEqual(launches, [thirdIdentifier]);
+  });
+});
+
+// Cùng dữ liệu đầu vào, đổi đúng một điều kiện trong lúc timer jitter đang chờ.
+for (const changeDuringJitter of ['giữ nguyên', 'tắt công tắc', 'đổi phân loại',
+  'đổi phân loại với đích BUSINESS', 'thu hồi hồ sơ đích']) {
+  test('Lane 1 E-04 tái kiểm sau jitter khi ' + changeDuringJitter, async () => {
+    const targetWorkspaceType = changeDuringJitter === 'đổi phân loại với đích BUSINESS' ? 'BUSINESS' : 'PERSONAL';
+    await withCodexRotation(async ({ request, sendChat, classifyProject, clock, launches, probes, database }) => {
+      // Chạm 10% ở cửa sổ tuần vẫn phải hẹn xoay dù cửa sổ 5 giờ còn quota.
+      const sourceUsage = createUsageSnapshot(fixtureTime, 10);
+      sourceUsage.windows['5h'].remainingPct = 65;
+      storeRotationUsage(database, SOURCE_ROTATION_PROFILE, sourceUsage);
+      storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+        ...createUsageSnapshot(fixtureTime, 80), workspaceType: targetWorkspaceType,
+      });
+      const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-jitter-turn');
+      assert.equal(started.state, 'WAITING_USAGE', JSON.stringify(started));
+      const deadline = fixtureTime + ROTATION_JITTER_MILLISECONDS;
+      assert.deepEqual(clock.deadlines(), [deadline]);
+      assert.deepEqual(readRotationWait(database, started.runId).candidateIdentifiers,
+        [SOURCE_ROTATION_PROFILE, TARGET_ROTATION_PROFILE]);
+      assert.deepEqual(launches, []);
+
+      if (changeDuringJitter === 'tắt công tắc') {
+        const result = await request('updateRotationPolicy', { sameProviderPaidAutoRotationEnabled: false });
+        assert.equal(result.policy.sameProviderPaidAutoRotationEnabled, false);
+      } else if (changeDuringJitter.startsWith('đổi phân loại')) {
+        assert.equal(classifyProject('WORK_CONFIDENTIAL').dataClassification, 'WORK_CONFIDENTIAL');
+      } else if (changeDuringJitter === 'thu hồi hồ sơ đích') {
+        database.prepare("UPDATE account_profiles SET compliance_status = 'PROHIBITED' WHERE profile_id = ?")
+          .run(TARGET_ROTATION_PROFILE);
+      }
+      clock.fireAt(deadline);
+
+      if (changeDuringJitter === 'giữ nguyên') {
+        await waitForCompletedRuns(database, 1);
+        const completed = readRotationWait(database, started.runId);
+        assert.equal(completed.status, 'COMPLETED');
+        assert.equal(completed.profile_reference, TARGET_ROTATION_PROFILE);
+        assert.deepEqual(probes, [TARGET_ROTATION_PROFILE]);
+        assert.deepEqual(launches, [TARGET_ROTATION_PROFILE]);
+      } else {
+        // Chỉ còn lịch chờ nguồn sau khi điều kiện mới đã loại hồ sơ đích.
+        const waiting = readRotationWait(database, started.runId);
+        assert.equal(waiting.status, 'WAITING_USAGE');
+        assert.equal(waiting.state, 'WAITING');
+        assert.deepEqual(waiting.candidateIdentifiers, [SOURCE_ROTATION_PROFILE]);
+        assert.equal(waiting.profile_reference, SOURCE_ROTATION_PROFILE);
+        assert.deepEqual(probes, []);
+        assert.deepEqual(launches, []);
+      }
+    }, { targetWorkspaceType });
+  });
+}
+
+test('Lane 1 E-02 nguồn chạm ngưỡng và giữ chờ khi hồ sơ kế tiếp là FREE', async () => {
+  await withCodexRotation(async ({ sendChat, clock, launches, database }) => {
+    const targetUsage = { ...createUsageSnapshot(fixtureTime, 80), workspaceType: 'PERSONAL', planType: 'FREE' };
+    const decision = evaluateQuotaPolicy({ provider: 'codex', transport: 'official_cli', planType: targetUsage.planType,
+      nowMilliseconds: fixtureTime, ownerOptInSameProviderPaidRotation: true });
+    assert.equal(decision.errorCode, 'ERROR_FREE_ACCOUNT_AUTO_ROTATION_FORBIDDEN');
+    const sourceReset = fixtureTime + 30_000;
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10, sourceReset));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, targetUsage);
+    const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-blocks-free');
+    assert.equal(started.state, 'WAITING_USAGE', JSON.stringify(started));
+    assert.deepEqual(readRotationWait(database, started.runId).candidateIdentifiers, [SOURCE_ROTATION_PROFILE]);
+    assert.deepEqual(clock.deadlines(), [sourceReset]);
+    assert.deepEqual(launches, []);
+  });
+});
+
+test('Lane 1 E-03 dự án mật chặn hồ sơ PERSONAL ngay cả khi quota còn cao', async () => {
+  await withCodexRotation(async ({ classifyProject, sendChat, clock, launches, database }) => {
+    assert.equal(classifyProject('WORK_CONFIDENTIAL').dataClassification, 'WORK_CONFIDENTIAL');
+    const sourceReset = fixtureTime + 30_000;
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10, sourceReset));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+      ...createUsageSnapshot(fixtureTime, 95), workspaceType: 'PERSONAL',
+    });
+    const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-blocks-personal-target');
+    assert.equal(started.state, 'WAITING_USAGE', JSON.stringify(started));
+    assert.deepEqual(readRotationWait(database, started.runId).candidateIdentifiers, [SOURCE_ROTATION_PROFILE]);
+    assert.deepEqual(clock.deadlines(), [sourceReset]);
+    await assert.rejects(() => sendChat(TARGET_ROTATION_PROFILE, 'rotation-blocks-personal-direct'),
+      { code: 'ERROR_CROSS_WORKSPACE_BOUNDARY_BLOCKED' });
+    assert.deepEqual(launches, []);
+  });
+});
+
+test('Lane 1 E-05 watchdog tự chạy tiếp lượt WAITING_USAGE trên hồ sơ thứ hai hồi trước', async () => {
+  await withCodexRotation(async ({ sendChat, clock, launches, probes, database }) => {
+    const sourceReset = fixtureTime + 40_000;
+    const targetReset = fixtureTime + 25_000;
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10, sourceReset));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+      ...createUsageSnapshot(fixtureTime, 5, targetReset), workspaceType: 'PERSONAL',
+    });
+    const started = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-watchdog-turn');
+    assert.equal(started.state, 'WAITING_USAGE', JSON.stringify(started));
+    assert.deepEqual(readRotationWait(database, started.runId).candidateIdentifiers,
+      [SOURCE_ROTATION_PROFILE, TARGET_ROTATION_PROFILE]);
+    assert.deepEqual(clock.deadlines(), [targetReset, sourceReset]);
+    assert.deepEqual(launches, []);
+
+    // Chỉ chạy lịch của hồ sơ thứ hai. Lịch reset nguồn vẫn còn ở tương lai.
+    clock.fireAt(targetReset);
+    await waitForCompletedRuns(database, 1);
+    assert.deepEqual(probes, [TARGET_ROTATION_PROFILE]);
+    assert.deepEqual(launches, [TARGET_ROTATION_PROFILE]);
+    const completed = readRotationWait(database, started.runId);
+    assert.equal(completed.status, 'COMPLETED');
+    assert.equal(completed.profile_reference, TARGET_ROTATION_PROFILE);
+    assert.ok(clock.deadlines().includes(sourceReset));
+  });
+});
+
+test('Lane 1 E-05 supervisor thức từ checkpoint khi chỉ hồ sơ thứ hai được watchdog xác nhận', async () => {
+  await withCodexRotation(async ({ application, request, sendChat, clock, probes, database, projectIdentifier }) => {
+    const sourceReset = fixtureTime + 40_000;
+    const targetReset = fixtureTime + 25_000;
+    // Ghi một lượt thật qua runner fixture để checkpoint có model và effort cần giữ khi đổi hồ sơ.
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 80, sourceReset));
+    const previous = await sendChat(SOURCE_ROTATION_PROFILE, 'rotation-checkpoint-model');
+    assert.equal(previous.status, 202);
+    await waitForCompletedRuns(database, 1);
+    const started = await request('start', {
+      ['projectId']: projectIdentifier, ['profileId']: SOURCE_ROTATION_PROFILE, orchestratorGeneration: 0,
+    });
+    assert.equal(started.supervisorState, 'ACTIVE');
+    storeRotationUsage(database, SOURCE_ROTATION_PROFILE, createUsageSnapshot(fixtureTime, 10, sourceReset));
+    storeRotationUsage(database, TARGET_ROTATION_PROFILE, {
+      ...createUsageSnapshot(fixtureTime, 5, targetReset), workspaceType: 'PERSONAL',
+    });
+    const ownerSession = database.prepare("SELECT session_id FROM sessions WHERE role = 'OWNER'").get();
+    const sleeping = await application.engine.orchestrationSignals.handleQuota429({
+      ['sessionId']: ownerSession.session_id, ['profileId']: SOURCE_ROTATION_PROFILE, orchestratorGeneration: 0,
+    });
+    assert.equal(sleeping.supervisorState, 'HIBERNATED_WAITING_RESET');
+    assert.deepEqual(clock.deadlines(), [targetReset, sourceReset]);
+
+    clock.fireAt(targetReset);
+    // Đợi chuỗi Promise probe và callback của supervisor ghi xong trạng thái phiên.
+    await new Promise((resolve) => setImmediate(resolve));
+    const resumed = await request('orchestrationStatus', { ['projectId']: projectIdentifier });
+    assert.equal(resumed.supervisorState, 'ACTIVE');
+    assert.equal(resumed.activeProfileId, TARGET_ROTATION_PROFILE);
+    assert.equal(resumed.orchestratorGeneration, sleeping.orchestratorGeneration + 1);
+    assert.deepEqual(probes, [TARGET_ROTATION_PROFILE]);
+    assert.ok(clock.deadlines().includes(sourceReset));
+  });
+});
+
+/** Đưa payload hạn mức Antigravity qua parser thật và ghi từng lệnh transport mà backend yêu cầu. */
+async function withAntigravityRotation(verify) {
+  let currentTime = fixtureTime;
+  let usageTimesOut = false;
+  const calls = [];
+  const settings = createRotationAntigravitySettings({
+    /** Giữ nguyên cấu trúc phản hồi agy, gồm nhóm model có quyền và hai cửa sổ quota. */
+    async collect() {
+      calls.push('usage');
+      if (usageTimesOut) return { reason: 'TIMEOUT' };
+      const resetTime = new Date(currentTime + 3_600_000).toISOString();
+      const buckets = [
+        { ['id']: 'gemini-5h', remaining_fraction: 0.8, reset_time: resetTime },
+        { ['id']: 'gemini-weekly', remaining_fraction: 0.6, reset_time: resetTime },
+      ];
+      const groups = [{ description: 'Models: Gemini 4 Neon', buckets }];
+      return { value: Buffer.from(JSON.stringify({ command: { data: { groups } } })) };
+    },
+    /** Trả danh mục có model cùng tên với nhóm đã đọc từ usage. */
+    async listModels() {
+      calls.push('models');
+      return { value: Buffer.from('gemini-4-neon\tGemini 4 Neon\n') };
+    },
+  });
+  await withRotationApplication({ ...settings, now: () => currentTime }, async ({ openApplication }) => {
+    const { request } = await openApplication();
+    const profile = await bindRotationAntigravity(request, 'Work-Alpha');
+    await verify({
+      request, profile, calls,
+      /** Dịch thời điểm đọc quota để phân biệt dữ liệu mới với danh mục đã lưu. */
+      setTime(milliseconds) { currentTime = milliseconds; },
+      /** Làm lần đo tiếp theo đi qua nhánh xử lý timeout thật của bộ probe. */
+      timeOutUsage() { usageTimesOut = true; },
+    });
+  });
+}
+
+test('Lane 1 E-14 dùng lại catalog Antigravity hợp lệ và gọi models khi Owner buộc quét lại hoặc khi hết hạn', async () => {
+  await withAntigravityRotation(async ({ request, profile, calls, setTime }) => {
+    const profileIdentifier = profile.profileId;
+    const savedCatalog = profile.capabilities;
+    assert.equal(savedCatalog.schemaVersion, 2);
+    assert.equal(savedCatalog.catalog.completeness, 'COMPLETE');
+    assert.ok(savedCatalog.identityRevision);
+    assert.ok(calls.includes('models'));
+
+    const refreshTime = fixtureTime + 60_000;
+    const remainingCatalogTime = Date.parse(savedCatalog.validUntilUtc) - refreshTime;
+    assert.ok(remainingCatalogTime > 0 && remainingCatalogTime < 15 * 60_000);
+    setTime(refreshTime);
+    calls.length = 0;
+    const refreshed = await request('refreshProfileUsage', {
+      ['profileId']: profileIdentifier, force: true, refreshCapabilities: true,
+    });
+    assert.equal(refreshed.probeStatus, 'LIVE');
+    assert.equal(refreshed.observedAtUtc, new Date(refreshTime).toISOString());
+    assert.equal(refreshed.entitlementGroups.status, 'VERIFIED');
+    assert.deepEqual(calls, ['usage']);
+    assert.equal(refreshed.capabilityRefresh.status, 'UPDATED');
+    assert.equal(refreshed.capabilityRefresh.capabilities.identityRevision, savedCatalog.identityRevision);
+    assert.deepEqual(refreshed.capabilityRefresh.capabilities.catalog, savedCatalog.catalog);
+
+    // Lane 1 nhận yêu cầu quét tường minh qua operation dành riêng cho catalog.
+    calls.length = 0;
+    const forced = await request('refreshProfileCapabilities', { ['profileId']: profileIdentifier, forceCatalogRescan: true });
+    assert.equal(forced.capabilityStatus, 'UPDATED');
+    assert.equal(forced.capabilities.catalog.completeness, 'COMPLETE');
+    assert.deepEqual(calls, ['models']);
+
+    setTime(Date.parse(forced.capabilities.validUntilUtc));
+    calls.length = 0;
+    const expired = await request('refreshProfileUsage', {
+      ['profileId']: profileIdentifier, force: true, refreshCapabilities: true,
+    });
+    assert.equal(expired.capabilityRefresh.status, 'UPDATED');
+    assert.deepEqual(calls, ['usage', 'models']);
+  });
+});
+
+test('Lane 1 E-13 timeout giữ cửa sổ Antigravity trên thẻ nhưng cổng LIVE từ chối dùng để xoay', async () => {
+  await withAntigravityRotation(async ({ request, profile, calls, setTime, timeOutUsage }) => {
+    const profileIdentifier = profile.profileId;
+    const live = await request('refreshProfileUsage', {
+      ['profileId']: profileIdentifier, force: true, refreshCapabilities: false,
+    });
+    assert.equal(live.probeStatus, 'LIVE');
+    assert.equal(live.windows['5h'].remainingPct, 80);
+    assert.equal(live.windows['7d'].remainingPct, 60);
+
+    const failureTime = fixtureTime + 1_000;
+    setTime(failureTime);
+    timeOutUsage();
+    calls.length = 0;
+    const unknown = await request('refreshProfileUsage', {
+      ['profileId']: profileIdentifier, force: true, refreshCapabilities: false,
+    });
+    assert.deepEqual(calls, ['usage']);
+    assert.equal(unknown.probeStatus, 'UNKNOWN');
+    assert.equal(unknown.reason, 'TIMEOUT');
+    const view = (await request('profiles')).profiles.find((candidate) => candidate.profileId === profileIdentifier);
+    assert.deepEqual(view.windows, { '5h': null, '7d': null });
+    assert.deepEqual(view.staleWindows, live.windows);
+    assert.equal(view.staleObservedAtUtc, live.observedAtUtc);
+    assert.equal(view.quotaStale, true);
+    assert.equal(view.usageSnapshot.probeStatus, 'UNKNOWN');
+
+    // Cùng hồ sơ trả phí và số đo còn hạn, bộ chọn chỉ nhận bản LIVE làm bằng chứng.
+    const rotationProfile = { provider: 'antigravity', profile_id: profileIdentifier,
+      workspace_type: profile.workspaceType, compliance_status: profile.complianceStatus, status: 'ACTIVE', priority: 10 };
+    const paidUsage = { ...live, planType: 'PRO' };
+    const candidate = { profile: rotationProfile, snapshot: paidUsage, transport: 'wsl_isolated', modelSupported: true };
+    const policy = { sourceProvider: 'antigravity', nowMilliseconds: failureTime, ownerOptInSameProviderPaidRotation: true };
+    assert.ok(readVerifiedChatUsage(rotationProfile, paidUsage, failureTime));
+    assert.equal(selectNextPaidProfileByPriority([candidate], policy), rotationProfile);
+    assert.equal(readVerifiedChatUsage(rotationProfile, view.usageSnapshot, failureTime), null);
+    const stalePaidUsage = { ...view.usageSnapshot,
+      staleSnapshot: { ...view.usageSnapshot.staleSnapshot, planType: 'PRO' } };
+    assert.equal(selectNextPaidProfileByPriority([{ ...candidate, snapshot: stalePaidUsage }], policy), null);
+  });
+});
 
 /** Hạ fixture về schema nguồn rồi kiểm nội dung, bản sao VACUUM và lần mở v30 tiếp theo. */
 function verifyRemoteTokenMigration(previousVersion, testContext) {
@@ -2091,6 +2909,133 @@ test('UAT 3.2 tạo WSL2 qua tar loại credential trước import và dọn arc
   assert.equal(calls.filter((commandArguments) => commandArguments[0] === '--import').length, previousImports);
   assert.deepEqual(fileSystem.readdirSync(filePath.join(fixture.dataDirectory, 'wsl-exports')), []);
   assert.equal(fileSystem.readdirSync(filePath.join(fixture.dataDirectory, 'wsl-distros')).length, 1);
+});
+
+test('A02 agy 1.5.24 qua các màn onboarding trước và sau mã Google, chỉ xuất sự kiện đã lọc', () => {
+  const helperPath = fileURLToPath(new URL('../scripts/wsl/harness_wsl_sign_in_account.py', import.meta.url));
+  const pythonExecutable = process.platform === 'win32' ? 'python' : 'python3';
+  // Chạy chính vòng lặp Python bằng dữ liệu PTY giả để dùng được trên Windows và Linux.
+  const pythonProgram = String.raw`
+import ast
+from contextlib import redirect_stdout
+import io
+import json
+from pathlib import Path
+import stat
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+source = ast.parse(Path(sys.argv[1]).read_bytes())
+replaced_modules = {"fcntl", "os", "pty", "pwd", "select", "signal", "termios"}
+source.body = [
+    statement for statement in source.body
+    if not (isinstance(statement, ast.Import) and statement.names[0].name in replaced_modules)
+]
+helper = compile(source, sys.argv[1], "exec")
+authorization_url = "https://accounts.google.com/o/oauth2/v2/auth?state=fixture"
+terminal_descriptor = 50
+input_descriptor = sys.stdin.fileno()
+directory_descriptor = 60
+initial_frames = [
+    (terminal_descriptor, b"\x1b[2JSelect login method", {}),
+    (terminal_descriptor, authorization_url.encode("ascii") + b"\r\n", {}),
+    (input_descriptor, b'{"code":"fixture/code"}\n', {}),
+]
+theme_frame = (terminal_descriptor, b"Choose your color scheme", {})
+terms_frame = (terminal_descriptor, b"Terms of Service & Data Use\r\n> [x] Yes, I agree", {})
+done_frame = (terminal_descriptor, b"\r\n\x1b[32m[Done]\x1b[0m", {})
+trust_frame = (terminal_descriptor, b"Do you trust the contents of this project? > Yes, I trust this folder", {})
+scope_file = "credential-user-scope"
+token_file = "antigravity-oauth-token"
+
+def verify_sign_in(frames, expected_writes, expected_events, expected_status):
+    transcript = iter(frames)
+    current_frame = None
+    versions = {token_file: 1}
+    writes = []
+    transcript_index = 0
+
+    def select_ready(descriptors, *_):
+        nonlocal current_frame, transcript_index
+        current_frame = next(transcript)
+        transcript_index += 1
+        assert current_frame[0] in descriptors
+        return [current_frame[0]], [], []
+
+    def read_pipe(descriptor, _):
+        assert descriptor in (terminal_descriptor, input_descriptor) and descriptor == current_frame[0]
+        versions.update(current_frame[2])
+        return current_frame[1]
+
+    def open_directory(name, flags, **options):
+        assert flags == 7
+        assert name not in (scope_file, token_file)
+        assert not options or options == {"dir_fd": directory_descriptor}
+        return directory_descriptor
+
+    def stat_session_file(name, **options):
+        assert options == {"dir_fd": directory_descriptor, "follow_symlinks": False}
+        assert name in (scope_file, token_file)
+        if name not in versions:
+            raise FileNotFoundError(name)
+        version = versions[name]
+        return SimpleNamespace(st_mode=stat.S_IFREG, st_size=1,
+                               st_ino=1, st_mtime_ns=version, st_ctime_ns=version)
+
+    namespace = {
+        "__name__": "sign_in_fixture",
+        "fcntl": SimpleNamespace(ioctl=Mock()),
+        "os": SimpleNamespace(O_RDONLY=1, O_DIRECTORY=2, O_NOFOLLOW=4, open=open_directory,
+                              stat=stat_session_file, read=read_pipe,
+                              write=lambda descriptor, data: writes.append((transcript_index, descriptor, data)),
+                              close=Mock(), killpg=Mock(), waitpid=Mock()),
+        "pty": SimpleNamespace(fork=lambda: (51, terminal_descriptor)),
+        "select": SimpleNamespace(select=select_ready),
+        "signal": SimpleNamespace(SIGTERM=1, SIGINT=2, SIGHUP=3, SIGKILL=4, signal=Mock()),
+        "termios": SimpleNamespace(TIOCSWINSZ=1),
+    }
+    exec(helper, namespace)
+    with redirect_stdout(io.StringIO()) as standard_output:
+        status = namespace["sign_in"](Path("/fixture"), Path("/fixture/agy"))
+    assert status == expected_status, (status, writes)
+    assert writes == [(index, terminal_descriptor, data) for index, data in expected_writes], writes
+    assert [json.loads(line) for line in standard_output.getvalue().splitlines()] == expected_events
+
+authorization_event = {"event": "auth_url", "url": authorization_url}
+completed_event = {"event": "completed"}
+# Mã vừa nhập đã tạo token, nhưng phải qua chọn màu, điều khoản và tin cậy mới có dấu phạm vi.
+verify_sign_in(
+    initial_frames[1:] + [
+        (terminal_descriptor, b"Select login method\r\nUnfiltered terminal output", {token_file: 2}),
+        theme_frame, terms_frame, done_frame, trust_frame,
+        (terminal_descriptor, b"Ready", {scope_file: 1}),
+    ],
+    [(2, b"fixture/code\r"), (4, b"\r"), (6, b"\x1b[B\r"), (7, b"\r")],
+    [authorization_event, completed_event], 0,
+)
+# Wizard cũng có thể xuất hiện trước URL. Lặp lại cùng lời nhắc sau mã không được gửi phím lần nữa.
+verify_sign_in(
+    [theme_frame, terms_frame, done_frame, trust_frame] + initial_frames +
+    [theme_frame, terms_frame, done_frame, trust_frame, (terminal_descriptor, b"", {token_file: 2})],
+    [(1, b"\r"), (3, b"\x1b[B\r"), (4, b"\r"), (5, b"\r"), (7, b"fixture/code\r")],
+    [authorization_event, completed_event], 0,
+)
+# Token cũ, token đã đổi trước lúc gửi mã và token đổi khi chưa nộp mã đều không báo thành công.
+exit_frame = (terminal_descriptor, b"", {})
+for frames, writes in [
+    (initial_frames + [exit_frame], [(1, b"\r"), (3, b"fixture/code\r")]),
+    (initial_frames[:2] + [(terminal_descriptor, b"Awaiting code", {token_file: 2})] +
+     initial_frames[2:] + [exit_frame], [(1, b"\r"), (4, b"fixture/code\r")]),
+    (initial_frames[:2] + [(terminal_descriptor, b"", {token_file: 2})], [(1, b"\r")]),
+]:
+    verify_sign_in(frames, writes, [authorization_event], 1)
+`;
+  const result = spawnSync(pythonExecutable, ['-B', '-c', pythonProgram, helperPath],
+    { encoding: 'utf8', timeout: 5_000, windowsHide: true });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
 });
 
 test('UAT 3.2 chỉ Owner mở Google OAuth, nộp mã, hủy, đăng xuất và xác nhận xóa đúng distro WSL2', async (testContext) => {

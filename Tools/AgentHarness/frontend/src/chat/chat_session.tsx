@@ -1,16 +1,27 @@
 /** Nối snapshot, SSE và thao tác của một phiên chat. Component được thay khi chuyển task hoặc dự án. */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { AccountModel, AccountProfile } from '../contracts/account_usage.ts';
-import { isChatDeltaEvent, isChatHistorySnapshot, isChatMessageEvent, isChatRunEvent } from '../contracts/chat_events.ts';
+import {
+  isChatDeltaEvent,
+  isChatHistorySnapshot,
+  isChatMessageEvent,
+  isChatRunEvent,
+  parseChatActivityEvent,
+} from '../contracts/chat_events.ts';
 import { isList, isNonemptyText, isRecord, isWorkspaceTask, type WorkspaceLane } from '../contracts/workspace_state.ts';
 import { readEventStream, ResyncRequiredError } from '../services/chat_event_stream.ts';
 import { createRequestIdentifier, describeRequestError, endpoint, HarnessRequestError, type HarnessClient } from '../services/harness_client.ts';
 import { ChatComposer, type ChatOptions } from './chat_composer.tsx';
 import { resolveWriteLaneEffort } from './chat_composer_helpers.ts';
 import { createChatState, isActiveChatRun, reduceChat, type ChatState } from './chat_reducer.ts';
+import { CollapsibleMessage } from './collapsible_message.tsx';
 import { ExecutionTimeline } from './execution_timeline.tsx';
+import type { MarkdownFileLink } from './markdown_renderer.tsx';
 import { OrchestratorResponse } from './orchestrator_response.tsx';
 import { VoiceDraftForm } from '../panels/approvals_panel.tsx';
+
+const VIEWER_HANDSHAKE_REQUEST_TYPE = 'harness-viewer-auth-request';
+const VIEWER_HANDSHAKE_GRANT_TYPE = 'harness-viewer-auth-grant';
 
 interface ChatSessionProperties {
   client: HarnessClient;
@@ -75,6 +86,75 @@ function rewindFilePaths(value: unknown): string[] {
   });
 }
 
+/** Dựng tin nhắn Owner kèm khung thu gọn hai đầu và giữ nguyên các thao tác Sửa tin hoặc Quay lại. */
+interface OwnerMessageProperties {
+  messageId: string;
+  text: string;
+  directiveLabel: string | null;
+  collapsed: boolean;
+  onToggle: (messageId: string) => void;
+  attachments: { attachmentId: string }[];
+  client: HarnessClient;
+  projectId: string | null;
+  taskId: string | null;
+  canRewind: boolean;
+  onEdit: (messageId: string, originalText: string) => void;
+  onRewind: (messageId: string) => void;
+}
+
+const OwnerMessage = memo(function OwnerMessage({
+  messageId, text, directiveLabel, collapsed, onToggle, attachments, client, projectId, taskId,
+  canRewind, onEdit, onRewind,
+}: OwnerMessageProperties) {
+  const articleReference = useRef<HTMLElement | null>(null);
+  return (
+    <article
+      ref={articleReference}
+      className="chat-message message outgoing"
+      data-message-id={messageId}
+    >
+      <span className="avatar" aria-hidden="true">Bạn</span>
+      <div className="message-body">
+        <CollapsibleMessage
+          messageId={messageId}
+          text={text}
+          collapsed={collapsed}
+          onToggle={onToggle}
+          topToggleLabel={{ collapse: 'Thu gọn', expand: 'Mở rộng' }}
+          topTestId={`toggle-user-message-top-${messageId}`}
+          bottomTestId={`toggle-user-message-bottom-${messageId}`}
+          bodyId={`user-message-body-${messageId}`}
+          bodyClassName="message-text"
+          articleRef={articleReference}
+          headerPrefix={
+            <div className="row wrap">
+              <strong>Bạn</strong>
+              {directiveLabel && <span className="badge tag">{directiveLabel}</span>}
+            </div>
+          }
+        >
+          <p className="owner-message-text">{text}</p>
+        </CollapsibleMessage>
+        {projectId && taskId && attachments.map((attachment) => (
+          <ChatImage
+            key={attachment.attachmentId}
+            client={client}
+            projectId={projectId}
+            taskId={taskId}
+            attachmentId={attachment.attachmentId}
+          />
+        ))}
+        {canRewind && (
+          <div className="action-row">
+            <button type="button" data-testid="chat-edit-message" onClick={() => onEdit(messageId, text)}>Sửa tin</button>
+            <button type="button" data-testid="chat-rewind-message" onClick={() => onRewind(messageId)}>Quay lại đây</button>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
+
 /** Chỉ lấy snapshot khi mở phiên, có sự kiện làm đổi lịch sử, hoặc khi phát hiện lệch chuỗi. */
 export function ChatSession({
   client, projectId, projectPath, projectLabel, taskId, models, profiles, lanes, policy, preferredModel, fast, onFastChange, onOpenAccounts, onSessionCreated,
@@ -93,6 +173,7 @@ export function ChatSession({
     autoLaneEffort?: string;
   } | null>(null);
   const pendingResume = useRef<{ sourceRunId: string; profileId: string; requestId: string } | null>(null);
+  const openedViewerWindows = useRef<Set<Window>>(new Set());
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [requestedRunId, setRequestedRunId] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
@@ -120,6 +201,70 @@ export function ChatSession({
   const toggleMessage = useCallback((messageId: string) => {
     publishState(reduceChat(currentConversation.current, { type: 'toggle', messageId }));
   }, [publishState]);
+
+  /** Mở liên kết tệp sang tab /viewer mới trên cùng origin mà không đưa Bearer token lên URL. */
+  const openFileLink = useCallback((fileLink: MarkdownFileLink) => {
+    if (!projectId) {
+      setErrorMessage('Mở dự án trước khi xem tệp.');
+      return;
+    }
+    const searchParameters = new URLSearchParams();
+    searchParameters.set('projectId', projectId);
+    searchParameters.set('path', fileLink.filePath);
+    if (fileLink.startLine !== null) {
+      const lineRangeText = fileLink.endLine !== null && fileLink.endLine !== fileLink.startLine
+        ? `L${fileLink.startLine}-L${fileLink.endLine}`
+        : `L${fileLink.startLine}`;
+      searchParameters.set('line', lineRangeText);
+    }
+    const viewerLocation = `/viewer?${searchParameters.toString()}`;
+    // Dọn các tham chiếu cửa sổ /viewer đã đóng trước khi thêm tab mới.
+    for (const existingWindow of [...openedViewerWindows.current]) {
+      if (existingWindow.closed) openedViewerWindows.current.delete(existingWindow);
+    }
+    const viewerWindow = window.open(viewerLocation, '_blank');
+    if (viewerWindow) {
+      openedViewerWindows.current.add(viewerWindow);
+    } else {
+      setNotice('Trình duyệt đã chặn cửa sổ bật lên khi mở trình xem tệp.');
+    }
+  }, [projectId]);
+
+  useEffect(() => {
+    /** Chỉ cấp token một lần cho đúng cửa sổ /viewer do chính tab Chat này mở trên cùng origin. */
+    function handleViewerAuthorizationRequest(event: MessageEvent) {
+      if (event.origin !== window.location.origin) return;
+      if (!client.authorizationToken) return;
+      if (!isRecord(event.data) || event.data.type !== VIEWER_HANDSHAKE_REQUEST_TYPE) return;
+      if (typeof event.data.nonce !== 'string' || event.data.nonce.trim().length === 0) return;
+      const trackedWindows = openedViewerWindows.current;
+      let matchedWindow: Window | null = null;
+      for (const candidateWindow of [...trackedWindows]) {
+        if (candidateWindow.closed) {
+          trackedWindows.delete(candidateWindow);
+          continue;
+        }
+        if (event.source === candidateWindow) {
+          matchedWindow = candidateWindow;
+        }
+      }
+      if (!matchedWindow) return;
+      trackedWindows.delete(matchedWindow);
+      matchedWindow.postMessage(
+        {
+          type: VIEWER_HANDSHAKE_GRANT_TYPE,
+          nonce: event.data.nonce,
+          token: client.authorizationToken,
+        },
+        window.location.origin,
+      );
+    }
+    window.addEventListener('message', handleViewerAuthorizationRequest);
+    return () => {
+      window.removeEventListener('message', handleViewerAuthorizationRequest);
+      openedViewerWindows.current.clear();
+    };
+  }, [client]);
 
   useEffect(() => {
     const lifetime = new AbortController();
@@ -151,7 +296,11 @@ export function ChatSession({
           let nextState: ChatState;
           if (type === 'chat-delta' && isChatDeltaEvent(data)) nextState = reduceChat(previousState, { type: 'delta', event: data });
           else if (type === 'chat-message' && isChatMessageEvent(data)) nextState = reduceChat(previousState, { type: 'message', event: data });
-          else if (type === 'chat-run' && isChatRunEvent(data)) {
+          else if (type === 'chat-activity') {
+            const activityEvent = parseChatActivityEvent(data);
+            if (!activityEvent) return;
+            nextState = reduceChat(previousState, { type: 'activity', event: activityEvent });
+          } else if (type === 'chat-run' && isChatRunEvent(data)) {
             nextState = reduceChat(previousState, { type: 'run', event: data });
             if (data.taskId === taskId && !isActiveChatRun(data.status)) setRequestedRunId('');
             // Lịch sử trả tin đã lưu sau khi dừng và cấu hình tiếp tục khi quota tạm dừng lượt.
@@ -402,27 +551,30 @@ export function ChatSession({
           {orderedMessages.map((message) => {
             if (message.role === 'ASSISTANT') return <OrchestratorResponse key={message.messageId}
               messageId={message.messageId} text={message.text}
-              collapsed={conversation.collapsedMessages.has(message.messageId)} onToggle={toggleMessage} />;
+              collapsed={conversation.collapsedMessages.has(message.messageId)}
+              onToggle={toggleMessage} onOpenFileLink={openFileLink} />;
             const directive = message.source === 'CHAT_TURN'
               ? /^\[orchestrator mode=([^\s]+) model=([^\s]*) effort=([^\s]+) fast=(on|off)\]\n/u.exec(message.text)
               : null;
             const text = directive ? message.text.slice(directive[0].length) : message.text;
-            return <article key={message.messageId} className="chat-message message outgoing" data-message-id={message.messageId}>
-              <span className="avatar" aria-hidden="true">Bạn</span>
-              <div className="message-body">
-              <div className="row wrap"><strong>Bạn</strong>
-                {directive && <span className="badge tag">{directive.slice(1, 4).join(' · ')} · fast={directive[4]}</span>}</div>
-              <p className="message-text">{text}</p>
-              {projectId && taskId && message.attachments.map((attachment) =>
-                <ChatImage key={attachment.attachmentId} client={client} projectId={projectId} taskId={taskId} attachmentId={attachment.attachmentId} />)}
-              {!currentRunId && !updatingHistory && !conversation.uncertainRewind && <div className="action-row">
-                <button type="button" data-testid="chat-edit-message" onClick={() => previewRewind(message.messageId, text)}>Sửa tin</button>
-                <button type="button" data-testid="chat-rewind-message" onClick={() => previewRewind(message.messageId, null)}>Quay lại đây</button>
-              </div>}
-              </div>
-            </article>;
+            const directiveLabel = directive ? `${directive.slice(1, 4).join(' · ')} · fast=${directive[4]}` : null;
+            return <OwnerMessage
+              key={message.messageId}
+              messageId={message.messageId}
+              text={text}
+              directiveLabel={directiveLabel}
+              collapsed={conversation.collapsedMessages.has(message.messageId)}
+              onToggle={toggleMessage}
+              attachments={message.attachments}
+              client={client}
+              projectId={projectId}
+              taskId={taskId}
+              canRewind={!currentRunId && !updatingHistory && !conversation.uncertainRewind}
+              onEdit={(targetMessageId, originalText) => previewRewind(targetMessageId, originalText)}
+              onRewind={(targetMessageId) => previewRewind(targetMessageId, null)}
+            />;
           })}
-          <ExecutionTimeline runs={conversation.runs} />
+          <ExecutionTimeline runs={conversation.runs} activitiesByRunId={conversation.activitiesByRunId} />
           {errorMessage && <p role="alert">{errorMessage}</p>}
           {notice && <p role="status">{notice}</p>}
           {conversation.uncertainRewind && <p role="alert">Khôi phục tệp đang cần đối soát an toàn (UNCERTAIN).</p>}

@@ -4,9 +4,15 @@ import { buildCapabilitySnapshotV2 } from '../../core/provider_capability_discov
 import { createFileSystemError, isSafeId } from '../../core/safe_file_system_operation.mjs';
 import { withImmediateTransaction } from '../harness_database.mjs';
 
-/** Dùng snapshot đang hiệu lực để kiểm quyền model, effort, Fast và hạn mức tại thời điểm chạy. */
+/**
+ * Dùng snapshot đang hiệu lực để kiểm quyền model, effort, Fast và hạn mức tại thời điểm chạy.
+ * @param {object} options Hồ sơ, cấu hình model và điều kiện của lượt sắp chạy.
+ * @param {number} [options.interactiveChatQuotaFloorPercent] Ngưỡng phần trăm còn lại cho Chat.
+ * Worker dùng sàn và phần dự phòng của chính sách giao việc khi không truyền ngưỡng này.
+ */
 export function revalidateExecutionModelTuple({ policy, profile, model, effort, role, fastMode = false,
-  projectSecurityClassification, nowUtcMs, allowLegacyFixture = false, waitingForQuota = false }) {
+  projectSecurityClassification, nowUtcMs, allowLegacyFixture = false, waitingForQuota = false,
+  interactiveChatQuotaFloorPercent }) {
   if (profile?.status !== 'ACTIVE') throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
   const snapshot = profile.capabilities;
   const choice = evaluateModelAvailability({
@@ -33,10 +39,14 @@ export function revalidateExecutionModelTuple({ policy, profile, model, effort, 
   if (entitlementRequired && fastMode && choice.fastStatus !== 'AVAILABLE') {
     throw createFileSystemError(choice.fastStatus, { reasonCode: choice.fastReasonCode });
   }
-  if (!waitingForQuota && profile.quotaStatus !== 'QUOTA_OK' && !legacyFixture) {
-    throw createFileSystemError(profile.quotaStatus);
+  if (!waitingForQuota) {
+    if (Number.isFinite(interactiveChatQuotaFloorPercent)) {
+      assertInteractiveChatQuota(profile, interactiveChatQuotaFloorPercent, nowUtcMs);
+    } else {
+      if (profile.quotaStatus !== 'QUOTA_OK' && !legacyFixture) throw createFileSystemError(profile.quotaStatus);
+      if (entitlementRequired) assertProjectedQuota(profile, role, policy, nowUtcMs);
+    }
   }
-  if (!waitingForQuota && entitlementRequired) assertProjectedQuota(profile, role, policy, nowUtcMs);
   const advertisedModel = snapshot?.models?.find((entry) => (entry.modelId ?? entry.id) === model) ??
     snapshot?.catalog?.models?.find((entry) => entry.modelId === model);
   const variant = `${model}-${effort}`;
@@ -45,13 +55,34 @@ export function revalidateExecutionModelTuple({ policy, profile, model, effort, 
   return { choice, rawVariant };
 }
 
+/** Lấy các cửa sổ hạn mức từ số đo LIVE còn hiệu lực, hỗ trợ cả hồ sơ lưu bằng danh sách bucket. */
+function readLiveQuotaWindows(usage, nowUtcMs) {
+  if (usage?.probeStatus !== 'LIVE' || !(Date.parse(usage.validUntilUtc) > nowUtcMs)) return [];
+  const windows = Object.entries(usage.windows ?? {}).filter(([name, window]) => ['5h', '7d', 'weekly'].includes(name) && window);
+  return windows.length ? windows : (usage.buckets ?? []).map((bucket) => [bucket.windowKey ?? bucket.kind, bucket]);
+}
+
+/** Cho Chat dùng trực tiếp số dư đã đo và giữ chặn cứng do bể tài khoản xác định. */
+function assertInteractiveChatQuota(profile, floorPercent, nowUtcMs) {
+  const { quotaStatus } = profile;
+  if (quotaStatus !== 'QUOTA_OK' && quotaStatus !== 'QUOTA_THRESHOLD_BLOCKED') {
+    throw createFileSystemError(quotaStatus);
+  }
+  const remainingPercentages = readLiveQuotaWindows(profile.usageSnapshot, nowUtcMs)
+    .map(([, window]) => window.remainingPct).filter(Number.isFinite);
+  // Hồ sơ chỉ có dạng windows vẫn cần bị chặn cứng khi một cửa sổ đã cạn.
+  if (remainingPercentages.some((remaining) => remaining <= 0)) throw createFileSystemError('WAIT_RESOURCE');
+  // Giữ trạng thái chặn cũ nếu chưa có số đo LIVE để đối chiếu với ngưỡng của Chat.
+  if (remainingPercentages.some((remaining) => remaining <= floorPercent) ||
+      (remainingPercentages.length === 0 && quotaStatus === 'QUOTA_THRESHOLD_BLOCKED')) {
+    throw createFileSystemError('QUOTA_THRESHOLD_BLOCKED');
+  }
+}
+
 /** Giữ lại số dư dự kiến của từng cửa sổ đã đo trên hồ sơ đang dùng. */
 function assertProjectedQuota(profile, role, policy, nowUtcMs) {
-  const usage = profile.usageSnapshot;
-  if (usage?.probeStatus !== 'LIVE' || !(Date.parse(usage.validUntilUtc) > nowUtcMs)) return;
-  const windows = Object.entries(usage.windows ?? {}).filter(([name, window]) => ['5h', '7d', 'weekly'].includes(name) && window);
-  const buckets = windows.length ? windows : (usage.buckets ?? []).map((bucket) => [bucket.windowKey ?? bucket.kind, bucket]);
-  for (const [name, bucket] of buckets) {
+  // Từng cửa sổ phải giữ đủ phần dự phòng cho lượt worker và số dư tối thiểu của vai trò.
+  for (const [name, bucket] of readLiveQuotaWindows(profile.usageSnapshot, nowUtcMs)) {
     const remaining = bucket.remainingPct;
     if (!Number.isFinite(remaining)) continue;
     const weekly = name === '7d' || name === 'weekly';

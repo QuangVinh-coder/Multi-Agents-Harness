@@ -47,6 +47,9 @@ export function classifyUsageProbeFailure(rawReason, stderrText = '') {
   if (rawReason === 'TIMEOUT') return { reason: 'TIMEOUT', errorCategory: 'TIMEOUT' };
   if (rawReason === 'OUTPUT_LIMIT') return { reason: 'OUTPUT_LIMIT', errorCategory: 'OUTPUT_LIMIT' };
   if (rawReason === 'SPAWN_FAILED') return { reason: 'SPAWN_FAILED', errorCategory: 'SPAWN_FAILED' };
+  if (rawReason === 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED') {
+    return { reason: rawReason, errorCategory: 'AUTH_REQUIRED' };
+  }
   if (/\b(?:account\s+suspended|suspended|banned|policy_violation|policy\s+violation|account\s+disabled)\b/u.test(normalizedStderr)) {
     return { reason: 'POLICY_SUSPENDED', errorCategory: 'POLICY_SUSPENDED' };
   }
@@ -263,7 +266,7 @@ export async function runBoundedCli({ executable, args, cwd, env, timeoutMs, max
     const onClose = (code) => {
       const stderrBuffer = Buffer.concat(stderrChunks);
       if (code !== 0) {
-        void finish({ reason: 'EXIT_NONZERO', stderr: stderrBuffer });
+        void finish({ reason: 'EXIT_NONZERO', exitCode: code, stderr: stderrBuffer });
         return;
       }
       if (protocol) {

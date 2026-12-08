@@ -122,6 +122,7 @@ export function loadFrontendDistribution(directory = resolveFrontendDirectory(),
     const assets = new Map();
     const claimedPaths = new Map(Array.from(reservedPaths, (urlPath) => [urlPath.toLowerCase(), urlPath]));
     claimedPaths.set('/index.html', '/index.html');
+    claimedPaths.set('/viewer', '/viewer');
     const primaryFiles = new Set();
 
     /** Thêm tệp đã xác minh, cho phép nhiều mục manifest tham chiếu cùng một tệp phụ. */
@@ -149,6 +150,7 @@ export function loadFrontendDistribution(directory = resolveFrontendDirectory(),
     const index = Object.freeze({ filePath: indexPath, contentType: htmlContentType });
     assets.set('/', index);
     assets.set('/index.html', index);
+    assets.set('/viewer', index);
     return Object.freeze({
       directory: physicalPath,
       get: assets.get.bind(assets),
@@ -162,7 +164,7 @@ export function loadFrontendDistribution(directory = resolveFrontendDirectory(),
 /** Kiểm toàn bộ dist dành cho đóng gói, gồm cả manifest chỉ dùng trên đĩa. */
 export function verifyFrontendDistributionTree(distribution) {
   const expectedFiles = new Set([path.join(distribution.directory, manifestName)]);
-  // Hai URL entry HTML dùng chung một tệp, nên chỉ so tập đường dẫn trên đĩa.
+  // Các URL entry HTML dùng chung một tệp, nên chỉ so tập đường dẫn trên đĩa.
   for (const [, asset] of distribution.entries()) expectedFiles.add(asset.filePath);
 
   /** Duyệt thư mục đầu ra và loại tệp dư, liên kết hoặc tài nguyên phát triển. */

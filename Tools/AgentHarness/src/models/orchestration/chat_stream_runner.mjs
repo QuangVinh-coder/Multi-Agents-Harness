@@ -1,7 +1,8 @@
 /** Lưu, chạy và dừng lượt chat sau khi runtime đã xác thực project và profile. */
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { buildAntigravityWindowsSubsystemChatLaunch } from '../../core/antigravity_windows_subsystem_transport.mjs';
+import { advertisesAntigravityStreamOutput, buildAntigravityWindowsSubsystemChatLaunch } from '../../core/antigravity_windows_subsystem_transport.mjs';
+import { createAntigravityStreamJsonParser, createCodexJsonLineParser, sanitizeCliActivityDetail } from '../../core/cli_activity_parser.mjs';
 import { createFileSystemError } from '../../core/safe_file_system_operation.mjs';
 import { applyAntigravityWindowsSubsystemModelArguments } from './account_capability_coordinator.mjs';
 import { appendChatMessageDelta, finalizeChatMessageBody, prepareChatMessageDeltaText,
@@ -11,8 +12,9 @@ import { publishFinalAssistantChatMessage } from './event_stream.mjs';
 const ACTIVE_RUN_STATES = Object.freeze(['PENDING', 'WAITING_USAGE', 'RUNNING', 'STOPPING', 'STOP_UNVERIFIED']);
 const TERMINAL_RUN_STATES = new Set(['COMPLETED', 'FAILED', 'STOPPED', 'PAUSED_QUOTA', 'INTERRUPTED']);
 const MAXIMUM_PROVIDER_STDERR_BYTES = 64 * 1024;
-const MAXIMUM_CODEX_EVENT_LINE_BYTES = 1024 * 1024;
 const MAXIMUM_CAPABILITY_HELP_BYTES = 32 * 1024;
+const maximumRetainedActivities = 24;
+const nativeChatCapabilityCaches = new WeakMap();
 const CAPABILITY_DISCOVERY_TIMEOUT_MS = 1500;
 const ANTIGRAVITY_CHAT_OPTIONS = Object.freeze([
   '--app-data-dir', '--mode', '--sandbox', '--disable-slash-commands', '--model', '--input-format', '--print',
@@ -21,6 +23,8 @@ const PROVIDER_QUOTA_MARKERS = Object.freeze([
   /\bRESOURCE_EXHAUSTED\b/i,
   /\busage_limit_exceeded\b/i,
   /\brate_limit_error\b/i,
+  /\bTOO_MANY_REQUESTS\b/i,
+  /\bHTTP(?:\s+status)?\s*[:=]?\s*429\b/i,
   /\b429\b[^\r\n]{0,160}\b(?:quota|rate\s+limit|usage\s+limit|too many requests)\b/i,
   /\b(?:quota|rate\s+limit)\b[^\r\n]{0,160}\b429\b/i,
   /\b(?:you(?:'|’)ve|you have) (?:hit|reached) your (?:usage|rate) limit\b/i,
@@ -57,6 +61,14 @@ export function discoverAntigravityChatCapabilities({ executablePath, workingDir
     !environment || typeof environment !== 'object' || typeof spawnSyncProcess !== 'function') {
     return { supported: false };
   }
+  let capabilityCache = nativeChatCapabilityCaches.get(spawnSyncProcess);
+  if (!capabilityCache) {
+    capabilityCache = new Map();
+    nativeChatCapabilityCaches.set(spawnSyncProcess, capabilityCache);
+  }
+  const capabilityKey = JSON.stringify([executablePath, requireEffortFlag]);
+  const cached = capabilityCache.get(capabilityKey);
+  if (cached?.expiresAt > Date.now()) return cached.capability;
   let result;
   try {
     result = spawnSyncProcess(executablePath, ['--help'], {
@@ -81,7 +93,11 @@ export function discoverAntigravityChatCapabilities({ executablePath, workingDir
     (!requireEffortFlag || advertisesOption(helpText, '--effort'));
   const hasReadOnlyModes = advertisesOptionValue(helpText, '--mode', 'plan') &&
     advertisesOptionValue(helpText, '--input-format', 'text');
-  return { supported: hasRequiredOptions && hasReadOnlyModes };
+  const capability = { supported: hasRequiredOptions && hasReadOnlyModes,
+    outputFormat: advertisesAntigravityStreamOutput(helpText) ? 'stream-json' : 'text' };
+  if (capabilityCache.size >= 32) capabilityCache.delete(capabilityCache.keys().next().value);
+  capabilityCache.set(capabilityKey, { capability, expiresAt: Date.now() + 60_000 });
+  return capability;
 }
 
 /** Chọn cú pháp model đã xác minh trước khi hỏi CLI WSL về kiểu truyền effort bằng cờ riêng. */
@@ -97,7 +113,8 @@ export async function prepareAntigravityWindowsSubsystemChatLaunch({ transport, 
   assertProbeStopped();
   if (typeof directory?.value !== 'string') throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
   const launch = buildAntigravityWindowsSubsystemChatLaunch(transport.registration,
-    { runId, linuxWorkingDirectory: directory.value, model, effort, workspaceWrite, accessLevel });
+    { runId, linuxWorkingDirectory: directory.value, model, effort, workspaceWrite, accessLevel,
+      outputFormat: capability.outputFormat ?? 'text' });
   return { ...launch, commandArguments: applyAntigravityWindowsSubsystemModelArguments(
     launch.commandArguments, model, effort, antigravityRawVariant) };
 }
@@ -122,10 +139,32 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
 
   /** Gắn lựa chọn đã commit cho mọi trạng thái, kể cả dừng trước khi spawn hoặc phục hồi lúc khởi động. */
   function publishRunStatus(projectId, data) {
-    const selection = database.prepare('SELECT model, effort, provider FROM chat_runs WHERE run_id = ?').get(data.runId);
+    const selection = database.prepare('SELECT model, effort, provider, started_at FROM chat_runs WHERE run_id = ?').get(data.runId);
     const contextUsage = readContextUsage(data.runId);
-    publishChatEvent({ projectId, type: 'chat-run', data: { ...data, ...selection,
+    const { started_at: startedAtUtc, ...executionSelection } = selection ?? {};
+    publishChatEvent({ projectId, type: 'chat-run', data: { ...data, ...executionSelection,
+      ...(startedAtUtc ? { startedAtUtc } : {}),
       ...(contextUsage ? { contextUsage } : {}) } });
+  }
+
+  /** Giữ tối đa 24 bước trên lượt hiện hành để phát lại khi người dùng vừa mở SSE. */
+  function publishActivity(execution, { phase, label, detail }) {
+    if (activeExecutions.get(execution.runId) !== execution || execution.closeTimedOut ||
+      execution.controller.signal.aborted || typeof label !== 'string' ||
+      !['PREPARING', 'THINKING', 'READING_FILE', 'RUNNING_COMMAND', 'WRITING_FILE', 'COMPOSING', 'ROTATING'].includes(phase)) return;
+    const safeDetail = sanitizeCliActivityDetail(detail);
+    const data = { taskId: execution.taskId, runId: execution.runId, sequence: ++execution.activitySequence,
+      phase, label, ...(safeDetail ? { detail: safeDetail } : {}), startedAtUtc: execution.startedAtUtc,
+      timestampUtc: new Date(getCurrentTime()).toISOString() };
+    execution.recentActivities.push(data);
+    if (execution.recentActivities.length > maximumRetainedActivities) execution.recentActivities.shift();
+    publishChatEvent({ projectId: execution.projectId, type: 'chat-activity', data });
+  }
+
+  /** Lấy các bước từ đúng task đang chạy để mở lại Timeline giữa lượt. */
+  function readRecentActivities(projectId, taskId) {
+    return [...activeExecutions.values()].filter((execution) =>
+      execution.projectId === projectId && execution.taskId === taskId).flatMap((execution) => execution.recentActivities);
   }
 
   /** Chỉ ghi số liệu có đơn vị token rõ ràng từ executor và phát ngay cả khi lượt đang đợi đầu ra. */
@@ -299,9 +338,9 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     return result.finalStatus;
   }
 
-  /** Lưu riêng checkpoint Codex đã xác nhận trong JSONL trước khi quota dừng executor. */
+  /** Giữ checkpoint Codex từ envelope gốc để tương thích với file_change và thread_id hiện hành. */
   function persistCodexCheckpoint(execution, event) {
-    if (execution.provider !== 'codex' || !event || typeof event !== 'object') return;
+    if (!event || typeof event !== 'object') return;
     const checkpoint = execution.providerCheckpoint ?? {
       provider: 'codex', threadId: null, completedFileChangePaths: [],
     };
@@ -310,7 +349,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       checkpoint.threadId = event.thread_id;
     }
     if (event.type === 'item.completed' && event.item?.type === 'file_change' &&
-      event.item.status === 'completed' && Array.isArray(event.item.changes)) {
+      (event.item.status === 'completed' || event.item.status === undefined) && Array.isArray(event.item.changes)) {
       // Chỉ giữ đường dẫn tương đối đã hoàn tất để về sau đối chiếu với snapshot của workspace cô lập.
       for (const change of event.item.changes) {
         const relativePath = change?.path;
@@ -321,6 +360,19 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       }
     }
     if (!checkpoint.threadId && checkpoint.completedFileChangePaths.length === 0) return;
+    persistProviderCheckpoint(execution, checkpoint);
+  }
+
+  /** Lưu conversation AGY đã nhận, còn danh sách tệp ghi được đối chiếu từ hậu ảnh của lane. */
+  function persistAntigravityCheckpoint(execution, { conversationId }) {
+    if (typeof conversationId !== 'string' || !/^[a-z0-9-]{1,128}$/iu.test(conversationId) ||
+      execution.providerCheckpoint?.conversationId === conversationId) return;
+    persistProviderCheckpoint(execution, { provider: 'antigravity', conversationId });
+  }
+
+  /** Cập nhật checkpoint trong envelope hiện hành, giữ quyền phiên và yêu cầu đã lưu. */
+  function persistProviderCheckpoint(execution, checkpoint) {
+    if (execution.closeTimedOut) return;
     execution.providerCheckpoint = checkpoint;
     withTransaction(() => {
       const row = database.prepare(`
@@ -381,21 +433,27 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       if (status === 'STOPPING') finishRun(execution, 'STOPPED');
       return;
     }
+    execution.startedAtUtc = startedAt;
     publishRunStatus(execution.projectId, {
       taskId: execution.taskId, runId: execution.runId, status: 'RUNNING',
     });
     const isNativeChat = Boolean(validatedInput.nativeChatTransport);
     try {
       if (execution.controller.signal.aborted) return finishRun(execution, 'STOPPED');
+      publishActivity(execution, { phase: 'PREPARING', label: 'Đang chuẩn bị' });
       const runInput = { ...validatedInput, taskId: execution.taskId, runId: execution.runId,
         projectId: execution.projectId, userMessageId: execution.userMessageId,
         cwd: execution.projectRoot, signal: execution.controller.signal,
         onOutput: (chunk) => appendAssistantOutput(execution, chunk),
+        onActivity: (activity) => publishActivity(execution, activity),
         onContextUsage: (contextUsage) => {
           if (!execution.controller.signal.aborted) updateContextUsage(execution, contextUsage, 'RUNNING');
         } };
-      if (execution.provider === 'codex' && validatedInput.mode === 'workspace_write') {
+      if (execution.provider === 'codex') {
         runInput.onProviderEvent = (event) => persistCodexCheckpoint(execution, event);
+      }
+      if (execution.provider === 'antigravity') {
+        runInput.onCheckpoint = (checkpoint) => persistAntigravityCheckpoint(execution, checkpoint);
       }
       revalidateBeforeExecution?.(runInput);
       const result = await executeChatRun(runInput);
@@ -408,7 +466,9 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
           if (execution.controller.signal.aborted) markStopUnverified(execution);
           else finishRun(execution, 'FAILED', 'ERR_CHAT_NATIVE_OUTCOME_UNVERIFIED');
         } else if (result.exitCode === 130 && result.stopConfirmed === true) finishRun(execution, 'STOPPED');
-        else if (result.exitCode === 0 && result.stopConfirmed === false && result.noOutputDiagnostic === 'ERR_CHAT_PROVIDER_NO_OUTPUT') {
+        else if (result.exitCode === 0 && result.stopConfirmed === false &&
+          (result.noOutputDiagnostic === 'ERR_CHAT_PROVIDER_NO_OUTPUT' ||
+            !execution.outputParts.some((part) => /\S/u.test(part)) && !execution.pendingHighSurrogate)) {
           finishRun(execution, 'FAILED', 'ERR_CHAT_PROVIDER_NO_OUTPUT');
         }
         else if (result.exitCode === 0 && result.stopConfirmed === false) finishRun(execution, 'COMPLETED');
@@ -545,6 +605,8 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     if (quotaWait || (checkpointCandidates && taskId)) {
       const waitingInput = normalizeWaitingChatInput(input);
       const savedInput = JSON.stringify({ chatInput: waitingInput, providerCheckpoint: null,
+        ...(readyInput?.automaticCheckpointResume && readyInput.quotaRotationSourceProfile
+          ? { rotationSource: readyInput.quotaRotationSourceProfile } : {}),
         checkpointAuthority: captureCheckpointAuthority?.(boundContext, input) ?? null });
       const profileCandidates = quotaWait?.profileCandidates ?? checkpointCandidates;
       const waitState = quotaWait ? 'WAITING' : 'DISPATCHED';
@@ -596,6 +658,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
       assistantMessageId: reserved.assistantMessageId, assistantSequenceNumber: reserved.assistantSequenceNumber,
       projectRoot: reserved.projectRoot, nativeChatTransport: Boolean(reserved.validatedInput.nativeChatTransport),
       provider: reserved.validatedInput.provider ?? null, providerCheckpoint: null,
+      recentActivities: [], activitySequence: 0, startedAtUtc: null,
       outputParts: [], lastDeltaSequence: 0, nextOffset: 0, pendingHighSurrogate: '',
       controller: new AbortController(), stopTimer: null, closeTimedOut: false };
     activeExecutions.set(execution.runId, execution);
@@ -630,7 +693,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     }
     try { profileCandidates = JSON.parse(row.profile_candidates_json); } catch { /* Không suy đoán hồ sơ khi dữ liệu lỗi. */ }
     return { ...row, chatInput, providerCheckpoint: providerCheckpoint ?? null, profileCandidates,
-      checkpointAuthority: savedInput?.checkpointAuthority ?? null };
+      checkpointAuthority: savedInput?.checkpointAuthority ?? null, rotationSource: savedInput?.rotationSource ?? null };
   }
 
   /** Trả các lượt chưa bắt đầu mà runtime phải hẹn lại hoặc đối soát lúc mở Harness. */
@@ -918,7 +981,7 @@ export function createChatStreamRunner({ database, withTransaction, authorizeCha
     return { timedOutRunIds: timedOutExecutions.map((execution) => execution.runId) };
   }
 
-  return { send, resume, reserveWithinTransaction, dispatchReserved, listUsageWaits, getUsageWait, readContextUsage, publishRunStatus,
+  return { send, resume, reserveWithinTransaction, dispatchReserved, listUsageWaits, getUsageWait, readContextUsage, readRecentActivities, publishRunStatus,
     rearmUnstartedUsageWait, rescheduleUsageWait, dispatchUsageWait, stop, beginClose, close };
 }
 
@@ -940,6 +1003,9 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
     beforeSpawn,
     onStandardOutput,
     onProviderEvent,
+    onActivity,
+    onCheckpoint,
+    outputFormat,
   }) {
     if (abortSignal?.aborted) {
       return { exitCode: 130, processExited: true, outputDrained: true, stopConfirmed: true, quotaFailure: null };
@@ -963,9 +1029,12 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
       },
     );
 
-    child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    const parseCodexJsonl = provider === 'codex' && typeof onProviderEvent === 'function';
+    const structuredParser = provider === 'codex' && (outputFormat === 'json' ||
+      commandArguments.includes('--json') || typeof onProviderEvent === 'function')
+      ? createCodexJsonLineParser()
+      : provider === 'antigravity' && outputFormat === 'stream-json' ? createAntigravityStreamJsonParser() : null;
+    if (!structuredParser) child.stdout.setEncoding('utf8');
 
     return await new Promise((resolve, reject) => {
       let abortRequested = false;
@@ -977,10 +1046,8 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
       let processExitSignal = null;
       const standardErrorChunks = [];
       let capturedStandardErrorBytes = 0;
-      let codexOutputLineBuffer = '';
-      let codexReportedQuota = false;
-      let emittedStandardOutputLength = 0;
-      const emittedTextByItemId = new Map();
+      let structuredQuotaReported = false;
+      let emittedAssistantChars = 0;
 
       const removeAbortListener = () => {
         abortSignal?.removeEventListener('abort', requestStop);
@@ -1003,77 +1070,32 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
         }
       };
 
-      /** Chuyển một dòng JSONL Codex thành checkpoint và nội dung tin nhắn đã hoàn tất/cập nhật. */
-      const handleCodexJsonLine = (line) => {
-        if (line.length === 0) return;
-        if (Buffer.byteLength(line, 'utf8') > MAXIMUM_CODEX_EVENT_LINE_BYTES) {
-          outputHandlerError ??= new RangeError('Codex structured event exceeds the 1 MiB limit');
-          return;
-        }
-        let event;
-        try { event = JSON.parse(line); }
-        catch {
-          // Giữ thông báo lỗi chữ thường từ CLI để người dùng còn thấy lý do dừng.
-          if (!line.startsWith('{') && typeof onStandardOutput === 'function') onStandardOutput(line + '\n');
-          return;
-        }
-        if (!event || typeof event !== 'object' || Array.isArray(event)) return;
-        // Codex JSONL có thể báo usage_limit_exceeded trong lỗi của lượt dù stderr hoàn toàn rỗng.
-        // Chỉ đọc trường lỗi từ sự kiện lỗi. Nội dung câu trả lời về quota không đổi trạng thái lượt.
-        const providerError = event.type === 'turn.failed' ? event.error : event.type === 'error' ? event : null;
-        if (providerError) {
-          codexReportedQuota ||= [providerError.message, providerError.code].some((value) =>
-            typeof value === 'string' && hasProviderQuotaMarker(value, provider));
-        }
-        try { onProviderEvent(event); }
-        catch (error) { outputHandlerError ??= error; }
-        const item = event.item;
-        if ((event.type === 'item.updated' || event.type === 'item.completed') &&
-          item?.type === 'agent_message' && typeof item.text === 'string' && typeof onStandardOutput === 'function') {
-          const itemId = typeof item.id === 'string' ? item.id : 'codex-agent-message';
-          const previousText = emittedTextByItemId.get(itemId) ?? '';
-          if (item.text.startsWith(previousText)) {
-            const textDelta = item.text.slice(previousText.length);
-            if (textDelta.length > 0) onStandardOutput(textDelta);
-            emittedTextByItemId.set(itemId, item.text);
-          }
-        } else if (event.type === 'item.agent_message.delta' && typeof event.delta === 'string' &&
-          typeof onStandardOutput === 'function') {
-          const itemId = typeof event.item_id === 'string' ? event.item_id : 'codex-agent-message';
-          const previousText = emittedTextByItemId.get(itemId) ?? '';
-          onStandardOutput(event.delta);
-          emittedTextByItemId.set(itemId, previousText + event.delta);
-        }
-      };
+      /** Chuyển từng nhánh đã tách tới nơi xử lý, chỉ lỗi CLI mới được dùng để xác định quota. */
+      function forwardStructuredOutput(batch) {
+        // Sự kiện gốc vẫn cần cho caller từng nhận thread và file_change của Codex.
+        for (const event of batch.providerEvents) onProviderEvent?.(event);
+        onCheckpoint?.(batch.checkpoints);
+        // Gửi các bước riêng khỏi văn bản để SQLite chỉ nhận phản hồi của trợ lý.
+        for (const activity of batch.activities) onActivity?.(activity);
+        for (const text of batch.textDeltas) onStandardOutput?.(text);
+        emittedAssistantChars = batch.emittedAssistantChars;
+        structuredQuotaReported ||= batch.providerErrors.some((failure) =>
+          [failure, failure?.message, failure?.code, failure?.status, failure?.error, failure?.error_message,
+            failure?.error?.message, failure?.error?.code, failure?.error?.status, failure?.response]
+            .some((value) => value === 429 || typeof value === 'string' &&
+              (hasProviderQuotaMarker(value, provider) || /^429$/u.test(value))));
+      }
 
-      /** Tách JSONL theo newline vì pipe có thể chia một event thành nhiều chunk. */
-      const handleCodexOutputChunk = (text) => {
-        codexOutputLineBuffer += text;
-        if (Buffer.byteLength(codexOutputLineBuffer, 'utf8') > MAXIMUM_CODEX_EVENT_LINE_BYTES &&
-          !codexOutputLineBuffer.includes('\n')) {
-          outputHandlerError ??= new RangeError('Codex structured event exceeds the 1 MiB limit');
-          codexOutputLineBuffer = '';
-          return;
-        }
-        let newlineIndex = codexOutputLineBuffer.indexOf('\n');
-        // Mỗi lần lặp chỉ gửi một event trọn vẹn để checkpoint không nhận JSON bị cắt giữa pipe.
-        while (newlineIndex >= 0) {
-          handleCodexJsonLine(codexOutputLineBuffer.slice(0, newlineIndex).replace(/\r$/, ''));
-          codexOutputLineBuffer = codexOutputLineBuffer.slice(newlineIndex + 1);
-          newlineIndex = codexOutputLineBuffer.indexOf('\n');
-        }
-      };
-
-      child.stdout.on('data', (text) => {
-        if (parseCodexJsonl) {
-          try { handleCodexOutputChunk(text); }
-          catch (error) { outputHandlerError ??= error; }
-          return;
-        }
-        if (typeof onStandardOutput !== 'function') return;
-        emittedStandardOutputLength += text.length;
+      child.stdout.on('data', (chunk) => {
         try {
-          onStandardOutput(text);
+          if (structuredParser) {
+            forwardStructuredOutput(structuredParser.push(chunk));
+          } else {
+            const characters = chunk.replace(/\s/gu, '').length;
+            if (characters && !emittedAssistantChars) onActivity?.({ phase: 'COMPOSING', label: 'Đang soạn phản hồi' });
+            emittedAssistantChars += characters;
+            onStandardOutput?.(chunk);
+          }
         } catch (error) {
           outputHandlerError ??= error;
         }
@@ -1097,10 +1119,9 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
       });
       child.on('close', (closeExitCode, closeSignal) => {
         if (settled) return;
-        if (parseCodexJsonl && codexOutputLineBuffer.length > 0) {
-          try { handleCodexJsonLine(codexOutputLineBuffer.replace(/\r$/, '')); }
+        if (structuredParser) {
+          try { forwardStructuredOutput(structuredParser.flush()); }
           catch (error) { outputHandlerError ??= error; }
-          codexOutputLineBuffer = '';
         }
         if (outputHandlerError) {
           fail(outputHandlerError);
@@ -1112,7 +1133,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
           (processExitCode === closeExitCode || (processExitCode === null && processExitSignal === closeSignal));
         const stderrText = Buffer.concat(standardErrorChunks, capturedStandardErrorBytes).toString('utf8');
         const noOutputDiagnostic = !abortRequested && processExited && processExitCode === 0 &&
-          !parseCodexJsonl && emittedStandardOutputLength === 0 && /no output produced/iu.test(stderrText)
+          emittedAssistantChars === 0
           ? 'ERR_CHAT_PROVIDER_NO_OUTPUT'
           : null;
         resolve({
@@ -1121,7 +1142,7 @@ export function createWindowsChatProcessRunner({ spawnProcess = spawn } = {}) {
           outputDrained: true,
           stopConfirmed: abortRequested && processExited && processExitCode === 130,
           quotaFailure: !abortRequested && processExited && Number.isInteger(processExitCode) && processExitCode !== 0 &&
-            (codexReportedQuota || hasProviderQuotaMarker(stderrText, provider)) ? 'PROVIDER_QUOTA' : null,
+            (structuredQuotaReported || hasProviderQuotaMarker(stderrText, provider)) ? 'PROVIDER_QUOTA' : null,
           ...(noOutputDiagnostic ? { noOutputDiagnostic } : {}),
         });
       });

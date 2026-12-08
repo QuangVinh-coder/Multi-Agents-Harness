@@ -8,7 +8,7 @@ import fileSystem from 'node:fs';
 import filePath from 'node:path';
 import { withImmediateTransaction } from '../harness_database.mjs';
 import { createFileSystemError, isSafeId, pathKey, readRegularFile,
-  requirePhysicalDirectory, sha256 } from '../../core/safe_file_system_operation.mjs';
+  requirePhysicalDirectory, sha256, writeFileAtomicallyOnSameVolume } from '../../core/safe_file_system_operation.mjs';
 import {
   COMPLIANCE_STATUS,
   evaluateComplianceOperation,
@@ -33,6 +33,14 @@ import { discoverCodexWorkspacesSafe } from '../../core/codex_workspace_discover
 import { createAdaptiveUsageWatchdog } from '../../core/adaptive_usage_watchdog.mjs';
 
 export const GLOBAL_ACCOUNT_POOL_PROJECT_ID = 'global-account-pool';
+export const DEFAULT_OWNER_ROTATION_POLICY = Object.freeze({
+  schemaVersion: 1,
+  sameProviderPaidAutoRotationEnabled: false,
+  thresholdPercent: 10,
+  jitterMinSeconds: 20,
+  jitterMaxSeconds: 45,
+  updatedAtUtc: null,
+});
 const sharedInFlightCapabilityRefreshes = new Map();
 const sharedFallbackProbeQueues = new Map();
 const databaseInstanceKeys = new WeakMap();
@@ -191,6 +199,7 @@ export function readCodexProfileEmailFields(row) {
  */
 export function createGlobalAccountPoolService({
   database,
+  physicalDataDirectory,
   policy,
   now = Date.now,
   resolveToolExecutable,
@@ -210,11 +219,65 @@ export function createGlobalAccountPoolService({
 
   const databaseKey = resolveDatabaseKey(database);
   const readProfileById = database.prepare('SELECT * FROM account_profiles WHERE profile_id = ?');
+  const rotationPolicyPath = physicalDataDirectory === undefined ? null
+    : filePath.join(requirePhysicalDirectory(physicalDataDirectory), 'owner-rotation-policy.json');
+  let inMemoryRotationPolicy = DEFAULT_OWNER_ROTATION_POLICY;
   let closed = false;
   const readLatestUsageSnapshot = database.prepare(`
     SELECT payload_json FROM usage_probe_snapshots
     WHERE profile_id = ? ORDER BY snapshot_id DESC LIMIT 1
   `);
+  const readVisibleProfileRank = database.prepare(`
+    SELECT COUNT(*) + 1 AS rank FROM account_profiles
+    WHERE provider = ? AND COALESCE(auth_state, 'AUTHENTICATED') <> 'UNBOUND'
+      AND (priority > ? OR (priority = ? AND profile_id < ?))
+  `);
+
+  /** Đọc công tắc hiện hành. Tệp thiếu, lỗi hoặc sai schema đều trả về mặc định tắt. */
+  function getRotationPolicy() {
+    if (rotationPolicyPath === null) return { ...inMemoryRotationPolicy };
+    try {
+      const information = fileSystem.lstatSync(rotationPolicyPath, { bigint: true });
+      if (!information.isFile() || information.size > 4096n) return { ...DEFAULT_OWNER_ROTATION_POLICY };
+      /** Kiểm lại thư mục cha ở từng bước mở và đọc tệp policy. */
+      const verifyDirectory = () => requirePhysicalDirectory(filePath.dirname(rotationPolicyPath));
+      const stored = JSON.parse(readRegularFile(rotationPolicyPath, information, verifyDirectory).toString('utf8'));
+      if (stored?.schemaVersion === DEFAULT_OWNER_ROTATION_POLICY.schemaVersion &&
+        typeof stored.sameProviderPaidAutoRotationEnabled === 'boolean' &&
+        stored.thresholdPercent === DEFAULT_OWNER_ROTATION_POLICY.thresholdPercent &&
+        stored.jitterMinSeconds === DEFAULT_OWNER_ROTATION_POLICY.jitterMinSeconds &&
+        stored.jitterMaxSeconds === DEFAULT_OWNER_ROTATION_POLICY.jitterMaxSeconds &&
+        (stored.updatedAtUtc === null || typeof stored.updatedAtUtc === 'string' &&
+          Number.isFinite(Date.parse(stored.updatedAtUtc)))) {
+        return { ...DEFAULT_OWNER_ROTATION_POLICY,
+          sameProviderPaidAutoRotationEnabled: stored.sameProviderPaidAutoRotationEnabled, updatedAtUtc: stored.updatedAtUtc };
+      }
+    } catch {
+      // Một lần đọc lỗi luôn đóng quyền tự xoay. Lần gọi sau vẫn có thể đọc cấu hình đã sửa.
+    }
+    return { ...DEFAULT_OWNER_ROTATION_POLICY };
+  }
+
+  /** Ghi công tắc Owner trong một lần thay tệp; fixture không có thư mục dữ liệu giữ bản riêng trong RAM. */
+  function updateRotationPolicy(patch, actor = 'owner') {
+    if (typeof patch?.sameProviderPaidAutoRotationEnabled !== 'boolean') {
+      throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
+    }
+    const nextPolicy = { ...DEFAULT_OWNER_ROTATION_POLICY,
+      sameProviderPaidAutoRotationEnabled: patch.sameProviderPaidAutoRotationEnabled, updatedAtUtc: new Date(now()).toISOString() };
+    if (rotationPolicyPath === null) {
+      inMemoryRotationPolicy = nextPolicy;
+    } else {
+      /** Kiểm thư mục vật lý trước khi thay bản cấu hình qua tệp tạm. */
+      const verifyDirectory = () => requirePhysicalDirectory(filePath.dirname(rotationPolicyPath));
+      verifyDirectory();
+      writeFileAtomicallyOnSameVolume(rotationPolicyPath, JSON.stringify(nextPolicy) + '\n', {
+        mode: 0o600, beforeCommit: verifyDirectory,
+      });
+    }
+    audit('OWNER_ROTATION_POLICY_UPDATED', actor, 'global-pool', nextPolicy);
+    return { ...nextPolicy };
+  }
 
   /** Bọc phép đo năng lực Codex và Native Antigravity qua lease của broker hoặc acquireProbeLease, luôn trả lease trong finally. */
   async function withProbeLease(profileRow, transportKind, overrideBroker, overrideAcquireProbeLease, runProbe) {
@@ -497,6 +560,7 @@ export function createGlobalAccountPoolService({
       : latestUsage?.staleSnapshot?.probeStatus === 'LIVE'
         ? 'STALE'
         : 'UNKNOWN';
+    const staleUsage = quotaState === 'STALE' ? latestUsage.staleSnapshot : null;
     const quotaStatus = computeProfileQuotaStatus(row, latestUsage, quotaState, nowMilliseconds);
     const isAntigravityRefreshFailed = capabilities?.entitlement?.reasonCode === 'USAGE_ENTITLEMENT_REFRESH_FAILED';
     const isAntigravityUsageHydrationAllowed = row.provider === 'antigravity' &&
@@ -569,6 +633,7 @@ export function createGlobalAccountPoolService({
       fastMode: row.fast_mode,
       status: row.status,
       priority: row.priority,
+      providerPriorityRank: readVisibleProfileRank.get(row.provider, row.priority, row.priority, row.profile_id).rank,
       cooldownUntilUtc: row.cooldown_until_utc,
       createdAtUtc: row.created_at_utc,
       updatedAtUtc: row.updated_at_utc ?? row.created_at_utc,
@@ -586,6 +651,9 @@ export function createGlobalAccountPoolService({
       ordinaryUsageAllowed: latestUsage?.ordinaryUsageAllowed ?? null,
       buckets: Array.isArray(latestUsage?.buckets) ? latestUsage.buckets : [],
       windows: latestUsage?.windows ?? { '5h': null, '7d': null },
+      staleWindows: staleUsage ? staleUsage.windows ?? { '5h': null, '7d': null } : null,
+      staleObservedAtUtc: staleUsage?.observedAtUtc ?? null,
+      quotaStale: staleUsage !== null,
       capabilities: effectiveCapabilities,
       modelChoices,
       usageSnapshot: latestUsage,
@@ -779,20 +847,39 @@ export function createGlobalAccountPoolService({
   }
 
   /** Sắp xếp lại thứ tự ưu tiên tài khoản đúng theo lựa chọn của Owner (không ép trả phí trước Free — ACC-06). */
-  function reorderProfiles(orderedProfileIds, actor = 'owner') {
+  function reorderProfiles(orderedProfileIds, actor = 'owner', { provider } = {}) {
     if (!Array.isArray(orderedProfileIds) || orderedProfileIds.length === 0 ||
-      orderedProfileIds.some((identifier) => !isSafeId(identifier))) {
+      orderedProfileIds.some((identifier) => !isSafeId(identifier)) ||
+      (provider !== undefined && !['codex', 'antigravity'].includes(provider))) {
       throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
     }
     const uniqueIdentifiers = [...new Set(orderedProfileIds)];
     const updatedAtUtc = new Date(now()).toISOString();
     withImmediateTransaction(database, () => {
-      const totalCount = uniqueIdentifiers.length;
-      for (let positionIndex = 0; positionIndex < totalCount; positionIndex += 1) {
-        const assignedPriority = (totalCount - positionIndex) * 10;
-        database.prepare(`
-          UPDATE account_profiles SET priority = ?, updated_at_utc = ? WHERE profile_id = ?
-        `).run(assignedPriority, updatedAtUtc, uniqueIdentifiers[positionIndex]);
+      const groupsByProvider = new Map();
+      // Xác nhận toàn bộ mã trước khi ghi và giữ thứ tự tương đối của mỗi hãng trong yêu cầu cũ.
+      for (const profileIdentifier of uniqueIdentifiers) {
+        const row = readProfileById.get(profileIdentifier);
+        if (!row || provider !== undefined && row.provider !== provider) {
+          throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
+        }
+        if (!groupsByProvider.has(row.provider)) groupsByProvider.set(row.provider, []);
+        groupsByProvider.get(row.provider).push(profileIdentifier);
+      }
+      const readProviderProfiles = database.prepare(`
+        SELECT profile_id FROM account_profiles WHERE provider = ? ORDER BY priority DESC, profile_id ASC
+      `);
+      const updatePriority = database.prepare(`
+        UPDATE account_profiles SET priority = ?, updated_at_utc = ? WHERE profile_id = ?
+      `);
+      // Các hồ sơ cùng hãng bị bỏ qua đứng sau các hồ sơ Owner đã xếp và giữ thứ tự cũ với nhau.
+      for (const [groupProvider, identifiers] of groupsByProvider) {
+        const requestedIdentifiers = new Set(identifiers);
+        const remaining = readProviderProfiles.all(groupProvider)
+          .map((row) => row.profile_id).filter((identifier) => !requestedIdentifiers.has(identifier));
+        const orderedIdentifiers = [...identifiers, ...remaining];
+        orderedIdentifiers.forEach((identifier, position) =>
+          updatePriority.run((orderedIdentifiers.length - position) * 10, updatedAtUtc, identifier));
       }
     });
     audit('ACCOUNT_PROFILES_REORDERED', actor, 'global-pool', { orderedProfileIds: uniqueIdentifiers });
@@ -807,6 +894,7 @@ export function createGlobalAccountPoolService({
       executableArgs = [],
       broker: overrideBroker = null,
       acquireProbeLease: overrideAcquireProbeLease = null,
+      forceCatalogRescan = false,
     } = {},
   ) {
     if (!isSafeId(profileId)) throw createFileSystemError('ERR_INVALID_PROFILE_ID');
@@ -817,13 +905,35 @@ export function createGlobalAccountPoolService({
     const refreshKey = `${databaseKey}\0${profileId}`;
     const existingInflight = sharedInFlightCapabilityRefreshes.get(refreshKey);
     if (existingInflight && existingInflight.fencingKey === startedFencing.fencingKey) {
+      if (forceCatalogRescan === true && existingInflight.reusedCatalog) {
+        await existingInflight.promise;
+        return refreshProfileCapabilities(profileId, { executableOverride, executableArgs,
+          broker: overrideBroker, acquireProbeLease: overrideAcquireProbeLease, forceCatalogRescan });
+      }
       return existingInflight.promise;
     }
+
+    const retainedCatalog = profileRow.provider === 'antigravity' && forceCatalogRescan !== true
+      ? parseJsonSafely(profileRow.capabilities_json) : null;
+    const retainedCatalogCheckTime = now();
+    const catalogUsage = retainedCatalog?.schemaVersion === 2 && retainedCatalog.provider === 'antigravity' &&
+      retainedCatalog.profileId === profileId && retainedCatalog.catalog?.completeness === 'COMPLETE' &&
+      retainedCatalog.identityRevision === startedFencing.identityRevision &&
+      Date.parse(retainedCatalog.validUntilUtc) > retainedCatalogCheckTime &&
+      (startedFencing.transportKind !== 'wsl_isolated' || startedFencing.antigravityUsageTransport?.registration)
+      ? parseJsonSafely(readLatestUsageSnapshot.get(profileId)?.payload_json) : null;
+    const hydratedCatalog = catalogUsage?.probeStatus === 'LIVE' &&
+      Date.parse(catalogUsage.validUntilUtc) > retainedCatalogCheckTime && catalogUsage.entitlementGroups?.status === 'VERIFIED'
+      ? hydrateAntigravitySnapshotEntitlement(retainedCatalog, catalogUsage.entitlementGroups, profileId,
+        { nowUtcMs: retainedCatalogCheckTime, usageSnapshot: catalogUsage }) : null;
+    const reusableCatalog = hydratedCatalog?.entitlement?.status === 'VERIFIED' ? hydratedCatalog : null;
 
     /** Chạy phép đo theo đúng provider, đối chiếu lại danh tính trong giao dịch trước khi lưu snapshot mới. */
     const executeRefresh = async () => {
       let capabilitySnapshot;
-      if (profileRow.provider === 'codex') {
+      if (reusableCatalog) {
+        capabilitySnapshot = reusableCatalog;
+      } else if (profileRow.provider === 'codex') {
         capabilitySnapshot = await withProbeLease(
           profileRow,
           startedFencing.transportKind,
@@ -1114,6 +1224,7 @@ export function createGlobalAccountPoolService({
     sharedInFlightCapabilityRefreshes.set(refreshKey, {
       identityRevision: startedFencing.identityRevision,
       fencingKey: startedFencing.fencingKey,
+      reusedCatalog: Boolean(reusableCatalog),
       promise: refreshPromise,
     });
     return refreshPromise;
@@ -1167,6 +1278,8 @@ export function createGlobalAccountPoolService({
     updateProfile,
     deleteProfile,
     reorderProfiles,
+    getRotationPolicy,
+    updateRotationPolicy,
     refreshProfileCapabilities,
     getPoolCapabilities,
     discoverWorkspacesForProfile,

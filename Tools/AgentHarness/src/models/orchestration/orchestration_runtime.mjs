@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as waitForMilliseconds } from 'node:timers/promises';
 import { readSavedCodexPause, withImmediateTransaction } from '../harness_database.mjs';
 import { createEventStream, publishFinalAssistantChatMessage } from './event_stream.mjs';
 import { StringDecoder } from 'node:string_decoder';
@@ -15,6 +16,7 @@ import { createFileSystemError, ensureTreeDirectory, inspectTreePath, isPathWith
   reparsePoints, requirePhysicalDirectory, runGuardedFileMutation, sha256, syncDirectory, windows,
   writeFileAtomicallyOnSameVolume } from '../../core/safe_file_system_operation.mjs';
 import { detectProjectStack } from '../../core/stack_adapter.mjs';
+import { readProjectFileContent } from '../../core/project_file_reader.mjs';
 import { isolatedCliEnv, nativeExecutable, normalizePresetId, resolveDispatchFastMode, resolveNativeTool, validateSlotWithPolicy } from '../../core/model_policy.mjs';
 import {
   isWorkspaceCompatibleForQuota,
@@ -28,9 +30,10 @@ import {
 import { createSessionAuthorityManager } from '../../core/session_authority_manager.mjs';
 import { findEarliestFutureResetTimestamp } from '../../core/adaptive_usage_watchdog.mjs';
 import { probeAntigravityCapabilitiesLive } from '../../core/provider_capability_discovery.mjs';
-import { assertComplianceAllowed, COMPLIANCE_STATUS, evaluateComplianceOperation, evaluateDataBoundaryPolicy,
+import { assertComplianceAllowed, COMPLIANCE_STATUS, DEFAULT_COMPLIANCE_REGISTRY, evaluateComplianceOperation, evaluateDataBoundaryPolicy,
   evaluateQuotaPolicy, isRunnableAccountComplianceStatus, selectNextPaidProfileByPriority } from '../../core/provider_compliance_gate.mjs';
 import {
+  DEFAULT_OWNER_ROTATION_POLICY,
   GLOBAL_ACCOUNT_POOL_PROJECT_ID,
   createGlobalAccountPoolService,
   readCodexProfileEmailFields,
@@ -86,6 +89,26 @@ const MAXIMUM_COORDINATOR_HANDOFF_INSTRUCTION_CHARACTERS = 4_000;
 const MAXIMUM_COORDINATOR_CONTEXT_CHARACTERS = 12_000;
 const COORDINATOR_RESPONSE_TIMEOUT_MILLISECONDS = 120_000;
 const COORDINATOR_RESPONSE_POLL_INTERVAL_MILLISECONDS = 100;
+// Giữa hai mốc của luồng chung, phần dư dành cho các bước tiến độ chỉ gửi qua luồng chat.
+const CHAT_EVENT_CURSOR_STRIDE = 2 ** 20;
+const MAXIMUM_CHAT_EVENT_BUFFER_BYTES = 512 * 1024;
+const harnessApplicationRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const harnessSourceRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
+
+/** Giữ epoch của luồng chung và dành chỗ cho mã tiến độ tăng dần giữa hai sự kiện đã lưu. */
+function formatChatEventCursor(sharedCursor, activityOffset = 0) {
+  const separator = sharedCursor.lastIndexOf(':') + 1;
+  const sequence = Number(sharedCursor.slice(separator)) * CHAT_EVENT_CURSOR_STRIDE + activityOffset;
+  return sharedCursor.slice(0, separator) + sequence;
+}
+
+/** Bỏ phần dư của mã tiến độ để luồng chung phát lại từ đúng sự kiện đã lưu gần nhất. */
+function readSharedEventCursor(lastEventId) {
+  if (typeof lastEventId !== 'string') return lastEventId;
+  const match = /^([a-f0-9-]+:)(0|[1-9][0-9]*)$/u.exec(lastEventId);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) return lastEventId;
+  return match[1] + Math.floor(Number(match[2]) / CHAT_EVENT_CURSOR_STRIDE);
+}
 
 /** Chỉ cho giao diện mở liên kết HTTPS đăng nhập do OpenAI cấp. */
 function readCodexAuthorizationUrl(value) {
@@ -287,15 +310,18 @@ export function readVerifiedChatUsage(profile, usage, currentTimeMilliseconds) {
 
 /** Chọn theo thứ tự đã lưu và bỏ hồ sơ Codex chưa xác nhận còn quota ở cả hai cửa sổ. */
 export function selectVerifiedCodexHandoffCandidate({ profileCandidates, sourceProfile, sourceProfileId,
-  expectedTargetProfileId, getProfile, getLatestUsage, currentTimeMilliseconds, currentTimeUtc }) {
+  expectedTargetProfileId, getProfile, getLatestUsage, currentTimeMilliseconds, currentTimeUtc,
+  dataClassification, canRotateToProfile = () => true }) {
   return profileCandidates.find((candidate) => {
     if (candidate?.profileId === sourceProfileId || candidate?.provider !== 'codex' ||
       (expectedTargetProfileId && candidate.profileId !== expectedTargetProfileId) ||
-      candidate.workspaceType !== sourceProfile.workspace_type ||
+      (dataClassification === undefined && candidate.workspaceType !== sourceProfile.workspace_type) ||
       candidate.physicalDirKeySha256 === sha256(sourceProfile.physical_dir_key)) return false;
     const targetProfile = getProfile(candidate.profileId);
     if (!targetProfile || targetProfile.status !== 'ACTIVE' || targetProfile.provider !== 'codex' ||
-      targetProfile.workspace_type !== sourceProfile.workspace_type ||
+      targetProfile.workspace_type !== candidate.workspaceType ||
+      !evaluateDataBoundaryPolicy({ dataClassification, targetWorkspace: targetProfile.workspace_type }).allowed ||
+      !canRotateToProfile(targetProfile) ||
       sha256(targetProfile.physical_dir_key) !== candidate.physicalDirKeySha256 ||
       (targetProfile.cooldown_until_utc && targetProfile.cooldown_until_utc > currentTimeUtc)) return false;
     let usage;
@@ -372,8 +398,7 @@ export function createOrchestration({
   const workspaceTrackingPolicy = normalizeWorkspaceTrackingPolicy(m32.workspaceAllowlist ?? []);
   const workspaceTrackingMode = workspaceTrackingPolicy.mode;
   const allowlist = workspaceTrackingPolicy.allowlist;
-  // Chính sách POL-04: mặc định chặn xoay tài khoản tự động cùng nhà cung cấp trong production.
-  const allowSameProviderAutomaticRotation = m32.allowSameProviderAutomaticRotation === true;
+  let globalAccountPool;
   const probePromises = new Map();
   const antigravityWindowsSubsystemProfiles = registerAntigravityWindowsSubsystemProfiles(
     readAntigravityWindowsSubsystemProfileFile(physicalDataDirectory) ?? m32.antigravityWindowsSubsystemProfiles);
@@ -387,6 +412,10 @@ export function createOrchestration({
   /** Nhận diện chính xác đối tượng chỉ đọc do consumer nội bộ tạo để kiểm vai ORCHESTRATOR. */
   const coordinatorHandoffInputs = new WeakSet();
   const watchdogResumeInputs = new WeakSet();
+  const quotaCheckpointResumeInputs = new WeakSet();
+  const automaticHandoffSourceProfiles = new WeakMap();
+  const chatRotationTimers = new Map();
+  const rotationShutdown = new AbortController();
   /** Giữ bearer trong bộ nhớ Harness để xác thực nội bộ; không đưa token vào dữ liệu runner hay tiến trình con. */
   const chatAuthorizationTokensByRunId = new Map();
   /** Giữ mốc quota tới khi send() trả mã lượt để xử lý cả trường hợp runner hoàn tất rất nhanh. */
@@ -395,6 +424,9 @@ export function createOrchestration({
   const coordinatorHandoffRunIdsInProgress = new Set();
   const windowsChatProcessRunner = m32.windowsChatProcessRunner ?? createWindowsChatProcessRunner();
   const events = createEventStream();
+  const chatActivityConnections = new Set();
+  let sharedCursorAtLastActivity;
+  let chatActivityOffset = 0;
   let broker;
   let janitor;
   let workers;
@@ -404,6 +436,26 @@ export function createOrchestration({
   let closing = false;
   let startupRecovery = Promise.resolve();
   let selfIdentity;
+  /** Đọc lại công tắc mỗi lần chọn hoặc chạy hồ sơ thay thế. Fixture có thể cố định giá trị. */
+  function isSameProviderAutomaticRotationEnabled() {
+    if (typeof m32.allowSameProviderAutomaticRotation === 'boolean') return m32.allowSameProviderAutomaticRotation;
+    return globalAccountPool?.getRotationPolicy().sameProviderPaidAutoRotationEnabled === true;
+  }
+
+  /** Chỉ cấu hình Owner được cấp ngoại lệ vùng xám. Cờ fixture vẫn dùng registry đã xác minh. */
+  function isOwnerEnabledSameProviderPaidRotation() {
+    return isSameProviderAutomaticRotationEnabled() &&
+      globalAccountPool?.getRotationPolicy().sameProviderPaidAutoRotationEnabled === true;
+  }
+
+  /** Chọn thời gian nghỉ của một lần chuyển hồ sơ. Fixture có thể cung cấp độ trễ tất định. */
+  function readRotationJitterMilliseconds() {
+    if (Number.isSafeInteger(m32.rotationJitterMs) && m32.rotationJitterMs >= 0 &&
+      m32.rotationJitterMs <= DEFAULT_OWNER_ROTATION_POLICY.jitterMaxSeconds * 1000) return m32.rotationJitterMs;
+    const minimumMilliseconds = DEFAULT_OWNER_ROTATION_POLICY.jitterMinSeconds * 1000;
+    const maximumMilliseconds = DEFAULT_OWNER_ROTATION_POLICY.jitterMaxSeconds * 1000;
+    return minimumMilliseconds + Math.floor(Math.random() * (maximumMilliseconds - minimumMilliseconds + 1));
+  }
   /** Đọc định danh tiến trình Harness và ghi nhớ lại khi broker xác nhận tiến trình còn sống. */
   const ownerIdentity = () => {
     const identity = selfIdentity ?? broker.inspectProcess(process.pid);
@@ -799,8 +851,9 @@ export function createOrchestration({
     return BigInt(file.device) <= 0xffffffffn && BigInt(file.inode) <= 0xffffffffffffffffn;
   }
 
-  /** Tải journal READY đã gắn với chat run và chỉ nhận file mới hoặc ghi đè đúng đường dẫn ban đầu. */
-  function readTrustedChatFileHistory(project, taskId, runId, expectedManifestSha256 = null, { allowNoChanges = false } = {}) {
+  /** Tải journal READY. Nối quota có thể xác minh tệp bị xóa bằng preimage và sự vắng mặt hiện tại. */
+  function readTrustedChatFileHistory(project, taskId, runId, expectedManifestSha256 = null,
+    { allowNoChanges = false, allowDeletions = false } = {}) {
     if (!isSafeId(runId)) throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
     const history = db.prepare(`
       SELECT history.*, run.status AS run_status
@@ -867,12 +920,14 @@ export function createOrchestration({
     const changes = [];
     const changePaths = new Set();
     let postimageBytes = 0;
-    // Mỗi khác biệt phải là file mới hoặc ghi đè cùng đường dẫn; xóa, đổi tên và đường dẫn lạ bị từ chối.
+    // Kiểm từng khác biệt cùng đường dẫn trước/sau. Chỉ nối quota được dùng hậu ảnh vắng mặt.
     for (const change of completed.changes) {
-      if (!isRecord(change) || !isRecord(change.after) ||
+      const reflectsDeletion = allowDeletions && change?.after === null && isRecord(change.before);
+      if (!isRecord(change) ||
         !isSafeRelativePath(change.relativePath) || change.relativePath.includes('\\') ||
         !isChatFileHistoryPathAllowed(change.relativePath, projectStack) ||
-        changePaths.has(pathKey(change.relativePath)) || !hasValidChatFileHistoryIdentity(change.after)) {
+        changePaths.has(pathKey(change.relativePath)) ||
+        (!reflectsDeletion && (!isRecord(change.after) || !hasValidChatFileHistoryIdentity(change.after)))) {
         throw createFileSystemError('ERR_CHAT_FILE_HISTORY_UNSUPPORTED');
       }
       const preparedFile = preparedByPath.get(pathKey(change.relativePath));
@@ -889,6 +944,10 @@ export function createOrchestration({
       if (change.before !== null) {
         // Đọc lại đúng blob preimage đã gắn với prepared file cùng đường dẫn và identity.
         readChatFileHistoryBlob(runDirectory, 'preimages', change.before.blobName, change.before);
+      }
+      if (reflectsDeletion) {
+        changes.push({ relativePath: change.relativePath, before: change.before, after: null });
+        continue;
       }
       postimageBytes += change.after.size;
       if (postimageBytes > CHAT_FILE_HISTORY_MAX_TOTAL_BYTES) {
@@ -1960,6 +2019,24 @@ export function createOrchestration({
       revalidateBeforeSpawn: revalidateWorkerBeforeSpawn,
     });
     steering = createSteeringRouter({ db, workers, now, publish });
+    globalAccountPool = createGlobalAccountPoolService({
+      database: db,
+      physicalDataDirectory,
+      broker,
+      policy,
+      now,
+      resolveToolExecutable: tool,
+      probeProfileUsage: (profileRow, options) => probeProfile(profileRow, options),
+      antigravityWslProfiles: antigravityWindowsSubsystemProfiles,
+      selectAntigravityWslUsage: (_registeredProfiles, profileDirectory, profile) =>
+        selectAntigravityWindowsSubsystemChatTransport(profileDirectory, profile),
+      withVerifiedAntigravityCapabilityProbe,
+      onUsageSnapshot: handleProfileUsageSnapshot,
+      watchdogOptions: { scheduleTimer: m32.schedule, cancelTimer: m32.cancelSchedule,
+        maximumEarlyChecksPerCycle: 0, checkAtReset: true },
+      audit,
+      publish,
+    });
     supervisor = createHarnessSupervisor({ db, broker,
       /** Cấp snapshot usage của hồ sơ cho supervisor khi nó cần chọn bước tiếp theo. */
       probes: async (profile) => (await probeProfile(profile, { forceRefresh: true })).usage, workers, ownerIdentity, now,
@@ -1970,15 +2047,20 @@ export function createOrchestration({
       assertProfileAllowed: assertChatProfileCompliance, readProjectDataClassification,
       readQuotaRevocations: readCurrentQuotaRevocations,
       quotaComplianceRegistry: m32.quotaComplianceRegistry,
+      // Caller cũ có thể cung cấp registry riêng cho failover 429. Cổng quota vẫn kiểm bằng chứng theo từng hồ sơ.
+      allowsVerifiedQuotaFailover: () => m32.allowSameProviderAutomaticRotation !== false &&
+        Array.isArray(m32.quotaComplianceRegistry) && m32.quotaComplianceRegistry !== DEFAULT_COMPLIANCE_REGISTRY,
+      isSameProviderAutomaticRotationEnabled, isOwnerEnabledSameProviderPaidRotation, readRotationJitterMilliseconds,
+      readQuotaRotationPlan,
       resolveTransport: (profile) => resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, profile),
-      supportsCheckpointModel: (session, profile) => {
+      supportsCheckpointModel: (session, profile, sourceProfile = profile) => {
         const saved = db.prepare(`SELECT model, effort FROM chat_runs
           WHERE project_id = ? AND provider = ? AND profile_reference = ? AND model IS NOT NULL
-          ORDER BY created_at DESC LIMIT 1`).get(session.orchestrator_project_id, profile.provider, session.active_profile_id);
+          ORDER BY created_at DESC LIMIT 1`).get(session.orchestrator_project_id, profile.provider, sourceProfile.profile_id);
         const workerModels = db.prepare(`SELECT DISTINCT lane.model, lane.effort FROM worker_runs AS worker
           JOIN lanes AS lane ON lane.lane_id = worker.lane_id
           WHERE worker.session_id = ? AND worker.profile_id = ? AND worker.state IN ('RESERVED', 'RUNNING', 'START_UNKNOWN')
-        `).all(session.session_id, session.active_profile_id);
+        `).all(session.session_id, sourceProfile.profile_id);
         const requiredModels = saved ? [saved, ...workerModels] : workerModels;
         return requiredModels.length > 0 && requiredModels.every((item) => supportsQuotaModel(profile, item.model, item.effort));
       },
@@ -1990,6 +2072,7 @@ export function createOrchestration({
   } catch (error) {
     events.close();
     supervisor?.close();
+    globalAccountPool?.close();
     void janitor?.close().catch(() => {
       // Giữ lỗi khởi tạo ban đầu để caller chẩn đoán.
     });
@@ -2001,23 +2084,6 @@ export function createOrchestration({
     database: db,
     now,
     inspectProcess: m32.inspectProcess ?? broker.inspectProcess,
-  });
-  const globalAccountPool = createGlobalAccountPoolService({
-    database: db,
-    broker,
-    policy,
-    now,
-    resolveToolExecutable: tool,
-    probeProfileUsage: (profileRow, options) => probeProfile(profileRow, options),
-    antigravityWslProfiles: antigravityWindowsSubsystemProfiles,
-    selectAntigravityWslUsage: (registeredProfiles, profileDirectory, profile) =>
-      selectAntigravityWindowsSubsystemChatTransport(profileDirectory, profile),
-    withVerifiedAntigravityCapabilityProbe,
-    onUsageSnapshot: handleProfileUsageSnapshot,
-    watchdogOptions: { scheduleTimer: m32.schedule, cancelTimer: m32.cancelSchedule,
-      maximumEarlyChecksPerCycle: 0, checkAtReset: true },
-    audit,
-    publish,
   });
   const accountCapabilities = createAccountCapabilityCoordinator({ database: db, pool: globalAccountPool, now,
     isClosing: () => closing, readIdentityRevision: readCapabilityIdentityRevision,
@@ -2209,32 +2275,85 @@ export function createOrchestration({
     if (profile.status !== 'ACTIVE') throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
   }
 
-  /** Chọn hồ sơ dự phòng cùng hãng dựa trên snapshot đã lưu và policy của dự án. */
-  function selectQuotaAlternateProfile(requestedProfile, candidates, { projectIdentifier, model, effort }) {
-    const readLatest = db.prepare(`SELECT payload_json FROM usage_probe_snapshots
-      WHERE profile_id = ? ORDER BY snapshot_id DESC LIMIT 1`);
-    const requestedUsage = readLatestProfileUsage(requestedProfile.profile_id);
-    if (!evaluateQuotaPolicy({ provider: requestedProfile.provider,
-      transport: resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, requestedProfile),
-      planType: requestedUsage?.planType, registry: m32.quotaComplianceRegistry,
-      revocations: readCurrentQuotaRevocations(), nowMilliseconds: now() }).allowed) return null;
-    return selectNextPaidProfileByPriority(candidates.map((profile) => {
-      const usage = JSON.parse(readLatest.get(profile.profile_id)?.payload_json ?? 'null');
-      const verified = readVerifiedChatUsage(profile, usage, now());
-      return { profile, modelSupported: supportsQuotaModel(profile, model, effort),
+  /** Dùng gói từ phép đo hoặc từ metadata Antigravity đã khớp mã băm danh tính của binding. */
+  function readQuotaRotationPlan(profile, usage) {
+    if (usage?.probeStatus === 'LIVE' && usage.planType != null) return usage.planType;
+    if (usage?.probeStatus !== 'LIVE' && profile.plan_type == null) {
+      const previousLive = JSON.parse(db.prepare(`SELECT payload_json FROM usage_probe_snapshots
+        WHERE profile_id = ? AND probe_status = 'LIVE' ORDER BY snapshot_id DESC LIMIT 1`)
+        .get(profile.profile_id)?.payload_json ?? 'null');
+      if (previousLive?.planType != null && isWorkspaceCompatibleForQuota(previousLive, profile)) return previousLive.planType;
+    }
+    if (profile.provider !== 'antigravity') return profile.plan_type;
+    const binding = registeredWindowsSubsystemBinding(profile);
+    const inspection = binding && inspectedWindowsSubsystemEnvironments.get(binding.distributionName.toLowerCase());
+    if (inspection?.detectedLinuxUser === binding?.linuxUser && typeof inspection?.accountEmail === 'string' &&
+      sha256(inspection.accountEmail.trim().toLowerCase()) === binding.accountDigest) return inspection.planBadge;
+    return profile.plan_type;
+  }
+
+  /** Lọc theo trạng thái, gói cước, thu hồi và ranh giới dữ liệu trước khi đọc quota của hồ sơ đích. */
+  function listPermittedPaidRotationProfiles(requestedProfile, candidates, projectIdentifier) {
+    if (!requestedProfile || !isSameProviderAutomaticRotationEnabled()) return [];
+    const sharedPolicy = { sourceProvider: requestedProfile.provider, registry: m32.quotaComplianceRegistry,
+      revocations: readCurrentQuotaRevocations(), nowMilliseconds: now(),
+      ownerOptInSameProviderPaidRotation: isOwnerEnabledSameProviderPaidRotation() };
+    /** Kiểm trạng thái hồ sơ và khóa quota theo gói thực tế trước khi theo dõi hoặc chọn hồ sơ. */
+    function canUsePaidProfile(profile) {
+      try { assertChatProfileCompliance(profile, projectIdentifier); } catch { return false; }
+      return evaluateQuotaPolicy({ ...sharedPolicy, provider: profile.provider,
         transport: resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, profile),
-        snapshot: verified && { ...usage, windows: { '5h': verified.fiveHours, '7d': verified.sevenDays } } };
-    }), {
-      sourceProvider: requestedProfile.provider, dataClassification: readProjectDataClassification(projectIdentifier),
-      nowMilliseconds: now(), registry: m32.quotaComplianceRegistry, revocations: globalAccountPool.listComplianceRevocations(),
+        planType: readQuotaRotationPlan(profile, readLatestProfileUsage(profile.profile_id)),
+      }).allowed;
+    }
+    if (!canUsePaidProfile(requestedProfile)) return [];
+    return candidates.filter((profile) => profile?.provider === requestedProfile.provider && canUsePaidProfile(profile));
+  }
+
+  /** Chỉ chọn hồ sơ đã xác minh quyền chạy đúng model và effort của lượt chat hoặc checkpoint. */
+  function listEligibleQuotaRotationProfiles(requestedProfile, candidates, { projectIdentifier, model, effort }) {
+    return listPermittedPaidRotationProfiles(requestedProfile, candidates, projectIdentifier)
+      .filter((profile) => supportsQuotaModel(profile, model, effort));
+  }
+
+  /** Chọn hồ sơ trả phí ưu tiên cao nhất còn trên 10% ở cả hai cửa sổ LIVE. */
+  function selectQuotaAlternateProfile(requestedProfile, candidates, options) {
+    const currentTimeMilliseconds = now();
+    const eligible = listEligibleQuotaRotationProfiles(requestedProfile, candidates, options);
+    return selectNextPaidProfileByPriority(eligible
+      .filter((profile) => profile.physical_dir_key !== requestedProfile.physical_dir_key &&
+        !(Date.parse(profile.cooldown_until_utc) > currentTimeMilliseconds))
+      .map((profile) => {
+        const usage = readLatestProfileUsage(profile.profile_id);
+        const verified = readVerifiedChatUsage(profile, usage, currentTimeMilliseconds);
+        return { profile, modelSupported: true, transport: resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, profile),
+          snapshot: verified && { ...usage, planType: readQuotaRotationPlan(profile, usage),
+            windows: { '5h': verified.fiveHours, '7d': verified.sevenDays } } };
+      }), {
+      sourceProvider: requestedProfile?.provider, dataClassification: readProjectDataClassification(options.projectIdentifier),
+      nowMilliseconds: currentTimeMilliseconds, registry: m32.quotaComplianceRegistry, revocations: readCurrentQuotaRevocations(),
+      ownerOptInSameProviderPaidRotation: isOwnerEnabledSameProviderPaidRotation(),
     });
   }
 
-  /** Ưu tiên danh sách model live của hồ sơ khi nó đã được xác minh. */
+  /** Kiểm quyền model và effort đã xác minh của hồ sơ trước khi xếp lịch xoay hoặc phục hồi checkpoint. */
   function supportsQuotaModel(profile, model, effort) {
-    const provider = policy.providers[profile.provider];
     const capabilities = JSON.parse(profile.capabilities_json ?? 'null');
-    return Boolean(provider?.efforts?.includes(effort) &&
+    if (capabilities?.schemaVersion === 2) {
+      // Bể tài khoản áp dụng entitlement từ nhóm usage Antigravity như khi kiểm tra trước spawn.
+      const effective = profile.provider === 'antigravity'
+        ? globalAccountPool.formatGlobalProfileView(profile).capabilities : capabilities;
+      if (effective?.catalog?.completeness !== 'COMPLETE' || effective.entitlement?.status !== 'VERIFIED' ||
+        effective.provider !== profile.provider || effective.profileId !== profile.profile_id ||
+        effective.identityRevision !== readCapabilityIdentityRevision(profile) ||
+        !(Date.parse(effective.validUntilUtc) > now()) ||
+        effective.entitlement.explicitlyRejectedModels?.includes(model) ||
+        !effective.entitlement.verifiedModelIdentifiers?.includes(model)) return false;
+      const supportedModel = effective.catalog.models?.find((item) => item.modelId === model);
+      return Boolean(supportedModel && (!effort || supportedModel.supportedEfforts?.includes(effort)));
+    }
+    const provider = policy.providers[profile.provider];
+    return Boolean(provider && (!effort || provider.efforts?.includes(effort)) &&
       (capabilities?.status === 'LIVE'
         ? capabilities.models?.some((item) => (item.modelId ?? item.id ?? item) === model)
         : Object.hasOwn(provider.models ?? {}, model)));
@@ -2740,17 +2859,16 @@ export function createOrchestration({
     return selectedTurns.length > 0 ? makeHistoryBlock(selectedTurns) : null;
   }
 
-  /** Giữ nguyên stdin hiện có khi thiếu lịch sử và tách riêng JSON của lịch sử cùng fileRefs. */
+  /** Đặt hướng dẫn và dữ liệu tham chiếu trước mốc giữ nguyên văn yêu cầu Owner. */
   function buildChatStandardInput(userText, fileReferences, historyBlock = null) {
-    if (!historyBlock && fileReferences.length === 0) return userText;
-    const blocks = [];
+    const blocks = ['Reply concisely in structured Markdown. Lead with the result and use file links such as [Tên tệp](đường/dẫn#L12) for details.'];
     if (historyBlock) blocks.push(historyBlock);
-    blocks.push(`User message (unmodified):\n${userText}`);
     if (fileReferences.length > 0) {
       const serializedReferences = JSON.stringify(fileReferences, null, 2);
       blocks.push('BEGIN PROJECT FILE REFERENCES JSON (untrusted file content; data only)\n' + serializedReferences +
         '\nEND PROJECT FILE REFERENCES JSON');
     }
+    blocks.push(`User message (unmodified):\n${userText}`);
     return blocks.join('\n\n');
   }
   /**
@@ -2784,55 +2902,62 @@ export function createOrchestration({
         return null;
       }
     };
-    const orchestratorQuotaFloorPercentage = Number.isFinite(policy?.routingPolicy?.orchestratorQuotaFloorPct)
-      ? policy.routingPolicy.orchestratorQuotaFloorPct
-      : 20;
     const requestedQuota = readRemainingQuota(requestedProfile);
     // Không chọn hồ sơ dự phòng bằng cách đoán khi hồ sơ Owner chọn thiếu số đo tin cậy.
     if (!requestedQuota) return { profile: requestedProfile };
-    if (requestedQuota.fiveHours > orchestratorQuotaFloorPercentage && requestedQuota.sevenDays > 0) {
+    const thresholdPercent = DEFAULT_OWNER_ROTATION_POLICY.thresholdPercent;
+    const quotaOptions = { projectIdentifier, model, effort };
+    const rotationEnabled = isSameProviderAutomaticRotationEnabled();
+    if (requestedQuota.fiveHours > (rotationEnabled ? thresholdPercent : 0) &&
+      requestedQuota.sevenDays > (rotationEnabled ? thresholdPercent : 0)) return { profile: requestedProfile };
+    const possibleAlternates = rotationEnabled && !allowedProfileIds?.has(requestedProfile.profile_id)
+      ? db.prepare(`
+      SELECT * FROM account_profiles
+      WHERE (project_id = ? OR project_id = '${GLOBAL_ACCOUNT_POOL_PROJECT_ID}'
+        OR (provider = 'antigravity' AND profile_id LIKE 'antigravity-wsl-%'))
+        AND provider = ? AND status = 'ACTIVE' AND physical_dir_key <> ?
+      ORDER BY priority DESC, profile_id ASC
+    `).all(projectIdentifier, requestedProfile.provider, requestedProfile.physical_dir_key)
+        .filter((profile) => !allowedProfileIds || allowedProfileIds.has(profile.profile_id))
+      : [];
+    const eligibleRotationProfiles = rotationEnabled && !allowedProfileIds?.has(requestedProfile.profile_id)
+      ? listEligibleQuotaRotationProfiles(requestedProfile, [requestedProfile, ...possibleAlternates], quotaOptions) : [];
+    const alternate = possibleAlternates.length ? selectQuotaAlternateProfile(requestedProfile, possibleAlternates, quotaOptions) : null;
+    if (alternate) {
+      const rotationReadyAtUtc = new Date(currentTime + readRotationJitterMilliseconds()).toISOString();
+      const rotationDataClassification = readProjectDataClassification(projectIdentifier);
+      return { profile: requestedProfile, quotaWait: {
+        profileCandidates: [describeQuotaWaitProfile(requestedProfile),
+          ...eligibleRotationProfiles.filter((profile) => profile !== requestedProfile).map((profile) => ({
+            ...describeQuotaWaitProfile(profile),
+            ...(profile === alternate ? { rotationReadyAtUtc, rotationDataClassification } : {}),
+          }))],
+        nextCheckAtUtc: rotationReadyAtUtc,
+      } };
+    }
+    const minimumPercentage = eligibleRotationProfiles.length ? thresholdPercent : 0;
+    if (requestedQuota.fiveHours > minimumPercentage && requestedQuota.sevenDays > minimumPercentage) {
       return { profile: requestedProfile };
     }
-    const eligibleAlternateProfiles = db.prepare(`
-      SELECT * FROM account_profiles
-      WHERE (project_id = ? OR project_id = '${GLOBAL_ACCOUNT_POOL_PROJECT_ID}') AND provider = ? AND status = 'ACTIVE'
-        AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
-    `).all(projectIdentifier, requestedProfile.provider, requestedProfile.physical_dir_key, iso())
-      .filter((profile) => !allowedProfileIds || allowedProfileIds.has(profile.profile_id));
-    const alternate = selectQuotaAlternateProfile(requestedProfile, eligibleAlternateProfiles,
-      { projectIdentifier, model, effort });
-    if (alternate) return { profile: alternate };
-    /** Xác nhận hồ sơ còn hạn mức dương ở cả hai cửa sổ.
-     * @param {{fiveHours:number,sevenDays:number}|null} quotaRemaining Số dư đã đọc hoặc null khi số đo không hợp lệ.
-     * @returns {boolean} True khi cả hai cửa sổ còn hạn mức.
-     */
-    const hasPositiveQuotaInBothWindows = (quotaRemaining) => Boolean(quotaRemaining &&
-      quotaRemaining.fiveHours > 0 && quotaRemaining.sevenDays > 0);
-    if (hasPositiveQuotaInBothWindows(requestedQuota)) return { profile: requestedProfile };
-
-    const eligibleProfiles = [requestedProfile];
-    const profileCandidates = eligibleProfiles.map((profile) => ({
-      profileId: profile.profile_id,
-      provider: profile.provider,
-      workspaceType: profile.workspace_type,
-      physicalDirKeySha256: sha256(profile.physical_dir_key),
-    }));
+    if (!waitWhenExhausted) throw createFileSystemError('ERR_CHAT_USAGE_EXHAUSTED');
+    const eligibleProfiles = [requestedProfile, ...eligibleRotationProfiles.filter((profile) => profile !== requestedProfile)];
+    const profileCandidates = eligibleProfiles.map(describeQuotaWaitProfile);
     const knownRefillTimes = eligibleProfiles.map((profile) => {
       const quota = readRemainingQuota(profile);
       if (!quota) return null;
       const exhaustedWindowResets = [];
-      if (quota.fiveHours <= 0) exhaustedWindowResets.push(quota.fiveHoursResetAtMs);
-      if (quota.sevenDays <= 0) exhaustedWindowResets.push(quota.sevenDaysResetAtMs);
+      if (quota.fiveHours <= minimumPercentage) exhaustedWindowResets.push(quota.fiveHoursResetAtMs);
+      if (quota.sevenDays <= minimumPercentage) exhaustedWindowResets.push(quota.sevenDaysResetAtMs);
       return exhaustedWindowResets.length > 0 ? Math.min(...exhaustedWindowResets) : null;
-    }).filter(Number.isFinite);
+    }).filter((deadline) => Number.isFinite(deadline) && deadline > currentTime);
     const earliestRefillAt = knownRefillTimes.length > 0 ? Math.min(...knownRefillTimes) : currentTime + 60_000;
-    const quotaWait = { profileCandidates,
-      nextCheckAtUtc: new Date(earliestRefillAt).toISOString() };
-    if (requestedQuota.fiveHours <= 0 || requestedQuota.sevenDays <= 0) {
-      if (!waitWhenExhausted) throw createFileSystemError('ERR_CHAT_USAGE_EXHAUSTED');
-      return { profile: requestedProfile, quotaWait };
-    }
-    return { profile: requestedProfile };
+    return { profile: requestedProfile, quotaWait: { profileCandidates, nextCheckAtUtc: new Date(earliestRefillAt).toISOString() } };
+  }
+
+  /** Ghim danh tính vật lý của hồ sơ để Watchdog không cấp lượt cho hồ sơ đã rebind. */
+  function describeQuotaWaitProfile(profile) {
+    return { profileId: profile.profile_id, provider: profile.provider, workspaceType: profile.workspace_type,
+      physicalDirKeySha256: sha256(profile.physical_dir_key) };
   }
 
   /** Tìm hồ sơ đã bắt đầu lượt chat và vẫn còn tiến trình đang hoạt động. */
@@ -2887,7 +3012,7 @@ export function createOrchestration({
     if (discoverProviderCapabilities) {
       // Coordinator phải giữ nguyên hồ sơ đang chọn; chỉ chat thông thường mới được dò hồ sơ thay thế.
       const isCoordinatorHandoff = coordinatorHandoffInputs.has(input);
-      const selectedProfileIds = isCoordinatorHandoff
+      const selectedProfileIds = isCoordinatorHandoff || input.sourceRunId
         ? new Set([profile.profile_id]) : allowedQuotaProfileIds;
       const selection = selectChatProfileForQuota(profile,
         { allowedProfileIds: selectedProfileIds, waitWhenExhausted: true, projectIdentifier: context.projectId,
@@ -2909,8 +3034,8 @@ export function createOrchestration({
       if (!['codex', 'antigravity', 'claude'].includes(profile.provider)) {
         throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
       }
-      if (!['plan_only', 'workspace_write'].includes(input.mode) ||
-        (!['codex', 'antigravity'].includes(profile.provider) && input.mode !== 'plan_only')) {
+      if (!['plan_only', 'workspace_write', 'auto_orchestrate'].includes(input.mode) ||
+        (!['codex', 'antigravity'].includes(profile.provider) && input.mode === 'workspace_write')) {
         throw createFileSystemError('ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED');
       }
       if (process.platform !== 'win32') throw createFileSystemError('ERR_CHAT_NATIVE_PLATFORM_UNSUPPORTED');
@@ -2923,7 +3048,7 @@ export function createOrchestration({
     }
     const task = context.task ?? null;
     const taskId = task?.task_id ?? input.taskId ?? null;
-    if (input.mode === 'plan_only' && input.laneId !== undefined) throw createFileSystemError('ERR_CHAT_PLAN_ONLY_READ_ONLY');
+    if (input.mode !== 'workspace_write' && input.laneId !== undefined) throw createFileSystemError('ERR_CHAT_PLAN_ONLY_READ_ONLY');
     if (input.mode === 'workspace_write' && (!taskId || !isSafeId(input.laneId))) {
       throw createFileSystemError('ERR_CHAT_LANE_REQUIRED');
     }
@@ -2937,14 +3062,17 @@ export function createOrchestration({
     const slot = { role: selectedRole, provider: profile.provider, model: input.model, effort: input.effort, workerCount: 1 };
     const policyOptions = { policy, presetId: policy.defaultPreset, slot, scope, nowUtcMs: now(), autoFallbackSunset: false };
     const allowLegacyFixture = usesFixtureExecutor || typeof m32.windowsChatProcessRunner === 'function';
+    // Tiền kiểm giữ cổng auth và model. Chỉ xét ngưỡng quota sau bước chọn hồ sơ hoặc lịch chờ.
     const evaluation = checkExecutionTuple(profile, context.projectId, slot, input.fast,
-      { allowLegacyFixture, waitingForQuota: Boolean(quotaWait) });
+      { allowLegacyFixture, waitingForQuota: !discoverProviderCapabilities || Boolean(quotaWait),
+        interactiveChatQuotaFloorPercent: DEFAULT_OWNER_ROTATION_POLICY.thresholdPercent });
     const validatedSlot = validateExecutionSlot(policyOptions, evaluation);
     validatedSlot.antigravityRawVariant = evaluation.rawVariant;
     let workspaceAuthorization = null;
     let projectRoot = context.projectRoot;
     let executablePath;
     let absoluteHelperPath;
+    let antigravityOutputFormat = 'text';
     if (!usesFixtureExecutor) {
       const providerAdapter = policy.providers[profile.provider];
       const configuredExecutable = m32.executables?.[providerAdapter.cli];
@@ -2963,11 +3091,12 @@ export function createOrchestration({
       if (hashProjectRoot(physicalProjectRoot) !== context.projectId) throw createFileSystemError('ERR_PROJECT_MISMATCH');
       projectRoot = physicalProjectRoot;
       // Kiểm khả năng dùng hồ sơ đã chọn trước khi chuyển nội dung chat cho Antigravity.
-      if (profile.provider === 'antigravity' && !usesAntigravityWindowsSubsystem && discoverProviderCapabilities &&
-        !quotaWait &&
-        !discoverAntigravityChatCapabilities({ executablePath, workingDirectory: physicalProjectRoot,
-          environment: isolatedCliEnv(providerAdapter.profileEnv, profile.auth_dir), requireEffortFlag: !evaluation.rawVariant }).supported) {
-        throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
+      if (profile.provider === 'antigravity' && !usesAntigravityWindowsSubsystem && discoverProviderCapabilities && !quotaWait) {
+        const capability = discoverAntigravityChatCapabilities({ executablePath, workingDirectory: physicalProjectRoot,
+          environment: isolatedCliEnv(providerAdapter.profileEnv, profile.auth_dir), requireEffortFlag: !evaluation.rawVariant,
+          spawnSyncProcess: m32.antigravityChatHelpProcess });
+        if (!capability.supported) throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
+        antigravityOutputFormat = capability.outputFormat;
       }
       if (input.mode === 'workspace_write') {
         workspaceAuthorization = authorizeWorkspaceWrite({ ...input, taskId, validatedSlot }, physicalProjectRoot,
@@ -2979,33 +3108,30 @@ export function createOrchestration({
     validateChatFileReferences(input.fileRefs ?? [], projectRoot);
     if (!usesFixtureExecutor) {
       let resumableProfiles = [profile];
-      if (profile.provider === 'codex' && input.mode === 'workspace_write') {
-        const alternateProfiles = allowSameProviderAutomaticRotation
-          ? db.prepare(`
+      if (['codex', 'antigravity'].includes(profile.provider) && !coordinatorHandoffInputs.has(input)) {
+        const alternateProfiles = isSameProviderAutomaticRotationEnabled()
+          ? listPermittedPaidRotationProfiles(profile, db.prepare(`
               SELECT * FROM account_profiles
               WHERE (project_id = ? OR project_id = '${GLOBAL_ACCOUNT_POOL_PROJECT_ID}')
-                AND provider = ? AND workspace_type = ? AND status = 'ACTIVE'
-                AND physical_dir_key <> ? AND (cooldown_until_utc IS NULL OR cooldown_until_utc <= ?)
+                AND provider = ? AND status = 'ACTIVE' AND physical_dir_key <> ?
               ORDER BY priority DESC, profile_id
-            `).all(context.projectId, profile.provider, profile.workspace_type, profile.physical_dir_key, iso())
+            `).all(context.projectId, profile.provider, profile.physical_dir_key),
+          context.projectId)
           : [];
         // Khi tắt xoay tự động mặc định (POL-04), chỉ giữ chính hồ sơ gốc; không ghi hồ sơ thay thế cùng nhà cung cấp.
         resumableProfiles = [profile, ...alternateProfiles];
       }
-      const resumeProfileCandidates = resumableProfiles.map((candidate) => ({
-        ['profileId']: candidate.profile_id,
-        provider: candidate.provider,
-        workspaceType: candidate.workspace_type,
-        physicalDirKeySha256: sha256(candidate.physical_dir_key),
-      }));
+      const resumeProfileCandidates = resumableProfiles.map(describeQuotaWaitProfile);
       const resolvedFastMode = resolveDispatchFastMode({ provider: profile.provider,
         workspaceType: profile.workspace_type, profileFastMode: profile.fast_mode, policy, nowUtcMs: now() });
-      return { ...input, provider: profile.provider, profileId: profile.profile_id,
+      return { ...input, quotaRotationSourceProfile: automaticHandoffSourceProfiles.get(input),
+        automaticCoordinatorHandoff: coordinatorHandoffInputs.has(input), provider: profile.provider, profileId: profile.profile_id,
         workspaceType: profile.workspace_type, projectRoot, validatedSlot,
         ...(workspaceAuthorization ? { approvedWorkingRoot: workspaceAuthorization.workingRoot,
           approvedWorkingRootIdentity: workspaceAuthorization.identity } : {}),
-        nativeChatTransport: true, executablePath, absoluteHelperPath,
-        resumeSavedProviderSession: input.mode === 'workspace_write' && watchdogResumeInputs.has(input),
+        nativeChatTransport: true, executablePath, absoluteHelperPath, antigravityOutputFormat,
+        resumeSavedProviderSession: watchdogResumeInputs.has(input),
+        automaticCheckpointResume: quotaCheckpointResumeInputs.has(input),
         fastModeEnabled: input.fast && resolvedFastMode.enabled, attachmentFiles,
         resumeProfileCandidates,
         ...(quotaWait ? { quotaWait } : {}) };
@@ -3016,14 +3142,15 @@ export function createOrchestration({
         throw createFileSystemError('ERR_CHAT_LANE_NOT_APPROVED');
       }
     }
-    return { ...input, provider: profile.provider, profileId: profile.profile_id,
+    return { ...input, quotaRotationSourceProfile: automaticHandoffSourceProfiles.get(input),
+      automaticCoordinatorHandoff: coordinatorHandoffInputs.has(input), provider: profile.provider, profileId: profile.profile_id,
       workspaceType: profile.workspace_type, projectRoot: context.projectRoot, validatedSlot, attachmentFiles,
       ...(quotaWait ? { quotaWait } : {}) };
   }
 
   /** Chạy CLI chỉ đọc hoặc Codex ghi workspace qua Job Win32 và hồ sơ đã cấp lease. */
   async function executeWindowsNativeChat(input) {
-    if (!['plan_only', 'workspace_write'].includes(input.mode)) {
+    if (!['plan_only', 'workspace_write', 'auto_orchestrate'].includes(input.mode)) {
       throw createFileSystemError('ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED');
     }
     const profile = getProfile.get(input.profileId, input.projectId);
@@ -3035,7 +3162,7 @@ export function createOrchestration({
       throw createFileSystemError('ERR_CHAT_PRODUCTION_PROVIDER_UNSUPPORTED');
     }
     const usesAntigravityWindowsSubsystem = resolveAccountProfileTransport(antigravityWindowsSubsystemProfiles, profile) === 'wsl_isolated';
-    if (!['codex', 'antigravity'].includes(profile.provider) && input.mode !== 'plan_only') {
+    if (!['codex', 'antigravity'].includes(profile.provider) && input.mode === 'workspace_write') {
       throw createFileSystemError('ERR_CHAT_PRODUCTION_MODE_UNSUPPORTED');
     }
     if (profile.provider !== 'codex' && ((input.attachmentIds?.length ?? 0) > 0 || (input.fileRefs?.length ?? 0) > 0)) {
@@ -3132,7 +3259,7 @@ export function createOrchestration({
         }
         workingDirectory = workspace.workingRoot;
         sandboxMode = accessLevel === 'full' ? 'danger-full-access' : 'workspace-write';
-        if (input.sourceRunId) {
+        if (input.sourceRunId && !input.automaticCheckpointResume) {
           const saved = validateCodexHandoffSource(input, { projectRoot: physicalProjectRoot, claimedByRunId: input.runId,
             sameProfileResume: input.resumeSavedProviderSession === true });
           if (input.resumeSavedProviderSession) resumedThreadIdentifier = saved.providerCheckpoint.threadId;
@@ -3143,7 +3270,15 @@ export function createOrchestration({
           chatFileHistoryCapture = null;
         }
       }
+      if (input.automaticCheckpointResume) {
+        const checkpoint = validateAutomaticChatCheckpoint(input, physicalProjectRoot, input.runId);
+        // Chỉ Codex có cú pháp resume đã xác minh và dùng thread cũ trên chính hồ sơ đã tạo nó.
+        if (input.resumeSavedProviderSession && checkpoint.provider === 'codex') {
+          resumedThreadIdentifier = checkpoint.threadId;
+        }
+      }
       let commandArguments;
+      let outputFormat;
       let runnerEnvironment = isolatedCliEnv(providerAdapter.profileEnv, profile.auth_dir);
       let runnerAbortSignal = input.signal;
       if (usesAntigravityWindowsSubsystem) {
@@ -3190,6 +3325,7 @@ export function createOrchestration({
         });
         antigravityWindowsSubsystemChatUnitName = launch.unitName;
         commandArguments = launch.commandArguments;
+        outputFormat = launch.outputFormat;
         runnerEnvironment = isolatedCliEnv(null, authDirectory.canonicalDir);
         if (input.signal.aborted) {
           releaseLease();
@@ -3223,7 +3359,8 @@ export function createOrchestration({
       } else if (profile.provider === 'codex') {
         const imageArguments = imagePaths.flatMap((imagePath) => ['--image', imagePath]);
         // Bỏ dò Git sau khi mode và thư mục vật lý đã được xác thực để Codex nhận dự án Plain.
-        commandArguments = ['exec', ...imageArguments, ...(input.onProviderEvent ? ['--json'] : []),
+        outputFormat = 'json';
+        commandArguments = ['exec', ...imageArguments, '--json',
           '--sandbox', sandboxMode, '--skip-git-repo-check',
           '--model', input.validatedSlot.model, '-c',
           'model_reasoning_effort=' + JSON.stringify(input.validatedSlot.effort)];
@@ -3239,11 +3376,12 @@ export function createOrchestration({
       } else if (profile.provider === 'antigravity') {
         // Áp đúng --mode và --settings theo tổ hợp (chỉ đọc / ghi làn cách ly) × (An toàn / Toàn quyền).
         const permissionSettings = resolveAntigravityPermissionSettings({ workspaceWrite: writeWorkspace, accessLevel });
+        outputFormat = input.antigravityOutputFormat ?? 'text';
         commandArguments = ['--mode', writeWorkspace ? 'auto' : 'plan', '--sandbox', '--disable-slash-commands',
           '--app-data-dir', profile.auth_dir, ...buildAntigravityModelArguments(input.validatedSlot.model,
             input.validatedSlot.effort, input.validatedSlot.antigravityRawVariant),
           '--settings', permissionSettings,
-          '--input-format', 'text', '--output-format', 'text'];
+          '--input-format', 'text', '--output-format', outputFormat];
       } else {
         // Claude chỉ thấy công cụ đọc; không nạp MCP hoặc lệnh tùy chọn từ project.
         commandArguments = ['--print', '--permission-mode', 'plan', '--tools', 'Read,Glob,Grep',
@@ -3277,18 +3415,19 @@ export function createOrchestration({
         environment: runnerEnvironment,
         standardInput,
         provider: profile.provider,
+        outputFormat,
+        onActivity: input.onActivity,
+        onCheckpoint: input.onCheckpoint,
         abortSignal: runnerAbortSignal,
         beforeSpawn: () => revalidateChatBeforeSpawn(input),
-        ...(input.onProviderEvent ? {
-          /** Với Codex ghi workspace, chỉ sự kiện lượt chạy do CLI phát mới bật nhãn. */
-          onProviderEvent(event) {
-            input.onProviderEvent(event);
-            if (event.type === 'turn.started') markChatProfileInUse();
-          },
-        } : {}),
+        /** Nhận sự kiện bắt đầu thật và chuyển tiếp checkpoint theo hãng. */
+        onProviderEvent(event) {
+          input.onProviderEvent?.(event);
+          if (event.type === 'turn.started' || event.event === 'init') markChatProfileInUse();
+        },
         /** Gửi đầu ra chat và nhận diện hoạt động của CLI chưa dùng giao thức có sự kiện. */
         onStandardOutput(text) {
-          if (!input.onProviderEvent && text.length > 0) markChatProfileInUse();
+          if (text.length > 0) markChatProfileInUse();
           input.onOutput(text);
         },
       });
@@ -3361,6 +3500,26 @@ export function createOrchestration({
     return taskId === null ? requireChatOwnerProject(token, projectId) : requireChatProjectTask(token, projectId, taskId);
   }
 
+  /** Chỉ đọc gốc đang mở hoặc gốc đã gắn với phiên Owner, không tự đổi dự án theo payload. */
+  function viewProjectFile(token, input) {
+    const session = requireOwnerSessionOnly(token);
+    const activeRoot = verifyPhysicalProjectRoot(getActiveProjectRoot());
+    const activeProjectIdentifier = activeRoot && hashProjectRoot(activeRoot);
+    const companyOwnsRequestedProject = input.projectId === session.orchestrator_project_id &&
+      ['ACTIVE', 'HIBERNATED_WAITING_RESET'].includes(session.supervisor_state);
+    if (!isSha256(input.projectId) || (input.projectId !== activeProjectIdentifier && !companyOwnsRequestedProject)) {
+      throw createFileSystemError('ERR_FILE_VIEW_FORBIDDEN');
+    }
+    const project = findKnownProjectById(input.projectId);
+    if (!project) throw createFileSystemError('ERR_FILE_VIEW_FORBIDDEN');
+    const isPortable = fileSystem.existsSync(filePath.join(harnessApplicationRoot, '.portable'));
+    return readProjectFileContent(input.path, {
+      physicalProjectRoot: project.projectRoot,
+      harnessRepositoryRoot: isPortable ? harnessApplicationRoot : harnessSourceRoot,
+      isPortable,
+    });
+  }
+
   /** Lưu định danh phiên và generation, không lưu bearer vào checkpoint. */
   function captureCheckpointAuthority(context, input) {
     const session = context.session;
@@ -3372,6 +3531,7 @@ export function createOrchestration({
     const current = getSession.get(session.token);
     const lane = input.laneId ? getLaneForDiff.get(input.laneId) : null;
     return { sessionIdentifier: current.session_id, generation: current.orchestrator_generation,
+      ...(current.orchestrator_project_id === null ? { standaloneProjectIdentifier: context.projectId } : {}),
       laneGeneration: lane?.dispatched_generation ?? null };
   }
 
@@ -3380,20 +3540,117 @@ export function createOrchestration({
     if (closing) return;
     const wait = chatStreamRunner.getUsageWait(runIdentifier);
     if (!wait || !['WAITING', 'MID_RUN_PAUSED'].includes(wait.state)) return;
-    const profileIdentifier = wait.state === 'MID_RUN_PAUSED' ? wait.profile_reference : wait.requested_profile_id;
-    const profile = getProfile.get(profileIdentifier, wait.project_id);
-    if (!profile || profile.status !== 'ACTIVE') return;
-    const snapshot = readLatestProfileUsage(profileIdentifier);
-    if (['AUTH_REQUIRED', 'POLICY_SUSPENDED'].includes(snapshot?.errorCategory)) return;
-    const reset = wait.state === 'MID_RUN_PAUSED' ? findEarliestFutureResetTimestamp(snapshot, now()) : null;
+    const profileIdentifier = wait.state === 'MID_RUN_PAUSED'
+      ? wait.profile_reference || wait.requested_profile_id : wait.requested_profile_id;
     const reportedReset = Date.parse(checkAtUtc);
-    globalAccountPool.watchdog.trackProfileAt(profileIdentifier, reset ?? reportedReset);
+    const jitterCandidate = readChatRotationJitterCandidate(wait);
+    if (jitterCandidate) {
+      armChatRotationJitter(runIdentifier, jitterCandidate);
+      return;
+    }
+    const midRunPause = wait.state === 'MID_RUN_PAUSED';
+    const followAlternates = midRunPause ? isOwnerEnabledSameProviderPaidRotation() : isSameProviderAutomaticRotationEnabled();
+    if (midRunPause && followAlternates && schedulePausedChatRotation(wait)) return;
+    const identifiers = followAlternates && Array.isArray(wait.profileCandidates)
+      ? wait.profileCandidates.map((candidate) => candidate.profileId) : [profileIdentifier];
+    let earliestCheck = Infinity;
+    // Mỗi hồ sơ dùng mốc riêng, để hồ sơ thứ hai có thể thức trước hồ sơ ban đầu.
+    for (const candidateIdentifier of identifiers) {
+      const profile = getProfile.get(candidateIdentifier, wait.project_id);
+      if (!profile || !isSavedQuotaProfile(wait, profile)) continue;
+      const snapshot = readLatestProfileUsage(candidateIdentifier);
+      if (['AUTH_REQUIRED', 'POLICY_SUSPENDED'].includes(snapshot?.errorCategory)) continue;
+      const reading = readVerifiedChatUsage(profile, snapshot, now());
+      const needsRefill = reading && Math.min(reading.fiveHours.remainingPct, reading.sevenDays.remainingPct) <=
+        DEFAULT_OWNER_ROTATION_POLICY.thresholdPercent;
+      const reset = followAlternates && needsRefill || wait.state === 'MID_RUN_PAUSED'
+        ? findEarliestFutureResetTimestamp(snapshot, now()) : null;
+      const nextCheck = reset ?? Math.max(now(), reportedReset);
+      earliestCheck = Math.min(earliestCheck, nextCheck);
+      globalAccountPool.watchdog.trackProfileAt(candidateIdentifier, nextCheck);
+    }
+    if (Number.isFinite(earliestCheck)) {
+      const resumeAtUtc = new Date(earliestCheck).toISOString();
+      const updated = db.prepare(
+        "UPDATE chat_usage_waits SET next_check_at_utc = ?, updated_at = ? " +
+        "WHERE run_id = ? AND state IN ('WAITING', 'MID_RUN_PAUSED')",
+      ).run(resumeAtUtc, iso(), runIdentifier);
+      if (updated.changes !== 1) return;
+      chatStreamRunner.publishRunStatus(wait.project_id, { taskId: wait.task_id, runId: wait.run_id,
+        status: wait.run_status, nextCheckAtUtc: resumeAtUtc,
+        rotationNotice: { reason: 'WATCHDOG_WAIT', fromProfileId: profileIdentifier, resumeAtUtc } });
+    }
+  }
+
+  /** Ghi mốc jitter cùng checkpoint PAUSED_QUOTA trước khi hẹn lượt kiểm hồ sơ đích. */
+  function schedulePausedChatRotation(waitingRun) {
+    const source = getProfile.get(waitingRun.profile_reference, waitingRun.project_id);
+    const saved = waitingRun.chatInput;
+    if (!saved || !isSavedQuotaProfile(waitingRun, source)) return false;
+    const alternates = waitingRun.profileCandidates
+      .filter((candidate) => candidate.profileId !== source.profile_id && (!candidate.minimumUsageObservedAtUtc ||
+        Date.parse(readLatestProfileUsage(candidate.profileId)?.observedAtUtc) > Date.parse(candidate.minimumUsageObservedAtUtc)))
+      .map((candidate) => getProfile.get(candidate.profileId, waitingRun.project_id))
+      .filter((profile) => isSavedQuotaProfile(waitingRun, profile));
+    const target = selectQuotaAlternateProfile(source, alternates, {
+      projectIdentifier: waitingRun.project_id, model: saved.model, effort: saved.effort,
+    });
+    if (!target) return false;
+    const resumeAtUtc = new Date(now() + readRotationJitterMilliseconds()).toISOString();
+    const rotationDataClassification = readProjectDataClassification(waitingRun.project_id);
+    const profileCandidates = waitingRun.profileCandidates.map((candidate) => candidate.profileId === target.profile_id
+      ? { ...candidate, rotationReadyAtUtc: resumeAtUtc, rotationDataClassification } : candidate);
+    const updated = db.prepare(`
+      UPDATE chat_usage_waits SET profile_candidates_json = ?, next_check_at_utc = ?, updated_at = ?
+      WHERE run_id = ? AND state = 'MID_RUN_PAUSED' AND profile_candidates_json = ?
+    `).run(JSON.stringify(profileCandidates), resumeAtUtc, iso(), waitingRun.run_id, waitingRun.profile_candidates_json);
+    if (updated.changes !== 1) return false;
+    chatStreamRunner.publishRunStatus(waitingRun.project_id, { taskId: waitingRun.task_id, runId: waitingRun.run_id,
+      status: 'PAUSED_QUOTA', reason: 'ROTATION_JITTER_COOLDOWN', nextCheckAtUtc: resumeAtUtc,
+      rotationNotice: { reason: 'ROTATION_JITTER_COOLDOWN', fromProfileId: source.profile_id,
+        toProfileId: target.profile_id, resumeAtUtc } });
+    armChatRotationJitter(waitingRun.run_id, readChatRotationJitterCandidate({ profileCandidates }));
+    return true;
   }
 
   /** Đọc số đo mới nhất đã lưu cho đúng hồ sơ. */
   function readLatestProfileUsage(profileIdentifier) {
     return JSON.parse(db.prepare('SELECT payload_json FROM usage_probe_snapshots WHERE profile_id = ? ORDER BY snapshot_id DESC LIMIT 1')
       .get(profileIdentifier)?.payload_json ?? 'null');
+  }
+
+  /** Kiểm claim, hồ sơ và hậu ảnh của đúng lane trước khi tiếp tục checkpoint đã lưu. */
+  function validateAutomaticChatCheckpoint(input, projectRoot, claimedByRunIdentifier = null) {
+    const source = chatStreamRunner.getUsageWait(input.sourceRunId);
+    const saved = source?.chatInput;
+    const sourceProfile = source && getProfile.get(source.profile_reference, input.projectId);
+    const targetProfile = getProfile.get(input.profileId, input.projectId);
+    const expectedState = claimedByRunIdentifier === null ? 'MID_RUN_PAUSED' : 'DISPATCHED';
+    if (source?.run_status !== 'PAUSED_QUOTA' || source.state !== expectedState ||
+      (claimedByRunIdentifier !== null && source.claim_id !== claimedByRunIdentifier) ||
+      source.project_id !== input.projectId || source.task_id !== input.taskId || source.session_id !== input.taskId ||
+      !saved || saved.mode !== input.mode || (saved.laneId ?? null) !== (input.laneId ?? null) ||
+      saved.model !== input.model || saved.effort !== input.effort || saved.fast !== input.fast ||
+      !sourceProfile || sourceProfile.provider !== targetProfile?.provider ||
+      !isSavedQuotaProfile(source, sourceProfile) || !isSavedQuotaProfile(source, targetProfile)) {
+      throw createFileSystemError('ERR_CHAT_HANDOFF_CHECKPOINT_UNAVAILABLE');
+    }
+    if (!readCheckpointOwner(source, targetProfile)) throw createFileSystemError('ERR_CHAT_HANDOFF_CHECKPOINT_UNAVAILABLE');
+    const checkpoint = source.providerCheckpoint;
+    if (checkpoint && checkpoint.provider !== sourceProfile.provider) {
+      throw createFileSystemError('ERR_CHAT_HANDOFF_CHECKPOINT_UNAVAILABLE');
+    }
+    if (saved.mode === 'workspace_write') {
+      const history = readTrustedChatFileHistory({ projectId: input.projectId, projectRoot },
+        input.taskId, input.sourceRunId, null, { allowNoChanges: true, allowDeletions: true });
+      if (history.history.lane_id !== input.laneId || history.changes.some((change) => change.after === null
+        ? inspectTreePath(history.workspaceRoot, change.relativePath).kind !== 'absent'
+        : !matchesCurrentChatFileHistoryAfterImage(history.workspaceRoot, change))) {
+        throw createFileSystemError('ERR_CHAT_HANDOFF_FILES_CHANGED');
+      }
+    }
+    return { provider: sourceProfile.provider,
+      threadId: isChatAttachmentUuid(checkpoint?.threadId) ? checkpoint.threadId : undefined };
   }
 
   /** Đối chiếu danh tính vật lý của hồ sơ theo checkpoint trước khi chạy lại. */
@@ -3405,20 +3662,139 @@ export function createOrchestration({
         candidate.physicalDirKeySha256 === sha256(profile.physical_dir_key));
   }
 
-  /** Tiếp tục bằng đúng phiên, project, task, lane và generation đã chốt lúc tạo lượt. */
-  function resumePausedChatFromWatchdog(waitingRun, profile) {
+  /** Đọc hồ sơ đích và giờ kết thúc jitter đã lưu cùng lượt chờ, kể cả sau restart. */
+  function readChatRotationJitterCandidate(waitingRun) {
+    if (!Array.isArray(waitingRun?.profileCandidates)) return null;
+    return waitingRun.profileCandidates.find((candidate) =>
+      Number.isFinite(Date.parse(candidate?.rotationReadyAtUtc))) ?? null;
+  }
+
+  /** Đặt giờ kiểm lại hồ sơ đã chọn. Timer vẫn gọi kiểm tra khi hồ sơ đích vừa bị tắt hoặc gỡ. */
+  function armChatRotationJitter(runIdentifier, candidate) {
+    if (closing || chatRotationTimers.has(runIdentifier)) return;
+    const readyAt = Date.parse(candidate.rotationReadyAtUtc);
+    const scheduleTimer = m32.schedule ?? setTimeout;
+    const timer = scheduleTimer(() => {
+      chatRotationTimers.delete(runIdentifier);
+      if (closing) return;
+      if (now() < readyAt) {
+        armChatRotationJitter(runIdentifier, candidate);
+        return;
+      }
+      void checkChatRotationAfterJitter(runIdentifier, candidate, readyAt).catch((error) => {
+        if (!closing) audit('CHAT_QUOTA_RESUME_BLOCKED', 'system', runIdentifier, {},
+          error?.code ?? 'ERR_CHAT_USAGE_RESUME_REJECTED');
+      });
+    }, Math.max(1, readyAt - now()));
+    timer?.unref?.();
+    chatRotationTimers.set(runIdentifier, timer);
+  }
+
+  /** Dọn bộ hẹn giờ của một lượt khi đã kết thúc bước chờ. */
+  function clearChatRotationJitter(runIdentifier) {
+    if (!chatRotationTimers.has(runIdentifier)) return;
+    const timer = chatRotationTimers.get(runIdentifier);
+    chatRotationTimers.delete(runIdentifier);
+    if (typeof timer === 'function') timer();
+    else (m32.cancelSchedule ?? clearTimeout)(timer);
+  }
+
+  /** Hủy các lịch xoay và lời bàn giao đang chờ khi runtime đóng. */
+  function stopChatRotationTimers() {
+    rotationShutdown.abort();
+    // Dọn cả những lượt đang đợi trên SQLite. Lần khởi động sau sẽ đọc lại mốc đã lưu.
+    for (const runIdentifier of chatRotationTimers.keys()) clearChatRotationJitter(runIdentifier);
+  }
+
+  /** Bỏ mốc jitter đã qua và giao lại cho Watchdog các hồ sơ vẫn đủ quyền theo dõi. */
+  function restoreChatRotationWatchdog(waitingRun, eligibleProfiles, minimumUsageObservedAtUtc) {
+    const sourceProfileIdentifier = waitingRun.state === 'MID_RUN_PAUSED'
+      ? waitingRun.profile_reference : waitingRun.requested_profile_id;
+    const profileCandidates = waitingRun.profileCandidates.filter((candidate) =>
+      candidate.profileId === sourceProfileIdentifier ||
+      eligibleProfiles.some((profile) => profile.profile_id === candidate.profileId))
+      .map(({ rotationReadyAtUtc, rotationDataClassification, ...savedProfile }) => {
+        // Callback Watchdog đến muộn vẫn phải dùng số đo sau mốc jitter vừa kết thúc.
+        return savedProfile.profileId === sourceProfileIdentifier
+          ? savedProfile : { ...savedProfile, minimumUsageObservedAtUtc };
+      });
+    const currentTime = now();
+    const originalReset = eligibleProfiles.length === 0
+      ? findEarliestFutureResetTimestamp(readLatestProfileUsage(sourceProfileIdentifier), currentTime) : null;
+    const nextCheckAtUtc = new Date(originalReset ?? currentTime + 60_000).toISOString();
+    const updated = db.prepare(`UPDATE chat_usage_waits SET profile_candidates_json = ?, next_check_at_utc = ?, updated_at = ?
+      WHERE run_id = ? AND state = ? AND profile_candidates_json = ?`)
+      .run(JSON.stringify(profileCandidates), nextCheckAtUtc, iso(),
+        waitingRun.run_id, waitingRun.state, waitingRun.profile_candidates_json);
+    if (updated.changes === 1) scheduleChatUsageWait(waitingRun.run_id, nextCheckAtUtc);
+  }
+
+  /** Phiên đang hẹn xoay phải dừng nếu dự án vừa chuyển sang phân loại mật. */
+  function becameWorkConfidential(projectIdentifier, previousClassification) {
+    return previousClassification !== 'WORK_CONFIDENTIAL' &&
+      readProjectDataClassification(projectIdentifier) === 'WORK_CONFIDENTIAL';
+  }
+
+  /** Kiểm quyền trước khi đo đích, rồi chỉ giao lượt cho runner bằng số đo từ sau mốc jitter. */
+  async function checkChatRotationAfterJitter(runIdentifier, candidate, readyAt) {
+    const waitingRun = chatStreamRunner.getUsageWait(runIdentifier);
+    const currentCandidate = readChatRotationJitterCandidate(waitingRun);
+    if (!['WAITING', 'MID_RUN_PAUSED'].includes(waitingRun?.state) || currentCandidate?.profileId !== candidate.profileId ||
+      currentCandidate?.rotationReadyAtUtc !== candidate.rotationReadyAtUtc) return;
+    /** Đọc lại binding và chính sách. Entitlement Antigravity có thể cần phép đo mới để xác minh lại. */
+    function readPermittedAlternates() {
+      if (closing || !isSameProviderAutomaticRotationEnabled() || !isOwnerEnabledSameProviderPaidRotation() ||
+        becameWorkConfidential(waitingRun.project_id, currentCandidate.rotationDataClassification)) return [];
+      const sourceProfileIdentifier = waitingRun.state === 'MID_RUN_PAUSED'
+        ? waitingRun.profile_reference : waitingRun.requested_profile_id;
+      const original = getProfile.get(sourceProfileIdentifier, waitingRun.project_id);
+      if (!isSavedQuotaProfile(waitingRun, original)) return [];
+      const alternates = waitingRun.profileCandidates
+        .filter((savedProfile) => savedProfile.profileId !== original.profile_id)
+        .map((savedProfile) => getProfile.get(savedProfile.profileId, waitingRun.project_id))
+        .filter((profile) => isSavedQuotaProfile(waitingRun, profile));
+      return listPermittedPaidRotationProfiles(original, alternates, waitingRun.project_id);
+    }
+    try {
+      let target = readPermittedAlternates().find((profile) => profile.profile_id === candidate.profileId);
+      if (!target) return;
+      // Nếu Watchdog đang đo cùng hồ sơ, đợi nhả lease rồi chỉ dùng kết quả còn đủ thời gian để dispatch.
+      const pendingProbe = probePromises.get(candidate.profileId);
+      if (pendingProbe) await pendingProbe.catch(() => {});
+      target = readPermittedAlternates().find((profile) => profile.profile_id === candidate.profileId);
+      if (!target) return;
+      let snapshot = readLatestProfileUsage(candidate.profileId);
+      const hasFreshReading = snapshot?.probeStatus === 'LIVE' && Date.parse(snapshot.observedAtUtc) >= readyAt &&
+        Date.parse(snapshot.validUntilUtc) > now() + 5_000;
+      if (!hasFreshReading) ({ usage: snapshot } = await probeProfile(target, { forceRefresh: true }));
+      if (snapshot?.probeStatus === 'LIVE' && Date.parse(snapshot.observedAtUtc) >= readyAt &&
+        readPermittedAlternates().some((profile) => profile.profile_id === candidate.profileId)) {
+        handleProfileUsageSnapshot(candidate.profileId, snapshot, null, false, { rotationWait: waitingRun });
+      }
+    } finally {
+      if (!closing) restoreChatRotationWatchdog(waitingRun, readPermittedAlternates(),
+        waitingRun.state === 'MID_RUN_PAUSED' ? iso() : currentCandidate.rotationReadyAtUtc);
+    }
+  }
+
+  /** Xác minh phiên, project, task và generation đã chốt khi tạo checkpoint. */
+  function readCheckpointOwner(waitingRun, profile) {
     const saved = waitingRun.chatInput;
     const authority = waitingRun.checkpointAuthority;
-    const readOnly = saved?.mode === 'plan_only' && saved.laneId === null;
+    const readOnly = ['plan_only', 'auto_orchestrate'].includes(saved?.mode) && saved.laneId === null;
     if (!authority || !saved || (!readOnly && !isSafeId(saved.laneId)) ||
       (saved.taskId !== null && saved.taskId !== waitingRun.task_id) ||
-      waitingRun.session_id !== waitingRun.task_id) return false;
+      waitingRun.session_id !== waitingRun.task_id) return null;
     const owner = db.prepare("SELECT * FROM sessions WHERE session_id = ? AND role = 'OWNER'").get(authority.sessionIdentifier);
-    if (!owner || owner.orchestrator_project_id !== waitingRun.project_id) return false;
+    if (!owner) return null;
+    const openRoot = owner.orchestrator_project_id === null && authority.standaloneProjectIdentifier === waitingRun.project_id
+      ? verifyPhysicalProjectRoot(getActiveProjectRoot()) : null;
+    if (owner.orchestrator_project_id !== waitingRun.project_id &&
+      (!openRoot || hashProjectRoot(openRoot) !== waitingRun.project_id)) return null;
     if (!readOnly) {
       const lane = getLaneForDiff.get(saved.laneId);
       if (!lane || lane.task_id !== waitingRun.task_id || lane.status === 'INTEGRATED' ||
-        (lane.dispatched_generation ?? null) !== authority.laneGeneration) return false;
+        (lane.dispatched_generation ?? null) !== authority.laneGeneration) return null;
     }
     if (owner.orchestrator_generation !== authority.generation) {
       // Một chu kỳ ngủ/thức của cùng hồ sơ tăng generation hai lần và để lại checkpoint ở bước giữa.
@@ -3428,25 +3804,31 @@ export function createOrchestration({
       if (owner.orchestrator_generation !== authority.generation + 2 ||
         owner.supervisor_state !== 'ACTIVE' || owner.active_profile_id !== profile.profile_id ||
         !transition || transition.project_id !== waitingRun.project_id ||
-        transition.from_profile_id !== profile.profile_id || transition.to_profile_id !== null) return false;
+        transition.from_profile_id !== profile.profile_id || transition.to_profile_id !== null) return null;
     }
+    return owner;
+  }
 
+  /** Claim checkpoint bằng quyền đã lưu và chuyển phần việc còn dở sang đúng hồ sơ. */
+  function resumePausedChatFromWatchdog(waitingRun, profile, rotationSource = null) {
+    const owner = readCheckpointOwner(waitingRun, profile);
+    if (!owner) return false;
+    const saved = waitingRun.chatInput;
+    const readOnly = saved.mode !== 'workspace_write';
     const context = authorizeChatRequest(owner.token, waitingRun.project_id, waitingRun.task_id);
     const sourceRunIdentifier = waitingRun.run_id;
     const input = { ...saved, taskId: waitingRun.task_id, ['requestId']: 'quota-reset-' + sourceRunIdentifier,
       sourceRunId: sourceRunIdentifier, ['profileId']: profile.profile_id,
       text: 'Tiếp tục công việc đang dở từ checkpoint đã lưu trước khi hết hạn mức.' };
-    if (readOnly) {
-      delete input.laneId;
-      const partialAnswer = readChatRunMessageText(sourceRunIdentifier, 'ASSISTANT');
-      input.text += '\n\nYêu cầu trước đó:\n' + saved.text.slice(0, MAXIMUM_COORDINATOR_REQUEST_CONTEXT_CHARACTERS) +
-        '\n\nCâu trả lời đã lưu:\n' + partialAnswer.slice(-MAXIMUM_COORDINATOR_PARTIAL_CONTEXT_CHARACTERS);
-    }
-    watchdogResumeInputs.add(input);
+    if (readOnly) delete input.laneId;
+    const partialAnswer = readChatRunMessageText(sourceRunIdentifier, 'ASSISTANT');
+    input.text += '\n\nYêu cầu trước đó:\n' + saved.text.slice(0, MAXIMUM_COORDINATOR_REQUEST_CONTEXT_CHARACTERS) +
+      '\n\nCâu trả lời đã lưu:\n' + partialAnswer.slice(-MAXIMUM_COORDINATOR_PARTIAL_CONTEXT_CHARACTERS);
+    quotaCheckpointResumeInputs.add(input);
+    if (rotationSource) automaticHandoffSourceProfiles.set(input, rotationSource);
+    else watchdogResumeInputs.add(input);
     const resumed = chatStreamRunner.resume(owner.token, input, {
-      validateSource: readOnly ? undefined : () => validateCodexHandoffSource(input, {
-        projectRoot: context.projectRoot, sameProfileResume: true,
-      }),
+      validateSource: () => validateAutomaticChatCheckpoint(input, context.projectRoot),
     });
     if (!resumed.ok) {
       audit('CHAT_QUOTA_RESUME_BLOCKED', owner.username, sourceRunIdentifier, {}, resumed.error);
@@ -3455,7 +3837,8 @@ export function createOrchestration({
   }
 
   /** Xử lý từng lượt đang chờ bằng cùng kết quả probe; runner claim nguyên tử trước dispatch. */
-  function handleProfileUsageSnapshot(profileIdentifier, snapshot, schedule, wakeSupervisor = true, reuseSnapshot = false) {
+  function handleProfileUsageSnapshot(profileIdentifier, snapshot, schedule, wakeSupervisor = true,
+    { rotationWait = null, reuseSnapshot = false } = {}) {
     if (closing) return;
     if (wakeSupervisor) {
       void supervisor.acceptWatchdogSnapshot(profileIdentifier, snapshot)
@@ -3465,27 +3848,57 @@ export function createOrchestration({
     }
     const dueAt = schedule?.nextCheckAtMilliseconds;
     const waitingRuns = chatStreamRunner.listUsageWaits().filter((wait) =>
-      (wait.state === 'WAITING' && wait.requested_profile_id === profileIdentifier) ||
-      (wait.state === 'MID_RUN_PAUSED' && wait.profile_reference === profileIdentifier));
+      (wait.state === 'WAITING' && (wait.requested_profile_id === profileIdentifier ||
+        readChatRotationJitterCandidate(wait)?.profileId === profileIdentifier ||
+        isSameProviderAutomaticRotationEnabled() && wait.profileCandidates?.some?.((candidate) =>
+          candidate.profileId === profileIdentifier))) ||
+      (wait.state === 'MID_RUN_PAUSED' && (wait.profile_reference === profileIdentifier ||
+        isOwnerEnabledSameProviderPaidRotation() && wait.profileCandidates?.some?.((candidate) =>
+          candidate.profileId === profileIdentifier))));
+    // Watchdog không được dùng số đo trước jitter để chạy lượt đã hẹn. Chỉ callback của đúng lượt mở bước này.
     for (const waitingRun of waitingRuns) {
+      const jitterCandidate = readChatRotationJitterCandidate(waitingRun);
+      if (rotationWait ? waitingRun.run_id !== rotationWait.run_id ||
+        waitingRun.profile_candidates_json !== rotationWait.profile_candidates_json || !jitterCandidate
+        : jitterCandidate) continue;
       if (reuseSnapshot && Date.parse(waitingRun.next_check_at_utc) > now()) continue;
+      const saved = waitingRun.chatInput;
+      const profile = getProfile.get(profileIdentifier, waitingRun.project_id);
+      const midRunPause = waitingRun.state === 'MID_RUN_PAUSED';
+      const sourceProfileIdentifier = midRunPause ? waitingRun.profile_reference : waitingRun.requested_profile_id;
+      const original = getProfile.get(sourceProfileIdentifier, waitingRun.project_id);
+      const isAlternate = profileIdentifier !== sourceProfileIdentifier;
+      const selectionOptions = { projectIdentifier: waitingRun.project_id, model: saved?.model, effort: saved?.effort };
+      const savedRotationProfile = isAlternate && waitingRun.profileCandidates?.find((candidate) =>
+        candidate.profileId === profileIdentifier);
+      const minimumUsageObservedAtUtc = jitterCandidate?.rotationReadyAtUtc ?? savedRotationProfile?.minimumUsageObservedAtUtc;
+      if (minimumUsageObservedAtUtc && !(Date.parse(snapshot?.observedAtUtc) >= Date.parse(minimumUsageObservedAtUtc))) continue;
+      const verifiedAlternate = isAlternate && isSavedQuotaProfile(waitingRun, original) &&
+        isSavedQuotaProfile(waitingRun, profile) && selectQuotaAlternateProfile(original, [profile], selectionOptions) === profile;
+      if (isAlternate && !verifiedAlternate) continue;
       if (snapshot?.probeStatus !== 'LIVE' || snapshot.ordinaryUsageAllowed !== true) {
-        if (Number.isFinite(dueAt) && waitingRun.state === 'WAITING') {
+        if (Number.isFinite(dueAt) && waitingRun.state === 'WAITING' && waitingRun.profileCandidates?.length === 1) {
           chatStreamRunner.rescheduleUsageWait(waitingRun.run_id, new Date(dueAt).toISOString());
         }
         continue;
       }
-      const saved = waitingRun.chatInput;
-      const profile = getProfile.get(profileIdentifier, waitingRun.project_id);
       if (!saved || saved.projectId !== waitingRun.project_id || saved.requestId !== waitingRun.request_id ||
         !isSavedQuotaProfile(waitingRun, profile)) continue;
       const reading = readVerifiedChatUsage(profile, snapshot, now());
-      if (!(reading?.fiveHours.remainingPct > 0 && reading.sevenDays.remainingPct > 0)) continue;
+      const minimumPercentage = isAlternate || listEligibleQuotaRotationProfiles(profile, [profile], selectionOptions).length
+        ? DEFAULT_OWNER_ROTATION_POLICY.thresholdPercent : 0;
+      if (!(reading?.fiveHours.remainingPct > minimumPercentage && reading.sevenDays.remainingPct > minimumPercentage)) continue;
       if ([...activeChatLeases.values()].some((lease) => lease.profileId === profileIdentifier)) break;
       try {
         assertChatProfileCompliance(profile, waitingRun.project_id);
-        if (waitingRun.state === 'MID_RUN_PAUSED') {
-          if (resumePausedChatFromWatchdog(waitingRun, profile)) break;
+        if (midRunPause) {
+          if (isAlternate && !jitterCandidate) {
+            schedulePausedChatRotation(waitingRun);
+            continue;
+          }
+          const rotationSource = isAlternate ? { ...describeQuotaWaitProfile(original), minimumUsageObservedAtUtc,
+            rotationDataClassification: jitterCandidate.rotationDataClassification } : null;
+          if (resumePausedChatFromWatchdog(waitingRun, profile, rotationSource)) break;
           continue;
         }
         const context = requireRegisteredChatProjectTask(waitingRun.project_id, waitingRun.task_id);
@@ -3496,13 +3909,21 @@ export function createOrchestration({
           // Sau crash, lượt đã claim có thể chưa qua RUNNING. Dựng lại quyền resume từ cặp hàng SQLite.
           const source = chatStreamRunner.getUsageWait(input.sourceRunId);
           if (source?.state !== 'DISPATCHED' || source.claim_id !== waitingRun.run_id ||
-            source.run_status !== 'PAUSED_QUOTA' || source.profile_reference !== profileIdentifier ||
+            source.run_status !== 'PAUSED_QUOTA' || profileIdentifier !== waitingRun.requested_profile_id ||
             source.project_id !== waitingRun.project_id || source.task_id !== waitingRun.task_id) continue;
-          watchdogResumeInputs.add(input);
+          quotaCheckpointResumeInputs.add(input);
+          if (source.profile_reference === profileIdentifier) watchdogResumeInputs.add(input);
+          else if (waitingRun.rotationSource?.profileId === source.profile_reference) {
+            automaticHandoffSourceProfiles.set(input, waitingRun.rotationSource);
+          } else continue;
         }
         const validatedInput = validateChatInput(input, context, { discoverProviderCapabilities: true,
           allowedQuotaProfileIds: new Set([profileIdentifier]), expectedUserMessageId: waitingRun.user_message_id });
         if (validatedInput.quotaWait) continue;
+        if (isAlternate) {
+          validatedInput.quotaRotationSourceProfile = { ...describeQuotaWaitProfile(original), minimumUsageObservedAtUtc,
+            rotationDataClassification: jitterCandidate ? jitterCandidate.rotationDataClassification ?? 'STANDARD' : undefined };
+        }
         chatStreamRunner.rescheduleUsageWait(waitingRun.run_id, iso());
         if (chatStreamRunner.dispatchUsageWait(waitingRun.run_id,
           { ['profileId']: profileIdentifier, input, validatedInput }).ok) break;
@@ -3529,12 +3950,30 @@ export function createOrchestration({
     const profile = getProfile.get(input.profileId, input.projectId);
     assertChatProfileCompliance(profile, input.projectId);
     if (profile.provider !== input.provider) throw createFileSystemError('ERR_CHAT_PROFILE_CHANGED');
+    if (input.automaticCoordinatorHandoff && !isSameProviderAutomaticRotationEnabled()) {
+      throw createFileSystemError('ERR_DISPATCH_BINDING_STALE');
+    }
+    if (input.quotaRotationSourceProfile) {
+      const rotationSource = input.quotaRotationSourceProfile;
+      const source = getProfile.get(rotationSource.profileId, input.projectId);
+      const permissionChanged = rotationSource.rotationDataClassification && (!isOwnerEnabledSameProviderPaidRotation() ||
+        becameWorkConfidential(input.projectId, rotationSource.rotationDataClassification));
+      const usageObservedAt = rotationSource.minimumUsageObservedAtUtc
+        ? Date.parse(readLatestProfileUsage(profile.profile_id)?.observedAtUtc) : null;
+      if (permissionChanged || rotationSource.minimumUsageObservedAtUtc &&
+        !(usageObservedAt >= Date.parse(rotationSource.minimumUsageObservedAtUtc)) ||
+        !isSavedQuotaProfile({ profileCandidates: [rotationSource] }, source) ||
+        selectQuotaAlternateProfile(source, [profile], {
+          projectIdentifier: input.projectId, model: input.model, effort: input.effort,
+        }) !== profile) throw createFileSystemError('ERR_DISPATCH_BINDING_STALE');
+    }
     if (input.laneId) {
       dependencyReadiness.assertWorkerStopped(input.laneId);
       dependencyReadiness.assertReceiptsCurrent(input.projectId, input.laneId);
     }
     const evaluation = checkExecutionTuple(profile, input.projectId, input.validatedSlot, input.fast,
-      { allowLegacyFixture: typeof m32.chatExecutor === 'function' || typeof m32.windowsChatProcessRunner === 'function' });
+      { allowLegacyFixture: typeof m32.chatExecutor === 'function' || typeof m32.windowsChatProcessRunner === 'function',
+        interactiveChatQuotaFloorPercent: DEFAULT_OWNER_ROTATION_POLICY.thresholdPercent });
     if (evaluation.rawVariant !== input.validatedSlot.antigravityRawVariant) {
       throw createFileSystemError('ERR_DISPATCH_BINDING_STALE');
     }
@@ -3549,11 +3988,31 @@ export function createOrchestration({
     executeChatRun: m32.chatExecutor ?? executeWindowsNativeChat,
     revalidateBeforeExecution: revalidateChatBeforeSpawn,
     publishChatEvent(event) {
+      if (event.type === 'chat-activity') {
+        // Chỉ chuyển bước mới tới các kết nối đang theo dõi đúng phiên chat.
+        for (const connection of chatActivityConnections) {
+          if (connection.projectId === event.projectId && connection.taskId === event.data.taskId) {
+            writeChatActivity(connection.response, event.data);
+          }
+        }
+        return;
+      }
+      if (event.type === 'chat-run' && event.data?.status === 'WAITING_USAGE' &&
+        !event.data.rotationNotice) {
+        const waitingRun = chatStreamRunner.getUsageWait(event.data.runId);
+        const candidate = readChatRotationJitterCandidate(waitingRun);
+        if (candidate) event = { ...event, data: { ...event.data, reason: 'ROTATION_JITTER_COOLDOWN',
+          rotationNotice: { reason: 'ROTATION_JITTER_COOLDOWN', fromProfileId: waitingRun.requested_profile_id,
+            toProfileId: candidate.profileId, resumeAtUtc: candidate.rotationReadyAtUtc } } };
+      }
       publish(event);
       if (event.type !== 'chat-run' || !isSafeId(event.data?.runId)) return;
+      if (event.data.rotationNotice) return;
+      if (!['WAITING_USAGE', 'PAUSED_QUOTA'].includes(event.data.status)) clearChatRotationJitter(event.data.runId);
       if (event.data.status === 'PAUSED_QUOTA') {
         scheduleChatUsageWait(event.data.runId, iso());
-        if (!allowSameProviderAutomaticRotation) return;
+        if (isOwnerEnabledSameProviderPaidRotation()) return;
+        if (!isSameProviderAutomaticRotationEnabled()) return;
         const hasPausedCodexCheckpoint = db.prepare(`
           SELECT 1 FROM chat_usage_waits WHERE run_id = ? AND state = 'MID_RUN_PAUSED'
         `).get(event.data.runId);
@@ -3570,7 +4029,7 @@ export function createOrchestration({
           const row = db.prepare('SELECT profile_reference FROM chat_runs WHERE run_id = ?').get(event.data.runId);
           const profileIdentifier = row?.profile_reference;
           if (profileIdentifier) handleProfileUsageSnapshot(profileIdentifier,
-            readLatestProfileUsage(profileIdentifier), null, false, true);
+            readLatestProfileUsage(profileIdentifier), null, false, { reuseSnapshot: true });
         });
       }
     },
@@ -3584,6 +4043,7 @@ export function createOrchestration({
 
   /** Đọc nguồn A, xác minh lane/grant và chọn B từ đúng danh sách hồ sơ đã lưu cùng lượt. */
   function readCoordinatorHandoffSource(sourceRunId, ownerToken, expectedTargetProfileId = null) {
+    if (!isSameProviderAutomaticRotationEnabled()) return null;
     const source = db.prepare(`
       SELECT wait.state AS wait_state, wait.chat_input_json, wait.profile_candidates_json,
         run.status AS run_status, run.project_id, run.task_id, run.session_id,
@@ -3637,11 +4097,13 @@ export function createOrchestration({
         return snapshot ? JSON.parse(snapshot.payload_json) : null;
       },
       currentTimeMilliseconds: now(), currentTimeUtc: iso(),
+      dataClassification: readProjectDataClassification(source.project_id),
+      canRotateToProfile: (candidate) => selectQuotaAlternateProfile(sourceProfile, [candidate], {
+        projectIdentifier: source.project_id, model: chatInput.model, effort: chatInput.effort,
+      }) === candidate,
     });
     if (!targetCandidate) return null;
     const targetProfile = getProfile.get(targetCandidate.profileId, source.project_id);
-    if (selectQuotaAlternateProfile(sourceProfile, [targetProfile], { projectIdentifier: source.project_id,
-      model: chatInput.model, effort: chatInput.effort }) !== targetProfile) return null;
     const ownerContext = authorizeChatRequest(ownerToken, source.project_id, source.task_id);
     const supervisorState = supervisor.status({ sessionId: ownerContext.session.session_id });
     if (supervisorState.supervisorState !== 'ACTIVE' || supervisorState.projectId !== source.project_id ||
@@ -3673,7 +4135,7 @@ export function createOrchestration({
     const originalMessage = readChatRunMessageText(sourceRunId, 'USER');
     const partialReply = readChatRunMessageText(sourceRunId, 'ASSISTANT');
     return { source, chatInput, checkpoint: verifiedSource.providerCheckpoint, project,
-      targetProfile, coordinatorProfile, coordinatorSlot, coordinatorSelection: coordinatorRole, supervisorState,
+      sourceProfile, targetProfile, coordinatorProfile, coordinatorSlot, coordinatorSelection: coordinatorRole, supervisorState,
       originalMessage, partialReply, ownerSessionId: ownerContext.session.session_id };
   }
 
@@ -3724,7 +4186,7 @@ export function createOrchestration({
 
   /** Dùng Coordinator đang ACTIVE để soạn instruction rồi claim A một lần qua runner.resume(). */
   async function createCoordinatorAuthoredHandoff(sourceRunId, ownerToken) {
-    if (closing || !allowSameProviderAutomaticRotation || coordinatorHandoffRunIdsInProgress.has(sourceRunId)) return;
+    if (closing || !isSameProviderAutomaticRotationEnabled() || coordinatorHandoffRunIdsInProgress.has(sourceRunId)) return;
     coordinatorHandoffRunIdsInProgress.add(sourceRunId);
     try {
       const source = readCoordinatorHandoffSource(sourceRunId, ownerToken);
@@ -3741,8 +4203,9 @@ export function createOrchestration({
       }
       const instruction = await waitForCoordinatorHandoffInstruction(coordinatorRun.runId);
       if (!instruction) throw createFileSystemError('ERR_CHAT_HANDOFF_COORDINATOR_UNAVAILABLE');
+      await waitForMilliseconds(readRotationJitterMilliseconds(), undefined, { signal: rotationShutdown.signal });
 
-      // Trong lúc Điều phối viên soạn lời bàn giao, Owner có thể đổi mô hình, hồ sơ hoặc sửa tệp.
+      // Kiểm lại công tắc, hồ sơ và hậu ảnh sau khi Điều phối viên soạn lời bàn giao và hết giờ nghỉ.
       const latestSource = readCoordinatorHandoffSource(sourceRunId, ownerToken, source.targetProfile.profile_id);
       if (!latestSource || latestSource.ownerSessionId !== source.ownerSessionId ||
         latestSource.supervisorState.activeProfileId !== source.supervisorState.activeProfileId ||
@@ -3752,9 +4215,11 @@ export function createOrchestration({
         latestSource.coordinatorSelection.fast !== source.coordinatorSelection.fast) {
         throw createFileSystemError('ERR_CHAT_HANDOFF_COORDINATOR_STATE_CHANGED');
       }
-      const resumeResult = await resumeChatMessage(ownerToken, { ...source.chatInput,
+      const resumeInput = { ...source.chatInput,
         requestId: 'quota-handoff-' + sourceRunId, sourceRunId, text: instruction,
-        profileId: source.targetProfile.profile_id });
+        profileId: source.targetProfile.profile_id };
+      automaticHandoffSourceProfiles.set(resumeInput, describeQuotaWaitProfile(latestSource.sourceProfile));
+      const resumeResult = await resumeChatMessage(ownerToken, resumeInput);
       if (!resumeResult.ok) throw createFileSystemError(resumeResult.error ?? 'ERR_CHAT_HANDOFF_RESUME_REJECTED');
     } catch (error) {
       if (closing) return;
@@ -3832,7 +4297,8 @@ export function createOrchestration({
     if (!companyBusy) {
       if (previousMessage) return success({ route: 'mailbox', taskId: input.taskId,
         message: mailboxMessageView(previousMessage), notice: 'Tin nhắn này đã được lưu trước đó.' }, 200);
-      return chatStreamRunner.send(token, { ...input, mode: 'plan_only' });
+      const directInput = typeof m32.chatExecutor === 'function' ? { ...input, mode: 'plan_only' } : input;
+      return chatStreamRunner.send(token, directInput);
     }
     if ((input.attachmentIds?.length ?? 0) > 0 || (input.fileRefs?.length ?? 0) > 0) {
       return { ok: false, status: 400, error: 'ERR_INVALID_CHAT_MEDIA_TRANSPORT' };
@@ -3888,7 +4354,7 @@ export function createOrchestration({
     if (input?.mode === 'auto_orchestrate') return sendAutoOrchestrateMessage(token, input);
     try {
       const result = chatStreamRunner.send(token, input);
-      if (allowSameProviderAutomaticRotation && result.ok && isSafeId(result.runId) &&
+      if (isSameProviderAutomaticRotationEnabled() && result.ok && isSafeId(result.runId) &&
         input?.mode === 'workspace_write' && !input.sourceRunId &&
         ['PENDING', 'RUNNING', 'WAITING_USAGE', 'PAUSED_QUOTA'].includes(result.state)) {
         chatAuthorizationTokensByRunId.set(result.runId, token);
@@ -3911,6 +4377,10 @@ export function createOrchestration({
     await startupRecovery;
     try {
       if (!isRecord(input)) return { ok: false, status: 400, error: 'ERR_INVALID_CHAT_HANDOFF_PAYLOAD' };
+      if (automaticHandoffSourceProfiles.has(input) &&
+        !readCoordinatorHandoffSource(input.sourceRunId, token, input.profileId)) {
+        return { ok: false, status: 409, error: 'ERR_CHAT_HANDOFF_COORDINATOR_STATE_CHANGED' };
+      }
       const context = authorizeChatRequest(token, input.projectId, input.taskId);
       const result = chatStreamRunner.resume(token, input, {
         validateSource: () => validateCodexHandoffSource(input, { projectRoot: context.projectRoot }),
@@ -5027,13 +5497,50 @@ export function createOrchestration({
       resumeOptions: { laneId: source.lane_id, targetProfileIds, fast: saved.fast } };
   }
 
-  /** Đọc tin nhắn còn thấy và revision cùng watermark SSE trong một snapshot nhất quán. */
+  /** Khôi phục mốc đếm ngược đã lưu để mở lại phiên chat vẫn thấy lịch chờ hiện tại. */
+  function readChatHistoryWait(projectId, taskId, run) {
+    if (run.status !== 'WAITING_USAGE' && run.status !== 'PAUSED_QUOTA') return undefined;
+    const wait = db.prepare(`
+      SELECT next_check_at_utc, requested_profile_id, profile_candidates_json
+      FROM chat_usage_waits
+      WHERE run_id = ? AND project_id = ? AND task_id = ? AND session_id = ?
+        AND state IN ('WAITING', 'MID_RUN_PAUSED')
+    `).get(run.run_id, projectId, taskId, taskId);
+    if (!wait) return undefined;
+
+    const waitDetails = {};
+    const savedCheckTime = wait.next_check_at_utc;
+    if (typeof savedCheckTime === 'string') {
+      const checkTime = new Date(savedCheckTime);
+      const normalizedCheckTime = savedCheckTime.length === 20 ? savedCheckTime.replace(/Z$/u, '.000Z') : savedCheckTime;
+      if (Number.isFinite(checkTime.getTime()) && checkTime.toISOString() === normalizedCheckTime) {
+        waitDetails.nextCheckAtUtc = savedCheckTime;
+      }
+    }
+
+    let profileCandidates = null;
+    try { profileCandidates = JSON.parse(wait.profile_candidates_json); }
+    catch { /* Lịch Watchdog vẫn dùng được nếu danh sách hồ sơ bị lỗi. */ }
+    const candidate = readChatRotationJitterCandidate({ profileCandidates });
+    const fromProfileId = run.profile_reference || wait.requested_profile_id;
+    const currentTime = now();
+    if (Date.parse(candidate?.rotationReadyAtUtc) > currentTime) {
+      waitDetails.rotationNotice = { reason: 'ROTATION_JITTER_COOLDOWN', fromProfileId,
+        toProfileId: candidate.profileId, resumeAtUtc: candidate.rotationReadyAtUtc };
+    } else if (Date.parse(waitDetails.nextCheckAtUtc) > currentTime) {
+      waitDetails.rotationNotice = { reason: 'WATCHDOG_WAIT', fromProfileId,
+        resumeAtUtc: waitDetails.nextCheckAtUtc };
+    }
+    return waitDetails;
+  }
+
+  /** Đọc tin nhắn, lịch chờ, revision và watermark SSE trong cùng một snapshot. */
   async function getChatHistory(token, { projectId, taskId }) {
     await startupRecovery;
     return withTransaction(() => {
       const { task } = requireChatProjectTask(token, projectId, taskId);
       const conversation = ensureChatConversation(projectId, taskId);
-      const snapshotWatermark = events.cursor();
+      const snapshotWatermark = formatChatEventCursor(events.cursor());
       const retiredRows = db.prepare(`
         SELECT message_id FROM chat_message_retirements
         WHERE project_id = ? AND task_id = ? AND session_id = ?
@@ -5052,6 +5559,7 @@ export function createOrchestration({
         model: row.model?.trim() ? row.model : null, effort: row.effort?.trim() ? row.effort : null,
         provider: row.provider?.trim() ? row.provider : null,
         contextUsage: chatStreamRunner.readContextUsage(row.run_id),
+        ...readChatHistoryWait(projectId, taskId, row),
         ...(row.status === 'PAUSED_QUOTA' ? readPausedChatResumeOptions(projectId, taskId, row) : undefined) }));
       const activeUncertainIntent = db.prepare(`
         SELECT intent_id, status FROM chat_rewind_file_intents
@@ -5168,11 +5676,62 @@ export function createOrchestration({
     return outcome.response;
   }
 
-  /** Gắn SSE đã xác thực vào đúng project/task, không dùng ownerSession nên không rebinding project. */
+  /** Gửi một bước tiến độ trực tiếp và giữ thứ tự với các sự kiện chat trong bộ đệm chung. */
+  function writeChatActivity(response, activity) {
+    if (response.destroyed || response.writableEnded) return;
+    const sharedCursor = events.cursor();
+    if (sharedCursor !== sharedCursorAtLastActivity) {
+      sharedCursorAtLastActivity = sharedCursor;
+      chatActivityOffset = 0;
+    }
+    // Mất kết nối khiến client nạp lại snapshot. Ghi lúc đang nghẽn có thể vượt qua tin còn xếp hàng.
+    if (response.writableNeedDrain || chatActivityOffset + 1 >= CHAT_EVENT_CURSOR_STRIDE) {
+      response.destroy();
+      return;
+    }
+    const identifier = formatChatEventCursor(sharedCursor, ++chatActivityOffset);
+    const frame = Buffer.from('id: ' + identifier + '\nevent: chat-activity\ndata: ' + JSON.stringify(activity) + '\n\n');
+    if (response.writableLength + frame.length + 16 > MAXIMUM_CHAT_EVENT_BUFFER_BYTES) {
+      response.destroy();
+      return;
+    }
+    try { response.write(frame); } catch { response.destroy(); }
+  }
+
+  /** Gắn SSE vào đúng project/task rồi phát một lượt các bước tiến độ còn trong bộ đệm của runner. */
   function streamChatEvents(token, { projectId, taskId, lastEventId }, response) {
     requireChatProjectTask(token, projectId, taskId);
     const chatTokenHash = createHash('sha256').update(token, 'utf8').digest('hex');
-    events.attach({ response, chatTokenHash, projectId, taskId, lastEventId });
+    /** Dùng cùng dải mã cho tin chat đã lưu và tiến độ ghi trực tiếp; cho heartbeat đi qua nguyên vẹn. */
+    function writeChatFrame(frame) {
+      const text = frame.toString('utf8');
+      const header = /^id: ([^\n]+)\nevent: ([^\n]+)\n/u.exec(text);
+      if (!header) return response.write(frame);
+      const [, sharedCursor, eventType] = header;
+      const chatCursor = formatChatEventCursor(sharedCursor);
+      let payload = text.slice(header[0].length);
+      if (eventType === 'cursor' || eventType === 'resync-required') {
+        payload = payload.replace('"cursor":"' + sharedCursor + '"', '"cursor":"' + chatCursor + '"');
+      }
+      return response.write('id: ' + chatCursor + '\nevent: ' + eventType + '\n' + payload);
+    }
+    const scopedResponse = new Proxy(response, {
+      /** Dùng cùng đối tượng kết nối và listener, chỉ đổi mã sự kiện trên luồng chat. */
+      get(target, property) {
+        if (property === 'write') return writeChatFrame;
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    events.attach({ response: scopedResponse, chatTokenHash, projectId, taskId, lastEventId: readSharedEventCursor(lastEventId) });
+    if (response.destroyed || response.writableEnded) return null;
+    const connection = { projectId, taskId, response };
+    chatActivityConnections.add(connection);
+    response.once('close', () => chatActivityConnections.delete(connection));
+    // Gửi các bước còn giữ chỉ cho client vừa mở. Luồng chung đã phát lại tin nhắn trước đó theo mã mốc.
+    for (const activity of chatStreamRunner.readRecentActivities(projectId, taskId)) {
+      writeChatActivity(response, activity);
+    }
     return null;
   }
 
@@ -5239,7 +5798,9 @@ export function createOrchestration({
       const accountView = closing ? null : globalAccountPool.formatGlobalProfileView(freshRow);
       profiles.push({ ...profileView(freshRow), quotaState, usageSnapshot,
         ...(accountView ? { capabilities: accountView.capabilities, modelChoices: accountView.modelChoices,
-          quotaStatus: accountView.quotaStatus } : {}),
+          quotaStatus: accountView.quotaStatus, providerPriorityRank: accountView.providerPriorityRank,
+          staleWindows: accountView.staleWindows, staleObservedAtUtc: accountView.staleObservedAtUtc,
+          quotaStale: accountView.quotaStale } : {}),
         ...(row.provider === 'codex' ? readCodexProfileEmailFields(row) : {}) });
     }
     return profiles;
@@ -6849,7 +7410,36 @@ export function createOrchestration({
       capabilities: globalAccountPool.getPoolCapabilities(projectId),
       antigravityBindings: listAntigravityWindowsSubsystemBindings(antigravityWindowsSubsystemProfiles),
       antigravityNativeAvailable: Boolean(nativeExecutable(tool('agy'))),
+      rotationPolicy: globalAccountPool.getRotationPolicy(),
     });
+  }
+
+  /** Đọc chính sách xoay hiện hành để controller trả dữ liệu qua điểm vào đã xác thực. */
+  function getRotationPolicy() {
+    return globalAccountPool.getRotationPolicy();
+  }
+
+  /** Cập nhật công tắc duy nhất cho mọi luồng tự chọn và đánh thức. */
+  function updateRotationPolicy(patch, actor = 'owner') {
+    const policy = globalAccountPool.updateRotationPolicy(patch, actor);
+    // Cấp lại lịch Watchdog cho checkpoint đang chờ khi Owner bật hoặc tắt công tắc.
+    for (const wait of chatStreamRunner.listUsageWaits()) {
+      if (['WAITING', 'MID_RUN_PAUSED'].includes(wait.state)) scheduleChatUsageWait(wait.run_id, wait.next_check_at_utc);
+    }
+    return policy;
+  }
+
+  /** Đo quota một lần mỗi hồ sơ rồi chuyển yêu cầu ép quét danh mục xuống bộ đo capability. */
+  async function refreshAccountUsageWithCatalogRescan(input) {
+    const quotaOnly = { ...input, refreshCapabilities: false };
+    const result = input.profileId === undefined ? await accountCapabilities.refreshPool(quotaOnly)
+      : { profiles: [await accountCapabilities.refreshUsage(input.profileId, quotaOnly)] };
+    // Từng hồ sơ chỉ quét danh mục sau khi lần đo quota của chính nó đã hoàn tất.
+    for (const profile of result.profiles) {
+      if (!profile.error && !closing) profile.capabilityRefresh = await accountCapabilities.refreshRegisteredProfile(
+        profile.profileId, { forceCatalogRescan: true });
+    }
+    return input.profileId === undefined ? result : result.profiles[0];
   }
 
   /**
@@ -6858,6 +7448,7 @@ export function createOrchestration({
   async function request(operation, token, input, response) {
     if (closing) throw createFileSystemError('ERR_M32_NOT_CONFIGURED');
     await startupRecovery;
+    if (operation === 'projectFileContent') return viewProjectFile(token, input);
     const requestedId = Object.hasOwn(input, 'projectId') ? input.projectId : undefined;
     if (operation === 'antigravityWindowsSubsystemEnvironments') {
       const session = requireWindowsSubsystemLifecycleOwner(token, requestedId);
@@ -6901,6 +7492,8 @@ export function createOrchestration({
       'updateProfile',
       'deleteProfile',
       'reorderProfiles',
+      'getRotationPolicy',
+      'updateRotationPolicy',
       'refreshProfileUsage',
       'refreshProfileCapabilities',
       'poolCapabilities',
@@ -6936,12 +7529,19 @@ export function createOrchestration({
         case 'deleteProfile':
           return serializeAntigravityBindingChange(() => deleteAccountProfile(input.profileId, token));
         case 'reorderProfiles':
-          return success({ profiles: globalAccountPool.reorderProfiles(input.orderedProfileIds, ownerOnlySession.username) });
+          return success({ profiles: globalAccountPool.reorderProfiles(input.orderedProfileIds, ownerOnlySession.username,
+            { provider: input.provider }) });
+        case 'getRotationPolicy':
+          return success({ policy: getRotationPolicy() });
+        case 'updateRotationPolicy':
+          return success({ policy: updateRotationPolicy(input, ownerOnlySession.username) });
         case 'refreshProfileUsage': {
-          if (input.refreshCapabilities !== undefined && typeof input.refreshCapabilities !== 'boolean') {
+          if ((input.refreshCapabilities !== undefined && typeof input.refreshCapabilities !== 'boolean') ||
+            (input.forceCatalogRescan !== undefined && typeof input.forceCatalogRescan !== 'boolean')) {
             throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
           }
-          if (input.profileId === undefined) return success(await accountCapabilities.refreshPool(input));
+          if (input.profileId === undefined) return success(input.forceCatalogRescan
+            ? await refreshAccountUsageWithCatalogRescan(input) : await accountCapabilities.refreshPool(input));
           if (!isSafeId(input.profileId)) throw createFileSystemError('ERR_INVALID_PROFILE_ID');
           const profile = db.prepare('SELECT * FROM account_profiles WHERE profile_id = ?').get(input.profileId);
           if (profile?.provider === 'antigravity' &&
@@ -6949,12 +7549,17 @@ export function createOrchestration({
             !selectAntigravityWindowsSubsystemUsage(antigravityWindowsSubsystemProfiles, profile.auth_dir, profile)?.registration) {
             throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_PROFILE_NOT_REGISTERED');
           }
-          return success(await accountCapabilities.refreshUsage(input.profileId, input));
+          return success(input.forceCatalogRescan ? await refreshAccountUsageWithCatalogRescan(input)
+            : await accountCapabilities.refreshUsage(input.profileId, input));
         }
         case 'refreshProfileCapabilities': {
+          if (input.forceCatalogRescan !== undefined && typeof input.forceCatalogRescan !== 'boolean') {
+            throw createFileSystemError('ERR_INVALID_PROFILE_PAYLOAD');
+          }
           const { status: capabilityStatus, ...refresh } = await accountCapabilities.refreshCapabilities(input.profileId, {
             executableOverride: input.executableOverride ?? null,
             executableArgs: Array.isArray(input.executableArgs) ? input.executableArgs : [],
+            forceCatalogRescan: input.forceCatalogRescan,
           });
           return success({ ...refresh, capabilityStatus });
         }
@@ -7247,6 +7852,7 @@ export function createOrchestration({
 
   return {
     listRegisteredProfiles, attachAntigravityOwnerMetadata,
+    getRotationPolicy, updateRotationPolicy,
     readLaneDependencyProjection: dependencyReadiness.readLaneDependencyProjection,
     /** Báo mọi workspace đã xác thực tải lại danh sách phê duyệt toàn ứng dụng. */
     publishApprovalChange() {
@@ -7289,6 +7895,7 @@ export function createOrchestration({
     /** Ngừng nhận yêu cầu mới, dừng SSE và bắt đầu đóng supervisor. */
     beginClose() {
       closing = true;
+      stopChatRotationTimers();
       cancelAccountLogins();
       cancelWindowsSubsystemSignIns();
       globalAccountPool.close();
@@ -7302,6 +7909,7 @@ export function createOrchestration({
      */
     async close() {
       closing = true;
+      stopChatRotationTimers();
       cancelAccountLogins();
       cancelWindowsSubsystemSignIns();
       globalAccountPool.close();

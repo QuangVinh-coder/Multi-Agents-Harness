@@ -1,9 +1,20 @@
 /** Hiển thị lane, phê duyệt và quota trong cột phải, giữ lựa chọn diff theo dự án. */
 import { useEffect, useRef, useState } from 'react';
 import { isList, isRecord, type WorkspaceLane } from '../contracts/workspace_state.ts';
-import { readQuotaWindow, type AccountProfile } from '../contracts/account_usage.ts';
+import { hasAnyValidQuotaWindow, readQuotaWindow, type AccountProfile } from '../contracts/account_usage.ts';
 import { describeRequestError, endpoint, type HarnessClient } from '../services/harness_client.ts';
 import { ApprovalsPanel, type PendingApproval } from '../panels/approvals_panel.tsx';
+
+/** Định dạng mốc giờ địa phương HH:mm cho huy hiệu số liệu cũ ở sidebar và cột phải. */
+function formatLocalHourMinute(timestampUtc: string | null | undefined): string | null {
+  if (!timestampUtc) return null;
+  const parsedMilliseconds = Date.parse(timestampUtc);
+  if (!Number.isFinite(parsedMilliseconds)) return null;
+  const date = new Date(parsedMilliseconds);
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
 
 export type ControlCenterTab = 'lanes' | 'approvals' | 'quota';
 
@@ -31,8 +42,11 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
   onRefresh: (signal?: AbortSignal) => Promise<void>; onAddCodex: () => void; editing: boolean;
 }) {
   const lifetime = useRef<AbortController | null>(null);
-  const [samples, setSamples] = useState(new Map<string, Record<string, unknown>>());
+  const [samples, setSamples] = useState(
+    () => new Map<string, { windows: Record<string, unknown>; capturedAtMilliseconds: number }>(),
+  );
   const [pending, setPending] = useState(false);
+  const [refreshProgress, setRefreshProgress] = useState<{ current: number; total: number } | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
 
   useEffect(() => {
@@ -50,11 +64,13 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
       if (fastMode) {
         await client.request('/api/account-profiles/update', { body: { profileId: fastMode.profileId, fastMode: fastMode.value }, signal });
       } else {
-        const nextSamples = new Map<string, Record<string, unknown>>();
+        const nextSamples = new Map<string, { windows: Record<string, unknown>; capturedAtMilliseconds: number }>();
         const issues: string[] = [];
         const activeProfiles = profiles.filter((profile) => profile.status === 'ACTIVE');
-        for (const profile of activeProfiles) {
-          if (signal.aborted) break;
+        for (let index = 0; index < activeProfiles.length; index += 1) {
+          const profile = activeProfiles[index];
+          if (!profile || signal.aborted) break;
+          setRefreshProgress({ current: index + 1, total: activeProfiles.length });
           const profileLabel = profile.displayLabel ?? profile.profileId;
           try {
             const result = projectId
@@ -69,8 +85,16 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
                 signal,
               });
             if (signal.aborted) break;
-            if (isRecord(result) && isRecord(result.windows)) {
-              nextSamples.set(profile.profileId, result.windows);
+            if (
+              isRecord(result) &&
+              result.probeStatus !== 'UNKNOWN' &&
+              isRecord(result.windows) &&
+              hasAnyValidQuotaWindow(result.windows)
+            ) {
+              nextSamples.set(profile.profileId, {
+                windows: result.windows,
+                capturedAtMilliseconds: Date.now(),
+              });
             }
             if (isRecord(result) && result.probeStatus === 'UNKNOWN') {
               const reasonText = typeof result.reason === 'string' && result.reason ? result.reason : 'UNKNOWN';
@@ -94,32 +118,57 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
     } catch (error) {
       if (!signal.aborted) setErrorMessage(describeRequestError(error));
     } finally {
-      if (!signal.aborted) setPending(false);
+      if (!signal.aborted) {
+        setRefreshProgress(null);
+        setPending(false);
+      }
     }
   }
 
   return <details open className="sidebar-quota-card" data-testid="account-quota-panel">
     <summary>Tài khoản và hạn mức</summary>
     <div className="action-row">
-      <button type="button" disabled={pending} onClick={() => { void update(); }}>Làm mới</button>
+      <button type="button" disabled={pending} onClick={() => { void update(); }}>
+        {refreshProgress ? `Đang làm mới (${refreshProgress.current}/${refreshProgress.total})…` : 'Làm mới'}
+      </button>
       <button type="button" data-testid="btn-add-account" data-provider="codex" onClick={onAddCodex}>Thêm tài khoản Codex</button>
     </div>
-    {profiles.map((profile) => <article key={profile.profileId}>
-      <strong title={profile.displayLabel ?? profile.profileId}>{profile.displayLabel ?? profile.profileId}</strong>
-      {['5h', '7d'].map((label) => {
-        const window = readQuotaWindow(samples.get(profile.profileId)?.[label] ?? profile.windows?.[label]);
-        return <div className="quota-row" key={label}><span>{label}</span>{window ? <>
-          <progress className="progress" value={100 - window.remainingPercentage} max={100} aria-label={`${profile.profileId}, hạn mức ${label} đã dùng`} />
-          <strong>{window.remainingPercentage}% còn lại</strong>
-        </> :
-          <span>Chưa có số liệu</span>}</div>;
-      })}
-      {editing && profile.provider === 'codex' && profile.fastMode && profile.policyStatus !== 'UNKNOWN' &&
-        <label>Fast 1.5x <select data-testid="profile-fast-mode" value={profile.fastMode} disabled={pending} onChange={(event) => {
-          void update({ profileId: profile.profileId, value: event.currentTarget.value });
-        }}><option value="auto_promo">Tự động theo gói</option><option value="always_on">Luôn bật</option>
-          <option value="off">Tắt</option></select></label>}
-    </article>)}
+    {profiles.map((profile) => {
+      const sampleEntry = samples.get(profile.profileId);
+      const profileIndicatesStale = profile.quotaStale === true ||
+        (!hasAnyValidQuotaWindow(profile.windows) && hasAnyValidQuotaWindow(profile.staleWindows));
+      const profileUpdatedMilliseconds = profile.updatedAtUtc ? Date.parse(profile.updatedAtUtc) : Number.NaN;
+      const sampleStillFresh = Boolean(
+        sampleEntry &&
+        !profileIndicatesStale &&
+        (!Number.isFinite(profileUpdatedMilliseconds) || sampleEntry.capturedAtMilliseconds >= profileUpdatedMilliseconds),
+      );
+      const effectiveLiveWindows = !profileIndicatesStale && hasAnyValidQuotaWindow(profile.windows)
+        ? profile.windows
+        : (sampleStillFresh && sampleEntry && hasAnyValidQuotaWindow(sampleEntry.windows) ? sampleEntry.windows : null);
+      const usingStaleWindows = effectiveLiveWindows === null && hasAnyValidQuotaWindow(profile.staleWindows);
+      const displayedWindows = effectiveLiveWindows ?? (usingStaleWindows ? profile.staleWindows : null);
+      const staleTimeLabel = usingStaleWindows ? formatLocalHourMinute(profile.staleObservedAtUtc) : null;
+      return <article key={profile.profileId}>
+        <strong title={profile.displayLabel ?? profile.profileId}>{profile.displayLabel ?? profile.profileId}</strong>
+        {usingStaleWindows && <span className="sidebar-stale-badge" data-testid={`sidebar-stale-quota-badge-${profile.profileId}`}>
+          {staleTimeLabel ? `Số liệu cũ lúc ${staleTimeLabel}` : 'Số liệu cũ'}
+        </span>}
+        {['5h', '7d'].map((label) => {
+          const windowEntry = readQuotaWindow(displayedWindows?.[label]);
+          return <div className="quota-row" key={label}><span>{label}</span>{windowEntry ? <>
+            <progress className="progress" value={100 - windowEntry.remainingPercentage} max={100} aria-label={`${profile.profileId}, hạn mức ${label} đã dùng`} />
+            <strong>{windowEntry.remainingPercentage}% còn lại</strong>
+          </> :
+            <span>Chưa có số liệu</span>}</div>;
+        })}
+        {editing && profile.provider === 'codex' && profile.fastMode && profile.policyStatus !== 'UNKNOWN' &&
+          <label>Fast 1.5x <select data-testid="profile-fast-mode" value={profile.fastMode} disabled={pending} onChange={(event) => {
+            void update({ profileId: profile.profileId, value: event.currentTarget.value });
+          }}><option value="auto_promo">Tự động theo gói</option><option value="always_on">Luôn bật</option>
+            <option value="off">Tắt</option></select></label>}
+      </article>;
+    })}
     {errorMessage && <p role="alert">{errorMessage}</p>}
   </details>;
 }
@@ -251,17 +300,28 @@ export function ControlCenter({ client, projectId, lanes, profiles, workers, tab
       {tab === 'approvals' && <ApprovalsPanel client={client} approvals={approvals} onChanged={onApprovalsChanged} />}
       {tab === 'quota' && <section className="stack" aria-label="Hạn mức còn lại">
         {profiles.length === 0 && <p className="muted small">Chưa có tài khoản.</p>}
-        {profiles.map((profile) => <article className="desktop-card card" key={profile.profileId}>
-          <strong>{profile.displayLabel ?? profile.profileId}</strong>
-          <dl>{['5h', '7d'].map((label) => {
-            const window = readQuotaWindow(profile.windows?.[label]);
-            return <div className="quota-window" key={label}>
-              <div className="quota-row"><dt>{label}</dt><dd>{window ? `${window.remainingPercentage}%` : 'Chưa có số liệu'}</dd></div>
-              {window && <progress className="progress" value={window.remainingPercentage} max={100}
-                aria-label={`${profile.profileId}, hạn mức ${label} còn lại`} />}
-            </div>;
-          })}</dl>
-        </article>)}
+        {profiles.map((profile) => {
+          const hasLiveWindows = profile.quotaStale !== true && hasAnyValidQuotaWindow(profile.windows);
+          const usingStaleWindows = !hasLiveWindows && hasAnyValidQuotaWindow(profile.staleWindows);
+          const displayedWindows = hasLiveWindows ? profile.windows : (usingStaleWindows ? profile.staleWindows : profile.windows);
+          const staleTimeLabel = usingStaleWindows ? formatLocalHourMinute(profile.staleObservedAtUtc) : null;
+          return <article className="desktop-card card" key={profile.profileId}>
+            <div className="panel-heading">
+              <strong>{profile.displayLabel ?? profile.profileId}</strong>
+              {usingStaleWindows && <span className="stale-quota-badge">
+                {staleTimeLabel ? `Số liệu cũ lúc ${staleTimeLabel}` : 'Số liệu cũ'}
+              </span>}
+            </div>
+            <dl>{['5h', '7d'].map((label) => {
+              const windowEntry = readQuotaWindow(displayedWindows?.[label]);
+              return <div className={usingStaleWindows ? 'quota-window stale' : 'quota-window'} key={label}>
+                <div className="quota-row"><dt>{label}</dt><dd>{windowEntry ? `${windowEntry.remainingPercentage}%` : 'Chưa có số liệu'}</dd></div>
+                {windowEntry && <progress className="progress" value={windowEntry.remainingPercentage} max={100}
+                  aria-label={`${profile.profileId}, hạn mức ${label} còn lại`} />}
+              </div>;
+            })}</dl>
+          </article>;
+        })}
       </section>}
     </div>
     {projectId && selectedLane && <LaneDiffDialog key={selectedLane} client={client} projectId={projectId}

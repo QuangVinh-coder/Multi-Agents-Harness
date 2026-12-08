@@ -52,6 +52,10 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
   ownerIdentity, publish = () => {}, quotaFloorPct = 20, watchProfileAt = null,
   assertProfileAllowed = () => {}, readProjectDataClassification = () => 'STANDARD',
   readQuotaRevocations = () => [], quotaComplianceRegistry, resolveTransport = () => 'official_cli',
+  isSameProviderAutomaticRotationEnabled = null, isOwnerEnabledSameProviderPaidRotation = isSameProviderAutomaticRotationEnabled,
+  allowsVerifiedQuotaFailover = () => isSameProviderAutomaticRotationEnabled === null,
+  readRotationJitterMilliseconds = () => 20_000 + Math.floor(Math.random() * 25_001),
+  readQuotaRotationPlan = (account, snapshot) => snapshot?.planType ?? account.plan_type,
   supportsCheckpointModel = () => false }) {
   // timers giữ thao tác hủy của từng phiên. Pending theo dõi thao tác đang chạy để close của Runtime có thể đợi.
   const timers = new Map();
@@ -66,7 +70,14 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
 
   // Lấy số đo mới nhất và checkpoint mới nhất để quyết định quota hoặc nhận diện lần báo 429 đã ghi xong.
   const latest = db.prepare('SELECT payload_json FROM usage_probe_snapshots WHERE profile_id = ? ORDER BY snapshot_id DESC LIMIT 1');
+  const latestLive = db.prepare(`SELECT payload_json FROM usage_probe_snapshots
+    WHERE profile_id = ? AND probe_status = 'LIVE' ORDER BY snapshot_id DESC LIMIT 1`);
   const checkpoint = db.prepare('SELECT * FROM orchestrator_checkpoints WHERE session_id = ? ORDER BY orchestrator_generation DESC LIMIT 1');
+  const sameProviderProfiles = db.prepare(`SELECT * FROM account_profiles
+    WHERE (project_id = ? OR project_id = 'global-account-pool'
+      OR (provider = 'antigravity' AND profile_id LIKE 'antigravity-wsl-%'))
+      AND provider = ? AND status = 'ACTIVE'
+    ORDER BY priority DESC, profile_id ASC`);
 
   /**
    * Đổi thời điểm mili giây thành chuỗi UTC để lưu vào SQLite.
@@ -209,6 +220,47 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
     timers.delete(sessionId);
   }
 
+  /** Kiểm tra hồ sơ trả phí theo chính sách hiện hành, kể cả gói và các lệnh thu hồi của hồ sơ nguồn. */
+  function permitsPaidRotation(session, source, candidate, snapshot, rotationEnabled) {
+    if (candidate?.status !== 'ACTIVE' || candidate.provider !== source.provider) return false;
+    try { assertProfileAllowed(candidate, session.orchestrator_project_id); } catch { return false; }
+    return evaluateDataBoundaryPolicy({ dataClassification: readProjectDataClassification(session.orchestrator_project_id),
+      targetWorkspace: candidate.workspace_type }).allowed &&
+      evaluateQuotaPolicy({ provider: candidate.provider, sourceProvider: source.provider,
+        transport: resolveTransport(candidate), registry: quotaComplianceRegistry, revocations: readQuotaRevocations(),
+        ownerOptInSameProviderPaidRotation: rotationEnabled && isOwnerEnabledSameProviderPaidRotation?.() === true,
+        nowMilliseconds: now(), planType: readQuotaRotationPlan(candidate, readQuotaPlanSnapshot(candidate, snapshot)),
+      }).allowed;
+  }
+
+  /** Sau 429 dùng gói từ lần LIVE cùng workspace nếu hồ sơ chưa lưu gói. Số đo cũ chỉ xác định gói và lịch reset. */
+  function readQuotaPlanSnapshot(account, snapshot) {
+    if (snapshot?.probeStatus === 'LIVE' || account.plan_type != null) return snapshot;
+    const previousLive = JSON.parse(latestLive.get(account.profile_id)?.payload_json ?? 'null');
+    return isWorkspaceCompatibleForQuota(previousLive, account) ? previousLive : snapshot;
+  }
+
+  /** Chỉ thêm hồ sơ trả phí có thể chạy model đã lưu. Khi tắt công tắc, chỉ hẹn lại hồ sơ gốc. */
+  function listWakeProfiles(session, original) {
+    if (!original) return [];
+    const originalUsage = JSON.parse(latest.get(original.profile_id)?.payload_json ?? 'null');
+    if (!isSameProviderAutomaticRotationEnabled?.() ||
+      !permitsPaidRotation(session, original, original, originalUsage, true)) return [original];
+    return sameProviderProfiles.all(session.orchestrator_project_id, original.provider).filter((candidate) =>
+      candidate.profile_id === original.profile_id || candidate.physical_dir_key !== original.physical_dir_key &&
+      supportsCheckpointModel(session, candidate, original) && permitsPaidRotation(session, original, candidate,
+        JSON.parse(latest.get(candidate.profile_id)?.payload_json ?? 'null'), true));
+  }
+
+  /** Tìm mốc reset tương lai của các cửa sổ thấp nhất trong số đo đang có. */
+  function findWaitingProfileReset(snapshot, thresholdPercentage) {
+    const resets = ['5h', '7d'].filter((windowName) =>
+      snapshot?.windows?.[windowName]?.remainingPct <= thresholdPercentage)
+      .map((windowName) => Date.parse(snapshot.windows[windowName].resetAtUtc))
+      .filter((deadline) => deadline > now());
+    return resets.length ? Math.min(...resets) : null;
+  }
+
   /**
    * Đặt timer gọi lại việc chọn hồ sơ khi phiên đang chờ quota reset.
    * @param session Hàng phiên có trạng thái HIBERNATED_WAITING_RESET.
@@ -223,7 +275,19 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
     if (closed || session.supervisor_state !== 'HIBERNATED_WAITING_RESET' || !Number.isFinite(waitUntil)) return;
     if (watchProfileAt) {
       const saved = checkpoint.get(session.session_id);
-      if (saved?.orchestrator_generation === session.orchestrator_generation) watchProfileAt(saved.from_profile_id, waitUntil);
+      if (saved?.orchestrator_generation !== session.orchestrator_generation) return;
+      const original = profile.get(saved.from_profile_id, session.orchestrator_project_id);
+      const rotationReadyAt = Date.parse(JSON.parse(saved.payload_json).rotationReadyAtUtc);
+      // Hẹn từng hồ sơ theo số đo của chính nó, giữ thời gian nghỉ đã lưu trong checkpoint.
+      for (const account of listWakeProfiles(session, original)) {
+        const snapshot = JSON.parse(latest.get(account.profile_id)?.payload_json ?? 'null');
+        const isOriginal = account.profile_id === original.profile_id;
+        const resetAt = findWaitingProfileReset(snapshot?.staleSnapshot ?? readQuotaPlanSnapshot(account, snapshot), 10);
+        const cooldownUntil = Date.parse(account.cooldown_until_utc);
+        const earliestAllowed = isOriginal ? cooldownUntil : rotationReadyAt;
+        watchProfileAt(account.profile_id, Math.max(resetAt ?? waitUntil,
+          Number.isFinite(earliestAllowed) ? earliestAllowed : waitUntil));
+      }
       return;
     }
     // Timer có thể chạy trước hạn hoặc bị giới hạn độ trễ. Callback kiểm tra lại giờ rồi mới thức phiên.
@@ -320,10 +384,12 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
       }
       return session;
     });
-    if (result.supervisor_state === 'HIBERNATED_WAITING_RESET' && snapshot?.probeStatus === 'LIVE' &&
-      snapshot.ordinaryUsageAllowed === true && checkpoint.get(sessionId)?.from_profile_id === profileId) {
+    const waitingSource = result.supervisor_state === 'HIBERNATED_WAITING_RESET'
+      ? profile.get(checkpoint.get(sessionId)?.from_profile_id ?? '', result.orchestrator_project_id) : null;
+    if (waitingSource && snapshot?.probeStatus === 'LIVE' && snapshot.ordinaryUsageAllowed === true &&
+      listWakeProfiles(result, waitingSource).some((candidate) => candidate.profile_id === profileId)) {
       // Snapshot mới chỉ yêu cầu thử lại. Resume tự chọn hồ sơ và kiểm tra generation thêm lần nữa.
-      return resume({ sessionId, orchestratorGeneration, watchdogSnapshot: snapshot });
+      return resume({ sessionId, orchestratorGeneration, watchdogSnapshot: snapshot, watchdogProfileIdentifier: profileId });
     }
     return report(result);
   }
@@ -340,17 +406,16 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
    * @throws Lỗi đọc SQLite hoặc lỗi broker không thuộc nhóm releasable.
    * Tác dụng phụ: có thể gọi probes cho từng hồ sơ và giữ lease của ứng viên thắng.
    */
-  async function evaluatePool(session, original, { cooldown, wake, watchdogSnapshot }) {
-    const candidatePool = wake ? [original] : db.prepare(`SELECT * FROM account_profiles
-      WHERE (project_id = ? OR project_id = 'global-account-pool'
-        OR (provider = 'antigravity' AND profile_id LIKE 'antigravity-wsl-%'))
-        AND provider = ? AND status = 'ACTIVE'`)
-      .all(session.orchestrator_project_id, original.provider);
+  async function evaluatePool(session, original, { cooldown, wake, watchdogSnapshot, watchdogProfileIdentifier,
+    rotationReadyAt = null }) {
+    const rotationEnabledAtStart = isSameProviderAutomaticRotationEnabled?.() === true;
+    const candidatePool = !wake && !rotationEnabledAtStart && allowsVerifiedQuotaFailover()
+      ? sameProviderProfiles.all(session.orchestrator_project_id, original.provider) : listWakeProfiles(session, original);
 
     // Đọc snapshot của từng hồ sơ song song. Lúc thức dậy hoặc chưa có snapshot thì xin phép đo mới.
     const samples = await Promise.all(candidatePool.map(async (item) => {
       const stored = JSON.parse(latest.get(item.profile_id)?.payload_json ?? 'null');
-      let snapshot = watchdogSnapshot ?? stored;
+      let snapshot = item.profile_id === watchdogProfileIdentifier ? watchdogSnapshot : stored;
       if (wake && !watchdogSnapshot && typeof probes === 'function') {
         try {
           snapshot = await probes(item);
@@ -366,29 +431,41 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
     const candidates = [];
     // Xét từng hồ sơ cùng snapshot. Reset tương lai dùng để hẹn lại, còn quota LIVE quyết định có được chọn.
     const dataClassification = readProjectDataClassification(session.orchestrator_project_id);
-    const previousLiveUsage = JSON.parse(db.prepare(`SELECT payload_json FROM usage_probe_snapshots
-      WHERE profile_id = ? AND probe_status = 'LIVE' ORDER BY snapshot_id DESC LIMIT 1`)
-      .get(original.profile_id)?.payload_json ?? 'null');
-    const originalCanRotate = !wake && isWorkspaceCompatibleForQuota(previousLiveUsage, original) &&
-      evaluateQuotaPolicy({ provider: original.provider, transport: resolveTransport(original),
-        planType: previousLiveUsage.planType, registry: quotaComplianceRegistry,
-        nowMilliseconds: nowMs, revocations: readQuotaRevocations() }).allowed;
-    for (const { item, snapshot } of samples) {
-      const trusted = snapshot?.probeStatus === 'LIVE' ? snapshot : snapshot?.staleSnapshot;
-      if (item.profile_id === original.profile_id && isWorkspaceCompatibleForQuota(trusted, item)) {
-        // Snapshot cũ chỉ gợi ý giờ thức. Cần đúng hãng/workspace và mốc reset phải còn ở tương lai.
-        for (const key of ['5h', '7d']) {
-          const reset = Date.parse(trusted.windows?.[key]?.resetAtUtc);
-          if (reset > nowMs) resets.push(reset);
+    const rotationEnabled = isSameProviderAutomaticRotationEnabled?.() === true;
+    const originalUsage = JSON.parse(latest.get(original.profile_id)?.payload_json ?? 'null');
+    // Registry xác minh của caller cũ cho phép chuyển ngay sau 429, theo ngưỡng quota cũ của Supervisor.
+    const originalCanRotate = (rotationEnabled || !wake && allowsVerifiedQuotaFailover()) &&
+      permitsPaidRotation(session, original, original, originalUsage, rotationEnabled);
+    const minimumRemainingPercentage = rotationEnabled ? 10 : quotaFloorPct;
+    for (const { item: sampledAccount, snapshot } of samples) {
+      const item = profile.get(sampledAccount.profile_id, session.orchestrator_project_id);
+      if (item?.status !== 'ACTIVE' || item.physical_dir_key !== sampledAccount.physical_dir_key) continue;
+      const isOriginal = item.profile_id === original.profile_id;
+      if (!isOriginal && (!originalCanRotate || !supportsCheckpointModel(session, item, original) ||
+        !permitsPaidRotation(session, original, item, snapshot, rotationEnabled))) continue;
+      const trusted = snapshot?.probeStatus === 'LIVE' ? snapshot : snapshot?.staleSnapshot ??
+        readQuotaPlanSnapshot(item, snapshot);
+      const quota = quotaFloor(snapshot, nowMs, item);
+      if ((isOriginal || rotationEnabled) && isWorkspaceCompatibleForQuota(trusted, item)) {
+        // Số đo cũ chỉ gợi ý lịch kiểm tra. Chỉ quota LIVE còn hạn mới có thể cấp lease.
+        if (isOriginal && !rotationEnabled) {
+          for (const key of ['5h', '7d']) {
+            const reset = Date.parse(trusted.windows?.[key]?.resetAtUtc);
+            if (reset > nowMs) resets.push(reset);
+          }
+        } else {
+          const reset = findWaitingProfileReset(trusted, minimumRemainingPercentage);
+          if (reset !== null) resets.push(Math.max(reset, !isOriginal ? rotationReadyAt ?? 0 : 0));
+          else if (!isOriginal && rotationReadyAt > nowMs && quota > minimumRemainingPercentage) resets.push(rotationReadyAt);
         }
       }
-      const wait = item.profile_id === original.profile_id && cooldown ? cooldown : Date.parse(item.cooldown_until_utc);
-      const quota = quotaFloor(snapshot, nowMs, item);
+      const wait = isOriginal && cooldown ? cooldown : Date.parse(item.cooldown_until_utc);
       // Loại hồ sơ nếu số đo cùng thư mục auth báo workspace không khớp hoặc chưa xác minh được.
       const latestPhysicalSnapshot = latestPhysicalUsage(db, item);
       if (latestPhysicalSnapshot?.reason === 'WORKSPACE_MISMATCH' ||
         latestPhysicalSnapshot?.reason === 'WORKSPACE_UNVERIFIED') continue;
-      if (quota === null || !(quota > quotaFloorPct) || wait > nowMs) continue;
+      if (quota === null || !(quota > minimumRemainingPercentage) || wait > nowMs ||
+        !isOriginal && rotationReadyAt !== null && (!wake || rotationReadyAt > nowMs)) continue;
       if (snapshot.ordinaryUsageAllowed !== true ||
         !evaluateDataBoundaryPolicy({ dataClassification, targetWorkspace: item.workspace_type }).allowed) continue;
       if (!wake && item.physical_dir_key === original.physical_dir_key) continue;
@@ -403,12 +480,13 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
     let hold;
     // Thử theo thứ tự đã xếp. Lỗi lease bận hoặc định danh chưa rõ cho phép sang hồ sơ kế tiếp.
     const candidatesForRotation = candidates.map(({ item, snapshot }) => ({
-      profile: item, snapshot, transport: resolveTransport(item),
-      modelSupported: supportsCheckpointModel(session, item),
+      profile: item, snapshot: { ...snapshot, planType: readQuotaRotationPlan(item, snapshot) },
+      transport: resolveTransport(item), modelSupported: true,
     }));
     const quotaOptions = { sourceProvider: original.provider, dataClassification, nowMilliseconds: nowMs,
       registry: quotaComplianceRegistry, revocations: readQuotaRevocations(),
-      minimumRemainingPercentage: Math.max(10, quotaFloorPct) };
+      ownerOptInSameProviderPaidRotation: rotationEnabled && isOwnerEnabledSameProviderPaidRotation?.() === true,
+      minimumRemainingPercentage: Math.max(10, minimumRemainingPercentage) };
     while (wake ? candidates.length > 0 : originalCanRotate && candidatesForRotation.length > 0) {
       const item = wake ? candidates.shift().item : selectNextPaidProfileByPriority(candidatesForRotation, quotaOptions);
       if (!item) break;
@@ -425,7 +503,7 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
       dest,
       hold,
       wakeAtUtc: iso(resets.length ? Math.min(...resets) : nowMs + DEFAULT_COOLDOWN_MS),
-      policyBlockedReason: !wake && !dest
+      policyBlockedReason: !wake && !originalCanRotate
         ? 'POLICY_SAME_PROVIDER_AUTOMATIC_ROTATION_BLOCKED'
         : null,
     };
@@ -468,11 +546,14 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
     if (!original) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
     const prior = JSON.parse(latest.get(profileId)?.payload_json ?? 'null');
     // Hai cửa sổ 5h/7d có thể reset khác giờ. Dùng mốc tương lai sớm nhất làm cooldown.
-    const reset = ['5h', '7d'].map((key) => Date.parse((prior?.staleSnapshot ?? prior)?.windows?.[key]?.resetAtUtc))
+    const resetSnapshot = prior?.staleSnapshot ?? readQuotaPlanSnapshot(original, prior);
+    const reset = ['5h', '7d'].map((key) => Date.parse(resetSnapshot?.windows?.[key]?.resetAtUtc))
       .filter((ms) => ms > now());
     const cooldown = reset.length ? Math.min(...reset) : now() + DEFAULT_COOLDOWN_MS;
     // Chọn hồ sơ và lấy lease trước giao dịch. Generation sẽ được kiểm tra lại sau bước chờ này.
-    const target = await evaluatePool(session, original, { cooldown, wake: false });
+    const rotationReadyAt = isSameProviderAutomaticRotationEnabled?.() === true
+      ? now() + readRotationJitterMilliseconds() : null;
+    const target = await evaluatePool(session, original, { cooldown, wake: false, rotationReadyAt });
     try {
       if (closed) throw createFileSystemError('ERR_ORCHESTRATOR_CLOSING');
       // Callback giao dịch phải đồng bộ. Fence ngăn quyết định chọn hồ sơ cũ ghi đè phiên vừa đổi.
@@ -501,6 +582,7 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
           activeWorkerIds,
           pendingSteeringIds,
           contextCursor,
+          ...(rotationReadyAt !== null ? { rotationReadyAtUtc: iso(rotationReadyAt) } : {}),
           ...(target.policyBlockedReason ? { policyBlockedReason: target.policyBlockedReason } : {}),
         };
         db.prepare('UPDATE account_profiles SET cooldown_until_utc=? WHERE profile_id=?').run(iso(cooldown), profileId);
@@ -534,14 +616,16 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
    * Nếu có probes, hàm gọi nó để lấy số đo mới. Nếu tìm được hồ sơ dùng được, hàm giữ lease và tăng generation.
    * Hàm đối soát claim và phát trạng thái. Nếu vẫn phải chờ, chỉ đặt lịch khi có mốc reset hợp lệ.
    */
-  async function wakeOrchestrator({ sessionId, orchestratorGeneration, watchdogSnapshot }) {
+  async function wakeOrchestrator({ sessionId, orchestratorGeneration, watchdogSnapshot, watchdogProfileIdentifier }) {
     const session = assertAtGeneration(sessionId, orchestratorGeneration);
     if (session.supervisor_state !== 'HIBERNATED_WAITING_RESET') return status({ sessionId });
     const previous = checkpoint.get(sessionId);
     const original = profile.get(previous?.from_profile_id ?? '', session.orchestrator_project_id);
     if (!original) throw createFileSystemError('ERR_PROFILE_NOT_FOUND');
     // Khi có hàm probes, evaluatePool xin số đo mới. Nếu lần đo ném lỗi, hàm dùng lại số đo đã lưu.
-    const target = await evaluatePool(session, original, { wake: true, watchdogSnapshot });
+    const savedRotationDeadline = Date.parse(JSON.parse(previous.payload_json).rotationReadyAtUtc);
+    const target = await evaluatePool(session, original, { wake: true, watchdogSnapshot, watchdogProfileIdentifier,
+      rotationReadyAt: Number.isFinite(savedRotationDeadline) ? savedRotationDeadline : null });
     try {
       if (closed) throw createFileSystemError('ERR_ORCHESTRATOR_CLOSING');
       // Phiên có thể đã được request khác thức trong lúc probe. Kiểm lại trạng thái trước khi ghi.
@@ -632,9 +716,12 @@ export function createHarnessSupervisor({ db, broker, probes, workers, now = Dat
   async function acceptWatchdogSnapshot(profileIdentifier, snapshot) {
     if (closed || snapshot?.probeStatus !== 'LIVE' || snapshot.ordinaryUsageAllowed !== true) return;
     const sessions = db.prepare("SELECT * FROM sessions WHERE supervisor_state = 'HIBERNATED_WAITING_RESET'").all();
-    await Promise.allSettled(sessions.filter((session) =>
-      checkpoint.get(session.session_id)?.from_profile_id === profileIdentifier).map((session) => resume({
-      sessionId: session.session_id, orchestratorGeneration: session.orchestrator_generation, watchdogSnapshot: snapshot,
+    await Promise.allSettled(sessions.filter((session) => {
+      const original = profile.get(checkpoint.get(session.session_id)?.from_profile_id ?? '', session.orchestrator_project_id);
+      return listWakeProfiles(session, original).some((candidate) => candidate.profile_id === profileIdentifier);
+    }).map((session) => resume({
+      sessionId: session.session_id, orchestratorGeneration: session.orchestrator_generation,
+      watchdogSnapshot: snapshot, watchdogProfileIdentifier: profileIdentifier,
     })));
   }
 

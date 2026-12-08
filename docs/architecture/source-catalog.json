@@ -31,7 +31,7 @@
     },
     {
       "path": ".agents/rules/error-ledger.md",
-      "sha256": "7fb26207b48e602cc46aafcf6492e5a3a35c20e6b15dcb2a44e09069657cdcee"
+      "sha256": "331faf70e49b289bf37bb61f17c486774c97eab7c95155248f6cd0e8d0f86a3b"
     },
     {
       "path": ".agents/rules/evidence-and-claims.md",
@@ -145,7 +145,7 @@
     },
     {
       "path": "Tools/AgentHarness/scripts/wsl/harness_wsl_sign_in_account.py",
-      "sha256": "de753f2e82797dfd55509104ab9ad814cafc38ad3db6df4dd18ac1b1701d3994"
+      "sha256": "782d81b56bad97ddeafa867d55db85b977416ecc4f110c9e746e28ea72af373a"
     }
   ]
 }

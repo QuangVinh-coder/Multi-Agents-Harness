@@ -2,7 +2,7 @@
  * Cổng tuân thủ nhà cung cấp và an toàn tài khoản thống nhất (POL-01 đến POL-10).
  * Mọi điểm vào (UI, HTTP API, CLI, Worker, Watchdog, Remote Mobile, Custom Role) đều đi qua cổng này.
  * Nguyên tắc fail-closed: trạng thái UNKNOWN / PROHIBITED / EXPIRED luôn bị chặn cứng;
- * phê duyệt của Owner không bao giờ ghi đè được hành vi PROHIBITED (POL-05).
+ * Công tắc A18 chỉ áp dụng cho mục quota trả phí cùng hãng được đánh dấu vùng xám.
  */
 import { createFileSystemError } from './safe_file_system_operation.mjs';
 
@@ -321,16 +321,19 @@ export function evaluateDataBoundaryPolicy({ dataClassification = 'STANDARD', ta
 
 /** Chuẩn hóa gói từ số đo chính thức; gói lạ giữ trạng thái chưa xác minh. */
 export function classifyAccountQuotaPlan(planType) {
-  const normalized = String(planType ?? '').toUpperCase();
+  const normalized = String(planType ?? '').trim().toUpperCase();
   if (normalized === 'FREE') return 'FREE';
   if (['PAID', 'PLUS', 'PRO', 'GO', 'TEAM', 'BUSINESS', 'ENTERPRISE', 'EDU',
-    'GOOGLE_AI_PLUS', 'GOOGLE_AI_PRO', 'GOOGLE_AI_ULTRA'].includes(normalized)) return 'PAID';
+    'PROLITE', 'PROMAX', 'SELF_SERVE_BUSINESS_PROLITE', 'SELF_SERVE_BUSINESS_USAGE_BASED',
+    'ENT26', 'ENTERPRISE_CBP_AUTOMATION', 'ENTERPRISE_CBP_USAGE_BASED', 'EDU_PLUS', 'EDU_PRO',
+    'ULTRA', 'GOOGLE_AI_PLUS', 'GOOGLE_AI_PRO', 'GOOGLE_AI_ULTRA'].includes(normalized)) return 'PAID';
   return 'UNKNOWN';
 }
 
 /** Chỉ mở tự xoay quota theo đúng khóa hãng, transport và bằng chứng còn hiệu lực. */
 export function evaluateQuotaPolicy({ provider, transport, planType, sourceProvider = provider,
-  nowMilliseconds = Date.now(), registry = DEFAULT_COMPLIANCE_REGISTRY, revocations = [] } = {}) {
+  nowMilliseconds = Date.now(), registry = DEFAULT_COMPLIANCE_REGISTRY, revocations = [],
+  ownerOptInSameProviderPaidRotation = false } = {}) {
   const operation = 'same_provider_quota_auto_rotation';
   const planScope = classifyAccountQuotaPlan(planType);
   const policyKey = provider + '|' + transport + '|' + planScope + '|' + operation;
@@ -343,6 +346,11 @@ export function evaluateQuotaPolicy({ provider, transport, planType, sourceProvi
     { provider, transport, planScope, operation }))) return prohibit('ERROR_COMPLIANCE_REVOKED');
 
   const evidence = registry.find((item) => item.policyKey === policyKey);
+  if (ownerOptInSameProviderPaidRotation === true && DEFAULT_COMPLIANCE_REGISTRY.includes(evidence) &&
+    evidence.evidenceStatus === 'UNVERIFIED_GRAY_AREA') {
+    return { allowed: true, status: COMPLIANCE_STATUS.ALLOWED, errorCode: null, policyKey,
+      reason: 'OWNER_OPT_IN_OL_2026_12_04_A18' };
+  }
   const verifiedAt = Date.parse(evidence?.verifiedAtUtc);
   const expiresAt = Date.parse(evidence?.expiresAtUtc);
   if (evidence?.status !== COMPLIANCE_STATUS.ALLOWED || evidence.evidenceStatus !== 'VERIFIED_COMPLIANT' ||
@@ -355,7 +363,7 @@ export function evaluateQuotaPolicy({ provider, transport, planType, sourceProvi
 
 /** Ưu tiên hồ sơ đủ quota đã được kiểm model/effort ở điểm gọi và đã qua hai chính sách. */
 export function selectNextPaidProfileByPriority(candidates, { sourceProvider, dataClassification,
-  minimumRemainingPercentage = 10, nowMilliseconds, registry, revocations } = {}) {
+  minimumRemainingPercentage = 10, nowMilliseconds, registry, revocations, ownerOptInSameProviderPaidRotation } = {}) {
   return candidates.filter(({ profile, snapshot, transport, modelSupported }) =>
     profile.status === 'ACTIVE' && isRunnableAccountComplianceStatus(profile.compliance_status) &&
     modelSupported === true && snapshot?.probeStatus === 'LIVE' && snapshot.ordinaryUsageAllowed === true &&
@@ -365,7 +373,7 @@ export function selectNextPaidProfileByPriority(candidates, { sourceProvider, da
     }) &&
     evaluateDataBoundaryPolicy({ dataClassification, targetWorkspace: profile.workspace_type }).allowed &&
     evaluateQuotaPolicy({ provider: profile.provider, transport, planType: snapshot.planType,
-      sourceProvider, nowMilliseconds, registry, revocations }).allowed)
+      sourceProvider, nowMilliseconds, registry, revocations, ownerOptInSameProviderPaidRotation }).allowed)
     .sort((first, second) => second.profile.priority - first.profile.priority ||
       first.profile.profile_id.localeCompare(second.profile.profile_id))[0]?.profile ?? null;
 }

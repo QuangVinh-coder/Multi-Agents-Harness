@@ -37,6 +37,7 @@ const ROOT_FILE_SYSTEM_EXCLUSIONS = Object.freeze([
 ]);
 const WINDOWS_SUBSYSTEM_CONFIGURATION_FILENAME = 'antigravity-wsl-profiles.json';
 const runWindowsSubsystemCommand = promisify(execFile);
+const chatCapabilityCaches = new WeakMap();
 export const NATIVE_ANTIGRAVITY_PROFILE_IDENTIFIER = 'antigravity-windows-local';
 // Khóa rõ command(*) và write_file(*) ở chế độ chỉ đọc an toàn bằng đúng khóa quyền thật của agy 1.5.24.
 export const ANTIGRAVITY_READ_ONLY_PERMISSION_SETTINGS = JSON.stringify({
@@ -118,6 +119,22 @@ const PACKAGED_CHAT_IDENTITY_GATE = [
   'if identity.get("identity_digest") != sys.argv[2]:',
   '    raise SystemExit(77)',
   'os.execv(sys.argv[3], sys.argv[3:])',
+].join('\n');
+// Dùng cùng cổng cho hai kiểu cài đặt. Chỉ mã băm được xét và đầu ra của đầu dò nằm trong Linux.
+const PACKAGED_QUOTA_IDENTITY_GATE = [
+  'import json, os, re, subprocess, sys',
+  'probe_kind, probe_source, expected_digest = sys.argv[1:4]',
+  'try:',
+  '    probe_arguments = ["-B", "-c", probe_source] if probe_kind == "packaged" else ["-B", probe_source]',
+  '    result = subprocess.run([sys.executable, *probe_arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=True)',
+  '    digest = json.loads(result.stdout).get("identity_digest")',
+  '    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):',
+  '        raise ValueError("invalid identity digest")',
+  'except Exception:',
+  '    raise SystemExit(78)',
+  'if digest != expected_digest:',
+  '    raise SystemExit(77)',
+  'os.execv(sys.argv[4], sys.argv[4:])',
 ].join('\n');
 const LINUX_EXECUTABLE_GUARD = [
   'set -eu',
@@ -736,13 +753,14 @@ export function resolveAccountProfileTransport(registeredProfiles, profile) {
 
 /** Kiểm tra đường dẫn làm việc Linux và sinh argv cho một lượt chat thuộc đúng binding. */
 export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId, linuxWorkingDirectory,
-  model, effort, worker = false, workspaceWrite = false, accessLevel = 'safe' }) {
+  model, effort, worker = false, workspaceWrite = false, accessLevel = 'safe', outputFormat = 'text' }) {
   if (!registration || typeof registration !== 'object' ||
     typeof runId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/u.test(runId) ||
     typeof linuxWorkingDirectory !== 'string' || !linuxWorkingDirectory.startsWith('/') ||
     /[\u0000-\u001f\u007f]/u.test(linuxWorkingDirectory) ||
     typeof model !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(model) ||
-    typeof effort !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u.test(effort)) {
+    typeof effort !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/u.test(effort) ||
+    !['text', 'stream-json'].includes(outputFormat)) {
     throw createFileSystemError('ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_CHAT_INVALID');
   }
 
@@ -765,7 +783,7 @@ export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId
     '--effort', effort,
     '--settings', permissionSettings,
     '--input-format', 'text',
-    '--output-format', 'text',
+    '--output-format', outputFormat,
   ];
   const identityCommand = registration.usePackagedHelpers
     ? ['/usr/bin/python3', '-c', PACKAGED_CHAT_IDENTITY_GATE, readPackagedWindowsSubsystemIdentityScript(),
@@ -776,7 +794,13 @@ export function buildAntigravityWindowsSubsystemChatLaunch(registration, { runId
     '--unit=' + unitName, '--property=KillMode=control-group', '--property=TimeoutStopSec=2s',
     '--property=RuntimeMaxSec=' + CHAT_RUNTIME_LIMIT, '--property=WorkingDirectory=' + linuxWorkingDirectory,
     '--', ...identityCommand];
-  return { unitName, commandArguments };
+  return { unitName, commandArguments, outputFormat };
+}
+
+/** Chỉ chọn stream-json nếu help liệt kê giá trị đó dưới đúng cờ định dạng đầu ra. */
+export function advertisesAntigravityStreamOutput(helpText) {
+  const outputOption = /(?:^|[ \t,])--output-format(?![\w-])[^\r\n]*(?:\r?\n[ \t]+(?![ \t]*-)[^\r\n]*){0,3}/imu.exec(helpText);
+  return /(?:^|[^a-z-])stream-json(?:$|[^a-z-])/iu.test(outputOption?.[0] ?? '');
 }
 
 /** Dùng cùng định danh cho lệnh chạy và lệnh dừng, kể cả sau khi Harness mở lại. */
@@ -797,7 +821,8 @@ function buildPackagedAntigravityCommand(registration, commandArguments) {
  * @param profileDirectory Thư mục hồ sơ vừa được broker xác minh lại.
  * @returns Thông tin chạy và khóa cache của bản Linux, hoặc undefined nếu máy vẫn dùng cấu hình cũ.
  */
-export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profileDirectory, profile) {
+export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profileDirectory, profile,
+  { runCommand = runBoundedCli } = {}) {
   const registration = typeof profileDirectory === 'string'
     ? registeredProfiles?.get(normalizeProfileDirectory(profileDirectory))
     : undefined;
@@ -827,6 +852,8 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
   const identityCommand = registration.usePackagedHelpers
     ? ['/usr/bin/python3', '-c', readPackagedWindowsSubsystemIdentityScript()]
     : ['/usr/bin/python3', identityProbe];
+  const chatCapabilityKey = JSON.stringify([executable, registration.distributionName, registration.linuxUser,
+    registration.antigravityExecutable ?? 'agy', registration.usePackagedHelpers]);
 
   /** Chọn wrapper cùng loại với cách binding được thiết lập. */
   function antigravityCommand(commandArguments) {
@@ -842,7 +869,7 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
    */
   function runBoundedLinuxCommand(runningOptions, commandArguments) {
     const linuxDeadlineMilliseconds = Math.max(1, runningOptions.timeoutMs - 250);
-    return runBoundedCli({ ...runningOptions, executable,
+    return runCommand({ ...runningOptions, executable,
       args: [...windowsSubsystemArguments, '/usr/bin/timeout', '--kill-after=0.2s',
         String(linuxDeadlineMilliseconds / 1000) + 's', ...commandArguments],
     });
@@ -865,6 +892,13 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
 
   /** Kiểm các option cần thiết bằng help của đúng CLI trong binding WSL đã chọn. */
   async function discoverChatCapabilities(runningOptions) {
+    let capabilityCache = chatCapabilityCaches.get(runCommand);
+    if (!capabilityCache) {
+      capabilityCache = new Map();
+      chatCapabilityCaches.set(runCommand, capabilityCache);
+    }
+    const cached = capabilityCache.get(chatCapabilityKey);
+    if (cached?.expiresAt > Date.now()) return cached.capability;
     const result = await runBoundedLinuxCommand({ ...runningOptions,
       timeoutMs: Math.min(runningOptions.timeoutMs, CHAT_HELP_TIMEOUT_MILLISECONDS), maxBytes: CHAT_HELP_OUTPUT_BYTES },
     antigravityCommand(['--help']));
@@ -874,7 +908,13 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
       new RegExp('(^|[^\\w-])' + option.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&') + '(?=$|[^\\w-])', 'im').test(helpText));
     const hasReadOnlyMode = /--mode[^\r\n]{0,160}\bplan\b/i.test(helpText) &&
       /--input-format[^\r\n]{0,160}\btext\b/i.test(helpText);
-    return { supported: hasEveryRequiredOption && hasReadOnlyMode };
+    const capability = { supported: hasEveryRequiredOption && hasReadOnlyMode,
+      supportedWithoutEffort: CHAT_REQUIRED_OPTIONS.filter((option) => option !== '--effort')
+        .every((option) => new RegExp('(^|[^\\w-])' + option + '(?=$|[^\\w-])', 'im').test(helpText)) && hasReadOnlyMode,
+      outputFormat: advertisesAntigravityStreamOutput(helpText) ? 'stream-json' : 'text' };
+    if (capabilityCache.size >= MAXIMUM_REGISTERED_PROFILES) capabilityCache.delete(capabilityCache.keys().next().value);
+    capabilityCache.set(chatCapabilityKey, { capability, expiresAt: Date.now() + 60_000 });
+    return capability;
   }
 
   /** Đổi thư mục dự án Windows sang đường dẫn WSL bằng tiện ích của đúng distribution. */
@@ -926,15 +966,15 @@ export function selectAntigravityWindowsSubsystemUsage(registeredProfiles, profi
    * @returns Kết quả đọc quota. Nếu CLI báo email khác, trả mã lỗi để runtime giữ quota UNKNOWN.
    */
   async function collectVerifiedAntigravityQuota(runningOptions) {
-    const startedAtMilliseconds = performance.now();
-    const identityResult = await verifyIdentity(runningOptions);
-    if (!identityResult.verified) return { reason: identityResult.reason };
-    // Hai tiến trình dùng chung một ngân sách thời gian. Phép kiểm danh tính chậm không kéo dài vòng đọc quota.
-    const remainingMilliseconds = Math.floor(runningOptions.timeoutMs - (performance.now() - startedAtMilliseconds));
-    if (remainingMilliseconds <= 250) return { reason: 'TIMEOUT' };
-    return runBoundedLinuxCommand({ ...runningOptions, timeoutMs: remainingMilliseconds },
-      antigravityCommand(registration.usePackagedHelpers
-        ? ['usage', '--output-format', 'json'] : ['--print', '/usage', '--output-format', 'json']));
+    const quotaArguments = registration.usePackagedHelpers
+      ? ['usage', '--output-format', 'json'] : ['--print', '/usage', '--output-format', 'json'];
+    const result = await runBoundedLinuxCommand(runningOptions,
+      ['/usr/bin/python3', '-B', '-c', PACKAGED_QUOTA_IDENTITY_GATE,
+        registration.usePackagedHelpers ? 'packaged' : 'legacy', identityCommand.at(-1),
+        registration.accountDigest, ...antigravityCommand(quotaArguments)]);
+    if (result.exitCode === 77) return { reason: 'ERROR_ANTIGRAVITY_ACCOUNT_IDENTITY_NOT_VERIFIED' };
+    if (result.exitCode === 78) return { reason: 'ERROR_ANTIGRAVITY_WINDOWS_SUBSYSTEM_SIGN_IN_REQUIRED' };
+    return result;
   }
 
   /** Đọc danh sách model thật trong đúng hồ sơ WSL sau khi xác minh accountDigest (ACC-05 / POL-03). */
