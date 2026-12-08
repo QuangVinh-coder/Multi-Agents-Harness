@@ -6,16 +6,17 @@ import (
 	stderrors "errors"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -31,7 +32,6 @@ type HarnessReviewController struct {
 	Coordinator HarnessReviewCoordinator
 	Events      HarnessEventPublisher
 	CDCSource   cdc.Source
-	seq         atomic.Int64
 }
 
 // Register mounts the M2 Harness role config and review loop routes on /api/v1.
@@ -72,8 +72,6 @@ type upsertRoleConfigRequest struct {
 }
 
 type runReviewRequest struct {
-	LintCmd          string `json:"lintCmd"`
-	TestCmd          string `json:"testCmd"`
 	ExecutorProvider string `json:"executorProvider"`
 	ExecutorModel    string `json:"executorModel"`
 	ReviewerProvider string `json:"reviewerProvider"`
@@ -95,6 +93,7 @@ type reviewFindingDTO struct {
 
 type submitQARequest struct {
 	RunID            string             `json:"runId"`
+	QARoundID        string             `json:"qaRoundId"`
 	ExpectedRevision string             `json:"expectedRevision"`
 	Status           string             `json:"status"`
 	Summary          string             `json:"summary"`
@@ -102,22 +101,29 @@ type submitQARequest struct {
 }
 
 type reviewStateDTO struct {
-	SessionID        domain.SessionID `json:"sessionId"`
-	ActiveRunID      string           `json:"activeRunId"`
-	ActivePID        int              `json:"activePid"`
-	ActiveStage      string           `json:"activeStage"`
-	LintAttempts     int              `json:"lintAttempts"`
-	QAFailCount      int              `json:"qaFailCount"`
-	CurrentRevision  string           `json:"currentRevision"`
-	LastLintDigest   string           `json:"lastLintDigest"`
-	LintCmd          string           `json:"lintCmd"`
-	TestCmd          string           `json:"testCmd"`
-	EscalationLocked bool             `json:"escalationLocked"`
-	UpdatedAt        time.Time        `json:"updatedAt"`
-	ExecutorProvider string           `json:"executorProvider,omitempty"`
-	ExecutorModel    string           `json:"executorModel,omitempty"`
-	ReviewerProvider string           `json:"reviewerProvider,omitempty"`
-	ReviewerModel    string           `json:"reviewerModel,omitempty"`
+	SessionID          domain.SessionID `json:"sessionId"`
+	ActiveRunID        string           `json:"activeRunId"`
+	ActiveQARoundID    string           `json:"activeQaRoundId,omitempty"`
+	ActivePID          int              `json:"activePid"`
+	ActivePIDStartedAt *time.Time       `json:"activePidStartedAt,omitempty"`
+	ActiveStage        string           `json:"activeStage"`
+	ReviewStatus       string           `json:"reviewStatus,omitempty"`
+	LintAttempts       int              `json:"lintAttempts"`
+	QAFailCount        int              `json:"qaFailCount"`
+	CurrentRevision    string           `json:"currentRevision"`
+	LastLintDigest     string           `json:"lastLintDigest"`
+	LintCmd            string           `json:"lintCmd"`
+	TestCmd            string           `json:"testCmd"`
+	EscalationLocked   bool             `json:"escalationLocked"`
+	StaleReason        string           `json:"staleReason,omitempty"`
+	StaleAt            *time.Time       `json:"staleAt,omitempty"`
+	NeedsYouReason     string           `json:"needsYouReason,omitempty"`
+	ViolatingFiles     []string         `json:"violatingFiles,omitempty"`
+	UpdatedAt          time.Time        `json:"updatedAt"`
+	ExecutorProvider   string           `json:"executorProvider,omitempty"`
+	ExecutorModel      string           `json:"executorModel,omitempty"`
+	ReviewerProvider   string           `json:"reviewerProvider,omitempty"`
+	ReviewerModel      string           `json:"reviewerModel,omitempty"`
 }
 
 type reviewRoundDTO struct {
@@ -196,7 +202,6 @@ func (c *HarnessReviewController) upsertRoleConfig(w http.ResponseWriter, r *htt
 		return
 	}
 	dto := toRoleConfigDTO(cfg)
-	c.publishEvent(r.Context(), "", "harness.role_config_updated", dto)
 	envelope.WriteJSON(w, http.StatusOK, dto)
 }
 
@@ -246,10 +251,41 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	snap, err := c.Coordinator.TriggerReview(r.Context(), harnessloop.TriggerReviewInput{
-		SessionID:        sessionID(r),
-		LintCmd:          in.LintCmd,
-		TestCmd:          in.TestCmd,
+	sid := sessionID(r)
+	if c.Store != nil {
+		grant, gErr := c.Store.GetHarnessGrant(r.Context(), sid)
+		if gErr != nil {
+			writeHarnessReviewError(w, r, gErr)
+			return
+		}
+		if err := grant.ValidateApprovedForRun(); err != nil {
+			writeHarnessReviewError(w, r, err)
+			return
+		}
+		if execCfg, ok := grant.LockedRoleConfig("EXECUTOR"); ok {
+			if strings.TrimSpace(execCfg.Provider) != "" {
+				in.ExecutorProvider = execCfg.Provider
+			}
+			if strings.TrimSpace(execCfg.Model) != "" {
+				in.ExecutorModel = execCfg.Model
+			}
+		}
+		if qaCfg, ok := grant.LockedRoleConfig("TESTER"); ok {
+			if strings.TrimSpace(qaCfg.Provider) != "" {
+				in.ReviewerProvider = qaCfg.Provider
+			}
+			if strings.TrimSpace(qaCfg.Model) != "" {
+				in.ReviewerModel = qaCfg.Model
+			}
+		}
+		if marker, ok := c.Store.(interface {
+			MarkHarnessGrantRunningIfWaiting(context.Context, domain.SessionID) (bool, error)
+		}); ok {
+			_, _ = marker.MarkHarnessGrantRunningIfWaiting(r.Context(), sid)
+		}
+	}
+	snap, err := c.Coordinator.TriggerReview(context.WithoutCancel(r.Context()), harnessloop.TriggerReviewInput{
+		SessionID:        sid,
 		ExecutorProvider: in.ExecutorProvider,
 		ExecutorModel:    in.ExecutorModel,
 		ReviewerProvider: in.ReviewerProvider,
@@ -263,13 +299,53 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 }
 
 func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Request) {
-	if c.Coordinator == nil {
+	if c.Store == nil || c.Coordinator == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/sessions/{sessionId}/harness-review/qa-submit")
 		return
 	}
 	var in submitQARequest
 	if err := decodeJSON(r, &in); err != nil {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return
+	}
+	sid := sessionID(r)
+	caller := access.CallerFrom(r.Context())
+	if caller.Kind == access.CallerSession {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_FORBIDDEN", "Executor sessions cannot submit QA verdicts", nil)
+		return
+	}
+	if caller.Kind == access.CallerToken {
+		if caller.Grant == nil || caller.Grant.Harness == nil {
+			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_SCOPE_MISMATCH", "QA submission requires a scoped QA token bound to session, run, and revision", nil)
+			return
+		}
+		if caller.Grant.Harness.SessionID == "" || caller.Grant.Harness.SessionID != string(sid) ||
+			caller.Grant.Harness.RunID == "" || strings.TrimSpace(in.RunID) == "" || caller.Grant.Harness.RunID != strings.TrimSpace(in.RunID) ||
+			caller.Grant.Harness.Revision == "" || strings.TrimSpace(in.ExpectedRevision) == "" || caller.Grant.Harness.Revision != strings.TrimSpace(in.ExpectedRevision) {
+			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_SCOPE_MISMATCH", "QA token scope does not match session, runId, or expectedRevision", nil)
+			return
+		}
+	}
+	curSnap, snapErr := c.Store.GetHarnessReviewSnapshot(r.Context(), sid)
+	if snapErr != nil {
+		writeHarnessReviewError(w, r, snapErr)
+		return
+	}
+	expectedRev := strings.TrimSpace(curSnap.State.CurrentRevision)
+	if expectedRev == "" {
+		expectedRev = strings.TrimSpace(in.ExpectedRevision)
+	}
+	if expectedRev == "" {
+		runID := strings.TrimSpace(in.RunID)
+		if runID == "" {
+			runID = curSnap.State.ActiveRunID
+		}
+		if runID != "" {
+			_, _ = c.Store.MarkNeedsYouKeepLock(r.Context(), sid, runID, "Expected revision is missing before QA verdict acceptance", nil)
+		} else {
+			_, _ = c.Store.MarkNeedsYou(r.Context(), sid, "Expected revision is missing before QA verdict acceptance", nil)
+		}
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_REVISION_MISSING", "Expected revision is missing before QA verdict acceptance", nil)
 		return
 	}
 	findings := make([]store.HarnessReviewFinding, 0, len(in.Findings))
@@ -302,6 +378,7 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 	snap, err := c.Coordinator.SubmitQA(r.Context(), harnessloop.SubmitQAInput{
 		SessionID:        sessionID(r),
 		RunID:            in.RunID,
+		QARoundID:        in.QARoundID,
 		ExpectedRevision: in.ExpectedRevision,
 		Status:           in.Status,
 		Summary:          in.Summary,
@@ -320,6 +397,8 @@ func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessStaleRun):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_STALE_RUN", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessVerdictConflict):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_VERDICT_CONFLICT", err.Error(), nil)
 	case stderrors.Is(err, harnessloop.ErrEscalationLocked):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_ESCALATION_LOCKED", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessRoleSameModel):
@@ -328,43 +407,17 @@ func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "SESSION_NOT_FOUND", err.Error(), nil)
 	case stderrors.Is(err, harnessloop.ErrWorktreeMissing):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_WORKTREE_MISSING", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrScopeViolation):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_SCOPE_VIOLATION", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrMissingVerificationConfig):
+		envelope.WriteAPIError(w, r, http.StatusPreconditionFailed, "validation", "HARNESS_MISSING_VERIFICATION_CONFIG", err.Error(), nil)
+	case stderrors.Is(err, review.ErrReviewerReadOnlyUnsupported):
+		envelope.WriteAPIError(w, r, http.StatusPreconditionFailed, "validation", "HARNESS_REVIEWER_NOT_READ_ONLY", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessGrantNotFound), stderrors.Is(err, store.ErrHarnessGrantNotApproved), stderrors.Is(err, store.ErrHarnessGrantIncomplete):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_GRANT_REQUIRED", err.Error(), nil)
 	default:
 		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "HARNESS_REVIEW_FAILED", err.Error(), nil)
 	}
-}
-
-func (c *HarnessReviewController) publishEvent(ctx context.Context, sessionID, eventType string, payload any) {
-	if c.Events == nil {
-		return
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		raw = []byte("{}")
-	}
-	var seq int64
-	if c.CDCSource != nil {
-		if latest, err := c.CDCSource.LatestSeq(ctx); err == nil && latest > 0 {
-			seq = latest
-		}
-	}
-	for {
-		cur := c.seq.Load()
-		next := cur + 1
-		if seq >= next {
-			next = seq + 1
-		}
-		if c.seq.CompareAndSwap(cur, next) {
-			seq = next
-			break
-		}
-	}
-	c.Events.Publish(cdc.Event{
-		Seq:       seq,
-		SessionID: sessionID,
-		Type:      cdc.EventType(eventType),
-		Payload:   raw,
-		CreatedAt: time.Now().UTC(),
-	})
 }
 
 func parseFallbacks(raw json.RawMessage) ([]string, error) {
@@ -449,7 +502,7 @@ func toReviewSnapshotDTO(snap store.HarnessReviewSnapshot) reviewSnapshotDTO {
 			ID:               rnd.ID,
 			SessionID:        rnd.SessionID,
 			RunID:            rnd.RunID,
-			Stage:            mapStageForUI(rnd.Stage, rnd.Status, false),
+			Stage:            mapStageForUI(rnd.Stage, rnd.Status, "", false),
 			RoundNo:          rnd.RoundNo,
 			Revision:         rnd.Revision,
 			Status:           rnd.Status,
@@ -478,34 +531,46 @@ func toReviewSnapshotDTO(snap store.HarnessReviewSnapshot) reviewSnapshotDTO {
 
 	return reviewSnapshotDTO{
 		State: reviewStateDTO{
-			SessionID:        snap.State.SessionID,
-			ActiveRunID:      snap.State.ActiveRunID,
-			ActivePID:        snap.State.ActivePID,
-			ActiveStage:      mapStageForUI(snap.State.ActiveStage, latestStatus, snap.State.EscalationLocked),
-			LintAttempts:     snap.State.LintAttempts,
-			QAFailCount:      snap.State.QAFailCount,
-			CurrentRevision:  snap.State.CurrentRevision,
-			LastLintDigest:   snap.State.LastLintDigest,
-			LintCmd:          snap.State.LintCmd,
-			TestCmd:          snap.State.TestCmd,
-			EscalationLocked: snap.State.EscalationLocked,
-			UpdatedAt:        snap.State.UpdatedAt,
-			ExecutorProvider: execProv,
-			ExecutorModel:    execMod,
-			ReviewerProvider: revProv,
-			ReviewerModel:    revMod,
+			SessionID:          snap.State.SessionID,
+			ActiveRunID:        snap.State.ActiveRunID,
+			ActiveQARoundID:    snap.State.ActiveQARoundID,
+			ActivePID:          snap.State.ActivePID,
+			ActivePIDStartedAt: snap.State.ActivePIDStartedAt,
+			ActiveStage:        mapStageForUI(snap.State.ActiveStage, latestStatus, snap.State.ReviewStatus, snap.State.EscalationLocked),
+			ReviewStatus:       snap.State.ReviewStatus,
+			LintAttempts:       snap.State.LintAttempts,
+			QAFailCount:        snap.State.QAFailCount,
+			CurrentRevision:    snap.State.CurrentRevision,
+			LastLintDigest:     snap.State.LastLintDigest,
+			LintCmd:            snap.State.LintCmd,
+			TestCmd:            snap.State.TestCmd,
+			EscalationLocked:   snap.State.EscalationLocked,
+			StaleReason:        snap.State.StaleReason,
+			StaleAt:            snap.State.StaleAt,
+			NeedsYouReason:     snap.State.NeedsYouReason,
+			ViolatingFiles:     snap.State.ViolatingFiles,
+			UpdatedAt:          snap.State.UpdatedAt,
+			ExecutorProvider:   execProv,
+			ExecutorModel:      execMod,
+			ReviewerProvider:   revProv,
+			ReviewerModel:      revMod,
 		},
 		Rounds: rounds,
 	}
 }
 
-func mapStageForUI(stage, latestStatus string, escalationLocked bool) string {
+func mapStageForUI(stage, latestStatus, reviewStatus string, escalationLocked bool) string {
 	switch strings.ToUpper(strings.TrimSpace(stage)) {
 	case store.HarnessStageLint:
 		return "LINT_TEST"
 	case store.HarnessStageQA:
 		return "QA_REVIEW"
+	case store.HarnessStageFix:
+		return "EXECUTOR_FIX"
 	case store.HarnessStageIdle, "":
+		if rs := strings.ToUpper(strings.TrimSpace(reviewStatus)); rs != "" {
+			return rs
+		}
 		if escalationLocked {
 			return "CTO_ARBITRATION"
 		}

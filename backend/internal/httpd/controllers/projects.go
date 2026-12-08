@@ -5,6 +5,7 @@
 package controllers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,10 +19,17 @@ import (
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 )
 
+// ProjectHarnessCommandsStore persists Owner-controlled lint/test commands per project.
+type ProjectHarnessCommandsStore interface {
+	GetProjectHarnessCommands(ctx context.Context, projectID domain.ProjectID) (lintCmd, testCmd string, err error)
+	SetProjectHarnessCommands(ctx context.Context, projectID domain.ProjectID, lintCmd, testCmd string) error
+}
+
 // ProjectsController owns the /projects routes. The controller depends only on
 // projectsvc.Manager; nil keeps routes registered but returns OpenAPI-backed 501s.
 type ProjectsController struct {
-	Mgr projectsvc.Manager
+	Mgr             projectsvc.Manager
+	HarnessCommands ProjectHarnessCommandsStore
 }
 
 // Register mounts the project routes on the supplied router.
@@ -37,6 +45,8 @@ func (c *ProjectsController) Register(r chi.Router) { //nolint:dupl // route tab
 	r.Get("/projects/{id}", c.get)
 	r.Put("/projects/{id}", c.updateSettings)
 	r.Put("/projects/{id}/config", c.setConfig)
+	r.Get("/projects/{id}/harness-commands", c.getHarnessCommands)
+	r.Put("/projects/{id}/harness-commands", c.setHarnessCommands)
 	r.Patch("/projects/{id}/permissions", c.setPermissions)
 	r.Delete("/projects/{id}/permissions", c.forgetPermissions)
 	r.Patch("/projects/{id}/instructions", c.setInstructions)
@@ -351,4 +361,54 @@ func (c *ProjectsController) setInstructions(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	envelope.WriteJSON(w, http.StatusOK, ProjectResponse{Project: p})
+}
+
+type projectHarnessCommandsPayload struct {
+	LintCmd string `json:"lintCmd"`
+	TestCmd string `json:"testCmd"`
+}
+
+func (c *ProjectsController) getHarnessCommands(w http.ResponseWriter, r *http.Request) {
+	if c.HarnessCommands == nil {
+		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/projects/{id}/harness-commands")
+		return
+	}
+	lintCmd, testCmd, err := c.HarnessCommands.GetProjectHarnessCommands(r.Context(), projectID(r))
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, projectHarnessCommandsPayload{
+		LintCmd: lintCmd,
+		TestCmd: testCmd,
+	})
+}
+
+func (c *ProjectsController) setHarnessCommands(w http.ResponseWriter, r *http.Request) {
+	if c.HarnessCommands == nil {
+		apispec.NotImplemented(w, r, http.MethodPut, "/api/v1/projects/{id}/harness-commands")
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
+		return
+	}
+	var in projectHarnessCommandsPayload
+	if err := decodeJSONStrict(r, &in); err != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return
+	}
+	if err := c.HarnessCommands.SetProjectHarnessCommands(r.Context(), projectID(r), in.LintCmd, in.TestCmd); err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	lintCmd, testCmd, err := c.HarnessCommands.GetProjectHarnessCommands(r.Context(), projectID(r))
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, projectHarnessCommandsPayload{
+		LintCmd: lintCmd,
+		TestCmd: testCmd,
+	})
 }

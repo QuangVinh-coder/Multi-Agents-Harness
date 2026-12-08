@@ -219,7 +219,8 @@ func KillProcessTree(pid int) error {
 	if runtime.GOOS == "windows" {
 		cmd := aoprocess.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
 		err := cmd.Run()
-		if err != nil && !IsProcessAlive(pid) {
+		if err == nil || !IsProcessAlive(pid) {
+			waitUntilDead(pid, time.Second)
 			return nil
 		}
 		return err
@@ -230,10 +231,21 @@ func KillProcessTree(pid int) error {
 	if err != nil && IsProcessAlive(pid) {
 		err = aoprocess.CommandContext(ctx, "kill", "-9", strconv.Itoa(pid)).Run()
 	}
-	if err != nil && !IsProcessAlive(pid) {
+	if err == nil || !IsProcessAlive(pid) {
+		waitUntilDead(pid, time.Second)
 		return nil
 	}
 	return err
+}
+
+func waitUntilDead(pid int, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		if !IsProcessAlive(pid) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func runGitCommand(ctx context.Context, worktreePath string, args ...string) ([]byte, error) {
@@ -253,10 +265,91 @@ func runGitCommand(ctx context.Context, worktreePath string, args ...string) ([]
 }
 
 func shellCommand(ctx context.Context, command string) *exec.Cmd {
+	if !hasShellOperators(command) {
+		if args, ok := splitCommandArgs(command); ok && len(args) > 0 {
+			if _, err := exec.LookPath(args[0]); err == nil {
+				return aoprocess.CommandContext(ctx, args[0], args[1:]...)
+			}
+		}
+	}
 	if runtime.GOOS == "windows" {
 		return aoprocess.CommandContext(ctx, "cmd", "/C", command)
 	}
 	return aoprocess.CommandContext(ctx, "sh", "-c", command)
+}
+
+func hasShellOperators(command string) bool {
+	inSingle := false
+	inDouble := false
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		switch {
+		case ch == '\'' && !inDouble:
+			inSingle = !inSingle
+		case ch == '"' && !inSingle:
+			inDouble = !inDouble
+		case !inSingle && !inDouble:
+			switch ch {
+			case '|', '&', ';', '>', '<', '`', '$':
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// splitCommandArgs splits a command string into argv tokens respecting single and double quotes.
+func splitCommandArgs(command string) ([]string, bool) {
+	var args []string
+	var cur strings.Builder
+	inToken := false
+	inSingle := false
+	inDouble := false
+
+	for i := 0; i < len(command); i++ {
+		ch := command[i]
+		switch {
+		case inSingle:
+			if ch == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(ch)
+			}
+			inToken = true
+		case inDouble:
+			if ch == '"' {
+				inDouble = false
+			} else if ch == '\\' && i+1 < len(command) && (command[i+1] == '"' || command[i+1] == '\\') {
+				i++
+				cur.WriteByte(command[i])
+			} else {
+				cur.WriteByte(ch)
+			}
+			inToken = true
+		case ch == '\'':
+			inSingle = true
+			inToken = true
+		case ch == '"':
+			inDouble = true
+			inToken = true
+		case ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r':
+			if inToken {
+				args = append(args, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		default:
+			cur.WriteByte(ch)
+			inToken = true
+		}
+	}
+	if inSingle || inDouble {
+		return nil, false
+	}
+	if inToken {
+		args = append(args, cur.String())
+	}
+	return args, true
 }
 
 func sha256Hex(s string) string {

@@ -23,6 +23,10 @@ func (*Reviewer) Harness() domain.ReviewerHarness { return domain.ReviewerAider 
 var _ ports.Reviewer = (*Reviewer)(nil)
 var _ ports.ReviewerCanceller = (*Reviewer)(nil)
 var _ ports.ReviewerReusePolicy = (*Reviewer)(nil)
+var _ ports.ReviewerReadOnlyGuarantee = (*Reviewer)(nil)
+
+// GuaranteesReadOnly reports that Aider runs in --chat-mode ask --dry-run for reviewer sessions.
+func (*Reviewer) GuaranteesReadOnly() bool { return true }
 
 // ReviewCommand launches Aider's interactive ask-mode TUI with normal manual
 // confirmations. System and task files are loaded as read-only context; no

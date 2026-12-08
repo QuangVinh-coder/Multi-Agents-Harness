@@ -103,6 +103,20 @@ func (r *Resolver) Reviewer(harness domain.ReviewerHarness) (ports.Reviewer, boo
 	return rv, ok
 }
 
+// GuaranteesReadOnly reports whether harness has a registered reviewer adapter
+// that enforces read-only confinement (fail-closed when unknown or unsupported).
+func (r *Resolver) GuaranteesReadOnly(harness domain.ReviewerHarness) bool {
+	if r == nil {
+		return false
+	}
+	rv, ok := r.reviewers[harness]
+	if !ok {
+		return false
+	}
+	g, ok := rv.(ports.ReviewerReadOnlyGuarantee)
+	return ok && g.GuaranteesReadOnly()
+}
+
 // InvalidateBinaryResolution makes harness's reviewer resolve its executable
 // again, after an install changed which one should run.
 func (r *Resolver) InvalidateBinaryResolution(harness domain.AgentHarness) {

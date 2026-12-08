@@ -32,6 +32,10 @@ var _ ports.Reviewer = (*Reviewer)(nil)
 var _ ports.ReviewerCanceller = (*Reviewer)(nil)
 var _ ports.ReviewerRestorer = (*Reviewer)(nil)
 var _ ports.ReviewerPromptReadinessProvider = (*Reviewer)(nil)
+var _ ports.ReviewerReadOnlyGuarantee = (*Reviewer)(nil)
+
+// GuaranteesReadOnly reports that OpenCode 2 enforces read-only permissions for reviewer sessions.
+func (r *Reviewer) GuaranteesReadOnly() bool { return true }
 
 // reviewerReadinessTimeout bounds the wait for the reviewer agent. A busy
 // machine can take tens of seconds to start OpenCode 2; the launcher caps the

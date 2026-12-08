@@ -41,6 +41,10 @@ func (r *Reviewer) InvalidateBinaryResolution() {
 var _ ports.Reviewer = (*Reviewer)(nil)
 var _ ports.ReviewerCanceller = (*Reviewer)(nil)
 var _ ports.ReviewerRestorer = (*Reviewer)(nil)
+var _ ports.ReviewerReadOnlyGuarantee = (*Reviewer)(nil)
+
+// GuaranteesReadOnly reports that OpenCode enforces read-only permissions for reviewer sessions.
+func (r *Reviewer) GuaranteesReadOnly() bool { return true }
 
 // ReviewCommand launches the reviewer with an inline permission policy that
 // permits inspection and the two reporting commands while denying edits and

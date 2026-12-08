@@ -91,11 +91,40 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 			return
 		}
 		pattern := rctx.RoutePattern()
+		if who.Grant.Harness != nil {
+			if r.Method != http.MethodPost || pattern != "/api/v1/sessions/{sessionId}/harness-review/qa-submit" {
+				writeGrantRefused(w, r, &access.Refusal{Reason: access.ReasonCatalog,
+					Message: "this QA harness token is restricted to POST /api/v1/sessions/{sessionId}/harness-review/qa-submit"})
+				return
+			}
+			reqSessionID := rctx.URLParam("sessionId")
+			if r.URL.RawPath != "" {
+				if unescaped, err := url.PathUnescape(reqSessionID); err == nil {
+					reqSessionID = unescaped
+				}
+			}
+			if who.Grant.Harness.SessionID == "" || who.Grant.Harness.RunID == "" || who.Grant.Harness.Revision == "" || reqSessionID != who.Grant.Harness.SessionID {
+				writeGrantRefused(w, r, &access.Refusal{Action: "harness-review.qa-submit", Level: access.LevelOperate, Reason: access.ReasonProject,
+					Message: "this QA harness token does not match the target session or lacks complete run/revision binding"})
+				return
+			}
+		}
 		if grantOpenRoutes[r.Method+" "+pattern] {
 			next.ServeHTTP(w, r)
 			return
 		}
 		action, found := access.ActionForRoute(r.Method, pattern)
+		if !found && r.Method == http.MethodPost && pattern == "/api/v1/sessions/{sessionId}/harness-review/qa-submit" && who.Grant.Harness != nil {
+			action = access.Action{
+				ID:      "harness-review.qa-submit",
+				Level:   access.LevelOperate,
+				Method:  http.MethodPost,
+				Path:    pattern,
+				Project: access.ProjectSession,
+				Key:     "sessionId",
+			}
+			found = true
+		}
 		if !found {
 			writeGrantRefused(w, r, catalogRefusal(r.Method, pattern))
 			return

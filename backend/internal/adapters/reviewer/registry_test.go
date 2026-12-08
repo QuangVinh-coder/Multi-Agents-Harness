@@ -139,3 +139,26 @@ func TestCachingReviewersForwardBinaryInvalidation(t *testing.T) {
 		}
 	}
 }
+
+func TestResolverGuaranteesReadOnlyFailClosed(t *testing.T) {
+	resolver, err := NewResolver()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []domain.ReviewerHarness{
+		domain.ReviewerCodex, domain.ReviewerClaudeCode, domain.ReviewerOpenCode, domain.ReviewerOpenCodeV2, domain.ReviewerAider,
+	} {
+		if !resolver.GuaranteesReadOnly(h) {
+			t.Errorf("%s should guarantee read-only", h)
+		}
+	}
+	for _, h := range []domain.ReviewerHarness{
+		domain.ReviewerAgy, domain.ReviewerAuggie, domain.ReviewerAutohand, domain.ReviewerCline,
+		domain.ReviewerDevin, domain.ReviewerDroid, domain.ReviewerGrok, domain.ReviewerKimchi, domain.ReviewerKimi,
+		domain.ReviewerHarness("unknown-harness"),
+	} {
+		if resolver.GuaranteesReadOnly(h) {
+			t.Errorf("%s must NOT guarantee read-only (fail-closed)", h)
+		}
+	}
+}

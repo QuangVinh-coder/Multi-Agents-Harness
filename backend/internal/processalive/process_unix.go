@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"errors"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
@@ -45,4 +47,44 @@ func Exited(pid int) bool {
 		return false
 	}
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+}
+
+// StartTime returns the OS process start timestamp in UTC when readable.
+func StartTime(pid int) (time.Time, bool) {
+	if pid <= 0 {
+		return time.Time{}, false
+	}
+	out, err := aoprocess.Command("ps", "-o", "lstart=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return time.Time{}, false
+	}
+	raw := strings.TrimSpace(string(out))
+	if raw == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.ANSIC, "Mon Jan _2 15:04:05 2006", time.RFC3339} {
+		if parsed, parseErr := time.ParseInLocation(layout, raw, time.Local); parseErr == nil {
+			return parsed.UTC(), true
+		}
+	}
+	return time.Time{}, false
+}
+
+// MatchesIdentity reports whether pid is alive and matches expectedStart within tolerance.
+func MatchesIdentity(pid int, expectedStart time.Time) bool {
+	if !Alive(pid) {
+		return false
+	}
+	if expectedStart.IsZero() {
+		return true
+	}
+	actual, ok := StartTime(pid)
+	if !ok {
+		return false
+	}
+	diff := actual.Sub(expectedStart)
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= 5*time.Second
 }

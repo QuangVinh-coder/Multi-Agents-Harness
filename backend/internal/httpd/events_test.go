@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +15,9 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 type fakeEventSource struct {
@@ -524,4 +528,249 @@ func TestEventsStreamHeartbeatsWhileIdle(t *testing.T) {
 		}
 	}
 	t.Fatalf("idle stream sent no heartbeat frame in 4s (got %q); a buffering proxy has nothing to flush an event through", seen)
+}
+
+func readSSEEvents(t *testing.T, r io.Reader, want int) []cdc.Event {
+	t.Helper()
+	out := make([]cdc.Event, 0, want)
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, 1<<20)
+	var eventName, dataLine string
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case strings.HasPrefix(line, "event: "):
+			eventName = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			dataLine = strings.TrimPrefix(line, "data: ")
+		case line == "":
+			if eventName == "cursor" || eventName == "heartbeat" {
+				eventName, dataLine = "", ""
+				continue
+			}
+			if dataLine != "" {
+				var ev cdc.Event
+				if err := json.Unmarshal([]byte(dataLine), &ev); err != nil {
+					t.Fatalf("unmarshal SSE event %q: %v", dataLine, err)
+				}
+				if eventName != "" && string(ev.Type) != eventName {
+					t.Fatalf("SSE event header %q != payload type %q", eventName, ev.Type)
+				}
+				out = append(out, ev)
+				if len(out) == want {
+					return out
+				}
+			}
+			eventName, dataLine = "", ""
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("read SSE stream: %v", err)
+	}
+	t.Fatalf("stream ended after %d events (%v), want %d", len(out), out, want)
+	return nil
+}
+
+func TestEventsStreamDropsZeroSeqSyntheticEvents(t *testing.T) {
+	live := &fakeEventSubscriber{}
+	src := &resetEventSource{}
+	router := NewRouterWithControl(config.Config{}, discardLogger(), nil, APIDeps{
+		CDC:    src,
+		Events: live,
+	}, ControlDeps{})
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events?after=latest", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Publish a synthetic zero-seq event, followed by a real committed seq=2 event.
+	live.publish(cdc.Event{Seq: 0, SessionID: "sess_1", Type: cdc.EventType("harness.grant_updated")})
+	live.publish(testCDCEventWithType(2, cdc.EventType(store.ChangeLogEventHarnessReviewUpdated)))
+
+	got := readSSEEvents(t, resp.Body, 1)
+	if got[0].Seq != 2 || got[0].Type != cdc.EventType(store.ChangeLogEventHarnessReviewUpdated) {
+		t.Fatalf("got event = %+v, want seq=2 harness_review_updated", got[0])
+	}
+}
+
+func TestEventsStreamReplaysInterleavedBoardAndHarnessCDCOnReconnect(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := st.UpsertProject(ctx, domain.ProjectRecord{
+		ID: "proj-1", Path: "/tmp/proj-1", RegisteredAt: now,
+	}); err != nil {
+		t.Fatalf("seed project: %v", err)
+	}
+	s1, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "proj-1",
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessFake,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{Branch: "feat/1", WorkspacePath: "/tmp/proj-1/wt1"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("seed session 1: %v", err)
+	}
+	s2, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "proj-1",
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessFake,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{Branch: "feat/2", WorkspacePath: "/tmp/proj-1/wt2"},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatalf("seed session 2: %v", err)
+	}
+
+	bc := cdc.NewBroadcaster()
+	poller := cdc.NewPoller(st, bc, cdc.PollerConfig{
+		Interval: 5 * time.Millisecond,
+		Wake:     st.WriteReleased(),
+	})
+	if err := poller.SeekToHead(ctx); err != nil {
+		t.Fatalf("SeekToHead: %v", err)
+	}
+	pollerDone := poller.Start(ctx)
+	defer func() {
+		cancel()
+		<-pollerDone
+	}()
+
+	router := NewRouterWithControl(config.Config{}, discardLogger(), nil, APIDeps{
+		CDC:    st,
+		Events: bc,
+	}, ControlDeps{})
+	ts := httptest.NewServer(router)
+	defer ts.Close()
+
+	// Client 1 connects at head and receives live committed events promptly via Wake.
+	req1, _ := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/v1/events?after=latest", nil)
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("GET /api/v1/events?after=latest: %v", err)
+	}
+	defer resp1.Body.Close()
+
+	// Read initial cursor frame before triggering writes.
+	scanner1 := bufio.NewScanner(resp1.Body)
+	for scanner1.Scan() {
+		if scanner1.Text() == "" {
+			break
+		}
+	}
+
+	// 1. Native Board event on sess-1.
+	s1Next := s1
+	s1Next.Activity = domain.Activity{State: domain.ActivityActive, LastActivityAt: now.Add(time.Second)}
+	if applied, err := st.UpdateSessionFromActivitySignal(ctx, s1Next, s1.Revision); err != nil || !applied {
+		t.Fatalf("UpdateSessionFromActivitySignal s1: applied=%v err=%v", applied, err)
+	}
+	// 2. Harness Grant event on sess-1.
+	if _, err := st.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID: s1.ID,
+		Scope:     "backend/internal/httpd/events.go",
+		Role:      "EXECUTOR",
+		Model:     "gpt-5.4",
+		OwnerOLID: "OL-2026-12-08-001",
+		Phase:     "PHASE_2",
+	}); err != nil {
+		t.Fatalf("UpsertHarnessGrant s1: %v", err)
+	}
+	// 3. Harness Review event on sess-2.
+	if _, err := st.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: s2.ID,
+		RunID:     "run-s2-1",
+		Stage:     "LINT_TEST",
+		Revision:  "snap:s2rev1",
+	}); err != nil {
+		t.Fatalf("AcquireHarnessRun s2: %v", err)
+	}
+
+	liveEvs := readSSEEvents(t, resp1.Body, 3)
+	wantLive := []struct {
+		typ       cdc.EventType
+		sessionID string
+	}{
+		{cdc.EventSessionUpdated, string(s1.ID)},
+		{cdc.EventType(store.ChangeLogEventHarnessGrantUpdated), string(s1.ID)},
+		{cdc.EventType(store.ChangeLogEventHarnessReviewUpdated), string(s2.ID)},
+	}
+	for i, w := range wantLive {
+		if liveEvs[i].Type != w.typ || liveEvs[i].SessionID != w.sessionID {
+			t.Fatalf("live[%d] = (%s, %s), want (%s, %s)", i, liveEvs[i].Type, liveEvs[i].SessionID, w.typ, w.sessionID)
+		}
+		if i > 0 && liveEvs[i].Seq <= liveEvs[i-1].Seq {
+			t.Fatalf("live[%d].Seq = %d <= prev %d", i, liveEvs[i].Seq, liveEvs[i-1].Seq)
+		}
+	}
+	_ = resp1.Body.Close()
+
+	// Commit 3 more interleaved Board + Harness events while disconnected.
+	if _, err := st.ApproveHarnessGrant(ctx, s1.ID, "ok"); err != nil {
+		t.Fatalf("ApproveHarnessGrant s1: %v", err)
+	}
+	s2Next := s2
+	s2Next.Activity = domain.Activity{State: domain.ActivityActive, LastActivityAt: now.Add(2 * time.Second)}
+	if applied, err := st.UpdateSessionFromActivitySignal(ctx, s2Next, s2.Revision); err != nil || !applied {
+		t.Fatalf("UpdateSessionFromActivitySignal s2: applied=%v err=%v", applied, err)
+	}
+	if _, err := st.MarkStale(ctx, s1.ID, "snap:s1rev2", "worktree modified"); err != nil {
+		t.Fatalf("MarkStale s1: %v", err)
+	}
+
+	// Reconnect from liveEvs[0].Seq via Last-Event-ID and ?after= and verify exact replay.
+	resumeFrom := liveEvs[0].Seq
+	wantReplay := []struct {
+		typ       cdc.EventType
+		sessionID string
+	}{
+		{cdc.EventType(store.ChangeLogEventHarnessGrantUpdated), string(s1.ID)},
+		{cdc.EventType(store.ChangeLogEventHarnessReviewUpdated), string(s2.ID)},
+		{cdc.EventType(store.ChangeLogEventHarnessGrantUpdated), string(s1.ID)},
+		{cdc.EventSessionUpdated, string(s2.ID)},
+		{cdc.EventType(store.ChangeLogEventHarnessReviewUpdated), string(s1.ID)},
+	}
+
+	for _, mode := range []string{"Last-Event-ID", "after"} {
+		url := ts.URL + "/api/v1/events?after=latest"
+		if mode == "after" {
+			url = ts.URL + "/api/v1/events?after=" + strconv.FormatInt(resumeFrom, 10)
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if mode == "Last-Event-ID" {
+			req.Header.Set("Last-Event-ID", strconv.FormatInt(resumeFrom, 10))
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("reconnect (%s): %v", mode, err)
+		}
+		replayed := readSSEEvents(t, resp.Body, len(wantReplay))
+		_ = resp.Body.Close()
+
+		for i, w := range wantReplay {
+			if replayed[i].Seq <= resumeFrom {
+				t.Fatalf("%s replay[%d].Seq = %d <= resumeFrom %d", mode, i, replayed[i].Seq, resumeFrom)
+			}
+			if replayed[i].Type != w.typ || replayed[i].SessionID != w.sessionID {
+				t.Fatalf("%s replay[%d] = (%s, %s), want (%s, %s)", mode, i, replayed[i].Type, replayed[i].SessionID, w.typ, w.sessionID)
+			}
+			if i > 0 && replayed[i].Seq <= replayed[i-1].Seq {
+				t.Fatalf("%s replay[%d].Seq = %d <= prev %d", mode, i, replayed[i].Seq, replayed[i-1].Seq)
+			}
+		}
+	}
 }

@@ -22,6 +22,12 @@ type Reviewer interface {
 	ReviewMessage(ctx context.Context, inv ReviewInvocation) (string, error)
 }
 
+// ReviewerReadOnlyGuarantee is implemented by reviewer adapters to report
+// whether they enforce a read-only sandbox or tool policy for QA/CTO sessions.
+type ReviewerReadOnlyGuarantee interface {
+	GuaranteesReadOnly() bool
+}
+
 // ReviewerChatProfile opts a reviewer into the typed Chat transport. Reviewers
 // without this capability keep the terminal launch path.
 type ReviewerChatProfile interface {

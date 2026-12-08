@@ -66,7 +66,7 @@ import { MovedHereNote } from "./MovedHereNote";
 import { MovedToCloudNote } from "./MovedToCloudNote";
 import { useSessionContentExpired } from "../stores/content-expired-sessions-store";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
-import type { HarnessGrant, HarnessReviewSnapshot } from "../lib/harness-grant-api";
+import { effectiveReviewStage, type HarnessGrant, type HarnessReviewSnapshot } from "../lib/harness-grant-api";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
 
 function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessReviewSnapshot) {
@@ -79,13 +79,6 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				label: "Chờ duyệt Harness",
 				tone: "var(--color-status-in-review)",
 			};
-		case "APPROVED_WAITING_RUN":
-			return {
-				className: "text-status-validating",
-				indicatorClassName: "bg-status-validating",
-				label: "Đã duyệt · Chờ chạy",
-				tone: "var(--color-status-validating)",
-			};
 		case "REJECTED":
 			return {
 				className: "text-status-exited",
@@ -93,8 +86,9 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				label: "Từ chối Grant",
 				tone: "var(--color-status-exited)",
 			};
+		case "APPROVED_WAITING_RUN":
 		case "RUNNING": {
-			const stage = review?.state.activeStage;
+			const stage = effectiveReviewStage(review?.state);
 			switch (stage) {
 				case "LINT_TEST":
 				case "QA_REVIEW":
@@ -111,6 +105,20 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 						label: "EXECUTOR_FIX",
 						tone: "var(--color-status-working)",
 					};
+				case "NEEDS_YOU":
+					return {
+						className: "text-status-in-review",
+						indicatorClassName: "bg-status-in-review",
+						label: "Needs you",
+						tone: "var(--color-status-in-review)",
+					};
+				case "STALE":
+					return {
+						className: "text-status-in-review",
+						indicatorClassName: "bg-status-in-review",
+						label: "Cần kiểm lại",
+						tone: "var(--color-status-in-review)",
+					};
 				case "CTO_ARBITRATION":
 				case "QA_FAIL":
 					return {
@@ -123,10 +131,18 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					return {
 						className: "text-status-ready",
 						indicatorClassName: "bg-status-ready",
-						label: "QA_PASS",
+						label: "Ready",
 						tone: "var(--color-status-ready)",
 					};
 				default:
+					if (grant.approvalStatus === "APPROVED_WAITING_RUN") {
+						return {
+							className: "text-status-validating",
+							indicatorClassName: "bg-status-validating",
+							label: "Đã duyệt · Chờ chạy",
+							tone: "var(--color-status-validating)",
+						};
+					}
 					return {
 						className: "text-status-working",
 						indicatorClassName: "bg-status-working animate-status-pulse",

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	stderrors "errors"
 	"fmt"
 	"regexp"
@@ -29,32 +30,44 @@ var (
 	ErrHarnessGrantNotFound          = stderrors.New("harness session grant not found")
 	ErrHarnessGrantIncomplete        = stderrors.New("harness grant missing required phase 2 fields")
 	ErrHarnessGrantInvalidTransition = stderrors.New("harness grant cannot transition to running before approval")
+	ErrHarnessGrantNotApproved       = stderrors.New("harness grant must be approved for phase 2 before running")
 )
 
 var harnessOLPattern = regexp.MustCompile(`^OL-[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// LockedHarnessRoleConfig captures a role's resolved routing snapshot locked at Grant approval.
+type LockedHarnessRoleConfig struct {
+	Provider  string   `json:"provider"`
+	Model     string   `json:"model"`
+	Effort    string   `json:"effort"`
+	Fallbacks []string `json:"fallbacks"`
+}
+
 // HarnessGrant stores Harness role routing and Assignment Grant approval state for one session.
 type HarnessGrant struct {
-	SessionID      domain.SessionID      `json:"sessionId"`
-	Scope          string                `json:"scope"`
-	Role           string                `json:"role"`
-	Model          string                `json:"model"`
-	OwnerOLID      string                `json:"ownerOlId"`
-	Phase          string                `json:"phase"`
-	ApprovalStatus HarnessApprovalStatus `json:"approvalStatus"`
-	DecisionNote   string                `json:"decisionNote"`
-	DecidedAt      *time.Time            `json:"decidedAt,omitempty"`
-	UpdatedAt      time.Time             `json:"updatedAt"`
+	SessionID         domain.SessionID                   `json:"sessionId"`
+	Scope             string                             `json:"scope"`
+	Role              string                             `json:"role"`
+	Model             string                             `json:"model"`
+	OwnerOLID         string                             `json:"ownerOlId"`
+	Phase             string                             `json:"phase"`
+	ApprovalStatus    HarnessApprovalStatus              `json:"approvalStatus"`
+	DecisionNote      string                             `json:"decisionNote"`
+	BaseRevision      string                             `json:"baseRevision"`
+	LockedRoleConfigs map[string]LockedHarnessRoleConfig `json:"lockedRoleConfigs,omitempty"`
+	DecidedAt         *time.Time                         `json:"decidedAt,omitempty"`
+	UpdatedAt         time.Time                          `json:"updatedAt"`
 }
 
 // UpsertHarnessGrantInput supplies editable Assignment Grant metadata for a session.
 type UpsertHarnessGrantInput struct {
-	SessionID domain.SessionID
-	Scope     string
-	Role      string
-	Model     string
-	OwnerOLID string
-	Phase     string
+	SessionID    domain.SessionID
+	Scope        string
+	Role         string
+	Model        string
+	OwnerOLID    string
+	Phase        string
+	BaseRevision string
 }
 
 // ValidatePhase2 checks whether grant contains all mandatory Assignment Grant fields for Phase 2 execution.
@@ -83,10 +96,48 @@ func (g HarnessGrant) ValidatePhase2() error {
 	return nil
 }
 
+// ValidateApprovedForRun verifies that the Grant is a valid PHASE_2 Grant in APPROVED_WAITING_RUN or RUNNING state.
+func (g HarnessGrant) ValidateApprovedForRun() error {
+	phase := strings.ToUpper(strings.TrimSpace(g.Phase))
+	if phase != HarnessPhase2 {
+		return fmt.Errorf("%w: phase is %q (want %s)", ErrHarnessGrantNotApproved, g.Phase, HarnessPhase2)
+	}
+	if err := g.ValidatePhase2(); err != nil {
+		return err
+	}
+	if g.ApprovalStatus != HarnessGrantApproved && g.ApprovalStatus != HarnessGrantRunning {
+		return fmt.Errorf("%w: approvalStatus is %q", ErrHarnessGrantNotApproved, g.ApprovalStatus)
+	}
+	return nil
+}
+
+// LockedRoleConfig returns the locked role configuration snapshot for role (falling back between TESTER and REVIEWER).
+func (g HarnessGrant) LockedRoleConfig(role string) (LockedHarnessRoleConfig, bool) {
+	if len(g.LockedRoleConfigs) == 0 {
+		return LockedHarnessRoleConfig{}, false
+	}
+	norm := strings.ToUpper(strings.TrimSpace(role))
+	if cfg, ok := g.LockedRoleConfigs[norm]; ok {
+		return cfg, true
+	}
+	if norm == "TESTER" {
+		if cfg, ok := g.LockedRoleConfigs["REVIEWER"]; ok {
+			return cfg, true
+		}
+	} else if norm == "REVIEWER" {
+		if cfg, ok := g.LockedRoleConfigs["TESTER"]; ok {
+			return cfg, true
+		}
+	}
+	return LockedHarnessRoleConfig{}, false
+}
+
+const harnessGrantColumns = `session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, locked_role_configs_json, decided_at, updated_at`
+
 // GetHarnessGrant loads a single session's Harness Assignment Grant.
 func (s *Store) GetHarnessGrant(ctx context.Context, sessionID domain.SessionID) (HarnessGrant, error) {
 	row := s.readDB.QueryRowContext(ctx, `
-		SELECT session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, decided_at, updated_at
+		SELECT `+harnessGrantColumns+`
 		FROM harness_session_grants
 		WHERE session_id = ?
 	`, string(sessionID))
@@ -103,7 +154,7 @@ func (s *Store) GetHarnessGrant(ctx context.Context, sessionID domain.SessionID)
 // ListHarnessGrants returns all stored Harness Assignment Grants keyed by session ID.
 func (s *Store) ListHarnessGrants(ctx context.Context) ([]HarnessGrant, error) {
 	rows, err := s.readDB.QueryContext(ctx, `
-		SELECT session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, decided_at, updated_at
+		SELECT `+harnessGrantColumns+`
 		FROM harness_session_grants
 		ORDER BY updated_at DESC
 	`)
@@ -137,51 +188,83 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 	role := strings.TrimSpace(in.Role)
 	model := strings.TrimSpace(in.Model)
 	olID := strings.TrimSpace(in.OwnerOLID)
+	baseRev := strings.TrimSpace(in.BaseRevision)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := s.writeDB.ExecContext(ctx, `
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("begin upsert harness grant tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO harness_session_grants (
-			session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, decided_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, '', NULL, ?)
+			session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, locked_role_configs_json, decided_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, '{}', NULL, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			scope = excluded.scope,
 			role = excluded.role,
 			model = excluded.model,
 			owner_ol_id = excluded.owner_ol_id,
 			phase = excluded.phase,
+			base_revision = CASE
+				WHEN excluded.base_revision != '' THEN excluded.base_revision
+				ELSE harness_session_grants.base_revision
+			END,
 			approval_status = CASE
 				WHEN harness_session_grants.approval_status = 'REJECTED' THEN 'PENDING_APPROVAL'
 				WHEN harness_session_grants.approval_status = 'APPROVED_WAITING_RUN' THEN 'PENDING_APPROVAL'
 				ELSE harness_session_grants.approval_status
+			END,
+			locked_role_configs_json = CASE
+				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN '{}'
+				ELSE harness_session_grants.locked_role_configs_json
 			END,
 			decided_at = CASE
 				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN NULL
 				ELSE harness_session_grants.decided_at
 			END,
 			updated_at = excluded.updated_at
-	`, string(in.SessionID), scope, role, model, olID, phase, string(HarnessGrantPending), now)
-	if err != nil {
+	`, string(in.SessionID), scope, role, model, olID, phase, string(HarnessGrantPending), baseRev, now); err != nil {
 		return HarnessGrant{}, errors.Errorf("upsert harness grant %s: %w", in.SessionID, err)
 	}
-	return s.GetHarnessGrant(ctx, in.SessionID)
+
+	g, err := loadHarnessGrantTx(ctx, tx, string(in.SessionID))
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("reload harness grant %s: %w", in.SessionID, err)
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, string(in.SessionID), ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(g), now); err != nil {
+		return HarnessGrant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, errors.Errorf("commit upsert harness grant %s: %w", in.SessionID, err)
+	}
+	return g, nil
 }
 
-// ApproveHarnessGrant validates mandatory Phase 2 fields and transitions the grant to APPROVED_WAITING_RUN (never RUNNING).
+// ApproveHarnessGrant validates mandatory Phase 2 fields, locks role configs & base revision, and transitions the grant to APPROVED_WAITING_RUN.
 func (s *Store) ApproveHarnessGrant(ctx context.Context, sessionID domain.SessionID, note string) (HarnessGrant, error) {
+	return s.ApproveHarnessGrantWithBaseRevision(ctx, sessionID, note, "")
+}
+
+// ApproveHarnessGrantWithBaseRevision validates mandatory Phase 2 fields, locks resolved role configs and baseRevision, and transitions the grant to APPROVED_WAITING_RUN.
+func (s *Store) ApproveHarnessGrantWithBaseRevision(ctx context.Context, sessionID domain.SessionID, note, baseRevision string) (HarnessGrant, error) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	cleanNote := strings.TrimSpace(note)
+	cleanBaseRev := strings.TrimSpace(baseRevision)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	row := s.writeDB.QueryRowContext(ctx, `
-		SELECT session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, decided_at, updated_at
-		FROM harness_session_grants
-		WHERE session_id = ?
-	`, string(sessionID))
-	g, err := scanHarnessGrant(row)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("begin approve harness grant tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	g, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
 	if err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
 			return HarnessGrant{}, ErrHarnessGrantNotFound
@@ -192,18 +275,47 @@ func (s *Store) ApproveHarnessGrant(ctx context.Context, sessionID domain.Sessio
 		return HarnessGrant{}, err
 	}
 
+	lockedConfigs, err := resolveAndLockGrantRoleConfigsTx(ctx, tx, g)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("lock role configs for grant %s: %w", sessionID, err)
+	}
+	lockedBytes, err := json.Marshal(lockedConfigs)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("marshal locked role configs: %w", err)
+	}
+
+	effectiveBaseRev := cleanBaseRev
+	if effectiveBaseRev == "" {
+		effectiveBaseRev = strings.TrimSpace(g.BaseRevision)
+	}
+	if effectiveBaseRev == "" {
+		_ = tx.QueryRowContext(ctx, `SELECT current_revision FROM harness_review_states WHERE session_id = ?`, string(sessionID)).Scan(&effectiveBaseRev)
+		effectiveBaseRev = strings.TrimSpace(effectiveBaseRev)
+	}
+
 	nextStatus := HarnessGrantApproved
 	if g.ApprovalStatus == HarnessGrantRunning {
 		nextStatus = HarnessGrantRunning
 	}
-	if _, err := s.writeDB.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
-		SET approval_status = ?, decision_note = ?, decided_at = ?, updated_at = ?
+		SET approval_status = ?, decision_note = ?, base_revision = ?, locked_role_configs_json = ?, decided_at = ?, updated_at = ?
 		WHERE session_id = ?
-	`, string(nextStatus), cleanNote, now, now, string(sessionID)); err != nil {
+	`, string(nextStatus), cleanNote, effectiveBaseRev, string(lockedBytes), now, now, string(sessionID)); err != nil {
 		return HarnessGrant{}, errors.Errorf("approve harness grant %s: %w", sessionID, err)
 	}
-	return s.GetHarnessGrant(ctx, sessionID)
+
+	updated, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("reload approved harness grant %s: %w", sessionID, err)
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, string(sessionID), ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updated), now); err != nil {
+		return HarnessGrant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, errors.Errorf("commit approve harness grant %s: %w", sessionID, err)
+	}
+	return updated, nil
 }
 
 // RejectHarnessGrant records Owner rejection for a session's Assignment Grant.
@@ -214,7 +326,13 @@ func (s *Store) RejectHarnessGrant(ctx context.Context, sessionID domain.Session
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	res, err := s.writeDB.ExecContext(ctx, `
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("begin reject harness grant tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
 		SET approval_status = ?, decision_note = ?, decided_at = ?, updated_at = ?
 		WHERE session_id = ?
@@ -226,7 +344,17 @@ func (s *Store) RejectHarnessGrant(ctx context.Context, sessionID domain.Session
 	if affected == 0 {
 		return HarnessGrant{}, ErrHarnessGrantNotFound
 	}
-	return s.GetHarnessGrant(ctx, sessionID)
+	updated, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("reload rejected harness grant %s: %w", sessionID, err)
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, string(sessionID), ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updated), now); err != nil {
+		return HarnessGrant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, errors.Errorf("commit reject harness grant %s: %w", sessionID, err)
+	}
+	return updated, nil
 }
 
 // MarkHarnessGrantRunning transitions an APPROVED_WAITING_RUN grant to RUNNING when execution begins.
@@ -236,12 +364,13 @@ func (s *Store) MarkHarnessGrantRunning(ctx context.Context, sessionID domain.Se
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	row := s.writeDB.QueryRowContext(ctx, `
-		SELECT session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, decided_at, updated_at
-		FROM harness_session_grants
-		WHERE session_id = ?
-	`, string(sessionID))
-	g, err := scanHarnessGrant(row)
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("begin mark harness grant running tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	g, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
 	if err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
 			return HarnessGrant{}, ErrHarnessGrantNotFound
@@ -254,14 +383,24 @@ func (s *Store) MarkHarnessGrantRunning(ctx context.Context, sessionID domain.Se
 	if g.ApprovalStatus != HarnessGrantApproved {
 		return HarnessGrant{}, ErrHarnessGrantInvalidTransition
 	}
-	if _, err := s.writeDB.ExecContext(ctx, `
+	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
 		SET approval_status = ?, updated_at = ?
 		WHERE session_id = ?
 	`, string(HarnessGrantRunning), now, string(sessionID)); err != nil {
 		return HarnessGrant{}, errors.Errorf("mark harness grant running %s: %w", sessionID, err)
 	}
-	return s.GetHarnessGrant(ctx, sessionID)
+	updated, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("reload running harness grant %s: %w", sessionID, err)
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, string(sessionID), ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updated), now); err != nil {
+		return HarnessGrant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, errors.Errorf("commit mark harness grant running %s: %w", sessionID, err)
+	}
+	return updated, nil
 }
 
 // MarkHarnessGrantRunningIfWaiting transitions a grant from APPROVED_WAITING_RUN to RUNNING if one exists.
@@ -271,7 +410,13 @@ func (s *Store) MarkHarnessGrantRunningIfWaiting(ctx context.Context, sessionID 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	res, err := s.writeDB.ExecContext(ctx, `
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, errors.Errorf("begin mark harness grant running if waiting tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
 		SET approval_status = ?, updated_at = ?
 		WHERE session_id = ? AND approval_status = ?
@@ -280,7 +425,96 @@ func (s *Store) MarkHarnessGrantRunningIfWaiting(ctx context.Context, sessionID 
 		return false, errors.Errorf("mark harness grant running if waiting %s: %w", sessionID, err)
 	}
 	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		updated, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
+		if err != nil {
+			return false, errors.Errorf("reload harness grant %s: %w", sessionID, err)
+		}
+		if _, err := insertHarnessChangeLogTx(ctx, tx, string(sessionID), ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updated), now); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, errors.Errorf("commit mark harness grant running if waiting %s: %w", sessionID, err)
+	}
 	return affected > 0, nil
+}
+
+func loadHarnessGrantTx(ctx context.Context, tx *sql.Tx, sessionID string) (HarnessGrant, error) {
+	row := tx.QueryRowContext(ctx, `
+		SELECT `+harnessGrantColumns+`
+		FROM harness_session_grants
+		WHERE session_id = ?
+	`, sessionID)
+	return scanHarnessGrant(row)
+}
+
+func resolveAndLockGrantRoleConfigsTx(ctx context.Context, tx *sql.Tx, g HarnessGrant) (map[string]LockedHarnessRoleConfig, error) {
+	var projectID string
+	_ = tx.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id = ?`, string(g.SessionID)).Scan(&projectID)
+
+	rolesSet := map[string]struct{}{
+		"EXECUTOR": {},
+		"REVIEWER": {},
+		"TESTER":   {},
+		"CTO":      {},
+	}
+	if r := strings.ToUpper(strings.TrimSpace(g.Role)); r != "" {
+		rolesSet[r] = struct{}{}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT role FROM harness_role_configs`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r string
+			if scanErr := rows.Scan(&r); scanErr == nil {
+				if norm := strings.ToUpper(strings.TrimSpace(r)); norm != "" {
+					rolesSet[norm] = struct{}{}
+				}
+			}
+		}
+	}
+
+	locked := make(map[string]LockedHarnessRoleConfig)
+	for role := range rolesSet {
+		cfg, resolveErr := resolveRoleConfigTx(ctx, tx, projectID, string(g.SessionID), role)
+		if resolveErr != nil {
+			if stderrors.Is(resolveErr, ErrHarnessRoleConfigNotFound) {
+				if role == strings.ToUpper(strings.TrimSpace(g.Role)) && strings.TrimSpace(g.Model) != "" {
+					locked[role] = LockedHarnessRoleConfig{
+						Model:     strings.TrimSpace(g.Model),
+						Fallbacks: []string{},
+					}
+				}
+				continue
+			}
+			return nil, resolveErr
+		}
+		fallbacks := cfg.Fallbacks
+		if fallbacks == nil {
+			fallbacks = []string{}
+		}
+		if role == strings.ToUpper(strings.TrimSpace(g.Role)) && cfg.Model == "" && strings.TrimSpace(g.Model) != "" {
+			cfg.Model = strings.TrimSpace(g.Model)
+		}
+		locked[role] = LockedHarnessRoleConfig{
+			Provider:  cfg.Provider,
+			Model:     cfg.Model,
+			Effort:    cfg.Effort,
+			Fallbacks: fallbacks,
+		}
+	}
+	return locked, nil
+}
+
+func grantChangeLogPayload(g HarnessGrant) map[string]any {
+	return map[string]any{
+		"sessionId":      string(g.SessionID),
+		"approvalStatus": string(g.ApprovalStatus),
+		"phase":          g.Phase,
+		"baseRevision":   g.BaseRevision,
+		"updatedAt":      g.UpdatedAt.UTC().Format(time.RFC3339Nano),
+	}
 }
 
 type harnessGrantScanner interface {
@@ -289,10 +523,11 @@ type harnessGrantScanner interface {
 
 func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 	var (
-		sessionID string
-		status    string
-		decidedAt sql.NullTime
-		g         HarnessGrant
+		sessionID       string
+		status          string
+		lockedRolesJSON string
+		decidedAt       sql.NullTime
+		g               HarnessGrant
 	)
 	if err := scanner.Scan(
 		&sessionID,
@@ -303,6 +538,8 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 		&g.Phase,
 		&status,
 		&g.DecisionNote,
+		&g.BaseRevision,
+		&lockedRolesJSON,
 		&decidedAt,
 		&g.UpdatedAt,
 	); err != nil {
@@ -310,6 +547,11 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 	}
 	g.SessionID = domain.SessionID(sessionID)
 	g.ApprovalStatus = HarnessApprovalStatus(status)
+	if strings.TrimSpace(lockedRolesJSON) != "" && strings.TrimSpace(lockedRolesJSON) != "{}" {
+		if err := json.Unmarshal([]byte(lockedRolesJSON), &g.LockedRoleConfigs); err != nil {
+			return HarnessGrant{}, fmt.Errorf("unmarshal locked_role_configs_json: %w", err)
+		}
+	}
 	if decidedAt.Valid {
 		t := decidedAt.Time
 		g.DecidedAt = &t

@@ -2,11 +2,8 @@ package controllers
 
 import (
 	"context"
-	"encoding/json"
 	stderrors "errors"
 	"net/http"
-	"sync/atomic"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -38,7 +35,6 @@ type HarnessGrantsController struct {
 	Svc       HarnessGrantService
 	Events    HarnessEventPublisher
 	CDCSource cdc.Source
-	seq       atomic.Int64
 }
 
 // Register mounts the Harness grant routes on /api/v1.
@@ -118,7 +114,6 @@ func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request)
 		writeHarnessGrantError(w, r, err)
 		return
 	}
-	c.publishGrantEvent(r.Context(), "harness.grant_updated", g)
 	envelope.WriteJSON(w, http.StatusOK, g)
 }
 
@@ -143,7 +138,6 @@ func (c *HarnessGrantsController) approve(w http.ResponseWriter, r *http.Request
 		writeHarnessGrantError(w, r, err)
 		return
 	}
-	c.publishGrantEvent(r.Context(), "harness.grant_approved", g)
 	envelope.WriteJSON(w, http.StatusOK, g)
 }
 
@@ -168,7 +162,6 @@ func (c *HarnessGrantsController) reject(w http.ResponseWriter, r *http.Request)
 		writeHarnessGrantError(w, r, err)
 		return
 	}
-	c.publishGrantEvent(r.Context(), "harness.grant_rejected", g)
 	envelope.WriteJSON(w, http.StatusOK, g)
 }
 
@@ -182,42 +175,7 @@ func (c *HarnessGrantsController) markRunning(w http.ResponseWriter, r *http.Req
 		writeHarnessGrantError(w, r, err)
 		return
 	}
-	c.publishGrantEvent(r.Context(), "harness.grant_updated", g)
 	envelope.WriteJSON(w, http.StatusOK, g)
-}
-
-func (c *HarnessGrantsController) publishGrantEvent(ctx context.Context, eventType string, g store.HarnessGrant) {
-	if c.Events == nil {
-		return
-	}
-	raw, err := json.Marshal(g)
-	if err != nil {
-		raw = []byte("{}")
-	}
-	var seq int64
-	if c.CDCSource != nil {
-		if latest, err := c.CDCSource.LatestSeq(ctx); err == nil && latest > 0 {
-			seq = latest
-		}
-	}
-	for {
-		cur := c.seq.Load()
-		next := cur + 1
-		if seq >= next {
-			next = seq + 1
-		}
-		if c.seq.CompareAndSwap(cur, next) {
-			seq = next
-			break
-		}
-	}
-	c.Events.Publish(cdc.Event{
-		Seq:       seq,
-		SessionID: string(g.SessionID),
-		Type:      cdc.EventType(eventType),
-		Payload:   raw,
-		CreatedAt: time.Now().UTC(),
-	})
 }
 
 func writeHarnessGrantError(w http.ResponseWriter, r *http.Request, err error) {

@@ -4,13 +4,17 @@
 package daemon
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -75,8 +79,10 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/presence"
 	"github.com/aoagents/agent-orchestrator/backend/internal/preview"
 	"github.com/aoagents/agent-orchestrator/backend/internal/previewserver"
+	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/providerkeys"
 	"github.com/aoagents/agent-orchestrator/backend/internal/push"
+	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 	agentsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/agent"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/agentaccounts"
@@ -111,6 +117,7 @@ import (
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/skillassets"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 	"github.com/aoagents/agent-orchestrator/backend/internal/terminal"
 	"github.com/aoagents/agent-orchestrator/backend/internal/webhook"
 )
@@ -1332,14 +1339,36 @@ func Run(buildVersion string) (retErr error) {
 		return errors.Errorf("reconcile sessions on boot: %w", reconcileErr)
 	}
 	steps.done(stepStartupReconcile)
+	var (
+		harnessBaseURLMu sync.RWMutex
+		harnessBaseURL   string
+	)
+	getHarnessBaseURL := func() string {
+		harnessBaseURLMu.RLock()
+		defer harnessBaseURLMu.RUnlock()
+		return harnessBaseURL
+	}
+	harnessReviewerLauncher := reviewcore.NewLauncher(reviewers, runtimeAdapter, cfg.DataDir,
+		reviewcore.WithRunFilePath(cfg.RunFilePath),
+		reviewcore.WithAgentAuth(reviewerAgentAuth{readiness: agentSvc}),
+		reviewcore.WithReviewerChat(chatLauncher{svc: chatSvc, persistentHostReconcileDone: persistentHostsReconciled}),
+	)
+	var harnessROChecker reviewcore.ReadOnlyChecker
+	if roc, ok := harnessReviewerLauncher.(reviewcore.ReadOnlyChecker); ok {
+		harnessROChecker = roc
+	}
 	harnessCoord := &harnessloop.Coordinator{
-		Store:       store,
-		Broadcaster: cdcPipe.Broadcaster,
-		CDCSource:   store,
+		Store:               store,
+		Broadcaster:         cdcPipe.Broadcaster,
+		CDCSource:           store,
+		Access:              agentTokens,
+		ReadOnlyChecker:     harnessROChecker,
+		ConfirmRunStoppedFn: buildHarnessConfirmRunStoppedFn(cfg.DataDir, harnessReviewerLauncher, runtimeAdapter, chatSvc, sessionSvc),
+		CleanupReviewerFn:   buildHarnessCleanupReviewerFn(store, cfg.DataDir, harnessReviewerLauncher),
+		DefaultAutoFixFn:    buildHarnessAutoFixFn(store, sessionSvc, log),
+		DefaultAutoQAFn:     buildHarnessAutoQAFn(store, harnessReviewerLauncher, harnessROChecker, getHarnessBaseURL),
 	}
-	if _, harnessRecErr := harnessCoord.ReconcileOnStartup(ctx); harnessRecErr != nil {
-		log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)
-	}
+	startHarnessStaleWatcher(ctx, store, log)
 	// Bot deletes left from the last run kill sessions; they wait for the
 	// reconcile above so they never race it.
 	botDeletes.Resume()
@@ -1613,6 +1642,9 @@ func Run(buildVersion string) (retErr error) {
 	}
 	browserLive.SetLoopbackBaseURL("http://" + srv.Addr().String())
 	connectorSvc.SetBaseURL("http://" + srv.Addr().String())
+	harnessBaseURLMu.Lock()
+	harnessBaseURL = "http://" + srv.Addr().String()
+	harnessBaseURLMu.Unlock()
 	previewDone := preview.NewPoller(store, sessionSvc, "http://"+srv.Addr().String(), preview.PollerConfig{
 		Logger:       log,
 		Wake:         cdcPipe.sessionChanges(),
@@ -1759,6 +1791,9 @@ func Run(buildVersion string) (retErr error) {
 				sentryobs.CaptureBackground(ctx, reconcileErr, "lifecycle", "reconcile", map[string]string{"reason": "runtime"})
 			}
 			restore.done(stepRuntime)
+			if _, harnessRecErr := harnessCoord.ReconcileOnStartup(ctx); harnessRecErr != nil {
+				log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)
+			}
 			// A restore cut short by shutdown is not a startup measurement.
 			if ctx.Err() == nil {
 				emitStartupSteps(telemetrySink, daemonStartupReconciledEvent, restore, daemonReconcileTotal)
@@ -2380,4 +2415,732 @@ func claudeModelGate(ctx context.Context, agentID string, catalog ports.AgentMod
 		binary = resolved
 	}
 	return claudecodeagent.GateModelCatalog(ctx, binary, catalog)
+}
+
+func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionService, log *slog.Logger) func(ctx context.Context, req harnessloop.FixRequest) error {
+	if sessionSvc == nil {
+		return nil
+	}
+	return func(ctx context.Context, req harnessloop.FixRequest) error {
+		if store != nil {
+			grant, gErr := store.GetHarnessGrant(ctx, req.SessionID)
+			if gErr != nil {
+				return gErr
+			}
+			if err := grant.ValidateApprovedForRun(); err != nil {
+				return err
+			}
+		}
+		if log != nil {
+			log.Info("harness auto-fix starting", "sessionId", req.SessionID, "stage", req.Stage, "revision", req.Revision)
+		}
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 2*time.Minute); err != nil {
+			return fmt.Errorf("wait for executor idle before send: %w", err)
+		}
+		var convID string
+		var prevTurnID string
+		if store != nil {
+			if conv, err := store.ConversationForSession(ctx, req.SessionID); err == nil {
+				convID = conv.ID
+				if turn, turnErr := store.LatestConversationTurn(ctx, convID); turnErr == nil {
+					prevTurnID = turn.ID
+					if !turn.State.Terminal() {
+						if err := waitForConversationTurnTerminal(ctx, store, convID, "", 2*time.Minute); err != nil {
+							return fmt.Errorf("wait for prior executor turn: %w", err)
+						}
+					}
+				}
+			}
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "Harness %s failed on revision %s.\n", req.Stage, req.Revision)
+		if req.Summary != "" {
+			fmt.Fprintf(&b, "Summary: %s\n", req.Summary)
+		}
+		if req.Output != "" {
+			fmt.Fprintf(&b, "\nLint/Test Output:\n```\n%s\n```\n", req.Output)
+		}
+		if len(req.Findings) > 0 {
+			b.WriteString("\nFindings:\n")
+			for _, f := range req.Findings {
+				fmt.Fprintf(&b, "- [%s %s] %s (%s): %s\n", f.ID, f.Tier, f.Title, f.File, f.Description)
+			}
+		}
+		b.WriteString("\nFix all issues within your Grant scope and stop when ready for re-verification.")
+		if log != nil {
+			log.Info("harness auto-fix sending prompt", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)
+		}
+		if err := sessionSvc.Send(ctx, req.SessionID, b.String(), nil); err != nil {
+			return fmt.Errorf("session send: %w", err)
+		}
+		if convID != "" {
+			if log != nil {
+				log.Info("harness auto-fix waiting for chat turn", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)
+			}
+			if err := waitForConversationTurnTerminal(ctx, store, convID, prevTurnID, 10*time.Minute); err != nil {
+				return err
+			}
+			if log != nil {
+				log.Info("harness auto-fix completed", "sessionId", req.SessionID, "stage", req.Stage)
+			}
+			return nil
+		}
+		// TUI fallback: allow turn startup, then wait for idle.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 10*time.Minute); err != nil {
+			return err
+		}
+		if log != nil {
+			log.Info("harness auto-fix completed (tui)", "sessionId", req.SessionID, "stage", req.Stage)
+		}
+		return nil
+	}
+}
+
+func waitForConversationTurnTerminal(ctx context.Context, store *sqlite.Store, convID, prevTurnID string, maxWait time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		turn, err := store.LatestConversationTurn(waitCtx, convID)
+		if err == nil && (prevTurnID == "" || turn.ID != prevTurnID) && turn.State.Terminal() {
+			if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+				return errors.Errorf("executor fix turn ended in state %s", turn.State)
+			}
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForSessionIdle(ctx context.Context, sessionSvc controllers.SessionService, sid domain.SessionID, maxWait time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		sess, err := sessionSvc.Get(waitCtx, sid)
+		if err != nil {
+			return err
+		}
+		if sess.Activity.State != domain.ActivityActive {
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return waitCtx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roChecker reviewcore.ReadOnlyChecker, baseURLFn func() string) func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
+	if store == nil || launcher == nil {
+		return nil
+	}
+	return func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
+		harness := domain.ReviewerHarness(req.ReviewerProvider)
+		if roChecker != nil {
+			if err := roChecker.CheckReadOnly(harness); err != nil {
+				return harnessloop.QAResult{}, err
+			}
+		}
+		sess, found, err := store.GetSession(ctx, req.SessionID)
+		if err != nil {
+			return harnessloop.QAResult{}, err
+		}
+		if !found {
+			return harnessloop.QAResult{}, errors.Errorf("session %s not found", req.SessionID)
+		}
+		grant, gErr := store.GetHarnessGrant(ctx, req.SessionID)
+		if gErr != nil {
+			return harnessloop.QAResult{}, gErr
+		}
+		if err := grant.ValidateApprovedForRun(); err != nil {
+			return harnessloop.QAResult{}, err
+		}
+		baseRev := grant.BaseRevision
+		allowedFiles := grant.Scope
+		model := req.ReviewerModel
+		effort := ""
+		if locked, ok := grant.LockedRoleConfig("TESTER"); ok {
+			if strings.TrimSpace(locked.Provider) != "" {
+				harness = domain.ReviewerHarness(locked.Provider)
+				if roChecker != nil {
+					if err := roChecker.CheckReadOnly(harness); err != nil {
+						return harnessloop.QAResult{}, err
+					}
+				}
+			}
+			if strings.TrimSpace(locked.Model) != "" {
+				model = locked.Model
+			}
+			effort = strings.TrimSpace(locked.Effort)
+		}
+		launchID := uuid.NewString()
+		roundTag := launchID[:8]
+		reviewSessionID := "harness-qa-" + string(req.SessionID) + "-" + roundTag
+		reviewHarnessKey := domain.ReviewerHarness(string(harness) + "-qa-" + roundTag)
+		now := time.Now().UTC()
+		if err := store.UpsertReview(ctx, domain.Review{
+			ID:        reviewSessionID,
+			SessionID: req.SessionID,
+			ProjectID: sess.ProjectID,
+			Harness:   reviewHarnessKey,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return harnessloop.QAResult{}, errors.Errorf("create harness QA review record: %w", err)
+		}
+		qaCtx, cancelQA := context.WithTimeout(ctx, 4*time.Minute)
+		defer cancelQA()
+
+		var daemonURL string
+		if baseURLFn != nil {
+			daemonURL = baseURLFn()
+		}
+		projEnv := map[string]string{}
+		if req.AccessToken != "" {
+			projEnv["AO_ACCESS_TOKEN"] = req.AccessToken
+		}
+		if gitPath, gitErr := exec.LookPath("git"); gitErr == nil {
+			gitDir := filepath.Dir(gitPath)
+			curPath := os.Getenv("PATH")
+			if curPath != "" {
+				projEnv["PATH"] = gitDir + string(os.PathListSeparator) + curPath
+			} else {
+				projEnv["PATH"] = gitDir
+			}
+		}
+		if len(projEnv) == 0 {
+			projEnv = nil
+		}
+		diffSummary := buildHarnessQADiffSummary(qaCtx, req.WorktreePath, baseRev)
+		spec := reviewcore.LaunchSpec{
+			RunID:           req.RunID,
+			BatchID:         req.RunID + "-" + roundTag,
+			ReviewSessionID: reviewSessionID,
+			LaunchID:        launchID,
+			WorkerID:        req.SessionID,
+			ProjectID:       sess.ProjectID,
+			Harness:         harness,
+			AgentConfig:     domain.AgentConfig{Model: model, Effort: effort},
+			WorkspacePath:   req.WorktreePath,
+			TargetSHA:       req.Revision,
+			ProjectEnv:      projEnv,
+			HarnessQA: &reviewcore.HarnessQASpec{
+				SessionID:        req.SessionID,
+				RunID:            req.RunID,
+				ExpectedRevision: req.Revision,
+				BaseRevision:     baseRev,
+				AllowedFiles:     allowedFiles,
+				DiffSummary:      diffSummary,
+				DaemonURL:        daemonURL,
+				AccessToken:      req.AccessToken,
+			},
+		}
+		res, err := launcher.Spawn(qaCtx, spec)
+		if err != nil {
+			return harnessloop.QAResult{}, err
+		}
+		defer func() {
+			_ = launcher.Destroy(context.Background(), res.HandleID)
+		}()
+		if err := store.UpdateActiveHarnessRuntime(qaCtx, req.SessionID, req.RunID, res.HandleID, res.LaunchID, reviewSessionID); err != nil {
+			return harnessloop.QAResult{}, errors.Errorf("persist active harness reviewer runtime: %w", err)
+		}
+
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-qaCtx.Done():
+				return harnessloop.QAResult{}, errors.Errorf("QA reviewer timed out or cancelled: %w", qaCtx.Err())
+			case <-ticker.C:
+				snap, snapErr := store.GetHarnessReviewSnapshot(qaCtx, req.SessionID)
+				if snapErr == nil && snap.State.ActiveRunID != req.RunID {
+					for i := len(snap.Rounds) - 1; i >= 0; i-- {
+						if snap.Rounds[i].RunID == req.RunID {
+							return harnessloop.QAResult{
+								Status:   snap.Rounds[i].Status,
+								Summary:  snap.Rounds[i].Summary,
+								Findings: snap.Rounds[i].Findings,
+							}, nil
+						}
+					}
+					return harnessloop.QAResult{}, errors.New("QA run finished without round record")
+				}
+				if conv, convErr := store.ConversationForReview(qaCtx, reviewSessionID); convErr == nil {
+					if turn, turnErr := store.LatestConversationTurn(qaCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
+						if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+							return harnessloop.QAResult{}, errors.Errorf("QA reviewer turn ended in state %s", turn.State)
+						}
+						convSnap, loadErr := store.LoadConversationSnapshot(qaCtx, conv.ID)
+						if loadErr != nil {
+							return harnessloop.QAResult{}, loadErr
+						}
+						var assistantText string
+						for i := len(convSnap.Messages) - 1; i >= 0; i-- {
+							if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
+								assistantText = convSnap.Messages[i].Text
+								break
+							}
+						}
+						verdict, parseErr := parseHarnessQAVerdict(assistantText)
+						if parseErr != nil {
+							return harnessloop.QAResult{}, parseErr
+						}
+						if daemonURL != "" && req.AccessToken != "" {
+							if subErr := submitHarnessQAVerdictHTTP(qaCtx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
+								return harnessloop.QAResult{}, subErr
+							}
+						}
+						return verdict, nil
+					}
+				}
+				alive, aliveErr := launcher.Alive(qaCtx, res.HandleID, res.LaunchID)
+				if aliveErr == nil && !alive {
+					return harnessloop.QAResult{}, errors.New("QA reviewer exited before submitting verdict")
+				}
+			}
+		}
+	}
+}
+
+func buildHarnessQADiffSummary(ctx context.Context, worktreePath, baseRev string) string {
+	changed, err := harnessloop.ListWorktreeChangedFiles(ctx, worktreePath, baseRev)
+	if err != nil {
+		return ""
+	}
+	if len(changed) == 0 {
+		return "CLEAN (0 changed files vs base revision)"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Changed files (%d):\n", len(changed))
+	for _, f := range changed {
+		fmt.Fprintf(&b, "- %s\n", f)
+	}
+	base := strings.TrimSpace(baseRev)
+	if base == "" {
+		base = "HEAD"
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", worktreePath, "diff", "--no-color", base)
+	if out, diffErr := cmd.Output(); diffErr == nil && len(out) > 0 {
+		const maxDiffBytes = 12 * 1024
+		text := string(out)
+		if len(text) > maxDiffBytes {
+			text = text[:maxDiffBytes] + "\n... (diff truncated)"
+		}
+		fmt.Fprintf(&b, "\n```diff\n%s\n```", strings.TrimSpace(text))
+	}
+	return b.String()
+}
+
+func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return harnessloop.QAResult{}, errors.New("QA reviewer returned empty response")
+	}
+	type rawFinding struct {
+		ACID        string `json:"acId"`
+		ID          string `json:"id"`
+		Severity    string `json:"severity"`
+		Tier        string `json:"tier"`
+		Scope       string `json:"scope"`
+		File        string `json:"file"`
+		Message     string `json:"message"`
+		Title       string `json:"title"`
+		Evidence    string `json:"evidence"`
+		Description string `json:"description"`
+	}
+	type rawVerdict struct {
+		Status   string       `json:"status"`
+		Summary  string       `json:"summary"`
+		Findings []rawFinding `json:"findings"`
+	}
+	candidates := extractJSONBlocks(trimmed)
+	for i := len(candidates) - 1; i >= 0; i-- {
+		var parsed rawVerdict
+		if err := json.Unmarshal([]byte(candidates[i]), &parsed); err != nil {
+			continue
+		}
+		status := strings.ToUpper(strings.TrimSpace(parsed.Status))
+		if status != "QA_PASS" && status != "QA_FAIL" && status != "PASS" && status != "FAIL" {
+			continue
+		}
+		findings := make([]sqlitestore.HarnessReviewFinding, 0, len(parsed.Findings))
+		for _, f := range parsed.Findings {
+			findings = append(findings, sqlitestore.HarnessReviewFinding{
+				ID:          cmp.Or(strings.TrimSpace(f.ACID), strings.TrimSpace(f.ID)),
+				Severity:    strings.TrimSpace(f.Severity),
+				Tier:        strings.TrimSpace(f.Tier),
+				File:        cmp.Or(strings.TrimSpace(f.Scope), strings.TrimSpace(f.File)),
+				Title:       cmp.Or(strings.TrimSpace(f.Message), strings.TrimSpace(f.Title)),
+				Description: cmp.Or(strings.TrimSpace(f.Evidence), strings.TrimSpace(f.Description)),
+			})
+		}
+		return harnessloop.QAResult{
+			Status:   status,
+			Summary:  strings.TrimSpace(parsed.Summary),
+			Findings: findings,
+		}, nil
+	}
+	return harnessloop.QAResult{}, errors.Errorf("QA reviewer response did not contain a valid JSON verdict: %s", trimmed)
+}
+
+func extractJSONBlocks(text string) []string {
+	var out []string
+	// Extract fenced ```json ... ``` or ``` ... ``` blocks first.
+	rest := text
+	for {
+		idx := strings.Index(rest, "```")
+		if idx < 0 {
+			break
+		}
+		after := rest[idx+3:]
+		if nl := strings.IndexByte(after, '\n'); nl >= 0 {
+			after = after[nl+1:]
+		}
+		end := strings.Index(after, "```")
+		if end < 0 {
+			break
+		}
+		block := strings.TrimSpace(after[:end])
+		if strings.HasPrefix(block, "{") {
+			out = append(out, block)
+		}
+		rest = after[end+3:]
+	}
+	if first, last := strings.IndexByte(text, '{'), strings.LastIndexByte(text, '}'); first >= 0 && last > first {
+		out = append(out, text[first:last+1])
+	}
+	return out
+}
+
+func submitHarnessQAVerdictHTTP(ctx context.Context, daemonURL, token string, sid domain.SessionID, runID, qaRoundID, revision string, verdict harnessloop.QAResult) error {
+	type findingBody struct {
+		ACID     string `json:"acId"`
+		Severity string `json:"severity,omitempty"`
+		Tier     string `json:"tier,omitempty"`
+		Scope    string `json:"scope"`
+		Message  string `json:"message,omitempty"`
+		Evidence string `json:"evidence"`
+	}
+	findings := make([]findingBody, 0, len(verdict.Findings))
+	for _, f := range verdict.Findings {
+		findings = append(findings, findingBody{
+			ACID:     f.ID,
+			Severity: f.Severity,
+			Tier:     f.Tier,
+			Scope:    f.File,
+			Message:  f.Title,
+			Evidence: f.Description,
+		})
+	}
+	body := map[string]any{
+		"runId":            runID,
+		"expectedRevision": revision,
+		"status":           verdict.Status,
+		"summary":          verdict.Summary,
+		"findings":         findings,
+	}
+	if strings.TrimSpace(qaRoundID) != "" {
+		body["qaRoundId"] = strings.TrimSpace(qaRoundID)
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	url := strings.TrimRight(daemonURL, "/") + "/api/v1/sessions/" + string(sid) + "/harness-review/qa-submit"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return errors.Errorf("qa-submit returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+func startHarnessStaleWatcher(ctx context.Context, store *sqlite.Store, log *slog.Logger) {
+	if store == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(1 * time.Second)
+		defer ticker.Stop()
+		pendingRevs := make(map[domain.SessionID]string)
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				grants, err := store.ListHarnessGrants(ctx)
+				if err != nil {
+					continue
+				}
+				for _, g := range grants {
+					snap, snapErr := store.GetHarnessReviewSnapshot(ctx, g.SessionID)
+					if snapErr != nil {
+						continue
+					}
+					if snap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass || snap.State.CurrentRevision == "" {
+						delete(pendingRevs, g.SessionID)
+						continue
+					}
+					sess, found, sessErr := store.GetSession(ctx, g.SessionID)
+					if sessErr != nil || !found || strings.TrimSpace(sess.Metadata.WorkspacePath) == "" {
+						continue
+					}
+					rev, _, revErr := harnessloop.ComputeWorktreeRevision(ctx, sess.Metadata.WorkspacePath)
+					if revErr != nil {
+						continue
+					}
+					if rev == snap.State.CurrentRevision {
+						delete(pendingRevs, g.SessionID)
+						continue
+					}
+					if prev, ok := pendingRevs[g.SessionID]; !ok || prev != rev {
+						pendingRevs[g.SessionID] = rev
+						continue
+					}
+					delete(pendingRevs, g.SessionID)
+					if _, markErr := store.MarkStale(ctx, g.SessionID, rev, "worktree modified after QA_PASS"); markErr != nil && log != nil {
+						log.Warn("mark stale after QA_PASS failed", "sessionId", g.SessionID, "err", markErr)
+					}
+				}
+			}
+		}
+	}()
+}
+
+func buildHarnessCleanupReviewerFn(store *sqlite.Store, dataDir string, launcher reviewcore.Launcher) func(ctx context.Context, req harnessloop.QARequest) error {
+	return func(ctx context.Context, req harnessloop.QARequest) error {
+		if store == nil {
+			return nil
+		}
+		snap, err := store.GetHarnessReviewSnapshot(ctx, req.SessionID)
+		if err != nil {
+			return err
+		}
+		state := snap.State
+		if req.RunID != "" && state.ActiveRunID != "" && state.ActiveRunID != req.RunID {
+			return nil
+		}
+		cleanupCtx := ctx
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			cleanupCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+		}
+		if state.ActivePID > 0 && harnessloop.IsProcessAlive(state.ActivePID) {
+			if state.ActivePIDStartedAt == nil || state.ActivePIDStartedAt.IsZero() || processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
+				_ = harnessloop.KillProcessTree(state.ActivePID)
+			}
+		}
+		handles := make([]string, 0, 2)
+		if h := strings.TrimSpace(state.ActiveReviewerHandle); h != "" {
+			handles = append(handles, h)
+		}
+		if revSessID := strings.TrimSpace(state.ActiveReviewSessionID); revSessID != "" {
+			chatHandle := "review-chat:" + revSessID
+			if len(handles) == 0 || handles[0] != chatHandle {
+				handles = append(handles, chatHandle)
+			}
+		}
+		if launcher != nil {
+			for _, h := range handles {
+				_ = launcher.Destroy(cleanupCtx, h)
+			}
+		}
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			stillAlive := false
+			if state.ActivePID > 0 && harnessloop.IsProcessAlive(state.ActivePID) {
+				if state.ActivePIDStartedAt == nil || state.ActivePIDStartedAt.IsZero() || processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
+					stillAlive = true
+				}
+			}
+			if !stillAlive && launcher != nil {
+				for _, h := range handles {
+					alive, aliveErr := launcher.Alive(cleanupCtx, h, state.ActiveLaunchID)
+					if aliveErr != nil || alive {
+						stillAlive = true
+						break
+					}
+				}
+			}
+			if !stillAlive && dataDir != "" {
+				for _, h := range handles {
+					if reviewID, isChat := strings.CutPrefix(h, "review-chat:"); isChat && strings.TrimSpace(reviewID) != "" {
+						if _, hostAlive := persistenthost.HostPID(dataDir, "review-"+strings.TrimSpace(reviewID)); hostAlive {
+							stillAlive = true
+							break
+						}
+					}
+				}
+			}
+			if !stillAlive {
+				return nil
+			}
+			select {
+			case <-cleanupCtx.Done():
+				return errors.Errorf("timed out waiting for QA reviewer to stop: %w", cleanupCtx.Err())
+			case <-ticker.C:
+			}
+		}
+	}
+}
+
+func buildHarnessConfirmRunStoppedFn(dataDir string, launcher reviewcore.Launcher, runtimeAdapter runtimeselect.Runtime, chatSvc *chatsvc.Service, sessionSvc controllers.SessionService) func(ctx context.Context, state sqlitestore.HarnessReviewState) (bool, string) {
+	return func(ctx context.Context, state sqlitestore.HarnessReviewState) (bool, string) {
+		if state.ActivePID > 0 && harnessloop.IsProcessAlive(state.ActivePID) {
+			if state.ActivePIDStartedAt == nil || state.ActivePIDStartedAt.IsZero() || processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
+				_ = harnessloop.KillProcessTree(state.ActivePID)
+				if harnessloop.IsProcessAlive(state.ActivePID) {
+					return false, fmt.Sprintf("process pid %d is still alive", state.ActivePID)
+				}
+			}
+		}
+		confirmLauncherHandleStopped := func(handleID, launchID, label string) (bool, string) {
+			handleID = strings.TrimSpace(handleID)
+			launchID = strings.TrimSpace(launchID)
+			if handleID == "" {
+				return true, ""
+			}
+			if launcher == nil {
+				return false, fmt.Sprintf("QA reviewer launcher unavailable to confirm %s %s stopped", label, handleID)
+			}
+			alive, err := launcher.Alive(ctx, handleID, launchID)
+			if err != nil {
+				return false, fmt.Sprintf("unable to verify %s %s (launch %s): %v", label, handleID, launchID, err)
+			}
+			if alive {
+				_ = launcher.Destroy(ctx, handleID)
+				stillAlive, reErr := launcher.Alive(ctx, handleID, launchID)
+				if reErr != nil {
+					return false, fmt.Sprintf("unable to re-verify %s %s (launch %s): %v", label, handleID, launchID, reErr)
+				}
+				if stillAlive {
+					return false, fmt.Sprintf("%s %s (launch %s) is still active", label, handleID, launchID)
+				}
+			}
+			if reviewID, isChat := strings.CutPrefix(handleID, "review-chat:"); isChat && strings.TrimSpace(reviewID) != "" {
+				if dataDir != "" {
+					if pid, hostAlive := persistenthost.HostPID(dataDir, "review-"+strings.TrimSpace(reviewID)); hostAlive {
+						return false, fmt.Sprintf("%s %s (persistent host pid %d) is still alive", label, handleID, pid)
+					}
+				} else if chatSvc == nil {
+					if _, isRealLauncher := launcher.(reviewcore.ReadOnlyChecker); isRealLauncher {
+						return false, fmt.Sprintf("chat controller and dataDir unavailable to confirm %s %s stopped", label, handleID)
+					}
+				}
+			}
+			return true, ""
+		}
+		if strings.TrimSpace(state.ActiveReviewerHandle) != "" {
+			if ok, reason := confirmLauncherHandleStopped(state.ActiveReviewerHandle, state.ActiveLaunchID, "QA reviewer handle"); !ok {
+				return false, reason
+			}
+		}
+		if strings.TrimSpace(state.ActiveReviewSessionID) != "" {
+			chatHandle := "review-chat:" + strings.TrimSpace(state.ActiveReviewSessionID)
+			if chatHandle != strings.TrimSpace(state.ActiveReviewerHandle) {
+				if ok, reason := confirmLauncherHandleStopped(chatHandle, state.ActiveLaunchID, "QA review chat handle"); !ok {
+					return false, reason
+				}
+			}
+		}
+		switch strings.ToUpper(strings.TrimSpace(state.ActiveStage)) {
+		case sqlitestore.HarnessStageLint, "LINT_TEST":
+			return true, ""
+		case sqlitestore.HarnessStageQA, "QA_REVIEW", sqlitestore.HarnessStageReview:
+			if launcher == nil {
+				return false, "QA reviewer launcher unavailable to confirm QA handle stopped"
+			}
+			if strings.TrimSpace(state.ActiveReviewerHandle) == "" && strings.TrimSpace(state.ActiveReviewSessionID) == "" {
+				legacyChatHandle := "review-chat:harness-qa-" + string(state.SessionID)
+				if ok, reason := confirmLauncherHandleStopped(legacyChatHandle, state.ActiveLaunchID, "QA review chat handle"); !ok {
+					return false, reason
+				}
+			}
+			if runtimeAdapter != nil {
+				paneHandle := ports.RuntimeHandle{ID: "review-" + string(state.SessionID)}
+				paneAlive, paneErr := runtimeAdapter.IsChildAlive(ctx, paneHandle)
+				if paneErr != nil {
+					return false, fmt.Sprintf("unable to verify QA terminal handle %s: %v", paneHandle.ID, paneErr)
+				}
+				if paneAlive {
+					_ = runtimeAdapter.Destroy(ctx, paneHandle)
+					if stillAlive, reErr := runtimeAdapter.IsChildAlive(ctx, paneHandle); reErr != nil || stillAlive {
+						return false, fmt.Sprintf("QA terminal handle %s still active", paneHandle.ID)
+					}
+				}
+			}
+			return true, ""
+		case sqlitestore.HarnessStageFix, "EXECUTOR_FIX":
+			if chatSvc != nil {
+				owner := domain.SessionConversationOwner(state.SessionID)
+				if chatSvc.HasLiveControllerForOwner(owner) {
+					_ = chatSvc.StopForOwner(ctx, owner)
+					if chatSvc.HasLiveControllerForOwner(owner) {
+						return false, "Executor chat controller still active"
+					}
+				}
+			}
+			if dataDir != "" {
+				if pid, hostAlive := persistenthost.HostPID(dataDir, string(state.SessionID)); hostAlive {
+					return false, fmt.Sprintf("Executor persistent chat host %s (pid %d) is still alive", state.SessionID, pid)
+				}
+			} else if chatSvc == nil && runtimeAdapter == nil && sessionSvc == nil {
+				return false, "Executor chat service and dataDir unavailable to confirm stopped"
+			}
+			if runtimeAdapter != nil {
+				execHandle := ports.RuntimeHandle{ID: string(state.SessionID)}
+				alive, err := runtimeAdapter.IsChildAlive(ctx, execHandle)
+				if err != nil {
+					return false, fmt.Sprintf("unable to verify Executor runtime handle %s: %v", execHandle.ID, err)
+				}
+				if alive {
+					_ = runtimeAdapter.Destroy(ctx, execHandle)
+					if stillAlive, reErr := runtimeAdapter.IsChildAlive(ctx, execHandle); reErr != nil || stillAlive {
+						return false, fmt.Sprintf("Executor runtime handle %s still active", execHandle.ID)
+					}
+				}
+			}
+			if sessionSvc != nil {
+				if sess, err := sessionSvc.Get(ctx, state.SessionID); err == nil && sess.Activity.State == domain.ActivityActive {
+					return false, "Executor session activity is still active"
+				}
+			}
+			return true, ""
+		default:
+			return false, fmt.Sprintf("unknown active stage %q cannot be confirmed stopped", state.ActiveStage)
+		}
+	}
 }

@@ -269,6 +269,10 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 			harnessEvents = pub
 		}
 	}
+	var projectHarnessCmds controllers.ProjectHarnessCommandsStore
+	if storeCmds, ok := deps.HarnessReviewStore.(controllers.ProjectHarnessCommandsStore); ok {
+		projectHarnessCmds = storeCmds
+	}
 	return &API{
 		cfg:  cfg,
 		deps: deps,
@@ -279,7 +283,8 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		codexAccounts: &controllers.CodexAccountsController{Svc: deps.CodexAccounts},
 		agentAccounts: newAgentAccountsController(deps),
 		projects: &controllers.ProjectsController{
-			Mgr: deps.Projects,
+			Mgr:             deps.Projects,
+			HarnessCommands: projectHarnessCmds,
 		},
 		sessionForks: &controllers.SessionForksController{Svc: deps.SessionForks, HostID: deps.HostID},
 		sessions: &controllers.SessionsController{

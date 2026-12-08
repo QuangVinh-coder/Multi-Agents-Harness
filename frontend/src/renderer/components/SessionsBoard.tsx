@@ -217,7 +217,10 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const grantedSessionIds = useMemo(
 		() =>
 			activeSessions
-				.filter((session) => harnessGrants?.get(session.id)?.approvalStatus === "RUNNING")
+				.filter((session) => {
+					const status = harnessGrants?.get(session.id)?.approvalStatus;
+					return status === "RUNNING" || status === "APPROVED_WAITING_RUN";
+				})
 				.map((session) => session.id),
 		[activeSessions, harnessGrants],
 	);

@@ -45,6 +45,15 @@ var readinessOutputEscape = regexp.MustCompile(`\x1b(?:\[[\x30-\x3f]*[\x20-\x2f]
 
 const reviewerTaskMessagePrefix = "Read and follow the AO review task in `"
 
+// ErrReviewerReadOnlyUnsupported is returned when a reviewer adapter cannot guarantee read-only mode.
+var ErrReviewerReadOnlyUnsupported = errors.New("reviewer adapter cannot guarantee read-only mode")
+
+// ReadOnlyChecker is an optional Launcher capability to fail-closed when a reviewer
+// adapter cannot guarantee read-only confinement.
+type ReadOnlyChecker interface {
+	CheckReadOnly(harness domain.ReviewerHarness) error
+}
+
 // EnvRunFile points reviewer-local AO CLI calls at the live daemon run-file.
 const EnvRunFile = "AO_RUN_FILE"
 
@@ -112,6 +121,21 @@ type LaunchSpec struct {
 	// prompt. The engine uses this while replacing a live reviewer so the old
 	// process can be stopped before the replacement receives executable work.
 	DeferInitialMessage bool
+	// HarnessQA, when non-nil, switches the reviewer prompt from GitHub PR review
+	// to local Harness QA verification and qa-submit verdict reporting.
+	HarnessQA *HarnessQASpec
+}
+
+// HarnessQASpec configures a local read-only Harness QA session.
+type HarnessQASpec struct {
+	SessionID        domain.SessionID
+	RunID            string
+	ExpectedRevision string
+	BaseRevision     string
+	AllowedFiles     string
+	DiffSummary      string
+	DaemonURL        string
+	AccessToken      string
 }
 
 // LaunchResult is the terminal/runtime state created by a reviewer launch.
@@ -139,6 +163,7 @@ type ReviewerChatStart struct {
 	Prompt                 string
 	SystemPrompt           string
 	ProviderConversationID string
+	ReadOnly               bool
 }
 
 // ReviewerChatController is the narrow bridge from the review engine to the
@@ -260,6 +285,22 @@ func NewLauncher(reviewers ports.ReviewerResolver, rt reviewerRuntime, dataDir s
 		opt(l)
 	}
 	return l
+}
+
+// CheckReadOnly verifies that harness has a registered reviewer adapter that guarantees read-only mode.
+func (l *agentLauncher) CheckReadOnly(harness domain.ReviewerHarness) error {
+	if l == nil || l.reviewers == nil {
+		return ErrReviewerReadOnlyUnsupported
+	}
+	rv, ok := l.reviewers.Reviewer(harness)
+	if !ok {
+		return errors.Errorf("%w: no adapter for harness %q", ErrReviewerReadOnlyUnsupported, harness)
+	}
+	g, ok := rv.(ports.ReviewerReadOnlyGuarantee)
+	if !ok || !g.GuaranteesReadOnly() {
+		return errors.Errorf("%w: harness %q", ErrReviewerReadOnlyUnsupported, harness)
+	}
+	return nil
 }
 
 // Preflight checks whether the reviewer for the given harness can be launched
@@ -518,6 +559,11 @@ func truncateReviewHistoryBody(body string) string {
 }
 
 func (l *agentLauncher) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
+	if spec.HarnessQA != nil {
+		if err := l.CheckReadOnly(spec.Harness); err != nil {
+			return LaunchResult{}, err
+		}
+	}
 	endpointEnv, err := l.endpointEnv(spec)
 	if err != nil {
 		return LaunchResult{}, err
@@ -540,6 +586,11 @@ func (l *agentLauncher) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResul
 }
 
 func (l *agentLauncher) RestoreTerminal(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
+	if spec.HarnessQA != nil {
+		if err := l.CheckReadOnly(spec.Harness); err != nil {
+			return LaunchResult{}, err
+		}
+	}
 	endpointEnv, err := l.endpointEnv(spec)
 	if err != nil {
 		return LaunchResult{}, err
@@ -570,7 +621,7 @@ func (l *agentLauncher) startReviewerChat(ctx context.Context, spec LaunchSpec, 
 	if spec.DeferInitialMessage {
 		prompt = ""
 	}
-	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), Prompt: prompt, SystemPrompt: string(systemPrompt), ProviderConversationID: providerID}
+	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), Prompt: prompt, SystemPrompt: string(systemPrompt), ProviderConversationID: providerID, ReadOnly: true}
 	if restore {
 		providerID, err = l.chat.RestoreReviewChat(ctx, start)
 	} else {

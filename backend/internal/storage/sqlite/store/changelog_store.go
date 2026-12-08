@@ -2,12 +2,20 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	stderrors "errors"
+	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
+)
+
+const (
+	ChangeLogEventHarnessGrantUpdated  = "harness_grant_updated"
+	ChangeLogEventHarnessReviewUpdated = "harness_review_updated"
 )
 
 // EventsAfter implements cdc.Source over the SQLite change_log table.
@@ -74,4 +82,53 @@ func changeLogEventFromGen(r gen.ChangeLog) cdc.Event {
 		e.SessionID = string(*r.SessionID)
 	}
 	return e
+}
+
+// InsertHarnessChangeLog inserts a harness CDC event into change_log inside a transaction.
+func (s *Store) InsertHarnessChangeLog(ctx context.Context, sessionID, eventType string, payload any) (int64, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, errors.Errorf("begin insert harness change_log tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seq, err := insertHarnessChangeLogTx(ctx, tx, sessionID, eventType, payload, now)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.Errorf("commit insert harness change_log: %w", err)
+	}
+	return seq, nil
+}
+
+func insertHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, sessionID, eventType string, payload any, createdAt time.Time) (int64, error) {
+	sid := strings.TrimSpace(sessionID)
+	if sid == "" {
+		return 0, nil
+	}
+	var projectID string
+	if err := tx.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id = ?`, sid).Scan(&projectID); err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, errors.Errorf("resolve project_id for session %s change_log: %w", sid, err)
+	}
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return 0, errors.Errorf("marshal %s payload: %w", eventType, err)
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO change_log (project_id, session_id, event_type, payload, created_at)
+		VALUES (?, ?, ?, ?, ?)
+	`, projectID, sid, eventType, string(payloadBytes), createdAt.UTC())
+	if err != nil {
+		return 0, errors.Errorf("insert change_log %s: %w", eventType, err)
+	}
+	seq, _ := res.LastInsertId()
+	return seq, nil
 }

@@ -51,6 +51,10 @@ var _ ports.Reviewer = (*Reviewer)(nil)
 var _ ports.ReviewerCanceller = (*Reviewer)(nil)
 var _ ports.ReviewerRestorer = (*Reviewer)(nil)
 var _ ports.ReviewerChatProfile = (*Reviewer)(nil)
+var _ ports.ReviewerReadOnlyGuarantee = (*Reviewer)(nil)
+
+// GuaranteesReadOnly reports that Claude Code enforces read-only tool allowlists for reviewer sessions.
+func (r *Reviewer) GuaranteesReadOnly() bool { return true }
 
 // ReviewChatHarness runs review passes in Claude Code's typed Chat. The review
 // conversation is read-only, so the Chat launches with the same tool lists and

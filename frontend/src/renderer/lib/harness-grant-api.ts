@@ -38,6 +38,8 @@ export type HarnessReviewStage =
 	| "QA_PASS"
 	| "QA_FAIL"
 	| "CTO_ARBITRATION"
+	| "STALE"
+	| "NEEDS_YOU"
 	| "INTERRUPTED"
 	| (string & {});
 
@@ -92,7 +94,9 @@ export interface HarnessReviewState {
 	sessionId: string;
 	activeRunId: string;
 	activePid: number;
+	activePidStartedAt?: string;
 	activeStage: HarnessReviewStage;
+	reviewStatus?: HarnessReviewStage;
 	lintAttempts: number;
 	qaFailCount: number;
 	currentRevision: string;
@@ -100,11 +104,31 @@ export interface HarnessReviewState {
 	lintCmd: string;
 	testCmd: string;
 	escalationLocked: boolean;
+	staleReason?: string;
+	staleAt?: string;
+	needsYouReason?: string;
+	violatingFiles?: string[];
 	updatedAt: string;
 	executorProvider?: string;
 	executorModel?: string;
 	reviewerProvider?: string;
 	reviewerModel?: string;
+}
+
+export function effectiveReviewStage(state?: HarnessReviewState): HarnessReviewStage {
+	if (!state) return "IDLE";
+	const status = (state.reviewStatus ?? "").trim();
+	const stage = (state.activeStage ?? "").trim();
+	if (status === "STALE" || stage === "STALE") return "STALE";
+	if (status === "NEEDS_YOU" || stage === "NEEDS_YOU") return "NEEDS_YOU";
+	return (stage || status || "IDLE") as HarnessReviewStage;
+}
+
+export function isHarnessReviewLoopActive(state?: HarnessReviewState): boolean {
+	if (!state) return false;
+	if (Boolean(state.activeRunId?.trim())) return true;
+	const stage = effectiveReviewStage(state);
+	return stage === "LINT_TEST" || stage === "QA_REVIEW" || stage === "EXECUTOR_FIX";
 }
 
 export interface HarnessReviewRound {
@@ -216,6 +240,8 @@ async function harnessFetch<T>(path: string, init?: RequestInit): Promise<T> {
 const EVENTSOURCE_CLOSED = 2;
 const HARNESS_SSE_INVALIDATE_DEBOUNCE_MS = 150;
 const HARNESS_SSE_EVENT_TYPES = [
+	"harness_grant_updated",
+	"harness_review_updated",
 	"harness.grant_updated",
 	"harness.grant_approved",
 	"harness.grant_rejected",
@@ -234,12 +260,16 @@ const HARNESS_SSE_EVENT_TYPES = [
 let harnessSseRefCount = 0;
 let harnessSseSource: EventSource | undefined;
 let harnessSseStreamUrl = "";
+let harnessSseLastEventBaseUrl = "";
+let harnessSseLastEventId = "";
 let harnessSseHasOpened = false;
 let harnessSseSawDisconnect = false;
 let harnessSseInvalidateTimer: ReturnType<typeof setTimeout> | undefined;
 let harnessSseUnsubscribeBaseUrl: (() => void) | undefined;
 let harnessSseQueryClient: QueryClient | undefined;
-const harnessSsePendingSessions = new Set<string>();
+const harnessSsePendingGrantSessions = new Set<string>();
+const harnessSsePendingReviewSessions = new Set<string>();
+let harnessSseInvalidateAllGrants = false;
 let harnessSseInvalidateAllReviews = false;
 let harnessSseInvalidateRoleConfigs = false;
 
@@ -247,24 +277,34 @@ function flushHarnessSseInvalidations() {
 	harnessSseInvalidateTimer = undefined;
 	const qc = harnessSseQueryClient;
 	if (!qc) {
-		harnessSsePendingSessions.clear();
+		harnessSsePendingGrantSessions.clear();
+		harnessSsePendingReviewSessions.clear();
+		harnessSseInvalidateAllGrants = false;
 		harnessSseInvalidateAllReviews = false;
 		harnessSseInvalidateRoleConfigs = false;
 		return;
 	}
-	const sessions = Array.from(harnessSsePendingSessions);
+	const grantSessions = Array.from(harnessSsePendingGrantSessions);
+	const reviewSessions = Array.from(harnessSsePendingReviewSessions);
+	const allGrants = harnessSseInvalidateAllGrants;
 	const allReviews = harnessSseInvalidateAllReviews;
 	const roleConfigs = harnessSseInvalidateRoleConfigs;
-	harnessSsePendingSessions.clear();
+	harnessSsePendingGrantSessions.clear();
+	harnessSsePendingReviewSessions.clear();
+	harnessSseInvalidateAllGrants = false;
 	harnessSseInvalidateAllReviews = false;
 	harnessSseInvalidateRoleConfigs = false;
 
-	void qc.invalidateQueries({ queryKey: HARNESS_GRANTS_QUERY_KEY });
+	if (allGrants || grantSessions.length > 0) {
+		void qc.invalidateQueries({ queryKey: HARNESS_GRANTS_QUERY_KEY });
+		for (const sessionId of grantSessions) {
+			void qc.invalidateQueries({ queryKey: harnessGrantQueryKey(sessionId) });
+		}
+	}
 	if (allReviews) {
 		void qc.invalidateQueries({ queryKey: HARNESS_REVIEW_QUERY_ROOT });
 	} else {
-		for (const sessionId of sessions) {
-			void qc.invalidateQueries({ queryKey: harnessGrantQueryKey(sessionId) });
+		for (const sessionId of reviewSessions) {
 			void qc.invalidateQueries({ queryKey: harnessReviewQueryKey(sessionId) });
 		}
 	}
@@ -275,17 +315,39 @@ function flushHarnessSseInvalidations() {
 
 function scheduleHarnessSseInvalidation(opts: {
 	sessionId?: string;
+	grant?: boolean;
+	review?: boolean;
+	allGrants?: boolean;
 	allReviews?: boolean;
 	roleConfigs?: boolean;
 }) {
-	if (opts.sessionId) harnessSsePendingSessions.add(opts.sessionId);
+	if (opts.sessionId) {
+		if (opts.grant) harnessSsePendingGrantSessions.add(opts.sessionId);
+		if (opts.review || !opts.grant) harnessSsePendingReviewSessions.add(opts.sessionId);
+	}
+	if (opts.allGrants) harnessSseInvalidateAllGrants = true;
 	if (opts.allReviews) harnessSseInvalidateAllReviews = true;
 	if (opts.roleConfigs) harnessSseInvalidateRoleConfigs = true;
 	if (harnessSseInvalidateTimer !== undefined) return;
 	harnessSseInvalidateTimer = setTimeout(flushHarnessSseInvalidations, HARNESS_SSE_INVALIDATE_DEBOUNCE_MS);
 }
 
-function parseHarnessEventPayload(event: Event): { type?: string; sessionId?: string } | null {
+function recordHarnessLastEventId(event: Event) {
+	if (!("lastEventId" in event)) return;
+	const id = String((event as MessageEvent).lastEventId ?? "").trim();
+	if (id) {
+		harnessSseLastEventId = id;
+	}
+}
+
+interface HarnessEventInfo {
+	type?: string;
+	sessionId?: string;
+	grantPayload?: Partial<HarnessGrant>;
+	reviewPayload?: Partial<HarnessReviewState>;
+}
+
+function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 	if (!("data" in event)) return null;
 	try {
 		const raw = String((event as MessageEvent).data ?? "");
@@ -293,7 +355,23 @@ function parseHarnessEventPayload(event: Event): { type?: string; sessionId?: st
 		const parsed = JSON.parse(raw) as {
 			type?: unknown;
 			sessionId?: unknown;
-			payload?: { sessionId?: unknown };
+			payload?: {
+				sessionId?: unknown;
+				approvalStatus?: unknown;
+				phase?: unknown;
+				runId?: unknown;
+				activeStage?: unknown;
+				reviewStatus?: unknown;
+				currentRevision?: unknown;
+				lintAttempts?: unknown;
+				qaFailCount?: unknown;
+				escalationLocked?: unknown;
+				staleReason?: unknown;
+				needsYouReason?: unknown;
+				violatingFiles?: unknown;
+				updatedAt?: unknown;
+				state?: { sessionId?: unknown };
+			};
 		};
 		const type = typeof parsed.type === "string" ? parsed.type : undefined;
 		const sessionId =
@@ -301,16 +379,97 @@ function parseHarnessEventPayload(event: Event): { type?: string; sessionId?: st
 				? parsed.sessionId
 				: typeof parsed.payload?.sessionId === "string" && parsed.payload.sessionId
 					? parsed.payload.sessionId
-					: undefined;
-		return { type, sessionId };
+					: typeof parsed.payload?.state?.sessionId === "string" && parsed.payload.state.sessionId
+						? parsed.payload.state.sessionId
+						: undefined;
+		const p = parsed.payload;
+		const grantPayload =
+			p && typeof p.approvalStatus === "string"
+				? {
+						approvalStatus: p.approvalStatus as HarnessApprovalStatus,
+						...(typeof p.phase === "string" ? { phase: p.phase } : {}),
+						...(typeof p.updatedAt === "string" ? { updatedAt: p.updatedAt } : {}),
+					}
+				: undefined;
+		const reviewPayload =
+			p && (typeof p.reviewStatus === "string" || typeof p.activeStage === "string")
+				? {
+						...(typeof p.runId === "string" ? { activeRunId: p.runId } : {}),
+						...(typeof p.activeStage === "string" ? { activeStage: p.activeStage } : {}),
+						...(typeof p.reviewStatus === "string" ? { reviewStatus: p.reviewStatus } : {}),
+						...(typeof p.currentRevision === "string" ? { currentRevision: p.currentRevision } : {}),
+						...(typeof p.lintAttempts === "number" ? { lintAttempts: p.lintAttempts } : {}),
+						...(typeof p.qaFailCount === "number" ? { qaFailCount: p.qaFailCount } : {}),
+						...(typeof p.escalationLocked === "boolean" ? { escalationLocked: p.escalationLocked } : {}),
+						...(typeof p.staleReason === "string" ? { staleReason: p.staleReason } : {}),
+						...(typeof p.needsYouReason === "string" ? { needsYouReason: p.needsYouReason } : {}),
+						...(Array.isArray(p.violatingFiles)
+							? { violatingFiles: p.violatingFiles.filter((f): f is string => typeof f === "string") }
+							: p.violatingFiles === null
+								? { violatingFiles: [] }
+								: {}),
+						...(typeof p.updatedAt === "string" ? { updatedAt: p.updatedAt } : {}),
+					}
+				: undefined;
+		return { type, sessionId, grantPayload, reviewPayload };
 	} catch {
 		return null;
 	}
 }
 
+function applyOptimisticHarnessSseUpdate(info: HarnessEventInfo | null) {
+	if (!info?.sessionId || !harnessSseQueryClient) return;
+	const sid = info.sessionId;
+	if (info.grantPayload) {
+		const grantPatch = info.grantPayload;
+		harnessSseQueryClient.setQueryData<HarnessGrant | null>(harnessGrantQueryKey(sid), (prev) =>
+			prev ? { ...prev, ...grantPatch } : prev,
+		);
+		harnessSseQueryClient.setQueryData<Map<string, HarnessGrant>>(HARNESS_GRANTS_QUERY_KEY, (prev) => {
+			if (!prev) return prev;
+			const existing = prev.get(sid);
+			if (!existing) return prev;
+			const next = new Map(prev);
+			next.set(sid, { ...existing, ...grantPatch });
+			return next;
+		});
+	}
+	if (info.reviewPayload) {
+		const patch = info.reviewPayload;
+		harnessSseQueryClient.setQueryData<HarnessReviewSnapshot | null>(
+			harnessReviewQueryKey(sid),
+			(prev) => {
+				if (!prev) return prev;
+				return {
+					...prev,
+					state: {
+						...prev.state,
+						...patch,
+					},
+				};
+			},
+		);
+	}
+}
+
+function isHarnessCdcEventType(type?: string): boolean {
+	if (!type) return false;
+	return (
+		type === "harness_grant_updated" ||
+		type === "harness_review_updated" ||
+		type.startsWith("harness.")
+	);
+}
+
 function ensureHarnessEventSource() {
 	if (harnessSseRefCount <= 0 || typeof EventSource === "undefined") return;
-	const streamUrl = `${eventStreamBaseUrl(resolveApiBaseUrl())}/api/v1/events?after=latest`;
+	const apiBase = resolveApiBaseUrl();
+	if (harnessSseLastEventBaseUrl !== apiBase) {
+		harnessSseLastEventBaseUrl = apiBase;
+		harnessSseLastEventId = "";
+	}
+	const afterParam = harnessSseLastEventId ? encodeURIComponent(harnessSseLastEventId) : "latest";
+	const streamUrl = `${eventStreamBaseUrl(apiBase)}/api/v1/events?after=${afterParam}`;
 	if (
 		harnessSseSource &&
 		harnessSseStreamUrl === streamUrl &&
@@ -334,36 +493,61 @@ function ensureHarnessEventSource() {
 			harnessSseHasOpened = true;
 			harnessSseSawDisconnect = false;
 			if (isReconnect) {
-				scheduleHarnessSseInvalidation({ allReviews: true, roleConfigs: true });
+				scheduleHarnessSseInvalidation({ allGrants: true, allReviews: true, roleConfigs: true });
 			}
 		};
 
 		source.onerror = () => {
 			if (harnessSseSource !== source) return;
 			harnessSseSawDisconnect = true;
+			if (source.readyState === EVENTSOURCE_CLOSED) {
+				ensureHarnessEventSource();
+			}
+		};
+
+		const handleCursorEvent = (event: Event) => {
+			if (harnessSseSource !== source) return;
+			recordHarnessLastEventId(event);
 		};
 
 		const handleNamedHarnessEvent = (event: Event) => {
 			if (harnessSseSource !== source) return;
+			recordHarnessLastEventId(event);
 			const info = parseHarnessEventPayload(event);
+			const effectiveType = info?.type ?? event.type;
+			const isGrant = effectiveType.includes("grant");
+			const isReview = effectiveType.includes("review") || effectiveType.includes("qa") || effectiveType.includes("lint") || effectiveType.includes("run") || effectiveType.includes("cto");
+			applyOptimisticHarnessSseUpdate(info);
 			scheduleHarnessSseInvalidation({
 				sessionId: info?.sessionId,
-				allReviews: !info?.sessionId,
-				roleConfigs: event.type.includes("role") || Boolean(info?.type?.includes("role")),
+				grant: isGrant,
+				review: isReview,
+				allGrants: !info?.sessionId && isGrant,
+				allReviews: !info?.sessionId && isReview,
+				roleConfigs: effectiveType.includes("role"),
 			});
 		};
 
 		source.onmessage = (event) => {
 			if (harnessSseSource !== source) return;
+			recordHarnessLastEventId(event);
 			const info = parseHarnessEventPayload(event);
-			if (!info?.type?.startsWith("harness.")) return;
+			if (!isHarnessCdcEventType(info?.type)) return;
+			const effectiveType = info?.type ?? "";
+			const isGrant = effectiveType.includes("grant");
+			const isReview = effectiveType.includes("review") || effectiveType.includes("qa") || effectiveType.includes("lint") || effectiveType.includes("run") || effectiveType.includes("cto");
+			applyOptimisticHarnessSseUpdate(info);
 			scheduleHarnessSseInvalidation({
-				sessionId: info.sessionId,
-				allReviews: !info.sessionId,
-				roleConfigs: info.type.includes("role"),
+				sessionId: info?.sessionId,
+				grant: isGrant,
+				review: isReview,
+				allGrants: !info?.sessionId && isGrant,
+				allReviews: !info?.sessionId && isReview,
+				roleConfigs: effectiveType.includes("role"),
 			});
 		};
 
+		source.addEventListener("cursor", handleCursorEvent);
 		for (const eventType of HARNESS_SSE_EVENT_TYPES) {
 			source.addEventListener(eventType, handleNamedHarnessEvent);
 		}
@@ -378,7 +562,9 @@ function releaseHarnessEventSource() {
 		clearTimeout(harnessSseInvalidateTimer);
 		harnessSseInvalidateTimer = undefined;
 	}
-	harnessSsePendingSessions.clear();
+	harnessSsePendingGrantSessions.clear();
+	harnessSsePendingReviewSessions.clear();
+	harnessSseInvalidateAllGrants = false;
 	harnessSseInvalidateAllReviews = false;
 	harnessSseInvalidateRoleConfigs = false;
 	harnessSseUnsubscribeBaseUrl?.();
@@ -513,6 +699,8 @@ export function useHarnessReviews(sessionIds: string[], enabled = true): Map<str
 			queryKey: harnessReviewQueryKey(sessionId),
 			queryFn: () => fetchHarnessReview(sessionId),
 			enabled,
+			staleTime: 0,
+			refetchOnMount: "always" as const,
 		})),
 	});
 	const map = new Map<string, HarnessReviewSnapshot>();
@@ -649,13 +837,6 @@ export function applyHarnessGrantToSession(
 				status: "needs_input",
 				displayStatus: "Chờ duyệt Harness",
 			};
-		case "APPROVED_WAITING_RUN":
-			return {
-				...session,
-				kanbanColumn: "needs_review",
-				status: "idle",
-				displayStatus: "Đã duyệt · Chờ chạy",
-			};
 		case "REJECTED":
 			return {
 				...session,
@@ -663,8 +844,9 @@ export function applyHarnessGrantToSession(
 				status: "exited",
 				displayStatus: "Từ chối Grant",
 			};
+		case "APPROVED_WAITING_RUN":
 		case "RUNNING": {
-			const stage = review?.state.activeStage;
+			const stage = effectiveReviewStage(review?.state);
 			switch (stage) {
 				case "LINT_TEST":
 				case "QA_REVIEW":
@@ -681,6 +863,20 @@ export function applyHarnessGrantToSession(
 						status: "working",
 						displayStatus: "EXECUTOR_FIX",
 					};
+				case "NEEDS_YOU":
+					return {
+						...session,
+						kanbanColumn: "needs_review",
+						status: "needs_input",
+						displayStatus: "Needs you",
+					};
+				case "STALE":
+					return {
+						...session,
+						kanbanColumn: "needs_review",
+						status: "needs_input",
+						displayStatus: "Cần kiểm lại",
+					};
 				case "CTO_ARBITRATION":
 				case "QA_FAIL":
 					return {
@@ -694,9 +890,17 @@ export function applyHarnessGrantToSession(
 						...session,
 						kanbanColumn: "ready",
 						status: "idle",
-						displayStatus: "QA_PASS",
+						displayStatus: "Ready",
 					};
 				default:
+					if (grant.approvalStatus === "APPROVED_WAITING_RUN") {
+						return {
+							...session,
+							kanbanColumn: "needs_review",
+							status: "idle",
+							displayStatus: "Đã duyệt · Chờ chạy",
+						};
+					}
 					return {
 						...session,
 						kanbanColumn: "building",

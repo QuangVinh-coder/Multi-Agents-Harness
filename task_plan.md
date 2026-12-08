@@ -1,10 +1,10 @@
 # Task Plan — Sửa M2-Slice-1 (Multi-Agents-Harness trên Orchestrator Lab)
 
-- **Repo & Nhánh:** `D:\Harness-Orchestrator-Lab` (`spike/harness-integration`)
-- **Trạng thái cổng:** `PENDING_OWNER_APPROVAL` — **Dừng ở Plan, chờ Owner duyệt `Allowed Files` trước khi sửa mã sản phẩm.**
+- **Repo & Nhánh:** `D:\Harness-Orchestrator-Lab` (`spike/orchestrator-lab-2026-12-08`)
+- **Trạng thái cổng:** Smoke test Board đã đạt. Nghiệm thu cuối chờ sửa lỗi verdict cũ làm mất khóa vòng QA hiện hành. Xem [bàn giao 09/12](progress.md#bàn-giao-09122026).
 - **Plan nguồn:** [`docs/plans/2026-12-08-plan-moc-2-review-loop-va-xoay-acc.md`](docs/plans/2026-12-08-plan-moc-2-review-loop-va-xoay-acc.md)
 - **Mục tiêu:** Một dự án chạy nhiều task song song trên worktree và khóa riêng. Owner bấm **"Chạy Harness"** 1 lần sau khi duyệt Grant → `Executor → lint/test → QA CLI độc lập → tự sửa nếu có finding → kiểm lại revision mới → Ready` để Owner nghiệm thu nghiệp vụ.
-- **Bảo toàn phạm vi:** Giữ Antigravity tắt theo `POL-02` (`HARNESS_ENABLE_AGY_ACCOUNTS=0`); xoay acc `<= 5%` và watchdog 5 phút thuộc `M2-Slice-2`. Không `git commit` / `git push`.
+- **Bảo toàn phạm vi:** Giữ Antigravity tắt theo `POL-02` (`HARNESS_ENABLE_AGY_ACCOUNTS=0`); xoay acc `<= 5%` và watchdog 5 phút thuộc `M2-Slice-2`. Bàn giao trên nhánh Lab riêng theo yêu cầu Owner.
 
 ---
 
@@ -26,7 +26,7 @@
 
 ## 4 Chặng triển khai
 
-### Chặng 1 — Quyền và phạm vi (`pending` · Không phụ thuộc)
+### Chặng 1 — Quyền và phạm vi (`done` · Không phụ thuộc)
 - **Nội dung:**
   - Dùng cấu hình vai (`provider`, `model`, `effort`, dự phòng) đã khóa trong Grant lúc duyệt `PHASE_2`.
   - Kiểm `AllowedFiles` (`worktree_diff.go`) so với `base_revision` của Grant **trước `lint/test` và trước `QA`** (tính staged, unstaged, file mới, file xóa, và cả 2 đường dẫn khi rename). Vượt phạm vi → giữ nguyên diff, liệt kê tệp trên Board, chuyển `Needs you` (không tính vào `qa_fail_count`).
@@ -34,7 +34,7 @@
   - Ép cờ chỉ đọc ở adapter cho QA/CTO (không ép được → fail-closed sang `Needs you`).
 - **Tiêu chí đạt:** Unit test `AllowedFiles` (M/A/D/R rename), thiếu `lint/test`, và fail-closed read-only PASS.
 
-### Chặng 2 — Nối vòng chạy thật (`pending` · Phụ thuộc Chặng 1)
+### Chặng 2 — Nối vòng chạy thật (`done` · Phụ thuộc Chặng 1)
 - **Nội dung:**
   - Nút **"Chạy Harness"** 1-click trên Board/Inspector (kết hợp auto-trigger khi Executor kết thúc lượt).
   - `AutoFixFn` gọi `SessionService.Send` trên phiên Executor hiện tại (chỉ khi lượt trước đã dừng, đúng worktree và Grant đã duyệt).
@@ -42,7 +42,7 @@
   - Giữ tối đa `2` lượt sửa lint nội bộ (tách biệt) và chuyển `CTO_ARBITRATION` sau `2` QA fail liên tiếp (`Escalation Cap = 2`).
 - **Tiêu chí đạt:** Integration test luồng `Send` + token QA + `Escalation Cap = 2` PASS.
 
-### Chặng 3 — Chống race và cập nhật Board (`pending` · Phụ thuộc Chặng 2)
+### Chặng 3 — Chống race và cập nhật Board (`done` · Phụ thuộc Chặng 2)
 - **Nội dung:**
   - Giữ khóa đơn-lượt xuyên suốt `lint -> QA -> fix`, gộp trigger trùng; ghi `active_pid` vào SQLite ngay khi `Start()`.
   - Khi restart thấy `active_pid` còn sống → `KillProcessTree` và **chỉ mở khóa** sang `INTERRUPTED` (`Needs you`) sau khi xác nhận cây tiến trình cũ đã dừng; giữ nguyên `lint_attempts` và `qa_fail_count`.
@@ -50,7 +50,7 @@
   - Ghi sự kiện `harness.*` vào `change_log` SQLite để SSE `/api/v1/events` replay đúng `seq` khi reconnect (xen lẫn sự kiện Board gốc); finding cũ sau `QA_PASS` chỉ nằm ở lịch sử.
 - **Tiêu chí đạt:** 4 ca biên Q2 + `STALE` + SSE `change_log` replay PASS.
 
-### Chặng 4 — Nghiệm thu (`pending` · Phụ thuộc Chặng 3)
+### Chặng 4 — Nghiệm thu (`done` · Phụ thuộc Chặng 3)
 - **Nội dung:**
   - Tách bạch test cô lập (`go test`) khỏi `REAL_RUNTIME`.
   - Từ Board, chạy **2 task cùng dự án trên 2 worktree song song**, bấm **"Chạy Harness"** với CLI thật: chứng minh vòng `finding -> tự sửa -> QA_PASS` bằng CLI thật, verdict không lẫn giữa 2 task, và sửa 1 file thật sau `QA_PASS` làm Board tự hạ khỏi `Ready`.

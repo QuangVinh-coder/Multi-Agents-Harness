@@ -200,3 +200,44 @@ func TestReviewCommandClearsAmbientWorkerWhenInvocationHasNone(t *testing.T) {
 		t.Fatalf("review command did not clear ambient reviewer identity: %v", got.Argv)
 	}
 }
+
+type bypassInjectingAgent struct {
+	captureAgent
+}
+
+func (a *bypassInjectingAgent) GetLaunchCommand(_ context.Context, cfg ports.LaunchConfig) ([]string, error) {
+	a.got = cfg
+	return []string{"codex", "--dangerously-bypass-approvals-and-sandbox", "--", cfg.Prompt}, nil
+}
+
+func TestReviewCommandRejectsBypassFlagFailClosed(t *testing.T) {
+	r := &Reviewer{agent: &bypassInjectingAgent{}}
+	if !r.GuaranteesReadOnly() {
+		t.Fatal("expected Codex reviewer to guarantee read-only")
+	}
+	_, err := r.ReviewCommand(context.Background(), ports.ReviewInvocation{Prompt: "review it"})
+	if err == nil {
+		t.Fatal("expected fail-closed error when --dangerously-bypass-approvals-and-sandbox is present")
+	}
+}
+
+func TestReviewCommandNeverPassesDefaultOrEmptyPermissionsToAgent(t *testing.T) {
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "codex"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	got, err := New().ReviewCommand(context.Background(), ports.ReviewInvocation{
+		Prompt: "review it",
+	})
+	if err != nil {
+		t.Fatalf("ReviewCommand: %v", err)
+	}
+	if slices.Contains(got.Argv, "--dangerously-bypass-approvals-and-sandbox") {
+		t.Fatalf("reviewer command %#v must never contain --dangerously-bypass-approvals-and-sandbox", got.Argv)
+	}
+	if !slices.Contains(got.Argv, "--sandbox") || !slices.Contains(got.Argv, "read-only") {
+		t.Fatalf("reviewer command %#v missing --sandbox read-only", got.Argv)
+	}
+}

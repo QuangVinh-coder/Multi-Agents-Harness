@@ -1,7 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, TriangleAlert, X } from "@/components/app-icons";
 import {
+	effectiveReviewStage,
 	harnessStatusLabel,
+	isHarnessReviewLoopActive,
 	missingPhase2Fields,
 	useHarnessGrant,
 	useHarnessGrantMutations,
@@ -44,14 +46,29 @@ function reviewStageBadgeClasses(stage: HarnessReviewStage): string {
 		case "QA_REVIEW":
 			return "border-sky-500/40 bg-sky-500/15 text-sky-300";
 		case "EXECUTOR_FIX":
+		case "STALE":
 			return "border-amber-500/40 bg-amber-500/15 text-amber-300";
 		case "QA_PASS":
 			return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
 		case "QA_FAIL":
 		case "CTO_ARBITRATION":
+		case "NEEDS_YOU":
 			return "border-rose-500/40 bg-rose-500/15 text-rose-300";
 		default:
 			return "border-border bg-background/60 text-muted-foreground";
+	}
+}
+
+function reviewStageLabel(stage: HarnessReviewStage): string {
+	switch (stage) {
+		case "QA_PASS":
+			return "Ready";
+		case "STALE":
+			return "Cần kiểm lại";
+		case "NEEDS_YOU":
+			return "Needs you";
+		default:
+			return stage;
 	}
 }
 
@@ -91,11 +108,14 @@ export function HarnessGrantPanel({
 }) {
 	const { data: grant, isLoading } = useHarnessGrant(sessionId);
 	const { data: review } = useHarnessReview(sessionId);
-	const { upsert, approve, reject, markRunning, sendRunPrompt } = useHarnessGrantMutations(sessionId);
+	const { upsert, approve, reject, markRunning } = useHarnessGrantMutations(sessionId);
 	const { runReview } = useHarnessReviewMutations(sessionId);
 
 	const [editing, setEditing] = useState(false);
 	const [showReviewDetails, setShowReviewDetails] = useState(false);
+	const [showHistory, setShowHistory] = useState(false);
+	const [runSubmitting, setRunSubmitting] = useState(false);
+	const runInFlightRef = useRef(false);
 	const [scope, setScope] = useState("");
 	const [role, setRole] = useState("EXECUTOR");
 	const [model, setModel] = useState(defaultModel);
@@ -131,8 +151,8 @@ export function HarnessGrantPanel({
 		approve.isPending ||
 		reject.isPending ||
 		markRunning.isPending ||
-		sendRunPrompt.isPending ||
-		runReview.isPending;
+		runReview.isPending ||
+		runSubmitting;
 
 	const handleSave = async () => {
 		setActionError(null);
@@ -162,27 +182,38 @@ export function HarnessGrantPanel({
 		}
 	};
 
-	const handleStartRun = async () => {
-		setActionError(null);
-		try {
-			await sendRunPrompt.mutateAsync("Bắt đầu thực thi theo Assignment Grant đã duyệt.");
-		} catch (err) {
-			setActionError(err instanceof Error ? err.message : "Agent chưa sẵn sàng nhận lệnh chạy");
+	const handleRunHarness = async () => {
+		if (runInFlightRef.current || busy || isHarnessReviewLoopActive(review?.state) || review?.state.escalationLocked) {
+			return;
 		}
-	};
-
-	const handleRunReview = async () => {
+		runInFlightRef.current = true;
+		setRunSubmitting(true);
 		setActionError(null);
 		try {
+			if (grant?.approvalStatus === "APPROVED_WAITING_RUN") {
+				await markRunning.mutateAsync();
+			}
 			await runReview.mutateAsync({});
 		} catch (err) {
-			setActionError(err instanceof Error ? err.message : "Không thể chạy kiểm thử & QA");
+			setActionError(err instanceof Error ? err.message : "Không thể chạy Harness");
+		} finally {
+			runInFlightRef.current = false;
+			setRunSubmitting(false);
 		}
 	};
 
 	const reviewState = review?.state;
-	const latestRound = review?.rounds?.[0];
-	const activeStage: HarnessReviewStage = reviewState?.activeStage ?? "IDLE";
+	const sortedRounds = useMemo(
+		() => [...(review?.rounds ?? [])].sort((a, b) => b.roundNo - a.roundNo),
+		[review?.rounds],
+	);
+	const latestRound = sortedRounds[0];
+	const activeStage: HarnessReviewStage = effectiveReviewStage(reviewState);
+	const loopActive = isHarnessReviewLoopActive(reviewState);
+	const isApprovedPhase2 =
+		Boolean(grant) &&
+		(grant?.approvalStatus === "APPROVED_WAITING_RUN" || grant?.approvalStatus === "RUNNING") &&
+		(!grant?.phase || grant.phase.trim().toUpperCase() === "PHASE_2");
 	const executorDisplay = formatProviderModel(
 		latestRound?.executorProvider || reviewState?.executorProvider,
 		latestRound?.executorModel || reviewState?.executorModel || grant?.model,
@@ -191,10 +222,28 @@ export function HarnessGrantPanel({
 		latestRound?.reviewerProvider || reviewState?.reviewerProvider,
 		latestRound?.reviewerModel || reviewState?.reviewerModel,
 	);
-	const findings: HarnessReviewFinding[] =
-		latestRound?.findings && latestRound.findings.length > 0
-			? latestRound.findings
-			: (review?.rounds?.find((round) => round.findings?.length > 0)?.findings ?? []);
+	const activeFindings: HarnessReviewFinding[] =
+		activeStage === "QA_PASS" || activeStage === "STALE"
+			? []
+			: (latestRound?.findings ?? []);
+	const historyRounds = useMemo(() => {
+		const pool =
+			activeStage === "QA_PASS" || activeStage === "STALE"
+				? sortedRounds
+				: sortedRounds.slice(1);
+		return pool.filter((round) => round.findings && round.findings.length > 0);
+	}, [activeStage, sortedRounds]);
+	const historyFindingsCount = useMemo(
+		() => historyRounds.reduce((sum, round) => sum + round.findings.length, 0),
+		[historyRounds],
+	);
+	const violatingFiles = reviewState?.violatingFiles ?? [];
+	const showNeedsYou =
+		activeStage === "NEEDS_YOU" ||
+		Boolean(reviewState?.needsYouReason?.trim()) ||
+		violatingFiles.length > 0;
+	const showStale =
+		activeStage === "STALE" || Boolean(reviewState?.staleReason?.trim());
 
 	if (isLoading) {
 		return null;
@@ -390,16 +439,16 @@ export function HarnessGrantPanel({
 							</>
 						) : null}
 
-						{grant.approvalStatus === "APPROVED_WAITING_RUN" ? (
+						{isApprovedPhase2 ? (
 							<Button
-								data-testid="harness-grant-run-btn"
-								disabled={busy}
-								onClick={() => void handleStartRun()}
+								data-testid="harness-run-btn"
+								disabled={busy || loopActive || Boolean(reviewState?.escalationLocked)}
+								onClick={() => void handleRunHarness()}
 								size="sm"
 								type="button"
 								variant="primary"
 							>
-								Bắt đầu chạy
+								{loopActive || runSubmitting ? "Đang chạy Harness…" : "Chạy Harness"}
 							</Button>
 						) : null}
 
@@ -431,7 +480,7 @@ export function HarnessGrantPanel({
 							className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium ${reviewStageBadgeClasses(activeStage)}`}
 							data-testid="harness-review-stage-badge"
 						>
-							{activeStage}
+							{reviewStageLabel(activeStage)}
 						</span>
 					</div>
 
@@ -462,17 +511,52 @@ export function HarnessGrantPanel({
 						</dd>
 					</dl>
 
-					<div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-						<Button
-							data-testid="harness-review-run-btn"
-							disabled={busy || Boolean(reviewState?.activeRunId) || Boolean(reviewState?.escalationLocked)}
-							onClick={() => void handleRunReview()}
-							size="sm"
-							type="button"
-							variant="secondary"
+					{showNeedsYou ? (
+						<div
+							className="space-y-1.5 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-200"
+							data-testid="harness-needs-you-alert"
+							role="alert"
 						>
-							Chạy kiểm thử &amp; QA
-						</Button>
+							<div className="flex items-center gap-1.5 font-semibold text-rose-100">
+								<TriangleAlert className="size-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+								<span>Needs you</span>
+							</div>
+							<p className="break-words text-foreground">
+								{reviewState?.needsYouReason?.trim() || "Cần can thiệp thủ công trước khi tiếp tục."}
+							</p>
+							{violatingFiles.length > 0 ? (
+								<div>
+									<p className="text-[10px] font-medium text-rose-200">Tệp vi phạm AllowedFiles:</p>
+									<ul className="mt-1 space-y-0.5 font-mono text-[10px] text-rose-100" data-testid="harness-violating-files">
+										{violatingFiles.map((file) => (
+											<li className="break-all" key={file}>
+												{file}
+											</li>
+										))}
+									</ul>
+								</div>
+							) : null}
+						</div>
+					) : null}
+
+					{showStale ? (
+						<div
+							className="space-y-1 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200"
+							data-testid="harness-stale-alert"
+							role="status"
+						>
+							<div className="flex items-center gap-1.5 font-semibold text-amber-100">
+								<TriangleAlert className="size-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+								<span>Cần kiểm lại</span>
+							</div>
+							<p className="break-words text-foreground">
+								{reviewState?.staleReason?.trim() ||
+									"Worktree đã thay đổi trong lúc QA hoặc sau QA_PASS. Trạng thái Ready đã bị hủy."}
+							</p>
+						</div>
+					) : null}
+
+					<div className="flex flex-wrap items-center gap-1.5 pt-0.5">
 						{latestRound?.summary || latestRound?.lintOutput ? (
 							<Button
 								data-testid="harness-review-inspect-btn"
@@ -482,6 +566,17 @@ export function HarnessGrantPanel({
 								variant="quiet"
 							>
 								{showReviewDetails ? "Ẩn chi tiết" : "Chi tiết"}
+							</Button>
+						) : null}
+						{historyFindingsCount > 0 ? (
+							<Button
+								data-testid="harness-review-history-btn"
+								onClick={() => setShowHistory((prev) => !prev)}
+								size="sm"
+								type="button"
+								variant="quiet"
+							>
+								{showHistory ? "Ẩn lịch sử" : `History (${historyFindingsCount})`}
 							</Button>
 						) : null}
 					</div>
@@ -497,9 +592,9 @@ export function HarnessGrantPanel({
 						</div>
 					) : null}
 
-					{findings.length > 0 ? (
+					{activeFindings.length > 0 ? (
 						<ul className="space-y-1.5 pt-1" data-testid="harness-review-findings">
-							{findings.map((finding, idx) => (
+							{activeFindings.map((finding, idx) => (
 								<li
 									className="rounded border border-rose-500/30 bg-rose-500/10 p-2 text-[11px]"
 									key={`${finding.acId}-${idx}`}
@@ -512,6 +607,32 @@ export function HarnessGrantPanel({
 								</li>
 							))}
 						</ul>
+					) : null}
+
+					{showHistory && historyRounds.length > 0 ? (
+						<div className="space-y-1.5 border-t border-border pt-2" data-testid="harness-review-history">
+							<span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+								History (QA_FAIL cũ)
+							</span>
+							{historyRounds.map((round) => (
+								<div className="space-y-1 rounded border border-border bg-background/40 p-2 text-[11px]" key={round.id}>
+									<div className="flex items-center justify-between gap-2 font-mono text-[10px] text-muted-foreground">
+										<span>Round #{round.roundNo}</span>
+										<span>{round.status}</span>
+									</div>
+									<ul className="space-y-1">
+										{round.findings.map((finding, idx) => (
+											<li className="text-muted-foreground" key={`${round.id}-${finding.acId}-${idx}`}>
+												<span className="font-mono font-semibold text-foreground">{finding.acId || "FINDING"}</span>
+												{finding.scope ? <span className="font-mono"> · {finding.scope}</span> : null}
+												{": "}
+												<span>{finding.evidence || finding.message || "—"}</span>
+											</li>
+										))}
+									</ul>
+								</div>
+							))}
+						</div>
 					) : null}
 				</div>
 			) : null}

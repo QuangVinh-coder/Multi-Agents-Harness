@@ -24,11 +24,19 @@ var levels = []string{LevelRead, LevelOperate, LevelManage}
 // Levels returns the level names, narrowest first.
 func Levels() []string { return slices.Clone(levels) }
 
+// HarnessScope binds a QA token to one session, run, and worktree revision.
+type HarnessScope struct {
+	SessionID string `json:"sessionId,omitempty"`
+	RunID     string `json:"runId,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+}
+
 // Grant is what one caller may do. No projects means every project.
 type Grant struct {
-	Level     string    `json:"level"`
-	Projects  []string  `json:"projects,omitempty"`
-	ExpiresAt time.Time `json:"expiresAt,omitzero"`
+	Level     string        `json:"level"`
+	Projects  []string      `json:"projects,omitempty"`
+	ExpiresAt time.Time     `json:"expiresAt,omitzero"`
+	Harness   *HarnessScope `json:"harness,omitempty"`
 }
 
 // NewGrant builds a grant at a level, limited to projects when any are named.
@@ -66,6 +74,10 @@ const (
 // Check reports whether the grant allows action on project. known is false
 // when the caller named no project.
 func (g Grant) Check(action Action, project string, known bool) *Refusal {
+	if g.Harness != nil && action.ID != "harness-review.qa-submit" {
+		return &Refusal{Action: action.ID, Level: action.Level, Reason: ReasonCatalog,
+			Message: "this QA harness grant is restricted to harness-review.qa-submit"}
+	}
 	need := slices.Index(levels, action.Level)
 	if need < 0 || slices.Index(levels, g.Level) < need {
 		return &Refusal{Action: action.ID, Level: action.Level, Reason: ReasonLevel,

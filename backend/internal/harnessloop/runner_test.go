@@ -204,6 +204,19 @@ func TestIsProcessAliveAndKillProcessTree(t *testing.T) {
 	require.False(t, IsProcessAlive(pid))
 }
 
+func TestSplitCommandArgs_PreservesQuotedArguments(t *testing.T) {
+	args, ok := splitCommandArgs(`node -e "console.log('lint ok')"`)
+	require.True(t, ok)
+	require.Equal(t, []string{"node", "-e", "console.log('lint ok')"}, args)
+
+	args, ok = splitCommandArgs(`python -c 'print("hello world")'`)
+	require.True(t, ok)
+	require.Equal(t, []string{"python", "-c", `print("hello world")`}, args)
+
+	_, ok = splitCommandArgs(`node -e "unterminated`)
+	require.False(t, ok)
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

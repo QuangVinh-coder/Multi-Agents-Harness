@@ -3,7 +3,9 @@ package codex
 
 import (
 	"context"
+	"errors"
 	"os"
+	"slices"
 
 	workeragent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/reviewer/agentrestore"
@@ -38,6 +40,10 @@ var _ ports.Reviewer = (*Reviewer)(nil)
 var _ ports.ReviewerCanceller = (*Reviewer)(nil)
 var _ ports.ReviewerRestorer = (*Reviewer)(nil)
 var _ ports.ReviewerChatProfile = (*Reviewer)(nil)
+var _ ports.ReviewerReadOnlyGuarantee = (*Reviewer)(nil)
+
+// GuaranteesReadOnly reports that Codex enforces --sandbox read-only for reviewer sessions.
+func (r *Reviewer) GuaranteesReadOnly() bool { return true }
 
 // ReviewChatHarness selects Codex's typed app-server driver for review runs.
 func (r *Reviewer) ReviewChatHarness() domain.AgentHarness { return domain.HarnessCodex }
@@ -60,7 +66,11 @@ func (r *Reviewer) ReviewCommand(ctx context.Context, inv ports.ReviewInvocation
 	if err != nil {
 		return ports.ReviewCommandSpec{}, err
 	}
-	return ports.ReviewCommandSpec{Argv: insertBeforePrompt(argv, codexReadOnlyArgs(inv)...)}, nil
+	argv = insertBeforePrompt(argv, codexReadOnlyArgs(inv)...)
+	if err := assertCodexReadOnlyArgv(argv); err != nil {
+		return ports.ReviewCommandSpec{}, err
+	}
+	return ports.ReviewCommandSpec{Argv: argv}, nil
 }
 
 // ReviewRestoreCommand resumes the reviewer Codex conversation captured from
@@ -71,6 +81,9 @@ func (r *Reviewer) ReviewRestoreCommand(ctx context.Context, inv ports.ReviewInv
 		return cmd, ok, err
 	}
 	cmd.Argv = insertBeforeLastArg(cmd.Argv, codexReadOnlyArgs(inv)...)
+	if err := assertCodexReadOnlyArgv(cmd.Argv); err != nil {
+		return ports.ReviewCommandSpec{}, false, err
+	}
 	return cmd, true, nil
 }
 
@@ -118,6 +131,23 @@ func codexReadOnlyArgs(inv ports.ReviewInvocation) []string {
 		"AO_RUN_FILE":                 firstNonEmpty(inv.RunFilePath, os.Getenv("AO_RUN_FILE")),
 		"AO_REVIEW_WORKER_SESSION_ID": string(inv.WorkerSessionID),
 	})...)
+}
+
+func assertCodexReadOnlyArgv(argv []string) error {
+	if slices.Contains(argv, "--dangerously-bypass-approvals-and-sandbox") {
+		return errors.New("codex reviewer cannot run with --dangerously-bypass-approvals-and-sandbox")
+	}
+	hasReadOnlySandbox := false
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "--sandbox" && argv[i+1] == "read-only" {
+			hasReadOnlySandbox = true
+			break
+		}
+	}
+	if !hasReadOnlySandbox {
+		return errors.New("codex reviewer requires --sandbox read-only")
+	}
+	return nil
 }
 
 func firstNonEmpty(values ...string) string {
