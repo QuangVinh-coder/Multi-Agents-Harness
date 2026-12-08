@@ -26,6 +26,8 @@ Nguồn sự thật **duy nhất** cho: khóa ghi, việc đang làm, việc c�
 
 ## Ảnh chụp trạng thái
 
+- **Ghi lúc:** 2026-12-08 16:30:24 +07:00 · `D:\Multi-Agents-Harness` · `testing/orchestrator-ui-preview-2026-12-08` · HEAD `9e9f2c6` · cây mã sạch lúc nhận phản hồi, trước khi bổ sung hai mục sổ lời Owner.
+
 - **Ghi lúc:** 2026-12-08 13:47:19 +07:00 · `D:\Multi-Agents-Harness` · `collab/harness-wip-2026-12-08` · HEAD `090a945` · 23 mục pending trước khi nhận khóa cho lỗi nút cửa sổ, gồm mục sổ lời Owner vừa ghi.
 
 - **2026-12-03 02:05 +07:00, HOÀN TẤT CHẶNG 3.2 REVISION R8 (`Đa tài khoản Antigravity A1, Tách F-24 vs Quota Gate, C1-A, Watchdog Qua Đêm, Mobile 390×844, Global Approval Banner, Remote Hardening v29 & RK-032`) — `QA_PASS` R8 & `CTO_APPROVE` R8 (`G1–G10` 10/10 PASS) · `READY_FOR_OWNER_UAT` (`OL-2026-12-02-A31..A32`, `OL-2026-12-03-A01`).**
@@ -283,6 +285,7 @@ Chỉ agent có dòng `IN_PROGRESS` ở đây mới được ghi. Ngày 28/11 l�
 
 | Agent / vai | Việc | File handoff | Bắt đầu | Trạng thái |
 |---|---|---|---|---|
+| Codex — EXECUTOR (Direct Mode) | `OL-2026-12-08-C07..C08` · Đổi bố cục ô chat, làm rõ icon tài khoản và khôi phục Windows guard cục bộ | [Bàn giao](handoff/2026-12-08-codex-composer-layout.md) | 2026-12-08 16:30:24 +07:00 | READY_FOR_REVIEW |
 | Codex — EXECUTOR (Direct Mode) | `OL-2026-12-08-C01..C02` · Sửa nút cửa sổ và thu gọn giao diện Tauri | [Bàn giao](handoff/2026-12-08-codex-window-controls.md) | 2026-12-08 13:47:19 +07:00 | READY_FOR_REVIEW |
 | Antigravity — ORCHESTRATOR (Direct Mode · Revision R2 Host 100% GREEN) | Phase 3 · **Chặng 3.2 Revision R2 (`F-01..F-05` đã đóng, `328/328` offline PASS + `8/8` real-server audit PASS + Phase 1A Gate GREEN)** — Chờ Codex `5h` hồi (`01:28:53 +07:00`) hoặc đổi tài khoản Codex để chạy **Independent QA R2 → Independent CTO R2** ký duyệt | [Plan Chặng 3.2](plans/2026-12-02-plan-phase3-stage-3-2-multi-account-mobile-and-hardening.md) · [QA R1](reviews/2026-12-02-stage-3-2-qa-r1.md) · [Hướng dẫn UAT 3.2](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-3-stage-3-2.md) · [Context Checkpoint §14](CONTEXT_CONTINUITY.md) | 2026-12-02 22:16:00 +07:00 | PAUSED_QUOTA_WAIT |
 | Antigravity — ORCHESTRATOR | Master Plan Cải tổ · **Phase 0 (`cac245b`), Phase 1A (`07e53f9b`), Phase 1B (`ed3e04a4`) đã commit cục bộ · Phase 2 (`Account Pool, Providers & Continuity`) hoàn tất `QA_PASS` R3 (`242/242`) + `CTO_APPROVE` (`G1–G10`)** — Chờ Owner UAT & lệnh commit Phase 2 / mở Phase 3 | [Hướng dẫn nghiệm thu Phase 2](owner_review/2026-12-02-huong-dan-nghiem-thu-phase-2.md) · [Context Checkpoint](CONTEXT_CONTINUITY.md#6-context-checkpoint--mốc-hoàn-tất-phase-2-qa_pass-r3--cto_approve--chờ-owner-uat--mở-phase-3-2026-12-02-0942-0700) | 2026-12-02 09:42:00 +07:00 | READY_FOR_REVIEW |

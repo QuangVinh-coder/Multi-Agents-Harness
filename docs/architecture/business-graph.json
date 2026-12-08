@@ -195,6 +195,34 @@
   "lessonIndex": [
     {
       "lessonId": "EL-001",
+      "recordedAt": "2026-12-08 / Codex (`OL-2026-12-08-C08`)",
+      "symptom": "Nhánh xem trước báo `ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE` khi gửi chat.",
+      "rootCause": "Codex và WSL có trên máy. `windows_m4_guard.exe` bị thiếu. `npm run build:guard` chỉ tìm MSVC 14.44 trong Visual Studio 2022, máy dùng Build Tools 18 với MSVC 14.51.36231 và đủ SDK 10.0.26100.0.",
+      "prevention": "Kiểm từng tệp thực thi riêng khi gặp mã lỗi chung. Khôi phục guard cục bộ từ tệp C và cờ dựng hiện hành. Gói phát hành vẫn dùng điều kiện toolchain của script đóng gói.",
+      "verification": "Bộ chạy thật `createWindowsChatProcessRunner` gọi `codex --version` qua guard mới, trả 0, tiến trình thoát và luồng đầu ra thu đủ. `npm run build:guard` nhận tệp đã dựng.",
+      "keywords": [
+        "10.0.26100.0.",
+        "14.44",
+        "14.51.36231",
+        "2022",
+        "build",
+        "chat.",
+        "chung.",
+        "codex",
+        "err_chat_native_executable_unavailable",
+        "guard",
+        "msvc",
+        "script",
+        "studio",
+        "toolchain",
+        "tools",
+        "trong",
+        "visual",
+        "windows_m4_guard.exe"
+      ]
+    },
+    {
+      "lessonId": "EL-002",
       "recordedAt": "2026-12-08 / Codex (`OL-2026-12-08-C01`)",
       "symptom": "Nút thu nhỏ, phóng to và đóng cửa sổ Tauri hiện nhưng không đổi trạng thái cửa sổ.",
       "rootCause": "Giao diện do Node phục vụ trên loopback gọi các tên lệnh Rust riêng. Tauri 2.13.0 áp quyền IPC cho origin dạng này, trong khi capability chỉ cấp quyền lệnh cửa sổ chuẩn. Bridge cũ bỏ qua lỗi.",
@@ -215,7 +243,7 @@
       ]
     },
     {
-      "lessonId": "EL-002",
+      "lessonId": "EL-003",
       "recordedAt": "2026-11-26 / nhóm M1",
       "symptom": "Helper integrate cũ có thể ghi cả file ngoài brief hoặc ghi đè đích đã đổi. Research wrapper có thể tính fallback local là phản hồi provider",
       "rootCause": "Đường Company khóa scope, baseline, QA và CTO theo hash. Runner yêu cầu lượt thật thành công",
@@ -242,7 +270,7 @@
       ]
     },
     {
-      "lessonId": "EL-003",
+      "lessonId": "EL-004",
       "recordedAt": "2026-11-30 / Codex (X44)",
       "symptom": "Lượt Researcher trên kho Git bị chặn khi lấy baseline",
       "rootCause": "Script gọi một công cụ trạng thái cố định cho mọi loại dự án",
@@ -258,7 +286,7 @@
       ]
     },
     {
-      "lessonId": "EL-004",
+      "lessonId": "EL-005",
       "recordedAt": "2026-11-30 / Codex (X51)",
       "symptom": "Luật và skill gán việc tìm nguồn cho Orchestrator",
       "rootCause": "Lấy giới hạn truy cập web của một script làm quy định phân vai",
@@ -275,7 +303,7 @@
       ]
     },
     {
-      "lessonId": "EL-005",
+      "lessonId": "EL-006",
       "recordedAt": "2026-11-30 / Codex (OL-2026-11-30-X53)",
       "symptom": "Agent có thể xin duyệt Pha 1 dù Company cho tự giao các lượt chỉ đọc",
       "rootCause": "Team Workflow và hai skill giữ điều kiện cũ trái luật Company",
@@ -292,7 +320,7 @@
       ]
     },
     {
-      "lessonId": "EL-006",
+      "lessonId": "EL-007",
       "recordedAt": "2026-11-30 / Codex (OL-2026-11-30-X53)",
       "symptom": "TW-08 yêu cầu đi qua tệp quản trị skill vắng mặt",
       "rootCause": "Dẫn chiếu bằng tên tệp chưa có đích trong checkout",
@@ -306,7 +334,7 @@
       ]
     },
     {
-      "lessonId": "EL-007",
+      "lessonId": "EL-008",
       "recordedAt": "2026-12-01 / Codex (X11)",
       "symptom": "Bấm nút chọn thư mục và không thấy hộp thoại trên laptop",
       "rootCause": "Tiến trình picker đã tạo cửa sổ Browse For Folder nhưng hộp thoại không ở tiền cảnh, web không báo đang đợi",
@@ -322,7 +350,7 @@
       ]
     },
     {
-      "lessonId": "EL-008",
+      "lessonId": "EL-009",
       "recordedAt": "2026-12-01 / Codex (X31)",
       "symptom": "Quy trình cũ có thể tiếp tục gọi worker khi nguồn hạn mức chung với Orchestrator đã sát sàn, hoặc tự đổi hồ sơ sau lỗi quota",
       "rootCause": "Luật chỉ nêu sàn 20% mà chưa đưa vào bước quyết định mở từng lượt. Skill vẫn hướng dẫn tự đổi hồ sơ, trái quyết định gác cơ chế xoay tài khoản",
@@ -341,7 +369,7 @@
       ]
     },
     {
-      "lessonId": "EL-009",
+      "lessonId": "EL-010",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A05`)",
       "symptom": "Dropdown `Orchestrator Model` hiển thị toàn `\"undefined\"` dù bộ test Playwright đã PASS",
       "rootCause": "`workspace_view.js` (`modelChoices`) đọc `model.label` trong khi `provider_capability_discovery.mjs` trả `displayName`; test Playwright chỉ kiểm `option.value`, không kiểm `option.textContent` hiển thị cho người dùng",
@@ -371,7 +399,7 @@
       ]
     },
     {
-      "lessonId": "EL-010",
+      "lessonId": "EL-011",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A05`)",
       "symptom": "Bấm nút `↑ / ↓` đổi thứ tự ưu tiên tài khoản nhưng trên giao diện không thấy thay đổi khi mỗi hãng chỉ có 1 thẻ",
       "rootCause": "Panel gom thẻ theo nhóm hãng cố định trong khi nút `↑ / ↓` đổi thứ tự toàn cục (`allProfiles`), thẻ chưa hiển thị số thứ hạng (`Ưu tiên #N`), và Playwright chưa bấm thật nút `↑ / ↓`",
@@ -392,7 +420,7 @@
       ]
     },
     {
-      "lessonId": "EL-011",
+      "lessonId": "EL-012",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A05`)",
       "symptom": "Lệnh PowerShell trong Hướng dẫn UAT Phase 2 trả `404` (`/api/approvals/cross-provider/request`), `400` (`/api/remediation/ledger` thiếu `taskId`) và khóa `PROHIBITED` đè lên chính hồ sơ đang kiểm UI (`uat-codex-biz`)",
       "rootCause": "Viết lệnh hướng dẫn UAT theo trí nhớ mà không chạy kiểm chứng trực tiếp trên `createHarnessServer`, và dùng chung `profileId` giữa ca kiểm UI bình thường với ca phá hủy (`PROHIBITED`)",
@@ -422,7 +450,7 @@
       ]
     },
     {
-      "lessonId": "EL-012",
+      "lessonId": "EL-013",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A07`)",
       "symptom": "Lệnh kiểm SQLite trong Hướng dẫn UAT Phase 2 (`B.1 #1`) in `SQLite user_version = 0` và tạo thêm tệp rỗng `harness.db`",
       "rootCause": "Ghi nhầm tên tệp `harness.db` thay vì `harness_state.db` và mở `DatabaseSync` không có `{ readOnly: true }`; lượt smoke test trước chỉ chạy các lệnh HTTP mà bỏ qua đoạn lệnh `node -e` đọc DB",
@@ -451,7 +479,7 @@
       ]
     },
     {
-      "lessonId": "EL-013",
+      "lessonId": "EL-014",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A15`)",
       "symptom": "Cửa sổ popup Windows `msedge.exe - Application Error (0x80000003)` bật lên màn hình Owner khi Codex Executor chạy trong sandbox Windows",
       "rootCause": "Codex Executor chạy bên trong Windows sandbox bị giới hạn quyền đã tự khởi chạy `msedge.exe` / Playwright CDP để tự kiểm tra HTML, khiến Chromium va chạm sandbox Windows",
@@ -481,7 +509,7 @@
       ]
     },
     {
-      "lessonId": "EL-014",
+      "lessonId": "EL-015",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A17`)",
       "symptom": "Cài `typescript@latest` kéo `typescript@7.0.2` (native compiler ngoài qua named pipe) khiến AST scanner bị `EPERM` trên Windows sandbox",
       "rootCause": "`typescript@7.0.2` bỏ API in-process `ts.createSourceFile` và gọi compiler ngoài qua named pipe, bị sandbox Windows chặn `EPERM`",
@@ -511,7 +539,7 @@
       ]
     },
     {
-      "lessonId": "EL-015",
+      "lessonId": "EL-016",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A17`)",
       "symptom": "`clean_room_smoke_test.mjs` thoát mã `13` (`Detected unsettled top-level await`) khi dừng server con bằng `child.disconnect()` trên Node 24 Windows",
       "rootCause": "`child.disconnect()` làm event loop tiến trình cha rỗng sớm trước khi `once(child, 'close')` hoàn tất trên Windows Node 24",
@@ -541,7 +569,7 @@
       ]
     },
     {
-      "lessonId": "EL-016",
+      "lessonId": "EL-017",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A18`)",
       "symptom": "Vite build tạo thư mục thừa `Tools/AgentHarness/node_modules/.vite` và `.vite-temp`, còn Clean-Room truyền `repoRoot = cleanAppDir` làm lệch số tệp `verifyManifest` (`61 -> 66`)",
       "rootCause": "Vite mặc định đặt `cacheDir` theo `root` và bundle config tạo `.vite-temp`; Clean-Room trước đó chạy E2E ghi tệp ngay trong chính thư mục gói Portable",
@@ -571,7 +599,7 @@
       ]
     },
     {
-      "lessonId": "EL-017",
+      "lessonId": "EL-018",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A18`)",
       "symptom": "CTO R2 phát hiện nút *Tiếp tục lượt tạm dừng* (`F-01`) ẩn mất trên lượt `PAUSED_QUOTA` nâng cấp từ DB SQLite `v27 -> v28`",
       "rootCause": "Cột mới `chat_runs.model/effort/provider` nhận `NULL` ở hàng `v27` cũ và `readPausedChatResumeOptions` từ chối sớm trước khi đọc `chat_usage_waits.chat_input_json`",
@@ -596,7 +624,7 @@
       ]
     },
     {
-      "lessonId": "EL-018",
+      "lessonId": "EL-019",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A19`)",
       "symptom": "Giao diện React Chặng 3.1 chạy thật trên trình duyệt khác xa prototype HTML đã duyệt (`2026-12-02-phase3-hybrid-ux-prototype.html`), khung chat rối và khó nhìn dù `266/266` test tự động và QA/CTO đều PASS",
       "rootCause": "Executor chỉ chép 50 dòng biến màu `:root` sang `theme.css` rồi viết `desktop.css` tối giản 107 dòng dạng khung thô (thiếu bố cục chat căn giữa `max-width: 840px`, thẻ `.composer` nổi hiện đại, nút đính kèm tùy biến thay `<input type=\"file\">` mặc định, `.execution-bar` tách thành badge riêng, `.nav-button` không viền hộp, `.control-tabs` 1 hàng 3 cột và thanh cuộn tối); bộ test Playwright chỉ kiểm giá trị `getComputedStyle` & tương tác chức năng mà không chụp ảnh màn hình thật để soi thị giác đối chiếu với prototype",
@@ -626,7 +654,7 @@
       ]
     },
     {
-      "lessonId": "EL-019",
+      "lessonId": "EL-020",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A20`)",
       "symptom": "Bấm `Thêm tài khoản -> Codex -> Đăng nhập tài khoản` trả `503 ERROR_ACCOUNT_SIGN_IN_UNAVAILABLE` trên Windows dù đã cài Codex CLI; bấm `Thêm tài khoản -> Antigravity` luôn báo `Chưa tìm thấy môi trường Antigravity đã đăng nhập` dù `agy.exe` đã cài sẵn trên Windows",
       "rootCause": "(1) `resolveNativeTool('codex')` trong `model_policy.mjs` chỉ tìm `codex.exe` ngay trong `PATH`, bỏ sót `codex.exe` native nằm trong `%APPDATA%\\npm\\node_modules\\@openai\\codex\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe` khi cài qua `npm` (các test tự động trước đó luôn tiêm mock `executables.codex`); (2) hộp thoại `Thêm tài khoản Antigravity` trong `accounts_and_usage.tsx` chỉ đọc `antigravityBindings` (WSL2 `antigravity-wsl-profiles.json`), chưa có luồng liên kết 1 tài khoản `agy.exe` native trên Windows",
@@ -656,7 +684,7 @@
       ]
     },
     {
-      "lessonId": "EL-020",
+      "lessonId": "EL-021",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A21`)",
       "symptom": "Rà toàn bộ 8 luồng UI trên `server.mjs` thực (không mock) phát hiện thêm: `Startup Doctor` báo `codex MISSING` và `git ERROR` dù máy đã cài cả hai, `AccountsAndUsage` không hiển thị `discoveredAccounts` (dù API trả Codex `LIVE 100%/85%`), `RoleRoutingMatrix` mất cấu hình khi F5, và console có `404 /favicon.ico`",
       "rootCause": "(1) `startup_doctor.mjs:27` dùng regex phiên bản không chấp nhận hậu tố `.windows.<N>` của `git --version` trên Git for Windows (`2.x.y.windows.z`) và gọi `resolveNativeTool('codex')` chưa tìm đường dẫn npm vendor; (2) `accounts_and_usage.tsx:69` chỉ đọc `result.registeredProfiles`, bỏ qua `result.discoveredAccounts`; (3) `desktop_workspace.tsx:124` chỉ lưu `routingByProject` trong React state RAM; (4) bộ test trước chỉ chạy trên `createHarnessServer` tiêm mock, thiếu bài kiểm UI đầu-cuối chạy trực tiếp trên tiến trình `server.mjs` thực theo `CE-09`",
@@ -686,7 +714,7 @@
       ]
     },
     {
-      "lessonId": "EL-021",
+      "lessonId": "EL-022",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A22`)",
       "symptom": "Liên kết Antigravity native Windows trả oan `409 ERROR_ANTIGRAVITY_NATIVE_SIGN_IN_REQUIRED` khi kiểm cứng sự tồn tại của `antigravity-oauth-token` trên Windows dù `agy.exe models` vẫn trả `LIVE` 8 dòng model",
       "rootCause": "`agy.exe 1.5.22` trên Windows lưu phiên bền vững qua Windows Credential Manager và có thể tự dọn tệp tạm `antigravity-oauth-token` khi không giữ daemon",
@@ -716,7 +744,7 @@
       ]
     },
     {
-      "lessonId": "EL-022",
+      "lessonId": "EL-023",
       "recordedAt": "2026-12-02 / Antigravity & Codex (`OL-2026-12-02-A23`)",
       "symptom": "(1) `Antigravity Windows (agy.exe)` hiển thị `Chưa có số liệu live` dù đã liên kết `AUTHENTICATED`; (2) 6 lỗi chức năng Chặng 3.1 R3 lọt qua Phase 1A (`CE-09` + `AC/Evidence Gate` + QA/CTO)",
       "rootCause": "(1) `agy.exe 1.5.22` không hỗ trợ cờ `--app-data-dir` (dùng `agy.exe usage --output-format json`), cần 5 biến môi trường vị trí hồ sơ Windows, và trả `reset_time: \"1970-01-01T00:00:00Z\"` cho bucket `100%` chưa chạm khiến bộ kiểm freshness loại cả phản hồi; đồng thời `listRegisteredProfiles` trả `profileView(row)` cũ trước khi `probeProfile` cập nhật `quota_state`; (2) `acceptance_evidence_gate.mjs` chỉ gắn trong đường Company System A/B (bị bỏ qua ở Direct/Workspace Mode), chưa phân biệt `REAL_RUNTIME` vs `MOCK_ALLOWED` / verifier theo stack và chưa đối chiếu SHA-256 byte tệp log thật trên đĩa",
@@ -746,7 +774,7 @@
       ]
     },
     {
-      "lessonId": "EL-023",
+      "lessonId": "EL-024",
       "recordedAt": "2026-12-02 / Antigravity (`OL-2026-12-02-A28`)",
       "symptom": "Trình đề xuất ngưỡng xoay tài khoản như \"ví dụ\" và tự loại tài khoản Free, nhầm gói Pro sang Plus dù nghiệp vụ chi tiết đã chốt sẵn trong Plan M4 đang `ACTIVE`",
       "rootCause": "Chưa đọc đầy đủ toàn bộ các Plan `ACTIVE` liên quan trong `docs/plans/README.md` (`2026-11-27-plan-harness-m4-wave2-wave3.md` mục `AC-M4-12`, `AC-M4-16`, `AC-M4-18` và `OL-2026-11-30-X06..X11`) trước khi đề xuất phương án nghiệp vụ mới",
@@ -776,7 +804,7 @@
       ]
     },
     {
-      "lessonId": "EL-024",
+      "lessonId": "EL-025",
       "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-02-A32`)",
       "symptom": "`watchdog_runner.mjs` cắt nhầm phiên Codex Executor 3.2A đang ghi mã tốt với `STALLED_MID_TASK`, và Playwright `.check()`/`.uncheck()` trên công tắc `remote-web-access` báo lỗi bất định *\"Clicking the checkbox did not change its state\"*",
       "rootCause": "(1) Wrapper chuyển hướng toàn bộ stdout/stderr tiến trình con ra tệp log riêng mà không in dòng heartbeat ra `stdout` mà `watchdog_runner.mjs` đang theo dõi; (2) Công tắc `remote-web-access` là controlled React checkbox cập nhật bất đồng bộ sau `POST /api/remote/web-access`, còn Playwright `.check()`/`.uncheck()` đòi thuộc tính `.checked` đổi đồng bộ ngay trong tick click",
@@ -806,7 +834,7 @@
       ]
     },
     {
-      "lessonId": "EL-025",
+      "lessonId": "EL-026",
       "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A01`, CTO R7)",
       "symptom": "CTO R7 chặn `G6` dù 9/9 AC và 7/7 finding đã đóng do tệp untracked `Tools/AgentHarness/scripts/wsl/__pycache__/harness_wsl_identity_probe.cpython-312.pyc` lọt vào candidate manifest và có nguy cơ bị `package_windows.mjs` chép vào `RELEASE_MANIFEST.json`",
       "rootCause": "Lệnh `spawnSync('python', ['-c', ...])` nạp trực tiếp module `.py` trong cây nguồn bằng `importlib.util.spec_from_file_location` mà không truyền cờ `-B` / `PYTHONDONTWRITEBYTECODE=1`",
@@ -836,7 +864,7 @@
       ]
     },
     {
-      "lessonId": "EL-026",
+      "lessonId": "EL-027",
       "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A01`, QA R4, CTO R5 & QA R6)",
       "symptom": "QA R4, CTO R5 và QA R6 lần lượt bắt đủ 3 lớp lỗ hổng `POL-02` trong `harness_wsl_identity_probe.py`: nhánh `credential-user-scope`, hai nhánh JSON `.read_text()`, và nuốt `PermissionError` thành `forbidden_stats = []` khi tra `lstat` đường OAuth",
       "rootCause": "Sửa cục bộ từng nhánh và dùng `except Exception: pass` khi tra danh tính tệp cần chặn thay vì phân tách rạch ròi `FileNotFoundError`/`NotADirectoryError` (vắng mặt thật) với `OSError`/`PermissionError` (fail-closed)",
@@ -866,7 +894,7 @@
       ]
     },
     {
-      "lessonId": "EL-027",
+      "lessonId": "EL-028",
       "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A01`, CTO R3)",
       "symptom": "CTO R3 chặn `G5`/`G10` (`AC-3.2-01`) và `G8` dù 5/5 finding QA đã đóng: lượt audit server thật chỉ mở modal WSL2 rồi bấm Hủy thay vì liên kết 2 distro thật; khi chạy thật trên `Test-A`/`Test-B` đã đăng nhập thì phát hiện liền 2 lỗi thật trên Windows: (a) `harness_wsl_identity_probe.py` trả mã `78` (`SIGN_IN_REQUIRED`) và (b) `orchestration_runtime.mjs` (`onSpawn`) ném `ERR_ANTIGRAVITY_BINDING_IDENTITY_NOT_VERIFIED`; đồng thời `docs/plans/README.md`, `STATUS.md`, `CONTEXT_CONTINUITY.md` giữ nhãn cũ",
       "rootCause": "(1) `harness_wsl_identity_probe.py` chỉ đọc `verified-account.json`/`account_metadata.json`, bỏ sót cặp tệp đăng nhập thật của `agy` CLI trên WSL2 (`~/.config/antigravity/credential-user-scope` + kiểm tồn tại không đọc nội dung `~/.gemini/antigravity-cli/antigravity-oauth-token`); (2) Khi `wsl.exe` chạy probe nhanh (~150ms trên distro đã ấm) thoát trước khi `powershell.exe Get-Process` (~323ms) đọc kịp `startTimeMs`, `onSpawn` truyền `{ pid, startTimeMs: undefined }` vào `broker.renewLease` làm broker từ chối (`SPAWN_FAILED`); (3) Quên đồng bộ `docs/plans/README.md`/`STATUS.md`/`CONTEXT_CONTINUITY.md` trước khi băm manifest",
@@ -896,7 +924,7 @@
       ]
     },
     {
-      "lessonId": "EL-028",
+      "lessonId": "EL-029",
       "recordedAt": "2026-12-03 / Antigravity (`OL-2026-12-03-A05`)",
       "symptom": "3 tệp đồ thị `docs/architecture/{code-graph,domain-graph,source-catalog}.json` bị đóng băng từ mốc Phase 2 (`2026-12-02 10:33`) suốt các chặng 3.0–3.2 mà không được Maintainer cập nhật, dù QA/CTO R8 và toàn bộ bộ test đều PASS",
       "rootCause": "4 lỗ hổng quy trình & kiểm thử cộng hưởng: (1) `company-workflow.md` và `documentation-cleanup.md` đặt `MAINTAINER` ở dạng tùy chọn (\"khi có phần bảo trì\"), vắng mặt trong chuỗi Track 2 và không gắn vào `Pre-CTO Sync Gate`; (2) `review-scorecard.md` (`G8`) không yêu cầu kiểm đồ thị kiến trúc; (3) `build_architecture_graph.mjs` chưa quét frontend React/TypeScript (`Tools/AgentHarness/frontend/src`) và chưa có chế độ `--check`; (4) `test_phase2_architecture_graph.mjs` chỉ kiểm `existsSync` + `schemaVersion === 1`, không đối chiếu nội dung đĩa với mã nguồn thật",
@@ -926,7 +954,7 @@
       ]
     },
     {
-      "lessonId": "EL-029",
+      "lessonId": "EL-030",
       "recordedAt": "2026-12-03 / Antigravity & Codex (`OL-2026-12-03-A07`)",
       "symptom": "Bấm **Liên kết WSL2** lại trên distro đã từng gắn rồi gỡ (`Harness-Antigravity-Test-A`) trả lỗi `ERR_PROFILE_ALREADY_EXISTS` trên DB thật `AH-Stage32-UAT`",
       "rootCause": "(1) Khi gỡ/đăng xuất binding WSL2, hàng SQLite `account_profiles` giữ trạng thái `DISABLED / UNBOUND` cùng `physical_dir_key` gắn theo tên distro; khi đổi nick (đổi `accountDigest`/`profile_id`) hoặc gắn lại từ dự án/ưu tiên khác, `persistAccountProfile` đụng ràng buộc `UNIQUE(project_id, physical_dir_key, workspace_type)` hoặc `ERR_IDEMPOTENCY_PAYLOAD_MISMATCH`; (2) `POST /api/account-profiles/delete` chỉ xóa SQLite mà không gỡ binding khỏi `antigravity-wsl-profiles.json` và RAM",
@@ -956,7 +984,7 @@
       ]
     },
     {
-      "lessonId": "EL-030",
+      "lessonId": "EL-031",
       "recordedAt": "2026-12-03 / FP-WSL-MOUNT-MASK-DNS-SYMLINK",
       "symptom": "WSL mount làm mất đích `/etc/resolv.conf`",
       "rootCause": "DNS symlink trỏ sang đích đã bị mask",
@@ -973,7 +1001,7 @@
       ]
     },
     {
-      "lessonId": "EL-031",
+      "lessonId": "EL-032",
       "recordedAt": "2026-12-03 / FP-CLI-VARIANT-VS-SEPARATE-EFFORT-FLAG",
       "symptom": "CLI model variant và effort flag có hợp đồng khác nhau",
       "rootCause": "Adapter dùng chung dạng argv",
@@ -992,7 +1020,7 @@
       ]
     },
     {
-      "lessonId": "EL-032",
+      "lessonId": "EL-033",
       "recordedAt": "2026-12-03 / FP-ACCOUNT-VS-MODEL-INDEPENDENCE-CONFLATION",
       "symptom": "Đổi account vẫn dùng cùng model reviewer",
       "rootCause": "Đồng nhất danh tính tài khoản với độc lập theo model",
@@ -1011,7 +1039,7 @@
       ]
     },
     {
-      "lessonId": "EL-033",
+      "lessonId": "EL-034",
       "recordedAt": "2026-12-04 / FP-PARTIAL-FIX-BYPASSING-STATE-MACHINE",
       "symptom": "`verifyPlanCompleteness` sót đường Markdown đi vòng fence",
       "rootCause": "Regex và fallback áp invariant khác nhau",
@@ -1030,7 +1058,7 @@
       ]
     },
     {
-      "lessonId": "EL-034",
+      "lessonId": "EL-035",
       "recordedAt": "2026-12-04 / Antigravity (`OL-2026-12-04-A12..A13`, P0 Release Blocker)",
       "symptom": "Bấm **Gửi** trên GUI thật (`node Tools/AgentHarness/src/server.mjs`) trả `500 INTERNAL_SERVER_ERROR`, Agent không chạy được; chuyển dự án sang `D:\\Test` ẩn/lỗi hồ sơ Antigravity WSL; và chat Antigravity WSL kết thúc `Thất bại` (`status=2`)",
       "rootCause": "(1) `Tools/AgentHarness/scripts/windows_m4_guard.exe` chỉ được `package_windows.mjs` biên dịch vào thư mục đích Portable, không tồn tại trong cây nguồn dù `npm start` và hướng dẫn UAT chạy từ mã nguồn (`orchestration_runtime.mjs:2938` ném `ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE`); (2) `errorResponse()` trong `hypertext_transfer_protocol_controller.mjs` không ánh xạ `ERR_CHAT_NATIVE_EXECUTABLE_UNAVAILABLE` và các mã `ERR_CHAT_*`, nuốt thành `500 INTERNAL_SERVER_ERROR` không log; (3) `getProfile` (SQL) cùng `chat_composer.tsx`/`desktop_workspace.tsx` lọc `project_id IN (?, 'global-account-pool')` trong khi `bindAntigravityWindowsSubsystem` ghi `project_id` của Dự án A, làm ẩn hoặc trả `404 ERR_PROFILE_NOT_FOUND` ở Dự án B; (4) `antigravity_windows_subsystem_transport.mjs:709` truyền cờ `--print` trần không đối số cuối argv khiến `agy 1.5.24` thoát `status=2` (`flag needs an argument: -print`) thay vì đọc stdin với `--input-format text --output-format text`; (5) Toàn bộ QA/CTO/Evidence Gate trước đó lọt lỗi vì mọi bộ test chat tự động đều tiêm `chatExecutor`/`windowsM4GuardPath: process.execPath`/mock `existsSync`, Clean-Room chỉ kiểm `windows_m4_guard.exe` trong gói Portable, còn audit `server.mjs` thực không bấm **Gửi** thật để tránh tốn quota",

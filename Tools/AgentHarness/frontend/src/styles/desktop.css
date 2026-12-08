@@ -653,7 +653,7 @@ input.session-search { width: 100%; background: var(--canvas); font-size: 12px; 
 }
 .composer:focus-within { border-color: color-mix(in srgb, var(--harness-accent) 65%, var(--line)); }
 .composer textarea { display: block; width: 100%; min-height: 56px; max-height: max(56px, 55vh); border: 0; padding: 12px 14px; background: transparent; resize: none; }
-.composer textarea:focus-visible { outline-offset: -3px; }
+.composer textarea:focus-visible { outline: none; background: color-mix(in srgb, var(--composer) 97%, var(--harness-accent)); }
 .composer-resizer {
   position: absolute;
   z-index: 1;
@@ -678,17 +678,23 @@ input.session-search { width: 100%; background: var(--canvas); font-size: 12px; 
   pointer-events: none;
 }
 .composer-resizer:hover::after, .composer-resizer:focus-visible::after { background: var(--harness-accent); }
-.composer-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; padding: 7px; border-top: 1px solid var(--line); }
-.composer-toolbar select { font-size: 12px; max-width: 144px; min-height: 29px; padding: 4px; }
+.composer-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 6px 8px; padding: 9px 10px 8px; border-bottom: 1px solid var(--line); }
+.composer-toolbar select { display: block; font-size: 12px; width: 100%; min-height: 29px; padding: 4px 6px; text-overflow: ellipsis; }
 .composer-toolbar select.composer-access-full { border-color: #d97706; color: #d97706; font-weight: 600; }
 :root[data-theme="dark"] .composer-toolbar select.composer-access-full { border-color: #f59e0b; color: #fbbf24; }
 .composer-toolbar button { padding: 4px 8px; font-size: 12px; min-height: 29px; }
-.composer-field { display: grid; gap: 2px; min-width: 0; max-width: 100%; }
-.composer-field > span { padding-left: 3px; font-size: 10px; color: var(--harness-muted); }
-.composer-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 5px; margin-inline-start: auto; }
-.composer-actions .icon-button { height: 29px; }
-.composer-actions .primary { min-width: 48px; }
-.attach-button { min-height: 29px; position: relative; cursor: pointer; border: 1px solid var(--line); border-radius: 7px; background: var(--harness-surface); white-space: nowrap; }
+.composer-field { display: grid; gap: 2px; min-width: 0; max-width: min(160px, 100%); }
+.composer-field > span:first-child { padding-left: 2px; font-size: 10px; color: var(--harness-muted); }
+.composer-field:has(.composer-model-control) { flex: 0 1 158px; min-width: 108px; }
+.composer-model-control { position: relative; display: block; min-width: 0; }
+.composer-model-control:has(.composer-provider-icon) select { padding-inline-start: 25px; }
+.composer-provider-icon { position: absolute; top: 50%; left: 6px; transform: translateY(-50%); width: 14px; height: 14px; color: var(--harness-accent); pointer-events: none; }
+.composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 5px 12px; padding: 4px 10px 8px; }
+.composer-footer .composer-note { padding: 0; }
+.composer-actions { display: flex; align-items: center; justify-content: flex-end; gap: 3px; margin-inline-start: auto; }
+.composer-actions .icon-button { flex: none; width: 31px; height: 31px; }
+.composer-actions .primary { border-radius: 9px; margin-inline-start: 4px; }
+.attach-button { position: relative; cursor: pointer; border-radius: 7px; color: var(--harness-muted); }
 .attach-button:hover { background: var(--hover); }
 .attach-button:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
 input.visually-hidden-file-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; padding: 0; border: 0; }
@@ -826,6 +832,7 @@ dl, pre { margin: 7px 0; }
   .chat-inner, .page-body { padding: 16px; }
   .view-header, .execution-bar { padding-inline: 12px; }
   .composer-area { padding-inline: 10px; }
+  .composer-footer .composer-note { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (max-width: 768px) {
   .desktop-workspace {

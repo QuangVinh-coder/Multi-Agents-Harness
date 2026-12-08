@@ -1,6 +1,6 @@
 /** Thu bản nháp và cấu hình của lượt kế tiếp, giữ riêng cấu hình đang chạy. */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { DesktopIcon } from '../application/desktop_icons.tsx';
+import { ArrowUp, Mic, Paperclip, Shrink, Sparkles, Square } from 'lucide-react';
 import {
   formatDisabledModelOptionLabel,
   providerDisplayLabel,
@@ -91,6 +91,12 @@ const tokenNumberFormatter = new Intl.NumberFormat('vi-VN', {
 /** Giới hạn chiều cao chỉnh tay và tự giãn theo cùng kích thước cửa sổ. */
 function maximumComposerHeight() {
   return Math.max(minimumComposerHeight, Math.floor(window.innerHeight * 0.55));
+}
+
+/** Giữ tên hồ sơ đã đặt. Hồ sơ chưa có tên dùng hãng và mã ngắn để phân biệt. */
+function composerProfileLabel(account: AccountProfile): string {
+  if (account.displayLabel && account.displayLabel !== account.profileId) return account.displayLabel;
+  return account.emailMasked || `${providerDisplayLabel(account.provider)} · ${account.profileId.slice(-6)}`;
 }
 
 /** Gắn URL tạm chỉ trong lúc ảnh còn trong bản nháp. */
@@ -528,6 +534,65 @@ export function ChatComposer(properties: ChatComposerProperties) {
               // Listener trên window vẫn nhận thao tác kéo khi capture không khả dụng.
             }
           }} />
+        <div className="composer-toolbar" role="group" aria-label="Tùy chỉnh lượt chat">
+          <label className="composer-field"><span>Chế độ</span><select data-testid="composer-mode" value={mode} onChange={(event) => {
+            const value = event.currentTarget.value;
+            if (value === 'plan_only' || value === 'auto_orchestrate' || value === 'workspace_write') handleModeChange(value);
+          }}>
+            <option value="auto_orchestrate">Auto-Orchestrate</option>
+            <option value="plan_only">Plan Only</option>
+            <option value="workspace_write">Workspace Write</option>
+          </select></label>
+          <label className="composer-field"><span>Quyền truy cập</span><select data-testid="composer-access-level"
+            className={accessLevel === 'full' ? 'composer-access-full' : undefined}
+            title={accessLevel === 'full'
+              ? 'Toàn quyền: Plan Only đọc toàn dự án không sửa tệp; Workspace Write chạy toàn quyền trong làn cách ly.'
+              : 'An toàn: giới hạn lệnh mặc định; ghi tệp luôn đi qua làn cách ly.'}
+            value={accessLevel} onChange={(event) => {
+              const value = event.currentTarget.value;
+              if (value === 'safe' || value === 'full') handleAccessLevelChange(value);
+            }}>
+            <option value="safe">An toàn</option>
+            <option value="full">Toàn quyền</option>
+          </select></label>
+          <label className="composer-field"><span>Model</span><span className="composer-model-control">
+            {profile?.provider === 'codex' && (
+              // Hình terminal từ components/icons.tsx của agent-orchestrator (3bb5062, Apache-2.0).
+              <svg className="icon composer-provider-icon" data-provider="codex" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="5" />
+                <path d="M10.5 9.5 8 12l2.5 2.5M13.5 14.5H16" />
+              </svg>
+            )}
+            {profile?.provider === 'antigravity' && <Sparkles className="icon composer-provider-icon" data-provider="antigravity" aria-hidden="true" />}
+            <select data-testid="composer-model" value={activeChoice?.modelId ?? ''}
+              title={activeChoice?.label ?? 'Chưa có model khả dụng cho tài khoản này'}
+              disabled={!totalModelOptions} onChange={(event) => handleModelChange(event.currentTarget.value)}>
+              {!activeChoice && <option value="" disabled={totalModelOptions > 0}>Chưa có model</option>}
+              {modelGroups.map((group) => <optgroup key={group.provider} label={group.label}>
+                {group.options.map((option) => <option key={`${group.provider}:${option.value}`} value={option.value}
+                  disabled={option.disabled} title={option.title}>{option.label}</option>)}
+              </optgroup>)}
+            </select></span></label>
+          <label className="composer-field"><span>Mức suy luận</span><select data-testid="composer-effort" value={effort}
+            disabled={!activeChoice || availableEfforts.length === 0} onChange={(event) => handleEffortChange(event.currentTarget.value)}>
+            {availableEfforts.length === 0 && <option value="">Chưa có</option>}
+            {availableEfforts.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select></label>
+          {candidateProfiles.length > 0 && <label className="composer-field"><span>Tài khoản</span><select data-testid="composer-profile"
+            title={profile ? composerProfileLabel(profile) : undefined}
+            value={profile?.profileId ?? ''} onChange={(event) => handleProfileChange(event.currentTarget.value)}>
+            {candidateProfiles.map((account) => <option key={account.profileId} value={account.profileId}>
+              {composerProfileLabel(account)}
+            </option>)}
+          </select></label>}
+          {mode === 'workspace_write' && eligibleLanes.length > 0 && <label className="composer-field"><span>Làn</span><select data-testid="composer-lane" value={selectedLane?.laneId ?? ''}
+            onChange={(event) => setLaneId(event.currentTarget.value)}>
+            <option value="">Chọn làn được cấp quyền</option>
+            {eligibleLanes.map((lane) => <option key={lane.laneId} value={lane.laneId}>{lane.laneId}</option>)}
+          </select></label>}
+          <button hidden={!canUseFast} disabled={!canUseFast} data-testid="composer-fast-toggle" type="button"
+            aria-pressed={canUseFast && fast} onClick={() => handleFastToggle()}>Fast 1.5x</button>
+        </div>
         <textarea id="composer-prompt" name="prompt" aria-label="Tin nhắn" value={draft} rows={3}
           style={{ height: `${visibleComposerHeight}px` }}
           aria-describedby="composer-keyboard-hint" placeholder="Giao việc hoặc đặt câu hỏi cho Orchestrator…"
@@ -567,69 +632,25 @@ export function ChatComposer(properties: ChatComposerProperties) {
             <button type="button" onClick={() => setImages(images.filter((_, position) => position !== index))}>Bỏ {image.name}</button>
           </div>)}</div>}
         {imageError && <p className="composer-note" role="alert">{imageError}</p>}
-        <div className="composer-toolbar">
-          <label className="composer-field"><span>Chế độ</span><select data-testid="composer-mode" value={mode} onChange={(event) => {
-            const value = event.currentTarget.value;
-            if (value === 'plan_only' || value === 'auto_orchestrate' || value === 'workspace_write') handleModeChange(value);
-          }}>
-            <option value="auto_orchestrate">Auto-Orchestrate</option>
-            <option value="plan_only">Plan Only</option>
-            <option value="workspace_write">Workspace Write</option>
-          </select></label>
-          <label className="composer-field"><span>Quyền truy cập</span><select data-testid="composer-access-level"
-            className={accessLevel === 'full' ? 'composer-access-full' : undefined}
-            title={accessLevel === 'full'
-              ? 'Toàn quyền: Plan Only đọc toàn dự án không sửa tệp; Workspace Write chạy toàn quyền trong làn cách ly.'
-              : 'An toàn: giới hạn lệnh mặc định; ghi tệp luôn đi qua làn cách ly.'}
-            value={accessLevel} onChange={(event) => {
-              const value = event.currentTarget.value;
-              if (value === 'safe' || value === 'full') handleAccessLevelChange(value);
-            }}>
-            <option value="safe">An toàn</option>
-            <option value="full">Toàn quyền</option>
-          </select></label>
-          <label className="composer-field"><span>Model</span><select data-testid="composer-model" value={activeChoice?.modelId ?? ''}
-            disabled={!totalModelOptions} onChange={(event) => handleModelChange(event.currentTarget.value)}>
-            {!totalModelOptions && <option value="">Chưa có model khả dụng</option>}
-            {totalModelOptions > 0 && !activeChoice && <option value="" disabled>Chưa có model khả dụng cho tài khoản này</option>}
-            {modelGroups.map((group) => <optgroup key={group.provider} label={group.label}>
-              {group.options.map((option) => <option key={`${group.provider}:${option.value}`} value={option.value}
-                disabled={option.disabled} title={option.title}>{option.label}</option>)}
-            </optgroup>)}
-          </select></label>
-          <label className="composer-field"><span>Mức suy luận</span><select data-testid="composer-effort" value={effort}
-            disabled={!activeChoice || availableEfforts.length === 0} onChange={(event) => handleEffortChange(event.currentTarget.value)}>
-            {availableEfforts.length === 0 && <option value="">Chưa có mức suy luận</option>}
-            {availableEfforts.map((value) => <option key={value} value={value}>{value}</option>)}
-          </select></label>
-          {candidateProfiles.length > 0 && <label className="composer-field"><span>Tài khoản</span><select data-testid="composer-profile"
-            value={profile?.profileId ?? ''} onChange={(event) => handleProfileChange(event.currentTarget.value)}>
-            {candidateProfiles.map((account) => <option key={account.profileId} value={account.profileId}>
-              {account.displayLabel ?? account.profileId}
-            </option>)}
-          </select></label>}
-          {mode === 'workspace_write' && eligibleLanes.length > 0 && <label className="composer-field"><span>Làn</span><select data-testid="composer-lane" value={selectedLane?.laneId ?? ''}
-            onChange={(event) => setLaneId(event.currentTarget.value)}>
-            <option value="">Chọn làn được cấp quyền</option>
-            {eligibleLanes.map((lane) => <option key={lane.laneId} value={lane.laneId}>{lane.laneId}</option>)}
-          </select></label>}
-          <button hidden={!canUseFast} disabled={!canUseFast} data-testid="composer-fast-toggle" type="button"
-            aria-pressed={canUseFast && fast} onClick={() => handleFastToggle()}>Fast 1.5x</button>
+        <div className="composer-footer">
+          <p className="composer-note muted" id="composer-keyboard-hint">Enter để gửi · Shift+Enter hoặc Ctrl+Enter để xuống dòng</p>
           <div className="composer-actions">
-            <button type="button" className="icon-button" title="Bản nháp giọng nói" aria-label="Bản nháp giọng nói"
-              data-testid="chat-voice-draft" onClick={onVoiceDraft}><DesktopIcon name="microphone" /></button>
-            <label className="compact-button attach-button"><DesktopIcon name="attach" />Đính kèm ảnh
+            <label className="ghost icon-button attach-button" title="Đính kèm ảnh"><Paperclip className="icon" aria-hidden="true" />
               <input className="visually-hidden-file-input" type="file" accept="image/png,image/jpeg,image/webp" multiple
-                data-testid="chat-image-input" onChange={(event) => {
+                aria-label="Đính kèm ảnh" data-testid="chat-image-input" onChange={(event) => {
                   attachImages(Array.from(event.currentTarget.files ?? []));
                   event.currentTarget.value = '';
                 }} /></label>
-            <button type="button" disabled={!canCompact} onClick={onCompact} data-testid="btn-compact-chat">Nén ngữ cảnh</button>
-            <button type="button" disabled={!activeRun} onClick={onStop} data-testid="btn-stop-chat">Dừng</button>
-            <button className="primary" type="submit" data-testid="btn-send-chat" disabled={disabled && !slashCommand}>Gửi</button>
+            <button type="button" className="ghost icon-button" title="Bản nháp giọng nói" aria-label="Bản nháp giọng nói"
+              data-testid="chat-voice-draft" onClick={onVoiceDraft}><Mic className="icon" aria-hidden="true" /></button>
+            <button type="button" className="ghost icon-button" title="Nén ngữ cảnh" aria-label="Nén ngữ cảnh"
+              disabled={!canCompact} onClick={onCompact} data-testid="btn-compact-chat"><Shrink className="icon" aria-hidden="true" /></button>
+            <button type="button" className="ghost icon-button" title="Dừng" aria-label="Dừng"
+              disabled={!activeRun} onClick={onStop} data-testid="btn-stop-chat"><Square className="icon" aria-hidden="true" /></button>
+            <button className="primary icon-button" type="submit" title="Gửi" aria-label="Gửi"
+              data-testid="btn-send-chat" disabled={disabled && !slashCommand}><ArrowUp className="icon" aria-hidden="true" /></button>
           </div>
         </div>
-        <p className="composer-note muted" id="composer-keyboard-hint">Enter để gửi · Shift+Enter hoặc Ctrl+Enter để xuống dòng</p>
       </form>
     </div>
   </>;

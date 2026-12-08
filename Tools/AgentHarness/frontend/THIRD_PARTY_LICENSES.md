@@ -13,6 +13,7 @@ Giao diện `Tools/AgentHarness/frontend/src/orchestrator/` tái sử dụng và
 - **Myna UI Icons** (`icons/board_icons.tsx` — chuyển thể từ `packages/product-ui/src/icons.tsx`): **MIT License** (`@mynaui/icons-react`).
 - **daisyUI button / switch styles** (`styles/button.css`, `styles/switch.css` — chuyển thể từ `frontend/src/renderer/components/ui/button.css`, `switch.css`): **MIT License**.
 - **Lucide Icons** (`lucide-react`): **ISC License**.
+- **Biểu tượng hình terminal cho lựa chọn Codex** (`src/chat/chat_composer.tsx`): chuyển từ `frontend/src/renderer/components/icons.tsx` của agent-orchestrator ở commit trên, theo **Apache-2.0**.
 - **Radix UI Primitives** (`radix-ui`, `@radix-ui/react-slot`): **MIT License**.
 - **Tailwind CSS v4 / tw-animate-css / clsx / tailwind-merge / class-variance-authority**: **MIT / Apache-2.0 License**.
 

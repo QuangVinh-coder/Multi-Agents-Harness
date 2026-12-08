@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "nodeCount": 117,
-  "edgeCount": 363,
+  "edgeCount": 362,
   "nodes": [
     {
       "id": "Tools/AgentHarness/frontend/src/application/control_center.tsx",
@@ -42,8 +42,8 @@
     {
       "id": "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx",
       "layer": "frontend",
-      "lineCount": 637,
-      "sha256": "2ecce50d6b41e37c76eb56c4178937d409d5316e9e9304221b6b8a64de36607c"
+      "lineCount": 658,
+      "sha256": "b1b88f755527d535bcba9f24d3da122cee9ae0d326ffe68dd5fbdcf6c28d68be"
     },
     {
       "id": "Tools/AgentHarness/frontend/src/chat/chat_reducer.ts",
@@ -870,11 +870,6 @@
     {
       "from": "Tools/AgentHarness/frontend/src/chat/chat_composer_helpers.ts",
       "to": "Tools/AgentHarness/frontend/src/contracts/workspace_state.ts",
-      "kind": "esm_import"
-    },
-    {
-      "from": "Tools/AgentHarness/frontend/src/chat/chat_composer.tsx",
-      "to": "Tools/AgentHarness/frontend/src/application/desktop_icons.tsx",
       "kind": "esm_import"
     },
     {
