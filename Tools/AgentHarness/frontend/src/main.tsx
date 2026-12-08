@@ -2,6 +2,7 @@
 import { createRoot } from 'react-dom/client';
 import { DesktopApplication } from './application/desktop_workspace.tsx';
 import { FileViewerPage } from './viewer/file_viewer_page.tsx';
+import './styles/orchestrator_theme.css';
 import './styles/theme.css';
 import './styles/desktop.css';
 

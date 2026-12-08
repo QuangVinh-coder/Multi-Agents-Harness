@@ -226,7 +226,7 @@ export function RoleRoutingMatrix({ policy, models, profiles = [], onClose, rout
       {presets.map((entry) => <option key={entry.key} value={entry.key}>{entry.label}</option>)}
       <option value="custom">Tùy chỉnh</option>
     </select></label>{projectOpen && <small className="muted">Tự động lưu cho dự án này trên trình duyệt</small>}</div>
-    {activePreset ? <div className="card table-scroll"><table>
+    {activePreset ? <div className="card table-scroll"><table className="role-routing-table">
       <thead><tr><th>Vai</th><th>Nhà cung cấp</th><th>Model</th><th>Mức suy luận</th></tr></thead>
       <tbody>{supportedRoles.map((role) => {
         const route = selectedRoutes[role] ?? { provider: '', model: '', effort: '' };

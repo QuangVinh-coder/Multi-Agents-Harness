@@ -1,0 +1,299 @@
+/*
+ * Tailwind v4 theme bridge & component rules ported from Orchestrator frontend/src/renderer/styles.css
+ * (Apache-2.0, commit 3bb5062fc20b2333f6114b79158c98ac6b9982b0).
+ * Changed for Multi-Agents-Harness: replaced Electron -webkit-app-region/Darwin rules with Tauri drag region.
+ */
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./orchestrator_tokens.css";
+@import "./button.css";
+@import "./switch.css";
+
+@custom-variant dark (&:is(.dark *, :root:not([data-theme="light"]) *));
+
+@theme inline {
+	--font-sans: var(--font-family-base);
+	--font-mono: var(--font-family-mono);
+
+	--text-xs: var(--font-size-sm);
+	--text-sm: var(--font-size-md);
+	--text-base: var(--font-size-md);
+	--text-label: var(--font-size-sm);
+	--text-body: var(--font-size-md);
+
+	--text-glyph-xs: var(--font-size-glyph-xs);
+	--text-nano: var(--font-size-nano);
+	--text-glyph: var(--font-size-glyph);
+	--text-micro: var(--font-size-xs);
+	--text-2xs: var(--font-size-2xs);
+	--text-caption: var(--font-size-caption);
+	--text-sm-md: var(--font-size-sm-md);
+	--text-md-sm: var(--font-size-md-sm);
+	--text-control: var(--font-size-base);
+	--text-brand: var(--font-size-brand);
+	--text-subtitle: var(--font-size-subtitle);
+	--text-heading-sm: var(--font-size-heading-sm);
+	--text-dialog-title: var(--font-size-dialog-title);
+	--text-heading: var(--font-size-heading);
+	--text-heading-lg: var(--font-size-heading-lg);
+
+	--radius-xs: var(--radius-xs);
+	--radius-sm: var(--radius-sm);
+	--radius-md: var(--radius-md);
+	--radius-lg: var(--radius-lg);
+	--radius-control: var(--radius-control);
+	--radius-panel: var(--radius-panel);
+	--radius-welcome-panel: var(--radius-welcome-panel);
+	--radius-full: var(--radius-full);
+
+	--spacing-0_5: var(--space-0_5);
+	--spacing-0_75: var(--space-0_75);
+	--spacing-1: var(--space-1);
+	--spacing-1_25: var(--space-1_25);
+	--spacing-1_5: var(--space-1_5);
+	--spacing-1_75: var(--space-1_75);
+	--spacing-2: var(--space-2);
+	--spacing-2_25: var(--space-2_25);
+	--spacing-2_5: var(--space-2_5);
+	--spacing-2_75: var(--space-2_75);
+	--spacing-3: var(--space-3);
+	--spacing-3_25: var(--space-3_25);
+	--spacing-3_5: var(--space-3_5);
+	--spacing-3_75: var(--space-3_75);
+	--spacing-4: var(--space-4);
+	--spacing-4_5: var(--space-4_5);
+	--spacing-5: var(--space-5);
+	--spacing-5_5: var(--space-5_5);
+	--spacing-6: var(--space-6);
+	--spacing-8: var(--space-8);
+	--spacing-10: var(--space-10);
+
+	--z-index-chrome: var(--z-chrome);
+	--z-index-titlebar: var(--z-titlebar);
+	--z-index-overlay: var(--z-overlay);
+
+	--shadow-sm: var(--elevation-sm);
+	--shadow-md: var(--elevation-md);
+	--shadow-lg: var(--elevation-lg);
+	--shadow-xl: var(--elevation-xl);
+
+	--color-background: var(--color-bg-primary);
+	--color-foreground: var(--color-text-primary);
+	--color-surface: var(--color-bg-secondary);
+	--color-card: var(--color-bg-secondary);
+	--color-card-foreground: var(--color-text-primary);
+	--color-raised: var(--color-bg-tertiary);
+	--color-overlay: var(--color-bg-elevated);
+	--color-popover: var(--color-bg-secondary);
+	--color-popover-foreground: var(--color-text-primary);
+	--color-input: var(--bridge-border);
+	--color-sidebar: var(--color-bg-sidebar);
+	--color-sidebar-foreground: var(--sidebar-foreground);
+	--color-sidebar-border: var(--sidebar-border);
+	--color-scrim: var(--bridge-scrim);
+
+	--color-settings-row: var(--color-bg-settings-row);
+	--color-settings-menu: var(--color-bg-settings-menu);
+	--color-settings-menu-selected: var(--color-bg-settings-menu-selected);
+	--color-settings-title: var(--color-text-settings-title);
+	--color-settings-muted: var(--color-text-settings-muted);
+	--color-settings-label: var(--color-text-settings-row);
+	--color-bg-settings-row-hover: color-mix(in oklch, var(--color-bg-settings-row) 94%, var(--color-text-settings-title));
+	--color-bg-settings-trigger: color-mix(in oklch, var(--color-bg-settings-row) 97%, var(--color-text-settings-title));
+	--color-bg-settings-trigger-hover: color-mix(in oklch, var(--color-bg-settings-row) 91%, var(--color-text-settings-title));
+	--color-text-settings-trigger: color-mix(in oklch, var(--color-text-settings-title) 80%, var(--color-text-settings-muted));
+	--radius-settings-row: var(--radius-settings-row);
+	--radius-settings-panel: var(--radius-settings-panel);
+
+	--size-icon-2xs: var(--size-icon-2xs);
+	--size-icon-xs: var(--size-icon-xs);
+	--size-icon-sm: var(--size-icon-sm);
+	--size-icon-md: var(--size-icon-md);
+	--size-icon-base: var(--size-icon-base);
+	--size-icon-lg: var(--size-icon-lg);
+	--size-icon-xl: var(--size-icon-xl);
+
+	--duration-fast: var(--duration-fast);
+	--duration-normal: var(--duration-normal);
+	--transition-duration-quick: var(--duration-quick);
+	--transition-duration-fast: var(--duration-fast);
+	--transition-duration-normal: var(--duration-normal);
+	--transition-duration-moderate: var(--duration-moderate);
+	--transition-duration-slow: var(--duration-slow);
+	--transition-duration-panel: var(--duration-panel);
+
+	--spacing-control-xs: var(--size-control-xs);
+	--spacing-control-sm: var(--size-control-sm);
+	--spacing-control-form: var(--size-control-form);
+	--spacing-control-md: var(--size-control-md);
+	--spacing-control-lg: var(--size-control-lg);
+	--spacing-control-xl: var(--size-control-xl);
+	--spacing-control-board-sm: var(--size-control-board-sm);
+	--spacing-control-board: var(--size-control-board);
+	--spacing-toolbar: var(--size-toolbar);
+	--spacing-window-titlebar: var(--size-window-titlebar);
+
+	--color-muted: var(--muted);
+	--color-muted-foreground: var(--muted-foreground);
+	--color-passive: var(--color-text-passive);
+	--color-logo-accent: var(--color-brand-logo);
+	--color-logo-accent-bright: var(--color-brand-logo-bright);
+	--color-logo-accent-foreground: var(--color-brand-logo-foreground);
+	--color-logo-accent-text: var(--color-brand-logo-text);
+	--color-secondary: var(--secondary);
+	--color-secondary-foreground: var(--secondary-foreground);
+	--color-primary: var(--primary);
+	--color-primary-foreground: var(--primary-foreground);
+	--color-accent: var(--accent);
+	--color-accent-foreground: var(--primary-foreground);
+	--color-ring: var(--ring);
+	--color-border: var(--border);
+	--color-border-strong: var(--bridge-border-strong);
+
+	--color-working: var(--bridge-working);
+	--color-success: var(--bridge-success);
+	--color-warning: var(--bridge-warning);
+	--color-caution: var(--caution);
+	--color-caution-foreground: var(--caution-foreground);
+	--color-error: var(--bridge-danger);
+	--color-status-working: var(--bridge-status-working);
+	--color-status-needs-you: var(--bridge-status-needs-you);
+	--color-status-validating: var(--bridge-status-validating);
+	--color-status-in-review: var(--bridge-status-in-review);
+	--color-status-ready: var(--bridge-status-ready);
+	--color-status-merged: var(--bridge-status-merged);
+	--color-status-idle: var(--bridge-status-idle);
+	--color-status-exited: var(--bridge-status-exited);
+	--color-status-terminated: var(--bridge-status-terminated);
+	--color-status-terminated-foreground: var(--bridge-status-terminated-foreground);
+	--color-status-unknown: var(--bridge-status-unknown);
+	--color-destructive: var(--bridge-danger);
+	--color-destructive-foreground: var(--color-accent-foreground);
+	--color-interactive-hover: var(--bridge-interactive-hover);
+	--color-interactive-active: var(--bridge-interactive-active);
+
+	--ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+	--animate-status-pulse: status-pulse 1.8s ease-in-out infinite;
+	--animate-overlay-in: overlay-in var(--duration-quick) var(--ease-out);
+	--animate-modal-in: modal-in var(--duration-fast) var(--ease-out);
+	--animate-popover-in: popover-in var(--duration-normal) var(--ease-out);
+	--animate-overlay-out: overlay-out var(--duration-quick) var(--ease-out);
+	--animate-modal-out: modal-out var(--duration-quick) var(--ease-out);
+	--animate-popover-out: popover-out var(--duration-quick) var(--ease-out);
+}
+
+:root {
+	--settings-row-inset: var(--space-4);
+}
+
+@utility settings-row-bar {
+	display: flex;
+	height: var(--size-settings-row);
+	min-height: var(--size-settings-row);
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-settings-row-icon-gap);
+	border-radius: var(--radius-settings-row);
+	background-color: var(--color-bg-settings-row);
+	padding-inline: var(--size-settings-row-padding);
+	padding-block: var(--size-settings-row-padding);
+}
+
+.settings-grouped-rows {
+	overflow: hidden;
+	border-radius: var(--radius-md);
+	background-color: var(--color-bg-secondary);
+	padding-block: var(--space-1);
+}
+
+.settings-grouped-rows > * + * {
+	border-top: 1px solid var(--color-border);
+}
+
+button.settings-row-bar {
+	background-color: var(--color-bg-settings-row);
+}
+
+.settings-grouped-rows .settings-row-bar {
+	height: auto;
+	min-height: 0;
+	padding-block: var(--space-2_5);
+	padding-inline: var(--settings-row-inset);
+	border-radius: 0;
+}
+
+.settings-grouped-rows.settings-even-rows {
+	padding-block: 0;
+}
+
+.settings-grouped-rows.settings-even-rows > .settings-row-bar {
+	padding-block: var(--space-3);
+}
+
+.scrollbar-none {
+	scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+	width: 0;
+	height: 0;
+}
+
+.board-horizontal-scrollbar::-webkit-scrollbar {
+	height: 6px;
+}
+
+.board-horizontal-scrollbar::-webkit-scrollbar-thumb {
+	background: var(--color-scrollbar-board);
+	border-radius: 999px;
+}
+
+.board-horizontal-scrollbar::-webkit-scrollbar-thumb:hover {
+	background: var(--color-scrollbar-board-hover);
+}
+
+@keyframes status-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.35; }
+}
+
+@keyframes overlay-in {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+@keyframes overlay-out {
+	from { opacity: 1; }
+	to { opacity: 0; }
+}
+
+@keyframes modal-in {
+	from { opacity: 0; scale: 0.95; }
+	to { opacity: 1; scale: 1; }
+}
+
+@keyframes modal-out {
+	from { opacity: 1; scale: 1; }
+	to { opacity: 0; scale: 0.95; }
+}
+
+@keyframes popover-in {
+	from { opacity: 0; scale: 0.98; }
+	to { opacity: 1; scale: 1; }
+}
+
+@keyframes popover-out {
+	from { opacity: 1; scale: 1; }
+	to { opacity: 0; scale: 0.98; }
+}
+
+.group\/nav-row:focus-visible [data-nav-row-highlight-idle],
+.group\/nav-row[data-focus-visible-within] [data-nav-row-highlight-idle] {
+	opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+	.group\/nav-row:hover [data-nav-row-highlight-idle] {
+		opacity: 1;
+	}
+}

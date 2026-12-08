@@ -1,5 +1,5 @@
 /** Dựng workspace ba vùng, điều phối phiên đăng nhập và lưu bố cục Desktop. */
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fallbackModelPolicy } from '../../../src/controllers/browser/workspace_controller.js';
 import {
   DEFAULT_OWNER_ROTATION_POLICY,
@@ -10,121 +10,56 @@ import {
   type AccountProfile,
   type OwnerRotationPolicy,
 } from '../contracts/account_usage.ts';
-import { isList, isNonemptyText, isProjectSelection, isRecord, isWorkspaceState, type ProjectSelection, type WorkspaceState } from '../contracts/workspace_state.ts';
-import { buildChoicesByProfileId, isChoiceFastAvailable, readStoredComposerSelection } from '../chat/chat_composer.tsx';
-import { ChatSession } from '../chat/chat_session.tsx';
-import { AccountsAndUsage } from '../panels/accounts_and_usage.tsx';
-import { readPendingApprovals, type PendingApproval } from '../panels/approvals_panel.tsx';
-import { RemoteAccess } from '../panels/remote_access.tsx';
-import { RoleRoutingMatrix } from '../panels/role_routing_matrix.tsx';
-import { WorkspaceTools } from '../panels/workspace_tools.tsx';
-import { readEventStream, ResyncRequiredError } from '../services/chat_event_stream.ts';
-import { clampDesktopPreferences, readDesktopPreferences, readProjectRouting, writeDesktopPreferences, writeProjectRouting,
-  type DesktopPreferences, type RoleRoute } from '../services/desktop_preferences.ts';
+import { isList, isNonemptyText, isRecord, isWorkspaceState, type ProjectSelection, type WorkspaceState } from '../contracts/workspace_state.ts';
+import { DesktopSeparator } from '../orchestrator/shell/desktop_separator.tsx';
+import { WindowTitlebar } from '../orchestrator/shell/window_titlebar.tsx';
 import {
-  createHarnessClient, describeRequestError, endpoint, HarnessRequestError, type HarnessClient,
+  ACTIVE_SESSION_STORAGE_KEY,
+  browserLayoutStorage,
+  MOBILE_NAVIGATION_ITEMS,
+  MOBILE_VIEWPORT_QUERY,
+  resolveRestoredFastMode,
+  restoreTaskSelection,
+  type MobileScreen,
+} from '../orchestrator/shell/workspace_layout_helpers.ts';
+import { WorkspaceMainContent } from '../orchestrator/shell/workspace_main_content.tsx';
+import { WorkspaceTitlebarActions } from '../orchestrator/shell/workspace_titlebar_actions.tsx';
+import { TooltipProvider } from '../orchestrator/ui/tooltip.tsx';
+import { readPendingApprovals, type PendingApproval } from '../panels/approvals_panel.tsx';
+import type { SettingsCategory } from '../panels/settings_panel.tsx';
+import { readEventStream, ResyncRequiredError } from '../services/chat_event_stream.ts';
+import {
+  clampDesktopPreferences,
+  readDesktopPreferences,
+  readProjectRouting,
+  writeDesktopPreferences,
+  writeProjectRouting,
+  type DesktopPreferences,
+  type RoleRoute,
+} from '../services/desktop_preferences.ts';
+import {
+  createHarnessClient,
+  describeRequestError,
+  endpoint,
+  HarnessRequestError,
+  type HarnessClient,
 } from '../services/harness_client.ts';
+import { createHarnessPlatformBridge } from '../services/tauri_window.ts';
 import { AccountQuotaPanel, ControlCenter, type ControlCenterTab } from './control_center.tsx';
-import { BrandMark, DesktopIcon } from './desktop_icons.tsx';
+import { DesktopIcon } from './desktop_icons.tsx';
 import { LoginScreen } from './login_screen.tsx';
 import { ProjectSidebar, type WorkspaceView } from './project_sidebar.tsx';
 
-const activeSessionKey = 'harness.desktop.activeSession.v1';
-const mobileViewport = '(max-width: 768px)';
-const mobileNavigation = [
-  { screen: 'chat', label: 'Chat', icon: 'chat' },
-  { screen: 'control', label: 'Điều khiển', icon: 'control' },
-  { screen: 'accounts', label: 'Tài khoản', icon: 'accounts' },
-  { screen: 'settings', label: 'Cài đặt', icon: 'tools' },
-] as const;
-type MobileScreen = typeof mobileNavigation[number]['screen'];
-const browserLayoutStorage = {
-  getItem: (key: string) => window.localStorage.getItem(key),
-  setItem: (key: string, value: string) => window.localStorage.setItem(key, value),
+const VIEW_LABELS: Record<WorkspaceView, string> = {
+  board: 'Board',
+  chat: 'Chat',
+  usage: 'Usage',
+  settings: 'Cài đặt',
+  accounts: 'Tài khoản',
+  routing: 'Phân vai',
+  remote: 'Truy cập từ xa',
+  tools: 'Công cụ',
 };
-
-/** Khôi phục lựa chọn theo đúng project, hoặc mở phiên gần nhất khi chưa có dữ liệu của tab. */
-function restoredTask(projectId: string | null, fallback: string | null) {
-  if (!projectId) return null;
-  try {
-    const serialized = window.sessionStorage.getItem(`${activeSessionKey}.${projectId}`);
-    const value: unknown = serialized === null ? null : JSON.parse(serialized);
-    return isProjectSelection(value) && value.projectId === projectId ? value.taskId : fallback;
-  } catch { return fallback; }
-}
-
-/** Khôi phục trạng thái Fast theo dự án sau F5 nếu cặp (profileId, model) vẫn hỗ trợ Fast. */
-function resolveRestoredFast(
-  projectId: string | null,
-  profiles: AccountProfile[],
-  models: AccountModel[],
-): boolean {
-  const stored = readStoredComposerSelection(projectId);
-  if (!stored?.fast) return false;
-  const activePoolProfiles = profiles.filter((entry) =>
-    entry.status === 'ACTIVE' &&
-    (entry.provider === 'codex' || entry.provider === 'antigravity') &&
-    entry.policyStatus !== 'BLOCKED' &&
-    entry.policyStatus !== 'DENIED',
-  );
-  const scopedProfiles = activePoolProfiles.filter((entry) =>
-    !entry.projectId || entry.projectId === 'global-account-pool' || entry.projectId === projectId ||
-    (entry.provider === 'antigravity' && entry.profileId.startsWith('antigravity-wsl-')),
-  );
-  const candidateProfiles = scopedProfiles.length > 0 ? scopedProfiles : activePoolProfiles;
-  if (candidateProfiles.length === 0) return false;
-  const choicesByProfileId = buildChoicesByProfileId(candidateProfiles, models);
-  const targetProfile = stored.profileId
-    ? candidateProfiles.find((entry) => entry.profileId === stored.profileId)
-    : (candidateProfiles.find((entry) =>
-      (choicesByProfileId.get(entry.profileId) ?? []).some(
-        (choice) => choice.modelId === stored.model && choice.status === 'AVAILABLE',
-      ),
-    ) ?? candidateProfiles[0]);
-  if (!targetProfile) return false;
-  const profileChoices = choicesByProfileId.get(targetProfile.profileId) ?? [];
-  const matchedChoice = stored.model
-    ? profileChoices.find((choice) => choice.modelId === stored.model)
-    : profileChoices.find((choice) => choice.status === 'AVAILABLE');
-  return isChoiceFastAvailable(matchedChoice, stored.effort || undefined);
-}
-
-/** Gắn chuột và phím vào cùng thao tác thay đổi độ rộng, theo hướng của cột tương ứng. */
-function DesktopSeparator({ side, width, onResize }: {
-  side: 'sidebar' | 'control'; width: number; onResize: (width: number) => void;
-}) {
-  const isSidebar = side === 'sidebar';
-  const direction = isSidebar ? 1 : -1;
-
-  /** Bắt con trỏ vào splitter cho đến khi thả hoặc cửa sổ hủy thao tác. */
-  function startDrag(event: PointerEvent<HTMLDivElement>) {
-    if (event.button !== 0 || !event.isPrimary) return;
-    const element = event.currentTarget;
-    element.focus();
-    const start = event.clientX;
-    const pointerIdentifier = event.pointerId;
-    element.setPointerCapture(pointerIdentifier);
-    /** Dùng vị trí tại pointerdown để mỗi lần di chuột tính trên cùng một mốc. */
-    function move(pointer: globalThis.PointerEvent) {
-      if (pointer.pointerId === pointerIdentifier) onResize(width + direction * (pointer.clientX - start));
-    }
-    /** Dọn listener khi browser nhả pointer capture. */
-    function release() {
-      element.removeEventListener('pointermove', move);
-    }
-    element.addEventListener('pointermove', move);
-    element.addEventListener('lostpointercapture', release, { once: true });
-  }
-
-  return <div role="separator" tabIndex={0} className="desktop-splitter" aria-orientation="vertical"
-    aria-label={isSidebar ? 'Đổi độ rộng thanh dự án' : 'Đổi độ rộng trung tâm điều khiển'}
-    aria-valuemin={isSidebar ? 180 : 238} aria-valuemax={isSidebar ? 400 : 488} aria-valuenow={width}
-    data-testid={`resize-${side}`} onPointerDown={startDrag} onKeyDown={(event) => {
-      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      event.preventDefault();
-      onResize(width + direction * (event.key === 'ArrowLeft' ? -12 : 12));
-    }} />;
-}
 
 /** Khởi tạo token cho đúng tab và hủy cây workspace khi logout hoặc mất quyền. */
 export function DesktopApplication() {
@@ -162,15 +97,17 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
   client: HarnessClient; onLogout: () => void; onAuthenticationLost: () => void;
 }) {
   const [preferences, setPreferences] = useState(() => readDesktopPreferences(browserLayoutStorage, window.innerWidth));
+  const initialFullscreenMode = useRef(preferences.fullscreen).current;
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [policy, setPolicy] = useState<unknown>(null);
   const [workspaceInitialized, setWorkspaceInitialized] = useState(false);
   const [accountsInitialized, setAccountsInitialized] = useState(false);
   const [selection, setSelection] = useState<ProjectSelection | null>(null);
   const [view, setView] = useState<WorkspaceView>('chat');
-  const [mobile, setMobile] = useState(() => window.matchMedia(mobileViewport).matches);
+  const [mobile, setMobile] = useState(() => window.matchMedia(MOBILE_VIEWPORT_QUERY).matches);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [mobileControlOpen, setMobileControlOpen] = useState(false);
+  const [showEmptyNativeControl, setShowEmptyNativeControl] = useState(false);
   const [controlTab, setControlTab] = useState<ControlCenterTab>('lanes');
   const [approvals, setApprovals] = useState<PendingApproval[]>([]);
   const approvalRequestSequence = useRef(0);
@@ -184,13 +121,19 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
   const userChangedFastForProject = useRef<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [toolsView, setToolsView] = useState<'rules' | 'doctor'>('rules');
+  const [settingsCategory, setSettingsCategory] = useState<SettingsCategory>('appearance');
+  const [boardSearchQuery, setBoardSearchQuery] = useState('');
+  const [boardScrollTop, setBoardScrollTop] = useState(0);
   const [runtime, setRuntime] = useState<{ projectId: string; status: Record<string, unknown> } | null>(null);
   const [connectedProject, setConnectedProject] = useState<string | null>(null);
   const [routingByProject, setRoutingByProject] = useState(() => readProjectRouting(browserLayoutStorage));
   const [resolving, setResolving] = useState(false);
+  const platformBridge = useMemo(() => createHarnessPlatformBridge(), []);
+  const desktopShellAvailable = platformBridge.isDesktopShell;
+  const compactDesktop = desktopShellAvailable && !mobile;
   const activeProject = workspace?.activeProject ?? null;
   const projectId = workspace?.activeProjectIdentifier ?? null;
-  const managingAccounts = view === 'accounts';
+  const managingAccounts = view === 'accounts' || (view === 'settings' && settingsCategory === 'accounts');
   const orchestrationUnavailable = policy === fallbackModelPolicy;
   const projectRouting = routingByProject.get(projectId ?? '');
   const projectLabel = activeProject?.projectName ?? activeProject?.displayName ?? activeProject?.projectPath ?? 'Standby';
@@ -206,20 +149,20 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
       isNonemptyText(item.steeringId)) : undefined;
   const completedWorkerCount = workers.filter((worker) => ['EXITED', 'COMMITTED'].includes(worker.state)).length;
   const showSidebar = mobile ? mobileSidebarOpen : preferences.fullscreen === 'none' && !preferences.sidebarCollapsed;
+  const controlExpanded = !preferences.controlCollapsed &&
+    (!compactDesktop || showEmptyNativeControl || lanes.length > 0 || workers.length > 0);
   const showControl = mobile ? mobileControlOpen && !mobileSidebarOpen : preferences.fullscreen === 'control' ||
-    (preferences.fullscreen === 'none' && !preferences.controlCollapsed);
+    (preferences.fullscreen === 'none' && controlExpanded);
   const showMain = mobile ? !mobileControlOpen && !mobileSidebarOpen : preferences.fullscreen !== 'control';
   const layoutColumns = mobile || preferences.fullscreen === 'control' ? 'minmax(0, 1fr)' :
     `${showSidebar ? `${preferences.sidebarWidth}px 8px ` : ''}minmax(300px, 1fr)${showControl ? ` 8px ${preferences.controlWidth}px` : ''}`;
   const sidebarExpanded = mobile ? mobileSidebarOpen : !preferences.sidebarCollapsed;
   const sidebarLabel = sidebarExpanded ? 'Thu thanh dự án' : 'Mở thanh dự án';
   const mobileScreen = mobileControlOpen ? 'control' : view === 'chat' || view === 'accounts' ? view : 'settings';
-  const controlLabel = preferences.controlCollapsed ? 'Mở điều khiển' : 'Thu điều khiển';
+  const controlToggleExpanded = compactDesktop ? showControl : controlExpanded;
+  const controlLabel = controlToggleExpanded ? 'Thu điều khiển' : 'Mở điều khiển';
   const chatFullscreen = preferences.fullscreen === 'chat';
   const controlFullscreen = preferences.fullscreen === 'control';
-  const chatFullscreenLabel = chatFullscreen ? 'Thoát toàn màn hình Chat' : 'Toàn màn hình Chat';
-  const controlFullscreenLabel = controlFullscreen ? 'Thoát toàn màn hình điều khiển' : 'Toàn màn hình điều khiển';
-  const themeLabel = preferences.theme === 'dark' ? 'Giao diện sáng' : 'Giao diện tối';
 
   /** Ghi nhận thao tác bật/tắt Fast của người dùng để không bị ghi đè bởi lần đồng bộ nền. */
   const handleFastChange = useCallback((enabled: boolean) => {
@@ -234,7 +177,7 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
     }
     if (!workspaceInitialized || !accountsInitialized) return;
     if (userChangedFastForProject.current === projectId) return;
-    setFast(resolveRestoredFast(projectId, profiles, models));
+    setFast(resolveRestoredFastMode(projectId, profiles, models));
   }, [accountsInitialized, models, profiles, projectId, workspaceInitialized]);
 
   /** Cập nhật bố cục một lần qua cùng giới hạn khi dùng phím, chuột hoặc đổi kích thước cửa sổ. */
@@ -243,7 +186,7 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
   }, []);
 
   useEffect(() => {
-    const media = window.matchMedia(mobileViewport);
+    const media = window.matchMedia(MOBILE_VIEWPORT_QUERY);
     const changeViewport = (event: MediaQueryListEvent) => setMobile(event.matches);
     const resize = () => updatePreferences({});
     media.addEventListener('change', changeViewport);
@@ -290,9 +233,11 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
   useEffect(() => {
     const lifetime = new AbortController();
     /** Khi chưa có SSE hoặc mất kết nối, đọc lại phê duyệt theo chu kỳ giới hạn. */
-    const refresh = () => { void refreshApprovals(lifetime.signal).catch((error: unknown) => {
-      if (!lifetime.signal.aborted) setErrorMessage(describeRequestError(error));
-    }); };
+    const refresh = () => {
+      void refreshApprovals(lifetime.signal).catch((error: unknown) => {
+        if (!lifetime.signal.aborted) setErrorMessage(describeRequestError(error));
+      });
+    };
     refresh();
     const timer = window.setInterval(refresh, 15_000);
     return () => { lifetime.abort(); window.clearInterval(timer); };
@@ -339,12 +284,15 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
       setPolicy(configuration);
       const identifier = snapshot.activeProjectIdentifier ?? null;
       const matchingTasks = snapshot.tasks.filter((task) => task.projectPath === snapshot.activeProject?.projectPath);
-      const restored = restoredTask(identifier, matchingTasks.at(-1)?.taskId ?? null);
+      const restored = restoreTaskSelection(identifier, matchingTasks.at(-1)?.taskId ?? null);
       setSelection(identifier ? { projectId: identifier, taskId: matchingTasks.some((task) => task.taskId === restored) ? restored : null } : null);
+      if (identifier && initialFullscreenMode !== 'chat') {
+        setView('board');
+      }
     }).catch((error: unknown) => { if (!signal.aborted) setErrorMessage(describeRequestError(error)); })
       .finally(() => { if (!signal.aborted) setWorkspaceInitialized(true); });
     return () => lifetime.abort();
-  }, [readModelPolicy, refreshWorkspace]);
+  }, [initialFullscreenMode, readModelPolicy, refreshWorkspace]);
 
   useEffect(() => {
     const lifetime = new AbortController();
@@ -410,11 +358,11 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
     if (!projectId) return;
     const nextSelection = { projectId, taskId: identifier };
     setSelection(nextSelection);
-    try { window.sessionStorage.setItem(`${activeSessionKey}.${projectId}`, JSON.stringify(nextSelection)); }
+    try { window.sessionStorage.setItem(`${ACTIVE_SESSION_STORAGE_KEY}.${projectId}`, JSON.stringify(nextSelection)); }
     catch { /* Việc lưu có thể bị chặn, phiên đang mở vẫn dùng state. */ }
   }
 
-  /** Chuyển project chỉ sau khi server cho phép và trả lại binding cho dữ liệu chat. */
+  /** Chuyển project chỉ sau khi server cho phép và đặt màn hình mặc định của dự án là Board. */
   async function openProject(path: string) {
     if (!path) throw new Error('Nhập đường dẫn dự án hoặc chọn Duyệt thư mục.');
     await client.request('/api/projects/open', { body: { projectPath: path } });
@@ -426,12 +374,12 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
       setFast(false);
     }
     const matchingTasks = snapshot.tasks.filter((task) => task.projectPath === snapshot.activeProject?.projectPath);
-    const restored = restoredTask(identifier, matchingTasks.at(-1)?.taskId ?? null);
+    const restored = restoreTaskSelection(identifier, matchingTasks.at(-1)?.taskId ?? null);
     setSelection(identifier ? { projectId: identifier, taskId: matchingTasks.some((task) => task.taskId === restored) ? restored : null } : null);
     setMobileSidebarOpen(false);
     setMobileControlOpen(false);
     setControlTab('lanes');
-    setView('chat');
+    setView(identifier ? 'board' : 'chat');
   }
 
   /** Mở công cụ trên vùng chính và chuyển về bố cục mặc định khi trước đó chỉ mở cột phải. */
@@ -460,6 +408,7 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
     if (mobile) {
       navigateMobile('control');
     } else {
+      if (compactDesktop) setShowEmptyNativeControl(true);
       updatePreferences({ controlCollapsed: false, ...(chatFullscreen ? { fullscreen: 'none' } : {}) });
     }
   }
@@ -471,9 +420,9 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
     if (typeof generation !== 'number' && typeof generation !== 'string') return;
     setResolving(true);
     try {
-      await client.request('/api/steering/resolve', { body: {
-        orchestratorGeneration: generation, steeringId: conflict.steeringId, decision,
-      } });
+      await client.request('/api/steering/resolve', {
+        body: { orchestratorGeneration: generation, steeringId: conflict.steeringId, decision },
+      });
       await refreshRuntime();
     } catch (error) { setErrorMessage(describeRequestError(error)); }
     finally { setResolving(false); }
@@ -486,107 +435,186 @@ function DesktopWorkspace({ client, onLogout, onAuthenticationLost }: {
     setRoutingByProject((previousValue) => new Map(previousValue).set(projectId ?? '', routing));
   }
 
-  return <div className="desktop-workspace" data-testid="desktop-workspace">
-    <header className="desktop-header">
-      <div className="brand"><BrandMark /><div className="project-heading grow"><h1>{activeProject ? projectLabel : 'Multi-Agents-Harness'}</h1>
-        <span className="kicker">Mission Control</span></div></div>
-      <div className="header-actions">
-        <button type="button" className="ghost icon-button" title={sidebarLabel} aria-label={sidebarLabel}
-          data-testid="toggle-sidebar" aria-expanded={sidebarExpanded}
-          onClick={() => mobile ? setMobileSidebarOpen(!mobileSidebarOpen)
-            : updatePreferences({ sidebarCollapsed: !preferences.sidebarCollapsed, fullscreen: 'none' })}>
-          <DesktopIcon name="sidebar" /></button>
-        <button type="button" className="ghost icon-button" title={controlLabel} aria-label={controlLabel}
-          data-testid="toggle-control" aria-expanded={!preferences.controlCollapsed}
-          onClick={() => updatePreferences({ controlCollapsed: !preferences.controlCollapsed, fullscreen: 'none' })}>
-          <DesktopIcon name="control" /></button>
-        <button type="button" className="ghost compact-button" title={chatFullscreenLabel} aria-label={chatFullscreenLabel}
-          data-testid="fullscreen-chat" aria-pressed={chatFullscreen}
-          onClick={() => { setView('chat'); updatePreferences({ fullscreen: chatFullscreen ? 'none' : 'chat' }); }}>
-          <DesktopIcon name={chatFullscreen ? 'shrink' : 'expand'} /><span>Chat</span></button>
-        <button type="button" className="ghost compact-button" title={controlFullscreenLabel} aria-label={controlFullscreenLabel}
-          data-testid="fullscreen-control" aria-pressed={controlFullscreen}
-          onClick={() => updatePreferences({ fullscreen: controlFullscreen ? 'none' : 'control' })}>
-          <DesktopIcon name={controlFullscreen ? 'shrink' : 'expand'} /><span>Điều khiển</span></button>
-        <button type="button" className="ghost icon-button" title={themeLabel} aria-label={themeLabel}
-          data-testid="theme-toggle" aria-pressed={preferences.theme === 'light'}
-          onClick={() => updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })}>
-          <DesktopIcon name={preferences.theme === 'dark' ? 'sun' : 'moon'} /></button>
-        <button type="button" className="ghost icon-button" title="Startup Doctor" aria-label="Startup Doctor"
-          data-testid="btn-toggle-dev-drawer" aria-expanded={view === 'tools' && toolsView === 'doctor'}
-          onClick={() => {
-            if (controlFullscreen) updatePreferences({ fullscreen: 'none' });
-            setToolsView('doctor'); setView(view === 'tools' && toolsView === 'doctor' ? 'chat' : 'tools');
-          }}><DesktopIcon name="doctor" /></button>
-        <button type="button" className="ghost icon-button" title="Đăng xuất" aria-label="Đăng xuất"
-          data-testid="btn-logout" onClick={onLogout}><DesktopIcon name="logout" /></button>
-      </div>
-    </header>
-    {errorMessage && <p className="desktop-error" role="alert">{errorMessage}</p>}
-    {approvals.length > 0 && <section className="global-approval-banner notice warning" data-testid="global-approval-banner"
-      aria-label="Yêu cầu phê duyệt">
-      <p role="status"><strong data-testid="global-approval-banner-count">{approvals.length}</strong> yêu cầu đang chờ phê duyệt</p>
-      <button type="button" data-testid="global-approval-banner-open" onClick={openApprovals}>Mở phê duyệt</button>
-    </section>}
-    <div className="desktop-grid" style={{ gridTemplateColumns: layoutColumns }}>
-      {showSidebar && <ProjectSidebar client={client} activeProject={activeProject}
-        projects={workspace?.projects ?? workspace?.recentProjects ?? []} connected={!!projectId && connectedProject === projectId}
-        accountQuota={<AccountQuotaPanel key={projectId ?? 'standby'} client={client} projectId={projectId} profiles={profiles}
-          onRefresh={refreshAccounts} editing={view !== 'accounts'}
-          onAddCodex={() => { navigate('accounts'); setQuickAddVersion((version) => version + 1); }} />}
-        onLogout={onLogout} tasks={tasks} taskId={taskId} currentView={view} onNavigate={navigate} onOpenProject={openProject}
-        onSelectSession={(identifier) => { selectTask(identifier); if (mobile) navigate('chat'); }}
-        onRefresh={async () => { await refreshWorkspace(); }} />}
-      {!mobile && showSidebar && <DesktopSeparator side="sidebar" width={preferences.sidebarWidth} onResize={(sidebarWidth) => updatePreferences({ sidebarWidth })} />}
-      <main className="desktop-main" hidden={!showMain}>
-        {conflict && view === 'chat' && <section className="desktop-card notice warning" data-testid="scope-conflict-banner">
-          <p role="status">SCOPE_CONFLICT · {typeof conflict.warning === 'string' ? conflict.warning : 'Hướng mới xung đột với worker đang chạy.'}</p>
-          <button type="button" disabled={resolving} data-testid="btn-conflict-stop"
-            onClick={() => { void resolveConflict('STOP_AND_APPLY'); }}>Dừng worker &amp; áp hướng mới</button>{' '}
-          <button type="button" disabled={resolving} data-testid="btn-conflict-finish"
-            onClick={() => { void resolveConflict('FINISH_THEN_PATCH'); }}>Để chạy xong rồi vá</button>
-        </section>}
-        <div className="chat-view" hidden={view !== 'chat'}>
-          {workspaceInitialized && accountsInitialized ? <ChatSession key={`${projectId ?? ''}/${taskId ?? ''}`} client={client} projectPath={projectPath}
-            projectId={projectId} projectLabel={projectLabel} taskId={taskId} models={models} profiles={profiles} lanes={lanes.filter((lane) => lane.taskId === taskId)}
-            policy={policy} preferredModel={projectRouting?.routes.ORCHESTRATOR} fast={fast} onFastChange={handleFastChange}
-            onOpenAccounts={() => navigate('accounts')} onAuthenticationLost={onAuthenticationLost}
-             onWorkspaceRefresh={refreshWorkspaceAndApprovals}
+  const workspaceClassName = [
+    'desktop-workspace',
+    compactDesktop ? 'desktop-native' : '',
+    mobile ? 'desktop-mobile' : '',
+    !showSidebar ? 'sidebar-hidden' : '',
+  ].filter(Boolean).join(' ');
+
+  return (
+    <TooltipProvider>
+      <div className={workspaceClassName} data-testid="desktop-workspace">
+        <WindowTitlebar
+          title={activeProject ? projectLabel : 'Multi-Agents-Harness'}
+          viewLabel={activeProject ? VIEW_LABELS[view] : undefined}
+          sidebarExpanded={sidebarExpanded}
+          sidebarLabel={sidebarLabel}
+          compactDesktop={compactDesktop}
+          platformBridge={platformBridge}
+          onToggleSidebar={() => {
+            if (mobile) setMobileSidebarOpen(!mobileSidebarOpen);
+            else updatePreferences({ sidebarCollapsed: !preferences.sidebarCollapsed, fullscreen: 'none' });
+          }}
+          actions={
+            <WorkspaceTitlebarActions
+              compactDesktop={compactDesktop}
+              controlToggleExpanded={controlToggleExpanded}
+              controlLabel={controlLabel}
+              chatFullscreen={chatFullscreen}
+              controlFullscreen={controlFullscreen}
+              theme={preferences.theme}
+              currentView={view}
+              toolsView={toolsView}
+              onToggleControl={() => {
+                if (compactDesktop) setShowEmptyNativeControl(!controlToggleExpanded);
+                updatePreferences({ controlCollapsed: controlToggleExpanded, fullscreen: 'none' });
+              }}
+              onToggleChatFullscreen={() => {
+                setView('chat');
+                updatePreferences({ fullscreen: chatFullscreen ? 'none' : 'chat' });
+              }}
+              onToggleControlFullscreen={() => updatePreferences({ fullscreen: controlFullscreen ? 'none' : 'control' })}
+              onToggleTheme={() => updatePreferences({ theme: preferences.theme === 'dark' ? 'light' : 'dark' })}
+              onToggleDoctor={() => {
+                if (controlFullscreen) updatePreferences({ fullscreen: 'none' });
+                setToolsView('doctor');
+                setView(view === 'tools' && toolsView === 'doctor' ? 'chat' : 'tools');
+              }}
+              onLogout={onLogout}
+            />
+          }
+        />
+        {errorMessage && <p className="desktop-error" role="alert">{errorMessage}</p>}
+        {approvals.length > 0 && (
+          <section className="global-approval-banner notice warning" data-testid="global-approval-banner" aria-label="Yêu cầu phê duyệt">
+            <p role="status"><strong data-testid="global-approval-banner-count">{approvals.length}</strong> yêu cầu đang chờ phê duyệt</p>
+            <button type="button" data-testid="global-approval-banner-open" onClick={openApprovals}>Mở phê duyệt</button>
+          </section>
+        )}
+        <div className="desktop-grid" style={{ gridTemplateColumns: layoutColumns }}>
+          {showSidebar && (
+            <ProjectSidebar
+              client={client}
+              activeProject={activeProject}
+              compact={compactDesktop}
+              projects={workspace?.projects ?? workspace?.recentProjects ?? []}
+              connected={Boolean(projectId && connectedProject === projectId)}
+              accountQuota={
+                <AccountQuotaPanel
+                  key={projectId ?? 'standby'}
+                  client={client}
+                  projectId={projectId}
+                  profiles={profiles}
+                  onRefresh={refreshAccounts}
+                  editing={view !== 'accounts'}
+                  defaultOpen={!compactDesktop}
+                  onAddCodex={() => { navigate('accounts'); setQuickAddVersion((version) => version + 1); }}
+                />
+              }
+              onLogout={onLogout}
+              tasks={tasks}
+              taskId={taskId}
+              currentView={view}
+              onNavigate={navigate}
+              onOpenProject={openProject}
+              onSelectSession={(identifier) => { selectTask(identifier); if (mobile) navigate('chat'); }}
+              onRefresh={async () => { await refreshWorkspace(); }}
+            />
+          )}
+          {!mobile && showSidebar && (
+            <DesktopSeparator side="sidebar" width={preferences.sidebarWidth} onResize={(sidebarWidth) => updatePreferences({ sidebarWidth })} />
+          )}
+          <WorkspaceMainContent
+            client={client}
+            showMain={showMain}
+            view={view}
+            mobile={mobile}
+            mobileScreen={mobileScreen}
+            workspaceInitialized={workspaceInitialized}
+            accountsInitialized={accountsInitialized}
+            projectId={projectId}
+            projectPath={projectPath}
+            projectLabel={projectLabel}
+            taskId={taskId}
+            tasks={tasks}
+            allTasks={workspace?.tasks ?? []}
+            lanes={lanes}
+            allLanes={workspace?.lanes ?? []}
+            projects={workspace?.projects ?? workspace?.recentProjects ?? []}
+            workers={workers}
+            approvals={approvals}
+            showControl={showControl}
+            controlTab={controlTab}
+            models={models}
+            profiles={profiles}
+            rotationPolicy={rotationPolicy}
+            quickAddVersion={quickAddVersion}
+            policy={policy}
+            projectRouting={projectRouting ?? null}
+            fast={fast}
+            conflict={conflict}
+            resolving={resolving}
+            settingsCategory={settingsCategory}
+            preferences={preferences}
+            toolsView={toolsView}
+            boardSearchQuery={boardSearchQuery}
+            boardScrollTop={boardScrollTop}
+            onFastChange={handleFastChange}
+            onAuthenticationLost={onAuthenticationLost}
+            onWorkspaceRefresh={refreshWorkspaceAndApprovals}
+            onRefreshAccounts={refreshAccounts}
+            onRotationPolicyChange={setRotationPolicy}
+            onChangeRouting={changeRouting}
+            onUpdatePreferences={updatePreferences}
+            onCategoryChange={setSettingsCategory}
+            onNavigate={navigate}
+            onSelectTask={selectTask}
             onSessionCreated={(identifier) => {
               selectTask(identifier);
               void refreshWorkspace().catch((error: unknown) => setErrorMessage(describeRequestError(error)));
-            }} /> : <p role="status">Đang tải không gian làm việc…</p>}
+            }}
+            onBoardSearchQueryChange={setBoardSearchQuery}
+            onBoardScrollTopChange={setBoardScrollTop}
+            onOpenApprovals={openApprovals}
+            onResolveConflict={(decision) => { void resolveConflict(decision); }}
+          />
+          {!mobile && showControl && preferences.fullscreen === 'none' && (
+            <DesktopSeparator side="control" width={preferences.controlWidth} onResize={(controlWidth) => updatePreferences({ controlWidth })} />
+          )}
+          {showControl && (
+            <ControlCenter
+              key={projectId ?? 'standby'}
+              client={client}
+              projectId={projectId}
+              compact={compactDesktop}
+              lanes={lanes}
+              profiles={profiles}
+              workers={workers}
+              tab={controlTab}
+              onTabChange={setControlTab}
+              approvals={approvals}
+              onApprovalsChanged={refreshWorkspaceAndApprovals}
+            />
+          )}
         </div>
-        {mobile && mobileScreen === 'settings' && showMain && <nav className="mobile-settings-navigation" aria-label="Cài đặt">
-          <button type="button" onClick={() => navigate('remote')} aria-pressed={view === 'remote'}>Truy cập từ xa</button>
-          <button type="button" onClick={() => navigate('tools')} aria-pressed={view === 'tools'}>Công cụ</button>
-          <button type="button" onClick={() => navigate('routing')} aria-pressed={view === 'routing'}>Phân vai</button>
-        </nav>}
-        {view === 'accounts' && <AccountsAndUsage key={quickAddVersion} quickAddVersion={quickAddVersion}
-          client={client} profiles={profiles} rotationPolicy={rotationPolicy}
-          onRotationPolicyChange={setRotationPolicy} onRefresh={refreshAccounts} onClose={() => navigate('chat')}
-          approvals={showControl && controlTab === 'approvals' ? undefined : approvals} onApprovalsChanged={refreshApprovals} />}
-        {view === 'routing' && <RoleRoutingMatrix key={projectId ?? 'standby'} policy={policy} models={models} profiles={profiles}
-          routing={projectRouting ?? null} onChange={changeRouting} projectOpen={Boolean(projectId)}
-          onClose={() => setView('chat')} />}
-        {view === 'remote' && <RemoteAccess client={client} projectPath={projectPath}
-          onWorkspaceRefresh={refreshWorkspaceAndApprovals} onClose={() => navigate('chat')}
-          approvals={showControl && controlTab === 'approvals' ? undefined : approvals} onApprovalsChanged={refreshApprovals} />}
-        {view === 'tools' && <div data-testid={toolsView === 'doctor' ? 'dev-audit-drawer' : 'workspace-tools'}>
-          <WorkspaceTools client={client} projectId={projectId} projectPath={projectPath} key={toolsView}
-            initialView={toolsView} onClose={() => setView('chat')} />
-        </div>}
-      </main>
-      {!mobile && showControl && preferences.fullscreen === 'none' && <DesktopSeparator side="control" width={preferences.controlWidth}
-        onResize={(controlWidth) => updatePreferences({ controlWidth })} />}
-      {showControl && <ControlCenter key={projectId ?? 'standby'} client={client} projectId={projectId}
-        lanes={lanes} profiles={profiles} workers={workers} tab={controlTab} onTabChange={setControlTab}
-        approvals={approvals} onApprovalsChanged={refreshApprovals} />}
-    </div>
-    {mobile && <nav className="mobile-bottom-navigation" aria-label="Điều hướng chính" data-testid="mobile-bottom-nav">
-      {mobileNavigation.map(({ screen, label, icon }) => <button type="button" key={screen}
-        data-testid={`mobile-nav-${screen}`} aria-current={screen === mobileScreen && !mobileSidebarOpen ? 'page' : undefined}
-        onClick={() => navigateMobile(screen)}><DesktopIcon name={icon} /><span>{label}</span></button>)}
-    </nav>}
-  </div>;
+        {mobile && (
+          <nav className="mobile-bottom-navigation" aria-label="Điều hướng chính" data-testid="mobile-bottom-nav">
+            {MOBILE_NAVIGATION_ITEMS.map(({ screen, label, icon }) => (
+              <button
+                type="button"
+                key={screen}
+                data-testid={`mobile-nav-${screen}`}
+                aria-current={screen === mobileScreen && !mobileSidebarOpen ? 'page' : undefined}
+                onClick={() => navigateMobile(screen)}
+              >
+                <DesktopIcon name={icon} />
+                <span>{label}</span>
+              </button>
+            ))}
+          </nav>
+        )}
+      </div>
+    </TooltipProvider>
+  );
 }

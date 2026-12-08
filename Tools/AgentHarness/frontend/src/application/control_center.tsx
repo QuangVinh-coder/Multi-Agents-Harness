@@ -21,6 +21,7 @@ export type ControlCenterTab = 'lanes' | 'approvals' | 'quota';
 interface ControlCenterProperties {
   client: HarnessClient;
   projectId: string | null;
+  compact: boolean;
   lanes: WorkspaceLane[];
   profiles: AccountProfile[];
   workers: { laneId: string; state: string }[];
@@ -37,9 +38,9 @@ interface DiffFile {
 }
 
 /** Hiển thị hạn mức tại sidebar và hủy yêu cầu làm mới khi Owner đổi dự án. */
-export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAddCodex, editing }: {
+export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAddCodex, editing, defaultOpen }: {
   client: HarnessClient; projectId: string | null; profiles: AccountProfile[];
-  onRefresh: (signal?: AbortSignal) => Promise<void>; onAddCodex: () => void; editing: boolean;
+  onRefresh: (signal?: AbortSignal) => Promise<void>; onAddCodex: () => void; editing: boolean; defaultOpen: boolean;
 }) {
   const lifetime = useRef<AbortController | null>(null);
   const [samples, setSamples] = useState(
@@ -125,8 +126,8 @@ export function AccountQuotaPanel({ client, projectId, profiles, onRefresh, onAd
     }
   }
 
-  return <details open className="sidebar-quota-card" data-testid="account-quota-panel">
-    <summary>Tài khoản và hạn mức</summary>
+  return <details open={defaultOpen} className="sidebar-quota-card" data-testid="account-quota-panel">
+    <summary>{defaultOpen ? 'Tài khoản và hạn mức' : 'Xem nhanh hạn mức'}</summary>
     <div className="action-row">
       <button type="button" disabled={pending} onClick={() => { void update(); }}>
         {refreshProgress ? `Đang làm mới (${refreshProgress.current}/${refreshProgress.total})…` : 'Làm mới'}
@@ -258,7 +259,7 @@ function LaneDiffDialog({ client, projectId, laneId, onClose }: {
 }
 
 /** Các tab chỉ đổi nội dung cột phải; chat và luồng SSE giữ nguyên. */
-export function ControlCenter({ client, projectId, lanes, profiles, workers, tab, onTabChange,
+export function ControlCenter({ client, projectId, compact, lanes, profiles, workers, tab, onTabChange,
   approvals, onApprovalsChanged }: ControlCenterProperties) {
   const [selectedLane, setSelectedLane] = useState(() => readActiveLane(projectId));
 
@@ -275,11 +276,12 @@ export function ControlCenter({ client, projectId, lanes, profiles, workers, tab
   }
 
   return <aside className="control-center workspace-panel" aria-label="Trung tâm điều khiển">
-    <header className="rail-header"><div><h2>Control Center</h2><small className="muted">Theo dõi và phê duyệt</small></div></header>
+    <header className="rail-header"><div><h2>{compact ? 'Điều khiển' : 'Control Center'}</h2>
+      {!compact && <small className="muted">Theo dõi và phê duyệt</small>}</div></header>
     <nav className="control-tabs" aria-label="Công cụ điều khiển">
-      <button type="button" aria-pressed={tab === 'lanes'} onClick={() => onTabChange('lanes')}>Agents/Lanes + Diff</button>
+      <button type="button" aria-pressed={tab === 'lanes'} onClick={() => onTabChange('lanes')}>{compact ? 'Làn làm việc' : 'Agents/Lanes + Diff'}</button>
       <button type="button" aria-pressed={tab === 'approvals'} onClick={() => onTabChange('approvals')}>Phê duyệt</button>
-      <button type="button" aria-pressed={tab === 'quota'} onClick={() => onTabChange('quota')}>Quota live</button>
+      <button type="button" aria-pressed={tab === 'quota'} onClick={() => onTabChange('quota')}>{compact ? 'Hạn mức' : 'Quota live'}</button>
     </nav>
     <div className="rail-body control-content">
       {tab === 'lanes' && <section aria-label="Làn làm việc">

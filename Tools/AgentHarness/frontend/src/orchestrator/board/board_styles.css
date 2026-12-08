@@ -1,0 +1,49 @@
+/*
+ * Kiểu dáng bổ sung cho Board Kanban chuyển thể từ Orchestrator
+ * (`frontend/src/renderer/styles.css`, Apache-2.0, commit 3bb5062fc20b2333f6114b79158c98ac6b9982b0).
+ * Thay đổi: tách riêng quy tắc board card, trạng thái kết thúc và nhịp cảnh báo để dùng an toàn trong Harness.
+ */
+
+.session-card-terminated {
+  border-color: color-mix(in srgb, var(--color-status-terminated, #717885) 32%, var(--color-border, rgba(255, 255, 255, 0.085)));
+  background-color: color-mix(in srgb, var(--color-status-terminated, #717885) 7%, var(--color-bg-primary, #0e0f11));
+}
+
+@keyframes attention-card-pulse {
+  0%,
+  100% {
+    opacity: 0.15;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-attention-card-pulse::before {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-color: color-mix(in srgb, var(--color-status-needs-you, #f06445) 9%, transparent);
+  pointer-events: none;
+  content: "";
+  animation: attention-card-pulse 3.5s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-attention-card-pulse::before {
+    animation: none;
+    opacity: 0.5;
+  }
+}
+
+:root:not([data-theme="light"]) [data-board-card="true"]:not([data-selected], .border-status-needs-you, .session-card-terminated) {
+  border-color: color-mix(in srgb, var(--color-text-primary, #d6dae0) 4%, transparent);
+}
+
+:root:not([data-theme="light"]) [data-board-card="true"] .border-t {
+  border-color: color-mix(in srgb, var(--color-text-primary, #d6dae0) 4%, transparent);
+}
+
+:root:not([data-theme="light"]) [data-board-card="true"]:not([data-selected], .border-status-needs-you, .session-card-terminated):is(:hover, :focus-within) {
+  background-color: color-mix(in srgb, var(--color-text-primary, #d6dae0) 8%, transparent);
+}
