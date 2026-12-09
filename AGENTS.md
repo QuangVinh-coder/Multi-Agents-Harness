@@ -180,3 +180,19 @@ Commit `openapi.yaml` and `frontend/src/api/schema.ts` together with the Go chan
 - Use conventional commit messages (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
 - Explain intentional omissions in the PR body, especially when the TypeScript original had more behavior than the Go rewrite domain currently supports.
 - Run the narrowest relevant tests first, then the repo/CI commands that match the touched area.
+
+## Harness skills & rules
+
+Repository-local skills and rules for Harness orchestration, execution, QA, and review live under `.agents/` (relative paths, self-contained inside this repo):
+
+- **Skill discovery:** Scan `.agents/skills/<skill-name>/SKILL.md` (alongside upstream skills `.agents/skills/ao-desktop-dev/SKILL.md`, `.agents/skills/bug-triage/SKILL.md`, `.agents/skills/pr-description/SKILL.md`).
+- **Orchestrator / Lead:** [.agents/skills/agent-orchestrate/SKILL.md](.agents/skills/agent-orchestrate/SKILL.md)
+- **Executor:** [.agents/skills/agent-plan-executor/SKILL.md](.agents/skills/agent-plan-executor/SKILL.md)
+- **Independent QA:** [.agents/skills/agent-qa-tester/SKILL.md](.agents/skills/agent-qa-tester/SKILL.md)
+- **Reviewer / Scorecard:** [.agents/skills/agent-review-scorecard/SKILL.md](.agents/skills/agent-review-scorecard/SKILL.md)
+- **Referenced Harness rules:**
+  - [.agents/rules/harness-company-workflow.md](.agents/rules/harness-company-workflow.md)
+  - [.agents/rules/harness-execution-contract.md](.agents/rules/harness-execution-contract.md)
+  - [.agents/rules/harness-review-scorecard.md](.agents/rules/harness-review-scorecard.md)
+
+Keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), read `task_plan.md`, `findings.md`, and `progress.md`, and do not commit or push without explicit Owner approval.

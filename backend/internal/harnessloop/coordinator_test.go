@@ -959,3 +959,401 @@ func TestCoordinator_DelayedReviewerCleanup_KeepsLockBusyUntilCleanupFinishes(t 
 	require.NoError(t, rerunErr)
 	require.Equal(t, store.HarnessReviewStatusQAPass, rerunSnap.State.ReviewStatus)
 }
+
+func TestCoordinator_LateQARound1VerdictDuringQARound2_DoesNotStaleOrUnlock(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	worktree := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, worktree)
+
+	var qa1Req, qa2Req QARequest
+	var qaCalls atomic.Int32
+	var cleanupCalls atomic.Int32
+	qa2Started := make(chan struct{})
+	releaseQA2 := make(chan struct{})
+
+	coord := &Coordinator{
+		Store: s,
+		CleanupReviewerFn: func(ctx context.Context, req QARequest) error {
+			cleanupCalls.Add(1)
+			return nil
+		},
+	}
+
+	doneCh := make(chan struct {
+		snap store.HarnessReviewSnapshot
+		err  error
+	}, 1)
+	go func() {
+		snap, trigErr := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoQAFn: func(qaCtx context.Context, req QARequest) (QAResult, error) {
+				n := qaCalls.Add(1)
+				if n == 1 {
+					qa1Req = req
+					return QAResult{
+						Status:  store.HarnessRoundStatusQAFail,
+						Summary: "qa1 found bug",
+						Findings: []store.HarnessReviewFinding{
+							{ID: "AC-1", Severity: "HIGH", File: "app.txt", Title: "bug"},
+						},
+					}, nil
+				}
+				qa2Req = req
+				close(qa2Started)
+				<-releaseQA2
+				return QAResult{
+					Status:  store.HarnessRoundStatusPass,
+					Summary: "qa2 pass",
+				}, nil
+			},
+			AutoFixFn: func(fixCtx context.Context, req FixRequest) error {
+				return os.WriteFile(filepath.Join(worktree, "app.txt"), []byte("fixed by executor for qa2\n"), 0o644)
+			},
+		})
+		doneCh <- struct {
+			snap store.HarnessReviewSnapshot
+			err  error
+		}{snap: snap, err: trigErr}
+	}()
+
+	<-qa2Started
+	require.NotEmpty(t, qa1Req.QARoundID)
+	require.NotEmpty(t, qa2Req.QARoundID)
+	require.Equal(t, qa1Req.RunID, qa2Req.RunID)
+	require.NotEqual(t, qa1Req.QARoundID, qa2Req.QARoundID)
+	require.NotEqual(t, qa1Req.Revision, qa2Req.Revision)
+
+	// Capture QA 2 state before late QA 1 verdicts arrive.
+	snapBeforeLate, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, qa2Req.RunID, snapBeforeLate.State.ActiveRunID)
+	require.Equal(t, qa2Req.QARoundID, snapBeforeLate.State.ActiveQARoundID)
+	require.Equal(t, qa2Req.Revision, snapBeforeLate.State.CurrentRevision)
+	require.Equal(t, store.HarnessReviewStatusQAReview, snapBeforeLate.State.ReviewStatus)
+	qaFailBefore := snapBeforeLate.State.QAFailCount
+
+	// Send late QA 1 verdicts while QA 2 is running.
+	_, lateFailErr := coord.SubmitQA(ctx, SubmitQAInput{
+		SessionID:        sid,
+		RunID:            qa1Req.RunID,
+		QARoundID:        qa1Req.QARoundID,
+		ExpectedRevision: qa1Req.Revision,
+		Status:           store.HarnessRoundStatusQAFail,
+		Summary:          "late qa1 fail",
+		Findings: []store.HarnessReviewFinding{
+			{ID: "AC-1", Severity: "HIGH", File: "app.txt", Title: "bug"},
+		},
+	})
+	require.ErrorIs(t, lateFailErr, store.ErrHarnessStaleRun)
+
+	_, latePassErr := coord.SubmitQA(ctx, SubmitQAInput{
+		SessionID:        sid,
+		RunID:            qa1Req.RunID,
+		QARoundID:        qa1Req.QARoundID,
+		ExpectedRevision: qa1Req.Revision,
+		Status:           store.HarnessRoundStatusPass,
+		Summary:          "late qa1 pass",
+	})
+	require.ErrorIs(t, latePassErr, store.ErrHarnessStaleRun)
+
+	// Old verdict must NOT clean up Reviewer, release lock, mutate counters, or mark QA 2 STALE.
+	require.Equal(t, int32(0), cleanupCalls.Load())
+	snapDuringQA2, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, qa2Req.RunID, snapDuringQA2.State.ActiveRunID)
+	require.Equal(t, qa2Req.QARoundID, snapDuringQA2.State.ActiveQARoundID)
+	require.Equal(t, qa2Req.Revision, snapDuringQA2.State.CurrentRevision)
+	require.Equal(t, store.HarnessReviewStatusQAReview, snapDuringQA2.State.ReviewStatus)
+	require.Equal(t, qaFailBefore, snapDuringQA2.State.QAFailCount)
+
+	// QA 2 must still hold its lock and reach QA_PASS.
+	close(releaseQA2)
+	res := <-doneCh
+	require.NoError(t, res.err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, res.snap.State.ReviewStatus)
+	require.Empty(t, res.snap.State.ActiveRunID)
+	require.Equal(t, qa2Req.Revision, res.snap.State.CurrentRevision)
+	require.Equal(t, 0, res.snap.State.QAFailCount)
+}
+
+func TestCoordinator_DelayedNeedsYouCleanup_RejectsSameRoundQAPassAndKeepsLock(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	worktree := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, worktree)
+
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	var cleanupOnce sync.Once
+	var cleanupCalls atomic.Int32
+	var qaReqMu sync.Mutex
+	var qaReq QARequest
+
+	coord := &Coordinator{
+		Store: s,
+		CleanupReviewerFn: func(ctx context.Context, req QARequest) error {
+			cleanupCalls.Add(1)
+			cleanupOnce.Do(func() { close(cleanupStarted) })
+			<-releaseCleanup
+			return nil
+		},
+	}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoQAFn: func(qaCtx context.Context, req QARequest) (QAResult, error) {
+				qaReqMu.Lock()
+				qaReq = req
+				qaReqMu.Unlock()
+				_, markErr := s.MarkNeedsYouKeepLockForRound(qaCtx, sid, req.RunID, req.QARoundID, req.Revision, "needs you before verdict", nil)
+				require.NoError(t, markErr)
+				return QAResult{}, context.Canceled
+			},
+		})
+		doneCh <- err
+	}()
+
+	<-cleanupStarted
+
+	qaReqMu.Lock()
+	capturedReq := qaReq
+	qaReqMu.Unlock()
+
+	snapDuringCleanup, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusNeedsYou, snapDuringCleanup.State.ReviewStatus)
+	require.NotEmpty(t, snapDuringCleanup.State.ActiveRunID, "lock must stay held while Reviewer cleanup is in progress")
+
+	// Re-submit QA_PASS for the same (runID, qaRoundID, revision) while cleanup is waiting.
+	_, resubmitErr := coord.SubmitQA(ctx, SubmitQAInput{
+		SessionID:        sid,
+		RunID:            capturedReq.RunID,
+		QARoundID:        capturedReq.QARoundID,
+		ExpectedRevision: capturedReq.Revision,
+		Status:           store.HarnessRoundStatusPass,
+		Summary:          "resubmitted qa pass during needs_you cleanup",
+	})
+	require.ErrorIs(t, resubmitErr, store.ErrHarnessStaleRun)
+
+	snapAfterResubmit, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusNeedsYou, snapAfterResubmit.State.ReviewStatus)
+	require.NotEmpty(t, snapAfterResubmit.State.ActiveRunID)
+	require.NotEqual(t, store.HarnessReviewStatusQAPass, snapAfterResubmit.State.ReviewStatus)
+
+	_, busyErr := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+	})
+	require.ErrorIs(t, busyErr, store.ErrHarnessRunBusy)
+
+	close(releaseCleanup)
+	require.NoError(t, <-doneCh)
+	require.Equal(t, int32(1), cleanupCalls.Load())
+
+	snapAfterCleanup, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Empty(t, snapAfterCleanup.State.ActiveRunID, "lock must be released after cleanup completes")
+
+	rerunSnap, rerunErr := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "clean after cleanup"}, nil
+		},
+	})
+	require.NoError(t, rerunErr)
+	require.Equal(t, store.HarnessReviewStatusQAPass, rerunSnap.State.ReviewStatus)
+}
+
+func TestCoordinator_ReconcileOnStartup_AllowsOtherWorktreeWhileOneWaitsCleanup(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	worktreeA := initTestWorktree(t)
+	sidA := seedCoordinatorSession(t, s, worktreeA)
+
+	worktreeB := initTestWorktree(t)
+	sessB, err := s.CreateSession(ctx, domain.SessionRecord{
+		ID:        domain.SessionID("sess-b-reconcile"),
+		ProjectID: domain.ProjectID("proj-harness"),
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessCodex,
+		CreatedAt: time.Now().UTC().Truncate(time.Second),
+		UpdatedAt: time.Now().UTC().Truncate(time.Second),
+		Metadata: domain.SessionMetadata{
+			WorkspacePath: worktreeB,
+		},
+	})
+	require.NoError(t, err)
+	sidB := sessB.ID
+
+	_, err = s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sidA,
+		RunID:     "run-a-interrupted",
+		Stage:     store.HarnessStageQA,
+		Revision:  "rev-a",
+		PID:       0,
+	})
+	require.NoError(t, err)
+
+	confirmStarted := make(chan struct{})
+	releaseConfirm := make(chan struct{})
+	var confirmOnce sync.Once
+	coordA := &Coordinator{
+		Store: s,
+		ConfirmRunStoppedFn: func(ctx context.Context, state store.HarnessReviewState) (bool, string) {
+			require.Equal(t, sidA, state.SessionID)
+			confirmOnce.Do(func() { close(confirmStarted) })
+			<-releaseConfirm
+			return true, ""
+		},
+	}
+
+	reconcileDone := make(chan error, 1)
+	go func() {
+		_, recErr := coordA.ReconcileOnStartup(ctx)
+		reconcileDone <- recErr
+	}()
+
+	<-confirmStarted
+
+	coordB := &Coordinator{Store: s}
+	snapB, err := coordB.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sidB,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "task B ready"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, snapB.State.ReviewStatus)
+	require.Empty(t, snapB.State.ActiveRunID)
+
+	close(releaseConfirm)
+	require.NoError(t, <-reconcileDone)
+}
+
+func TestCoordinator_ReconcileCapturedRuns_OnlyRecoversPreAPISnapshotAndKeepsNewTaskB(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	worktreeA := initTestWorktree(t)
+	sidA := seedCoordinatorSession(t, s, worktreeA)
+
+	worktreeB := initTestWorktree(t)
+	sessB, err := s.CreateSession(ctx, domain.SessionRecord{
+		ID:        domain.SessionID("sess-b-post-api"),
+		ProjectID: domain.ProjectID("proj-harness"),
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessCodex,
+		CreatedAt: time.Now().UTC().Truncate(time.Second),
+		UpdatedAt: time.Now().UTC().Truncate(time.Second),
+		Metadata: domain.SessionMetadata{
+			WorkspacePath: worktreeB,
+		},
+	})
+	require.NoError(t, err)
+	sidB := sessB.ID
+	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID: sidB,
+		Scope:     "app.txt",
+		Role:      "EXECUTOR",
+		Model:     "gpt-5.4",
+		OwnerOLID: "OL-2026-12-08-001",
+		Phase:     store.HarnessPhase2,
+	})
+	require.NoError(t, err)
+	_, err = s.ApproveHarnessGrant(ctx, sidB, "approved")
+	require.NoError(t, err)
+
+	// Task A exists before restart / before API opens.
+	_, err = s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sidA,
+		RunID:     "run-a-pre-api",
+		Stage:     store.HarnessStageQA,
+		Revision:  "rev-a",
+		PID:       0,
+	})
+	require.NoError(t, err)
+
+	var checkedSessions []domain.SessionID
+	coord := &Coordinator{
+		Store: s,
+		ConfirmRunStoppedFn: func(ctx context.Context, state store.HarnessReviewState) (bool, string) {
+			checkedSessions = append(checkedSessions, state.SessionID)
+			return true, ""
+		},
+	}
+
+	preBootRuns, err := coord.CaptureStartupRuns(ctx)
+	require.NoError(t, err)
+	require.Len(t, preBootRuns, 1)
+	require.Equal(t, sidA, preBootRuns[0].SessionID)
+
+	// Task B is accepted AFTER API opens and BEFORE reconcile begins.
+	taskBInQA := make(chan string, 1)
+	releaseTaskB := make(chan struct{})
+	taskBDone := make(chan struct {
+		snap store.HarnessReviewSnapshot
+		err  error
+	}, 1)
+	go func() {
+		snapB, errB := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sidB,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				taskBInQA <- req.RunID
+				<-releaseTaskB
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "task B clean"}, nil
+			},
+		})
+		taskBDone <- struct {
+			snap store.HarnessReviewSnapshot
+			err  error
+		}{snap: snapB, err: errB}
+	}()
+
+	taskBRunID := <-taskBInQA
+
+	// Reconcile only pre-API runs while Task B is actively running.
+	reconciled, err := coord.ReconcileCapturedRuns(ctx, preBootRuns)
+	require.NoError(t, err)
+	require.Equal(t, []domain.SessionID{sidA}, reconciled)
+	require.Equal(t, []domain.SessionID{sidA}, checkedSessions)
+
+	snapA, err := s.GetHarnessReviewSnapshot(ctx, sidA)
+	require.NoError(t, err)
+	require.Empty(t, snapA.State.ActiveRunID)
+
+	snapBDuring, err := s.GetHarnessReviewSnapshot(ctx, sidB)
+	require.NoError(t, err)
+	require.Equal(t, taskBRunID, snapBDuring.State.ActiveRunID, "Task B accepted after API open must keep its lock")
+
+	close(releaseTaskB)
+	resB := <-taskBDone
+	require.NoError(t, resB.err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, resB.snap.State.ReviewStatus)
+	require.Empty(t, resB.snap.State.ActiveRunID)
+}

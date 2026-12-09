@@ -331,9 +331,9 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 		writeHarnessReviewError(w, r, snapErr)
 		return
 	}
-	expectedRev := strings.TrimSpace(curSnap.State.CurrentRevision)
+	expectedRev := strings.TrimSpace(in.ExpectedRevision)
 	if expectedRev == "" {
-		expectedRev = strings.TrimSpace(in.ExpectedRevision)
+		expectedRev = strings.TrimSpace(curSnap.State.CurrentRevision)
 	}
 	if expectedRev == "" {
 		runID := strings.TrimSpace(in.RunID)
@@ -341,7 +341,7 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 			runID = curSnap.State.ActiveRunID
 		}
 		if runID != "" {
-			_, _ = c.Store.MarkNeedsYouKeepLock(r.Context(), sid, runID, "Expected revision is missing before QA verdict acceptance", nil)
+			_, _ = c.Store.MarkNeedsYouKeepLockForRound(r.Context(), sid, runID, strings.TrimSpace(in.QARoundID), "", "Expected revision is missing before QA verdict acceptance", nil)
 		} else {
 			_, _ = c.Store.MarkNeedsYou(r.Context(), sid, "Expected revision is missing before QA verdict acceptance", nil)
 		}

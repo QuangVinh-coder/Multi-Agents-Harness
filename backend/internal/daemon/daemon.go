@@ -1368,6 +1368,10 @@ func Run(buildVersion string) (retErr error) {
 		DefaultAutoFixFn:    buildHarnessAutoFixFn(store, sessionSvc, log),
 		DefaultAutoQAFn:     buildHarnessAutoQAFn(store, harnessReviewerLauncher, harnessROChecker, getHarnessBaseURL),
 	}
+	preBootHarnessRuns, harnessSnapErr := harnessCoord.CaptureStartupRuns(ctx)
+	if harnessSnapErr != nil {
+		log.Warn("capture pre-boot harness runs failed", "err", harnessSnapErr)
+	}
 	startHarnessStaleWatcher(ctx, store, log)
 	// Bot deletes left from the last run kill sessions; they wait for the
 	// reconcile above so they never race it.
@@ -1791,8 +1795,10 @@ func Run(buildVersion string) (retErr error) {
 				sentryobs.CaptureBackground(ctx, reconcileErr, "lifecycle", "reconcile", map[string]string{"reason": "runtime"})
 			}
 			restore.done(stepRuntime)
-			if _, harnessRecErr := harnessCoord.ReconcileOnStartup(ctx); harnessRecErr != nil {
-				log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)
+			if harnessSnapErr == nil {
+				if _, harnessRecErr := harnessCoord.ReconcileCapturedRuns(ctx, preBootHarnessRuns); harnessRecErr != nil {
+					log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)
+				}
 			}
 			// A restore cut short by shutdown is not a startup measurement.
 			if ctx.Err() == nil {

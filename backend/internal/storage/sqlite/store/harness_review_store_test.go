@@ -1060,3 +1060,187 @@ func TestHarnessReviewKeepLockAndReleaseHarnessRunLock(t *testing.T) {
 		t.Fatalf("expected lock and handles released while preserving NEEDS_YOU, got %+v", released)
 	}
 }
+
+func TestHarnessReviewBlocksVerdictResubmissionWhenNeedsYou(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	sid := seedHarnessReviewSession(t, s, "proj-needs-you-block")
+
+	round, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-ny-1",
+		Stage:     sqlitestore.HarnessStageQA,
+		Revision:  "rev-ny-1",
+	})
+	if err != nil {
+		t.Fatalf("acquire run-ny-1: %v", err)
+	}
+
+	if _, err := s.MarkNeedsYouKeepLock(ctx, sid, "run-ny-1", "scope violation", []string{"outside.go"}); err != nil {
+		t.Fatalf("MarkNeedsYouKeepLock: %v", err)
+	}
+
+	// round.Status == RUNNING + NEEDS_YOU must reject both TransitionHarnessStage and CompleteHarnessRun.
+	if _, err := s.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+		SessionID:           sid,
+		RunID:               "run-ny-1",
+		QARoundID:           round.ID,
+		ExpectedRevision:    "rev-ny-1",
+		NextStage:           sqlitestore.HarnessStageFix,
+		PreviousRoundStatus: sqlitestore.HarnessRoundStatusQAFail,
+	}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+		t.Fatalf("expected ErrHarnessStaleRun from TransitionHarnessStage, got %v", err)
+	}
+	if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-ny-1",
+		QARoundID:        round.ID,
+		ExpectedRevision: "rev-ny-1",
+		Status:           sqlitestore.HarnessRoundStatusPass,
+		Summary:          "late pass",
+	}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+		t.Fatalf("expected ErrHarnessStaleRun from CompleteHarnessRun (qaRoundID), got %v", err)
+	}
+	// CompleteHarnessRun else branch (no QARoundID) must also reject NEEDS_YOU.
+	if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-ny-1",
+		ExpectedRevision: "rev-ny-1",
+		Status:           sqlitestore.HarnessRoundStatusPass,
+	}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+		t.Fatalf("expected ErrHarnessStaleRun from CompleteHarnessRun (no qaRoundID), got %v", err)
+	}
+
+	// round.Status != RUNNING + NEEDS_YOU must also reject replay in checkQARoundVerdictTx.
+	sid2 := seedHarnessReviewSession(t, s, "proj-needs-you-replay")
+	round2, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid2,
+		RunID:     "run-ny-2",
+		Stage:     sqlitestore.HarnessStageQA,
+		Revision:  "rev-ny-2",
+	})
+	if err != nil {
+		t.Fatalf("acquire run-ny-2: %v", err)
+	}
+	if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid2,
+		RunID:            "run-ny-2",
+		QARoundID:        round2.ID,
+		ExpectedRevision: "rev-ny-2",
+		Status:           sqlitestore.HarnessRoundStatusPass,
+		Summary:          "passed",
+	}); err != nil {
+		t.Fatalf("complete run-ny-2: %v", err)
+	}
+	if _, err := s.MarkNeedsYou(ctx, sid2, "post-pass violation", nil); err != nil {
+		t.Fatalf("MarkNeedsYou: %v", err)
+	}
+	if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid2,
+		RunID:            "run-ny-2",
+		QARoundID:        round2.ID,
+		ExpectedRevision: "rev-ny-2",
+		Status:           sqlitestore.HarnessRoundStatusPass,
+		Summary:          "passed",
+	}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+		t.Fatalf("expected ErrHarnessStaleRun on replay after NEEDS_YOU, got %v", err)
+	}
+}
+
+func TestHarnessReviewReconcileDoesNotBlockConcurrentQAPass(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	sidA := seedHarnessReviewSession(t, s, "proj-reconcile-a")
+	sidB := seedHarnessReviewSession(t, s, "proj-reconcile-b")
+
+	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sidA,
+		RunID:     "run-rec-a",
+		Stage:     sqlitestore.HarnessStageQA,
+		Revision:  "rev-a",
+		PID:       11111,
+	}); err != nil {
+		t.Fatalf("acquire sidA: %v", err)
+	}
+
+	inConfirm := make(chan struct{})
+	releaseConfirm := make(chan struct{})
+	reconcileDone := make(chan struct{})
+	var (
+		reconciled   []domain.SessionID
+		reconcileErr error
+	)
+
+	go func() {
+		defer close(reconcileDone)
+		reconciled, reconcileErr = s.ReconcileInterruptedHarnessRunsWithStartTime(ctx, func(state sqlitestore.HarnessReviewState) (bool, string) {
+			if state.SessionID == sidA {
+				close(inConfirm)
+				<-releaseConfirm
+			}
+			return true, ""
+		})
+	}()
+
+	select {
+	case <-inConfirm:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for confirmStopped")
+	}
+
+	// While session A is waiting inside confirmStopped, session B must acquire and complete QA_PASS without blocking.
+	type bResult struct {
+		state sqlitestore.HarnessReviewState
+		err   error
+	}
+	bDone := make(chan bResult, 1)
+	go func() {
+		roundB, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sidB,
+			RunID:     "run-rec-b",
+			Stage:     sqlitestore.HarnessStageQA,
+			Revision:  "rev-b",
+		})
+		if err != nil {
+			bDone <- bResult{err: err}
+			return
+		}
+		st, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+			SessionID:        sidB,
+			RunID:            "run-rec-b",
+			QARoundID:        roundB.ID,
+			ExpectedRevision: "rev-b",
+			Status:           sqlitestore.HarnessRoundStatusPass,
+			Summary:          "all checks passed",
+		})
+		bDone <- bResult{state: st, err: err}
+	}()
+
+	select {
+	case res := <-bDone:
+		if res.err != nil {
+			close(releaseConfirm)
+			t.Fatalf("session B concurrent QA_PASS failed: %v", res.err)
+		}
+		if res.state.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass || res.state.ActiveRunID != "" {
+			close(releaseConfirm)
+			t.Fatalf("expected session B QA_PASS with lock released, got %+v", res.state)
+		}
+	case <-time.After(5 * time.Second):
+		close(releaseConfirm)
+		t.Fatal("session B blocked while session A waited inside confirmStopped")
+	}
+
+	close(releaseConfirm)
+	select {
+	case <-reconcileDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for reconcile completion")
+	}
+	if reconcileErr != nil {
+		t.Fatalf("ReconcileInterruptedHarnessRunsWithStartTime: %v", reconcileErr)
+	}
+	if len(reconciled) != 1 || reconciled[0] != sidA {
+		t.Fatalf("expected [%s] reconciled, got %v", sidA, reconciled)
+	}
+}

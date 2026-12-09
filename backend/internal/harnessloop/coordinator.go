@@ -45,11 +45,16 @@ type ReviewStore interface {
 	CompleteHarnessRun(ctx context.Context, in store.CompleteHarnessRunInput) (store.HarnessReviewState, error)
 	MarkStale(ctx context.Context, sessionID domain.SessionID, currentRevision, reason string) (store.HarnessReviewState, error)
 	MarkStaleKeepLock(ctx context.Context, sessionID domain.SessionID, runID, currentRevision, reason string) (store.HarnessReviewState, error)
+	MarkStaleKeepLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID, expectedRevision, currentRevision, reason string) (store.HarnessReviewState, error)
 	ReleaseStaleHarnessRun(ctx context.Context, sessionID domain.SessionID, runID string) (store.HarnessReviewState, error)
 	ReleaseHarnessRunLock(ctx context.Context, sessionID domain.SessionID, runID string) (store.HarnessReviewState, error)
+	ReleaseHarnessRunLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID string) (store.HarnessReviewState, error)
 	MarkNeedsYou(ctx context.Context, sessionID domain.SessionID, reason string, violatingFiles []string) (store.HarnessReviewState, error)
 	MarkNeedsYouKeepLock(ctx context.Context, sessionID domain.SessionID, runID, reason string, violatingFiles []string) (store.HarnessReviewState, error)
+	MarkNeedsYouKeepLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID, expectedRevision, reason string, violatingFiles []string) (store.HarnessReviewState, error)
 	ReconcileInterruptedHarnessRuns(ctx context.Context, confirmStopped func(pid int) bool) ([]domain.SessionID, error)
+	SnapshotActiveHarnessRuns(ctx context.Context) ([]store.HarnessReviewState, error)
+	ReconcileHarnessRunsSnapshot(ctx context.Context, candidates []store.HarnessReviewState, confirmStopped func(state store.HarnessReviewState) (bool, string)) ([]domain.SessionID, error)
 	ReconcileInterruptedHarnessRunsWithStartTime(ctx context.Context, confirmStopped func(state store.HarnessReviewState) (bool, string)) ([]domain.SessionID, error)
 	GetProjectHarnessCommands(ctx context.Context, projectID domain.ProjectID) (string, string, error)
 	GetHarnessReviewSnapshot(ctx context.Context, sessionID domain.SessionID) (store.HarnessReviewSnapshot, error)
@@ -139,13 +144,34 @@ type Coordinator struct {
 	activeAutoFixRuns   map[domain.SessionID]string
 }
 
+// CaptureStartupRuns snapshots active review runs before the HTTP API opens so startup reconcile only touches pre-boot runs.
+func (c *Coordinator) CaptureStartupRuns(ctx context.Context) ([]store.HarnessReviewState, error) {
+	if c == nil || c.Store == nil {
+		return nil, errors.New("review store is required")
+	}
+	return c.Store.SnapshotActiveHarnessRuns(ctx)
+}
+
 // ReconcileOnStartup inspects interrupted review runs, verifies process identity and runtime handles,
 // kills the entire process tree if still alive, and clears locks only when confirmed stopped.
 func (c *Coordinator) ReconcileOnStartup(ctx context.Context) ([]domain.SessionID, error) {
 	if c == nil || c.Store == nil {
 		return nil, errors.New("review store is required")
 	}
-	return c.Store.ReconcileInterruptedHarnessRunsWithStartTime(ctx, func(state store.HarnessReviewState) (bool, string) {
+	candidates, err := c.Store.SnapshotActiveHarnessRuns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.ReconcileCapturedRuns(ctx, candidates)
+}
+
+// ReconcileCapturedRuns reconciles only pre-API runs captured by CaptureStartupRuns, waiting outside SQLite tx
+// and verifying run_id + qa_round_id in a short transaction before releasing each lock.
+func (c *Coordinator) ReconcileCapturedRuns(ctx context.Context, candidates []store.HarnessReviewState) ([]domain.SessionID, error) {
+	if c == nil || c.Store == nil {
+		return nil, errors.New("review store is required")
+	}
+	return c.Store.ReconcileHarnessRunsSnapshot(ctx, candidates, func(state store.HarnessReviewState) (bool, string) {
 		if state.ActivePID > 0 && IsProcessAlive(state.ActivePID) {
 			if state.ActivePIDStartedAt != nil && !state.ActivePIDStartedAt.IsZero() && !processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
 				// PID was recycled by the OS for an unrelated process; do not kill it.
@@ -555,7 +581,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		go func() {
 			defer close(watchDone)
 			WatchSessionWorktree(qaCtx, worktreePath, qaRev, c.watchDebounce(), func(newRev string) {
-				_, _ = c.Store.MarkStaleKeepLock(context.WithoutCancel(ctx), sid, runID, newRev, "worktree modified during QA")
+				_, _ = c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, qaRev, newRev, "worktree modified during QA")
 				cancelQA()
 			})
 		}()
@@ -722,6 +748,29 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 	}
 
 	qaRoundID := strings.TrimSpace(in.QARoundID)
+	if runID == "" {
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	}
+	if snapBefore.State.ReviewStatus == store.HarnessReviewStatusStale || snapBefore.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	}
+	if snapBefore.State.ActiveRunID != "" && snapBefore.State.ActiveRunID != runID {
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	}
+	if expectedRev != "" && snapBefore.State.CurrentRevision != "" && expectedRev != snapBefore.State.CurrentRevision {
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	}
+	if qaRoundID != "" && snapBefore.State.ActiveQARoundID != "" && qaRoundID != snapBefore.State.ActiveQARoundID {
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	}
+
+	isActiveQARound := snapBefore.State.ActiveRunID == runID &&
+		(strings.EqualFold(snapBefore.State.ActiveStage, store.HarnessStageQA) ||
+			strings.EqualFold(snapBefore.State.ActiveStage, store.HarnessStageReview))
+	if !isActiveQARound && qaRoundID == "" {
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	}
+
 	status := normalizeQAStatus(in.Status)
 	sess, found, sessErr := c.Store.GetSession(ctx, sid)
 	cleanupReq := QARequest{
@@ -734,39 +783,53 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 		cleanupReq.WorktreePath = sess.Metadata.WorkspacePath
 	}
 
-	if status == store.HarnessRoundStatusPass {
-		if sessErr != nil {
-			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, fmt.Sprintf("Cannot verify worktree before QA_PASS: %v", sessErr), nil)
-			_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, cleanupReq)
-			return store.HarnessReviewSnapshot{}, sessErr
-		}
-		if !found {
-			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, "Session not found when verifying worktree before QA_PASS", nil)
-			_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, cleanupReq)
-			return store.HarnessReviewSnapshot{}, ErrSessionNotFound
-		}
-		actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, sess.Metadata.WorkspacePath, expectedRev)
-		if revErr != nil {
-			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, fmt.Sprintf("Cannot verify worktree revision before QA_PASS: %v", revErr), nil)
-			_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, cleanupReq)
-			return store.HarnessReviewSnapshot{}, revErr
-		}
-		if drifted {
-			_, _ = c.Store.MarkStaleKeepLock(context.WithoutCancel(ctx), sid, runID, actualRev, "worktree modified before QA verdict")
-			_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, cleanupReq)
-			return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
-		}
-	} else if sessErr == nil && found && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
-		actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, sess.Metadata.WorkspacePath, expectedRev)
-		if revErr != nil {
-			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, fmt.Sprintf("Cannot verify worktree revision before QA verdict: %v", revErr), nil)
-			_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, cleanupReq)
-			return store.HarnessReviewSnapshot{}, revErr
-		}
-		if drifted {
-			_, _ = c.Store.MarkStaleKeepLock(context.WithoutCancel(ctx), sid, runID, actualRev, "worktree modified before QA verdict")
-			_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, cleanupReq)
-			return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+	if isActiveQARound {
+		if status == store.HarnessRoundStatusPass {
+			if sessErr != nil {
+				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, fmt.Sprintf("Cannot verify worktree before QA_PASS: %v", sessErr), nil); markErr != nil {
+					return store.HarnessReviewSnapshot{}, markErr
+				}
+				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				return store.HarnessReviewSnapshot{}, sessErr
+			}
+			if !found {
+				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, "Session not found when verifying worktree before QA_PASS", nil); markErr != nil {
+					return store.HarnessReviewSnapshot{}, markErr
+				}
+				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				return store.HarnessReviewSnapshot{}, ErrSessionNotFound
+			}
+			actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, sess.Metadata.WorkspacePath, expectedRev)
+			if revErr != nil {
+				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, fmt.Sprintf("Cannot verify worktree revision before QA_PASS: %v", revErr), nil); markErr != nil {
+					return store.HarnessReviewSnapshot{}, markErr
+				}
+				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				return store.HarnessReviewSnapshot{}, revErr
+			}
+			if drifted {
+				if _, markErr := c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, actualRev, "worktree modified before QA verdict"); markErr != nil {
+					return store.HarnessReviewSnapshot{}, markErr
+				}
+				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+			}
+		} else if sessErr == nil && found && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
+			actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, sess.Metadata.WorkspacePath, expectedRev)
+			if revErr != nil {
+				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, fmt.Sprintf("Cannot verify worktree revision before QA verdict: %v", revErr), nil); markErr != nil {
+					return store.HarnessReviewSnapshot{}, markErr
+				}
+				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				return store.HarnessReviewSnapshot{}, revErr
+			}
+			if drifted {
+				if _, markErr := c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, actualRev, "worktree modified before QA verdict"); markErr != nil {
+					return store.HarnessReviewSnapshot{}, markErr
+				}
+				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+			}
 		}
 	}
 
@@ -807,6 +870,20 @@ func cleanupAndRelease(ctx context.Context, st ReviewStore, cleanupFn func(conte
 	}
 	if runID != "" {
 		if _, err := st.ReleaseHarnessRunLock(ctx, sid, runID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func cleanupAndReleaseForRound(ctx context.Context, st ReviewStore, cleanupFn func(context.Context, QARequest) error, sid domain.SessionID, runID, qaRoundID string, req QARequest) error {
+	if cleanupFn != nil {
+		if err := cleanupFn(ctx, req); err != nil {
+			return err
+		}
+	}
+	if runID != "" {
+		if _, err := st.ReleaseHarnessRunLockForRound(ctx, sid, runID, qaRoundID); err != nil {
 			return err
 		}
 	}

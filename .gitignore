@@ -96,6 +96,23 @@ frontend/cloudflared/
 !.agents/skills/bug-triage/**
 !.agents/skills/pr-description/
 !.agents/skills/pr-description/**
+!.agents/skills/agent-orchestrate/
+.agents/skills/agent-orchestrate/*
+!.agents/skills/agent-orchestrate/SKILL.md
+!.agents/skills/agent-plan-executor/
+.agents/skills/agent-plan-executor/*
+!.agents/skills/agent-plan-executor/SKILL.md
+!.agents/skills/agent-qa-tester/
+.agents/skills/agent-qa-tester/*
+!.agents/skills/agent-qa-tester/SKILL.md
+!.agents/skills/agent-review-scorecard/
+.agents/skills/agent-review-scorecard/*
+!.agents/skills/agent-review-scorecard/SKILL.md
+!.agents/rules/
+.agents/rules/*
+!.agents/rules/harness-company-workflow.md
+!.agents/rules/harness-execution-contract.md
+!.agents/rules/harness-review-scorecard.md
 skills-lock.json
 
 # e2e pod gate: downloaded pod logs/traces (uploaded as CI artifacts, not committed)
