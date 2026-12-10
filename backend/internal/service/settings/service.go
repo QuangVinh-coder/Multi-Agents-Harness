@@ -40,6 +40,7 @@ type Store interface {
 type Snapshot struct {
 	HarnessDefaults        map[string]domain.HarnessDefault
 	DefaultSessionMode     domain.SessionMode
+	DefaultPermissionMode  domain.PermissionMode
 	ChatHibernationEnabled bool
 	// VersionRefresh moves idle open sessions to a harness release installed
 	// while they ran (Settings, General). On by default.
@@ -314,6 +315,38 @@ func (s *Service) DefaultSessionMode(ctx context.Context) domain.SessionMode {
 		return domain.DefaultSessionMode
 	}
 	return domain.NormalizeSessionMode(snapshot.DefaultSessionMode)
+}
+
+// DefaultPermissionModeStore persists the default permission mode for new sessions.
+type DefaultPermissionModeStore interface {
+	SetDefaultPermissionMode(ctx context.Context, mode domain.PermissionMode, now time.Time) error
+}
+
+// ErrDefaultPermissionModeUnsupported reports a store that cannot save the default permission mode.
+var ErrDefaultPermissionModeUnsupported = errors.New("default permission mode setting is not supported by this store")
+
+// DefaultPermissionMode resolves the app-level default permission mode for new sessions.
+func (s *Service) DefaultPermissionMode(ctx context.Context) domain.PermissionMode {
+	snapshot, err := s.store.GetAppSettings(ctx)
+	if err != nil {
+		return ""
+	}
+	return snapshot.DefaultPermissionMode
+}
+
+// SetDefaultPermissionMode changes the default permission mode for sessions created afterwards.
+func (s *Service) SetDefaultPermissionMode(ctx context.Context, mode domain.PermissionMode) (Snapshot, error) {
+	if mode != "" && !mode.Valid() {
+		return Snapshot{}, apierr.Invalid("PERMISSION_MODE_INVALID", `defaultPermissionMode must be "", "default", "accept-edits", "auto", or "bypass-permissions"`, nil)
+	}
+	store, ok := s.store.(DefaultPermissionModeStore)
+	if !ok {
+		return Snapshot{}, ErrDefaultPermissionModeUnsupported
+	}
+	if err := store.SetDefaultPermissionMode(ctx, mode, s.now()); err != nil {
+		return Snapshot{}, err
+	}
+	return s.Get(ctx)
 }
 
 // SetDefaultSessionMode changes the default for sessions created afterwards.

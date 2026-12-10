@@ -56,14 +56,27 @@ func (s *Service) prepareAgyOpeningModel(ctx context.Context, controller *Contro
 			Summary:        fmt.Sprintf("%s isn't available in Agy Chat. Using %s instead.", picked, live),
 			ProviderItemID: branchID + ":agy-model-fallback:" + picked + ":" + live,
 		}
+		reroute := domain.ConversationModelReroute{
+			FromModel: picked,
+			ToModel:   live,
+			Reason:    notice.Summary,
+			At:        s.now(),
+		}
 		// This controller is unpublished and has no projection goroutine yet.
 		controller.settings = next
 		controller.conversation.Settings = next
+		controller.conversation.ModelReroute = &reroute
 		return func(commitCtx context.Context) error {
 			if err := s.store.UpsertActivity(commitCtx, controller.conversation.ID, "", notice, s.now()); err != nil {
 				return errors.Errorf("record Agy model fallback notice: %w", err)
 			}
-			return controller.SetSettings(commitCtx, next)
+			if err := controller.SetSettings(commitCtx, next); err != nil {
+				return err
+			}
+			if err := s.store.RecordModelReroute(commitCtx, controller.conversation.ID, reroute); err != nil {
+				return errors.Errorf("record Agy model reroute: %w", err)
+			}
+			return nil
 		}, nil
 	}
 	return nil, nil

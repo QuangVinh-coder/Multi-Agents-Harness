@@ -131,6 +131,14 @@ type exitAgentCommander interface {
 	ExitAgent(context.Context, domain.SessionID) (domain.SessionRecord, error)
 }
 
+type readOnlyEnforceCommander interface {
+	EnforceReadOnly(context.Context, domain.SessionID) error
+}
+
+type liveSettingsReconciler interface {
+	ReconcileLiveSettings(context.Context, domain.SessionID, string, string) error
+}
+
 // taskPreparationRenewer keeps a held task preparation alive while the new
 // chat page uses its worktree. Optional so focused service fakes need not
 // implement it.
@@ -318,6 +326,10 @@ type Service struct {
 	// statusObserver sees every derived display status (session state
 	// telemetry). Nil disables it.
 	statusObserver func(domain.SessionRecord, domain.SessionStatus, time.Time)
+	// harnessRoleResolver resolves configured role routing (Provider, Model, Effort)
+	// when assigning workers or orchestrators to a project.
+	harnessRoleResolver           func(ctx context.Context, projectID, sessionID, role string) (provider, model, effort string, ok bool)
+	defaultPermissionModeResolver func(ctx context.Context) domain.PermissionMode
 }
 
 // SetStatusObserver registers a callback for every derived display status.
@@ -348,6 +360,51 @@ func (s *Service) SetGitHubRepositoryResolver(r ports.GitHubRepositoryResolver) 
 // then left empty.
 func (s *Service) SetPreferredProjectAgent(pick func(context.Context) domain.AgentHarness) {
 	s.preferredAgent = pick
+}
+
+// SetHarnessRoleResolver late-binds the configured Harness role routing lookup
+// (Provider -> Model -> Effort) used when assigning new worker/orchestrator tasks.
+func (s *Service) SetHarnessRoleResolver(resolve func(ctx context.Context, projectID, sessionID, role string) (provider, model, effort string, ok bool)) {
+	s.harnessRoleResolver = resolve
+}
+
+// SetDefaultPermissionModeResolver late-binds the app-level default permission mode lookup.
+func (s *Service) SetDefaultPermissionModeResolver(resolve func(ctx context.Context) domain.PermissionMode) {
+	s.defaultPermissionModeResolver = resolve
+}
+
+func (s *Service) applyHarnessRoleDefaults(ctx context.Context, cfg *ports.SpawnConfig) {
+	if s == nil || s.harnessRoleResolver == nil || cfg == nil || cfg.ProjectID == "" {
+		return
+	}
+	var role string
+	switch cfg.Kind {
+	case domain.KindWorker:
+		role = "EXECUTOR"
+	case domain.KindOrchestrator:
+		role = "ORCHESTRATOR"
+	default:
+		return
+	}
+	provider, model, effort, ok := s.harnessRoleResolver(ctx, string(cfg.ProjectID), "", role)
+	if !ok {
+		return
+	}
+	resolvedProvider := strings.TrimSpace(provider)
+	if cfg.Harness == "" && resolvedProvider != "" {
+		cfg.Harness = domain.AgentHarness(resolvedProvider)
+	}
+	if cfg.Harness != "" && resolvedProvider != "" && !strings.EqualFold(strings.TrimSpace(string(cfg.Harness)), resolvedProvider) {
+		// Explicit Owner provider differs from the role config's provider: do not inherit old model/effort.
+		return
+	}
+	if strings.TrimSpace(cfg.AgentConfig.Model) == "" && strings.TrimSpace(model) != "" {
+		cfg.AgentConfig.Model = strings.TrimSpace(model)
+	}
+	if strings.TrimSpace(cfg.AgentConfig.Effort) == "" && strings.TrimSpace(effort) != "" {
+		cfg.AgentConfig.Effort = strings.TrimSpace(effort)
+		cfg.EffortOverride = true
+	}
 }
 
 // projectRoleAgentFiller fills a project's empty role agents atomically.
@@ -637,12 +694,26 @@ func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		if err != nil {
 			return domain.Session{}, 0, 0, err
 		}
+		s.applyHarnessRoleDefaults(ctx, &cfg)
 		needsHarness := cfg.Harness == "" && roleHarness(project, cfg.Kind) == ""
 		project = s.fillMissingRoleAgents(ctx, project)
 		if needsHarness {
 			// A daemon-selected agent goes through the same launch checks as
 			// an explicit one.
 			cfg.Harness = roleHarness(project, cfg.Kind)
+		}
+		if cfg.AgentConfig.Permissions == "" && s.defaultPermissionModeResolver != nil {
+			hasProjectPerm := project.Config.AgentConfig.Permissions != ""
+			if cfg.Kind == domain.KindOrchestrator && project.Config.Orchestrator.AgentConfig.Permissions != "" {
+				hasProjectPerm = true
+			} else if cfg.Kind == domain.KindWorker && project.Config.Worker.AgentConfig.Permissions != "" {
+				hasProjectPerm = true
+			}
+			if !hasProjectPerm {
+				if defPerm := s.defaultPermissionModeResolver(ctx); defPerm != "" {
+					cfg.AgentConfig.Permissions = defPerm
+				}
+			}
 		}
 	} else {
 		if cfg.IssueID != "" || strings.TrimSpace(cfg.Branch) != "" {
@@ -1176,7 +1247,7 @@ func (s *Service) SpawnOrchestrator(
 	if err != nil {
 		return domain.Session{}, err
 	}
-	if err := s.verifyOrchestratorReplacement(project, sess); err != nil {
+	if err := s.verifyOrchestratorReplacement(ctx, project, sess); err != nil {
 		return domain.Session{}, err
 	}
 	return sess, nil
@@ -1196,14 +1267,20 @@ func (s *Service) sendRetireNotice(ctx context.Context, id domain.SessionID) err
 	return nil
 }
 
-func (s *Service) verifyOrchestratorReplacement(project domain.ProjectRecord, sess domain.Session) error {
+func (s *Service) verifyOrchestratorReplacement(ctx context.Context, project domain.ProjectRecord, sess domain.Session) error {
 	if sess.IsTerminated {
 		return orchestratorReplacementUnverified("new session %s is terminated", sess.ID)
 	}
 	if sess.Kind != domain.KindOrchestrator {
 		return orchestratorReplacementUnverified("new session %s has kind %q", sess.ID, sess.Kind)
 	}
-	if expected := project.Config.Orchestrator.Harness; expected != "" && sess.Harness != expected {
+	expected := project.Config.Orchestrator.Harness
+	if s.harnessRoleResolver != nil {
+		if provider, _, _, ok := s.harnessRoleResolver(ctx, string(project.ID), "", "ORCHESTRATOR"); ok && strings.TrimSpace(provider) != "" {
+			expected = domain.AgentHarness(strings.TrimSpace(provider))
+		}
+	}
+	if expected != "" && !strings.EqualFold(strings.TrimSpace(string(sess.Harness)), strings.TrimSpace(string(expected))) {
 		return orchestratorReplacementUnverified("new session %s uses harness %q, want %q", sess.ID, sess.Harness, expected)
 	}
 	expectedBranch := sessionmanager.DefaultOrchestratorBranch(serviceSessionPrefix(project), s.dataDir)
@@ -1325,6 +1402,25 @@ func (s *Service) ExitAgent(ctx context.Context, id domain.SessionID) (ExitAgent
 		return ExitAgentOutcome{}, err
 	}
 	return ExitAgentOutcome{Session: session}, nil
+}
+
+// EnforceReadOnly ensures the session is running (or will resume) under adapter-enforced
+// read-only workspace confinement for READ_ONLY audits.
+func (s *Service) EnforceReadOnly(ctx context.Context, id domain.SessionID) error {
+	manager, ok := s.manager.(readOnlyEnforceCommander)
+	if !ok {
+		return apierr.Conflict("READ_ONLY_ENFORCE_UNSUPPORTED", "This build cannot enforce read-only mode on an existing session", nil)
+	}
+	return manager.EnforceReadOnly(ctx, id)
+}
+
+// ReconcileLiveSettings reconciles locked Grant model/effort on a non-terminated session.
+func (s *Service) ReconcileLiveSettings(ctx context.Context, id domain.SessionID, model, effort string) error {
+	reconciler, ok := s.manager.(liveSettingsReconciler)
+	if !ok {
+		return apierr.Conflict("RECONCILE_LIVE_SETTINGS_UNSUPPORTED", "This build cannot reconcile settings on a live session", nil)
+	}
+	return reconciler.ReconcileLiveSettings(ctx, id, model, effort)
 }
 
 // ResumeAgent relaunches an exited agent without restoring a terminated
@@ -2234,6 +2330,8 @@ func mapSessionError(err error) error {
 		return nil
 	case errors.Is(err, sessionmanager.ErrNotFound):
 		return apierr.NotFound("SESSION_NOT_FOUND", "Unknown session")
+	case errors.Is(err, ports.ErrChatWorkspaceMissing):
+		return apierr.Conflict("SESSION_WORKSPACE_MISSING", "Không tìm thấy thư mục worktree của phiên này (có thể đã bị xóa).", nil)
 	case errors.Is(err, ErrPRNotOpen):
 		return apierr.Conflict("PR_NOT_OPEN", "PR is not open", nil)
 	case errors.Is(err, ports.ErrAgentAccountUnknown):

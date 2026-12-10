@@ -684,6 +684,9 @@ func (b PreparedBatch) Render() string {
 		for _, output := range report.Outputs {
 			fmt.Fprintf(&out, "\n%s: %s", output.Kind, output.Reference)
 		}
+		if state == "done" {
+			fmt.Fprintf(&out, "\nNext: run `ao harness-review run %s --scope \"<READ_ONLY_or_explicit_files>\"` to start independent read-only QA on this original card (use `--scope READ_ONLY` for read-only audits; never use `**`, do not treat `done` as final QA, and do not spawn a `[QA]` worker).", report.SessionID)
+		}
 	}
 	if b.UndeliveredReports > 0 {
 		if b.UndeliveredReports == 1 {

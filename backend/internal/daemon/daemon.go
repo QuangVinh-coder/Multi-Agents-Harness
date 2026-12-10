@@ -949,6 +949,20 @@ func Run(buildVersion string) (retErr error) {
 	// when no launchable agent is found, empty roles stay empty so the next
 	// start fills them once an agent is installed.
 	sessionSvc.SetPreferredProjectAgent(preferredProjectAgent(agentSvc))
+	sessionSvc.SetHarnessRoleResolver(func(resolveCtx context.Context, projectID, sessionID, role string) (string, string, string, bool) {
+		lookup := role
+		if strings.EqualFold(lookup, "QA") {
+			lookup = "TESTER"
+		}
+		cfg, cfgErr := store.ResolveRoleConfig(resolveCtx, projectID, sessionID, lookup)
+		if cfgErr != nil {
+			return "", "", "", false
+		}
+		return strings.TrimSpace(cfg.Provider), strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.Effort), true
+	})
+	if settingsSvc != nil {
+		sessionSvc.SetDefaultPermissionModeResolver(settingsSvc.DefaultPermissionMode)
+	}
 	go projectSvc.WarmCanonicalRepos(ctx)
 	reportSessions, ok := sessMgr.(reportSemanticSession)
 	if !ok {
@@ -963,7 +977,8 @@ func Run(buildVersion string) (retErr error) {
 		return err
 	}
 	var reportCoordinator *reportsvc.Coordinator
-	reportSvc := reportsvc.New(reportsvc.Deps{Store: store, Artifacts: chatSvc, OnCreated: func(domain.ReportRecord) {
+	reportSvc := reportsvc.New(reportsvc.Deps{Store: store, Artifacts: chatSvc, OnCreated: func(rec domain.ReportRecord) {
+		syncHarnessBlockerFromReport(store, rec, log)
 		if reportCoordinator != nil {
 			reportCoordinator.Wake()
 		}
@@ -1063,6 +1078,11 @@ func Run(buildVersion string) (retErr error) {
 	sessMgr.SetVersionRefreshPolicy(func() sessionmanager.VersionRefreshPolicy {
 		return versionRefreshPolicy(ctx, cfg, settingsSvc)
 	})
+	if roMgr, ok := sessMgr.(interface {
+		SetReadOnlyAuditStore(sessionmanager.ReadOnlyAuditStore)
+	}); ok {
+		roMgr.SetReadOnlyAuditStore(&harnessReadOnlyAuditStore{store: store, log: log})
+	}
 	chatSvc.SetVersionSwitchObserver(sessMgr.ObserveChatVersionSwitch)
 	systemInstall.SetOnSucceeded(func(target systeminstall.Target) {
 		harness, ok := installedAgentHarness(target)
@@ -1358,15 +1378,23 @@ func Run(buildVersion string) (retErr error) {
 		harnessROChecker = roc
 	}
 	harnessCoord := &harnessloop.Coordinator{
-		Store:               store,
-		Broadcaster:         cdcPipe.Broadcaster,
-		CDCSource:           store,
-		Access:              agentTokens,
-		ReadOnlyChecker:     harnessROChecker,
-		ConfirmRunStoppedFn: buildHarnessConfirmRunStoppedFn(cfg.DataDir, harnessReviewerLauncher, runtimeAdapter, chatSvc, sessionSvc),
-		CleanupReviewerFn:   buildHarnessCleanupReviewerFn(store, cfg.DataDir, harnessReviewerLauncher),
-		DefaultAutoFixFn:    buildHarnessAutoFixFn(store, sessionSvc, log),
-		DefaultAutoQAFn:     buildHarnessAutoQAFn(store, harnessReviewerLauncher, harnessROChecker, getHarnessBaseURL),
+		Store:                    store,
+		Broadcaster:              cdcPipe.Broadcaster,
+		CDCSource:                store,
+		Access:                   agentTokens,
+		ReadOnlyChecker:          harnessROChecker,
+		ExecutorReadOnlyChecker:  buildHarnessExecutorReadOnlyChecker(store, chatSvc),
+		ConfirmRunStoppedFn:      buildHarnessConfirmRunStoppedFn(cfg.DataDir, harnessReviewerLauncher, runtimeAdapter, chatSvc, sessionSvc),
+		CleanupReviewerFn:        buildHarnessCleanupReviewerFn(store, cfg.DataDir, harnessReviewerLauncher),
+		DefaultInitialExecFn:     buildHarnessInitialExecFn(cfg.DataDir, store, sessionSvc, chatSvc, log),
+		DefaultAutoFixFn:         buildHarnessAutoFixFn(store, sessionSvc, log),
+		DefaultAutoQAFn:          buildHarnessAutoQAFn(store, harnessReviewerLauncher, harnessROChecker, getHarnessBaseURL),
+		DefaultVerifyQARealAppFn: buildHarnessVerifyQARealAppFn(store),
+	}
+	fullAutoMgr := &harnessloop.FullAutoManager{
+		Store:           store,
+		Coordinator:     harnessCoord,
+		MergeBranchesFn: buildHarnessMergeBranchesFn(store, log),
 	}
 	preBootHarnessRuns, harnessSnapErr := harnessCoord.CaptureStartupRuns(ctx)
 	if harnessSnapErr != nil {
@@ -1628,9 +1656,13 @@ func Run(buildVersion string) (retErr error) {
 		Devices:                  deviceSvc,
 		SessionCapabilities:      browserAuthority,
 		ShellPreviewCapabilities: shellTermSvc,
-		HarnessGrants:            store,
+		HarnessGrants: store,
+		OnHarnessGrantApproved: func(ctx context.Context, sid string) {
+			dispatchPendingGrantQA(ctx, store, sessionSvc, domain.SessionID(sid), harnessGrantBootID(cfg.AppRunID), log)
+		},
 		HarnessReviewStore:       store,
 		HarnessReview:            harnessCoord,
+		HarnessFullAuto:          fullAutoMgr,
 		HarnessEvents:            cdcPipe.Broadcaster,
 	})
 	if err != nil {
@@ -1800,6 +1832,10 @@ func Run(buildVersion string) (retErr error) {
 					log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)
 				}
 			}
+			if faRecErr := fullAutoMgr.RecoverOnStartup(ctx); faRecErr != nil {
+				log.Warn("recover active full auto batches", "err", faRecErr)
+			}
+			recoverPendingGrantQAs(ctx, store, sessionSvc, harnessGrantBootID(cfg.AppRunID), log)
 			// A restore cut short by shutdown is not a startup measurement.
 			if ctx.Err() == nil {
 				emitStartupSteps(telemetrySink, daemonStartupReconciledEvent, restore, daemonReconcileTotal)
@@ -2423,20 +2459,390 @@ func claudeModelGate(ctx context.Context, agentID string, catalog ports.AgentMod
 	return claudecodeagent.GateModelCatalog(ctx, binary, catalog)
 }
 
-func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionService, log *slog.Logger) func(ctx context.Context, req harnessloop.FixRequest) error {
+func syncHarnessBlockerFromReport(store *sqlite.Store, rec domain.ReportRecord, log *slog.Logger) {
+	if store == nil {
+		return
+	}
+	if rec.State != domain.ReportNeedsInput && rec.State != domain.ReportStuck {
+		return
+	}
+	reason := strings.TrimSpace(rec.Note)
+	if reason == "" {
+		reason = strings.TrimSpace(rec.Message)
+	}
+	if reason == "" {
+		reason = "Task needs input (" + string(rec.State) + ")"
+	}
+	rctx := context.Background()
+	snap, err := store.GetHarnessReviewSnapshot(rctx, rec.SessionID)
+	if err == nil && snap.State.ReviewStatus == sqlitestore.HarnessReviewStatusNeedsYou && strings.TrimSpace(snap.State.NeedsYouReason) == reason {
+		return
+	}
+	if err == nil && strings.TrimSpace(snap.State.ActiveRunID) != "" {
+		if _, mErr := store.MarkNeedsYouKeepLock(rctx, rec.SessionID, snap.State.ActiveRunID, reason, nil); mErr != nil && log != nil {
+			log.Warn("mark harness needs_you keep lock from report failed", "sessionId", rec.SessionID, "err", mErr)
+		}
+		return
+	}
+	if _, mErr := store.MarkNeedsYou(rctx, rec.SessionID, reason, nil); mErr != nil && log != nil {
+		log.Warn("mark harness needs_you from report failed", "sessionId", rec.SessionID, "err", mErr)
+	}
+}
+
+type readOnlyAuditSessionEnforcer interface {
+	EnforceReadOnly(ctx context.Context, id domain.SessionID) error
+}
+
+type harnessReadOnlyAuditStore struct {
+	store *sqlite.Store
+	log   *slog.Logger
+}
+
+func (s *harnessReadOnlyAuditStore) AttachReadOnlyAuditGrant(ctx context.Context, sessionID domain.SessionID, scope, model, baseRevision string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = "READ_ONLY"
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		model = "default"
+	}
+	_, err := s.store.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:    sessionID,
+		Scope:        scope,
+		Role:         "EXECUTOR",
+		Model:        model,
+		Phase:        sqlitestore.HarnessPhase2,
+		BaseRevision: strings.TrimSpace(baseRevision),
+	})
+	return err
+}
+
+func (s *harnessReadOnlyAuditStore) MarkReadOnlyUnsupportedNeedsYou(ctx context.Context, sessionID domain.SessionID, reason string) error {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	_, err := s.store.MarkNeedsYou(ctx, sessionID, strings.TrimSpace(reason), nil)
+	return err
+}
+
+func (s *harnessReadOnlyAuditStore) IsReadOnlyAuditSession(ctx context.Context, sessionID domain.SessionID) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	grant, err := s.store.GetHarnessGrant(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	return harnessloop.IsReadOnlyAuditScope(grant.Scope)
+}
+
+type harnessExecutorReadOnlyChecker struct {
+	store   *sqlite.Store
+	chatSvc *chatsvc.Service
+}
+
+func buildHarnessExecutorReadOnlyChecker(store *sqlite.Store, chatSvc *chatsvc.Service) harnessloop.ExecutorReadOnlyChecker {
+	if chatSvc == nil {
+		return nil
+	}
+	return &harnessExecutorReadOnlyChecker{store: store, chatSvc: chatSvc}
+}
+
+func (c *harnessExecutorReadOnlyChecker) CheckExecutorReadOnly(ctx context.Context, sessionID domain.SessionID, provider string) error {
+	if c == nil || c.chatSvc == nil {
+		return fmt.Errorf("chat service unavailable; cannot enforce read-only mode")
+	}
+	harnessName := strings.TrimSpace(provider)
+	if c.store != nil {
+		if sess, ok, err := c.store.GetSession(ctx, sessionID); err == nil && ok {
+			if harnessName == "" {
+				harnessName = string(sess.Harness)
+			}
+			mode := domain.NormalizeSessionMode(sess.Mode)
+			if mode != domain.SessionModeChat {
+				return fmt.Errorf("session mode %q does not enforce adapter-level read-only confinement; use Chat mode with a read-only-capable adapter", mode)
+			}
+		}
+	}
+	if harnessName == "" {
+		return fmt.Errorf("executor provider is empty; cannot verify read-only adapter support")
+	}
+	return c.chatSvc.PreflightReadOnlyChat(ctx, domain.AgentHarness(harnessName))
+}
+
+func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc controllers.SessionService, chatSvc *chatsvc.Service, log *slog.Logger) func(ctx context.Context, req harnessloop.InitialExecRequest) error {
 	if sessionSvc == nil {
 		return nil
 	}
-	return func(ctx context.Context, req harnessloop.FixRequest) error {
+	return func(ctx context.Context, req harnessloop.InitialExecRequest) error {
+		var grant sqlitestore.HarnessGrant
+		var hasGrant bool
 		if store != nil {
-			grant, gErr := store.GetHarnessGrant(ctx, req.SessionID)
+			var gErr error
+			grant, gErr = store.GetHarnessGrant(ctx, req.SessionID)
 			if gErr != nil {
 				return gErr
 			}
 			if err := grant.ValidateApprovedForRun(); err != nil {
 				return err
 			}
+			hasGrant = true
 		}
+		target := resolveExecutorRoleTarget(ctx, store, req.SessionID, grant, hasGrant, req.ExecutorProvider, req.ExecutorModel, req.ExecutorEffort)
+		readOnlyAudit := harnessloop.IsReadOnlyAuditScope(req.Scope)
+		if !readOnlyAudit && hasGrant {
+			readOnlyAudit = harnessloop.IsReadOnlyAuditScope(grant.Scope)
+		}
+		if readOnlyAudit {
+			if chatSvc != nil {
+				roHarness := target.provider
+				if roHarness == "" {
+					if sess, getErr := sessionSvc.Get(ctx, req.SessionID); getErr == nil {
+						roHarness = string(sess.Harness)
+					}
+				}
+				if roErr := (&harnessExecutorReadOnlyChecker{store: store, chatSvc: chatSvc}).CheckExecutorReadOnly(ctx, req.SessionID, roHarness); roErr != nil {
+					return fmt.Errorf("adapter read-only enforcement unavailable: %w", roErr)
+				}
+			}
+			if enforcer, ok := sessionSvc.(readOnlyAuditSessionEnforcer); ok {
+				if roErr := enforcer.EnforceReadOnly(ctx, req.SessionID); roErr != nil {
+					return fmt.Errorf("enforce read-only executor mode: %w", roErr)
+				}
+			}
+		}
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 2*time.Minute); err != nil {
+			return fmt.Errorf("wait for executor idle before initial exec: %w", err)
+		}
+		var taskPrompt, taskTitle string
+		if sess, getErr := sessionSvc.Get(ctx, req.SessionID); getErr == nil {
+			taskTitle = strings.TrimSpace(sess.DisplayName)
+			taskPrompt = strings.TrimSpace(sess.Metadata.Prompt)
+		}
+		var convID, prevTurnID string
+		if store != nil {
+			if conv, err := store.ConversationForSession(ctx, req.SessionID); err == nil {
+				convID = conv.ID
+				if turn, turnErr := store.LatestConversationTurn(ctx, convID); turnErr == nil {
+					prevTurnID = turn.ID
+				}
+			}
+		}
+		var b strings.Builder
+		if readOnlyAudit {
+			b.WriteString("Run this task in READ-ONLY audit mode (scope: READ_ONLY, adapter-enforced read-only sandbox).\n")
+			b.WriteString("The adapter sandbox blocks all workspace file writes. Follow the task instructions literally and report the actual command/tool results.\n")
+		} else {
+			b.WriteString("Begin implementing the assigned task within your approved Grant scope.\n")
+			if strings.TrimSpace(req.Scope) != "" {
+				fmt.Fprintf(&b, "AllowedFiles scope: %s\n", req.Scope)
+			}
+		}
+		if strings.TrimSpace(req.BaseRevision) != "" {
+			fmt.Fprintf(&b, "Base revision: %s\n", req.BaseRevision)
+		}
+		if taskTitle != "" {
+			fmt.Fprintf(&b, "Task: %s\n", taskTitle)
+		}
+		if taskPrompt != "" {
+			fmt.Fprintf(&b, "Task instructions:\n%s\n", taskPrompt)
+		}
+		if readOnlyAudit {
+			b.WriteString("Complete the read-only inspection/verification, report findings via `ao report --done --note \"<summary>\"` (or `ao report --needs-input --note \"<reason>\"` if blocked), and stop.")
+		} else {
+			b.WriteString("Verify required connectors are available in this session before editing; if any required connector is missing or unauthenticated, report it via `ao report --needs-input --note \"<reason>\"` and stop.\n")
+			b.WriteString("Implement and run local verification within scope, then stop so lint/test and independent QA can review.")
+		}
+		if log != nil {
+			log.Info("harness initial executor starting", "sessionId", req.SessionID, "provider", req.ExecutorProvider, "model", req.ExecutorModel, "readOnly", readOnlyAudit)
+		}
+		if err := sendSessionPromptWithResume(ctx, sessionSvc, req.SessionID, b.String(), target, log); err != nil {
+			return fmt.Errorf("session send initial exec: %w", err)
+		}
+		if store != nil && req.RunID != "" && dataDir != "" {
+			if pid, alive := persistenthost.HostPID(dataDir, string(req.SessionID)); alive && pid > 0 {
+				startedAt, ok := processalive.StartTime(pid)
+				if !ok {
+					startedAt = time.Now().UTC()
+				}
+				_ = store.UpdateActiveHarnessPID(ctx, req.SessionID, req.RunID, pid, startedAt)
+			}
+		}
+		if convID != "" {
+			return waitForConversationTurnTerminal(ctx, store, convID, prevTurnID, 15*time.Minute)
+		}
+		return waitForSessionIdle(ctx, sessionSvc, req.SessionID, 15*time.Minute)
+	}
+}
+
+func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
+	return func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
+		baseRev := ""
+		if store != nil {
+			if grant, gErr := store.GetHarnessGrant(ctx, req.SessionID); gErr == nil {
+				baseRev = strings.TrimSpace(grant.BaseRevision)
+			}
+		}
+		changed, err := harnessloop.ListWorktreeChangedFiles(ctx, req.WorktreePath, baseRev)
+		if err != nil {
+			return err
+		}
+		needsRealApp := false
+		for _, f := range changed {
+			lf := strings.ToLower(f)
+			if strings.Contains(lf, "frontend/") || strings.HasSuffix(lf, ".tsx") || strings.HasSuffix(lf, ".ts") ||
+				strings.HasPrefix(lf, "controllers/") || strings.Contains(lf, "/controllers/") ||
+				strings.HasPrefix(lf, "service/") || strings.Contains(lf, "/service/") {
+				needsRealApp = true
+				break
+			}
+		}
+		if !needsRealApp {
+			return nil
+		}
+		if strings.TrimSpace(req.QARoundID) == "" || strings.TrimSpace(req.Revision) == "" {
+			return fmt.Errorf("missing qaRoundId or revision for daemon real-app verification")
+		}
+		if _, drifted, rErr := harnessloop.VerifyWorktreeRevision(ctx, req.WorktreePath, req.Revision); rErr != nil {
+			return fmt.Errorf("verify revision before real-app test: %w", rErr)
+		} else if drifted {
+			return fmt.Errorf("worktree revision drifted during daemon real-app verification")
+		}
+		if store == nil {
+			return fmt.Errorf("store unavailable to resolve project real-app test command")
+		}
+		sess, found, sErr := store.GetSession(ctx, req.SessionID)
+		if sErr != nil || !found {
+			return fmt.Errorf("session not found for real-app verification")
+		}
+		realAppCmd, cmdErr := store.GetProjectRealAppTestCommand(ctx, sess.ProjectID)
+		if cmdErr != nil || strings.TrimSpace(realAppCmd) == "" {
+			return fmt.Errorf("missing Owner project real_app_test_cmd for daemon real-app verification")
+		}
+		tmpDataDir, mkErr := os.MkdirTemp("", "ao-qa-realapp-*")
+		if mkErr != nil {
+			return fmt.Errorf("create isolated temp data dir for real-app test: %w", mkErr)
+		}
+		defer os.RemoveAll(tmpDataDir)
+
+		isoEnv := []string{
+			"AO_DATA_DIR=" + tmpDataDir,
+			"AO_RUN_FILE=" + filepath.Join(tmpDataDir, "running.json"),
+			"HARNESS_DATA_DIR=" + tmpDataDir,
+		}
+		testRes, runErr := harnessloop.RunLintTestWithEnv(ctx, req.WorktreePath, "", realAppCmd, isoEnv, 5*time.Minute, nil)
+		if runErr != nil {
+			return fmt.Errorf("daemon real-app test execution failed: %w", runErr)
+		}
+		if !testRes.Passed {
+			return fmt.Errorf("daemon real-app test failed for round %s revision %s", req.QARoundID, req.Revision)
+		}
+		if _, drifted, rErr := harnessloop.VerifyWorktreeRevision(ctx, req.WorktreePath, req.Revision); rErr != nil {
+			return fmt.Errorf("verify revision after real-app test: %w", rErr)
+		} else if drifted {
+			return fmt.Errorf("worktree revision drifted after daemon real-app verification")
+		}
+		if recErr := store.RecordHarnessRealAppVerification(ctx, req.SessionID, req.QARoundID, req.Revision); recErr != nil {
+			return fmt.Errorf("record daemon real-app verification: %w", recErr)
+		}
+		return nil
+	}
+}
+
+func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger) func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string) error {
+	return func(ctx context.Context, projectID domain.ProjectID, _ []string) error {
+		if store == nil {
+			return nil
+		}
+		snap, err := store.GetLatestHarnessFullAutoSnapshot(ctx, projectID)
+		if err != nil || snap.Run == nil {
+			return err
+		}
+		targetWT := ""
+		for _, it := range snap.Items {
+			if it.IsIntegration && strings.TrimSpace(it.WorktreePath) != "" {
+				targetWT = filepath.Clean(strings.TrimSpace(it.WorktreePath))
+				break
+			}
+		}
+		if targetWT == "" {
+			if proj, ok, pErr := store.GetProject(ctx, string(projectID)); pErr == nil && ok && strings.TrimSpace(proj.Path) != "" {
+				targetWT = filepath.Clean(strings.TrimSpace(proj.Path))
+			}
+		}
+		if targetWT == "" {
+			return fmt.Errorf("integration target worktree not found for project %s", projectID)
+		}
+		seenCommits := map[string]struct{}{}
+		for _, it := range snap.Items {
+			if it.IsIntegration || it.Status != sqlitestore.FullAutoItemDone {
+				continue
+			}
+			wt := strings.TrimSpace(it.WorktreePath)
+			if wt == "" {
+				continue
+			}
+			wt = filepath.Clean(wt)
+			if wt == targetWT {
+				continue
+			}
+			commitSHA := strings.TrimSpace(it.HandoffRevision)
+			if commitSHA == "" {
+				return fmt.Errorf("handoff revision is empty for completed item %s (%s)", it.SessionID, wt)
+			}
+			catCmd := exec.CommandContext(ctx, "git", "-C", wt, "cat-file", "-e", commitSHA+"^{commit}")
+			if out, cErr := catCmd.CombinedOutput(); cErr != nil {
+				return fmt.Errorf("invalid handoff revision %q for item %s (%s): %v (%s)", commitSHA, it.SessionID, wt, cErr, strings.TrimSpace(string(out)))
+			}
+			if _, ok := seenCommits[commitSHA]; ok {
+				continue
+			}
+			seenCommits[commitSHA] = struct{}{}
+			if targetCatErr := exec.CommandContext(ctx, "git", "-C", targetWT, "cat-file", "-e", commitSHA+"^{commit}").Run(); targetCatErr != nil {
+				fetchCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "fetch", wt, commitSHA)
+				if out, fErr := fetchCmd.CombinedOutput(); fErr != nil {
+					return fmt.Errorf("fetch %s (%s) into %s failed: %v (%s)", wt, commitSHA, targetWT, fErr, strings.TrimSpace(string(out)))
+				}
+			}
+			mergeCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "merge", "--no-edit", commitSHA)
+			if out, mErr := mergeCmd.CombinedOutput(); mErr != nil {
+				_ = exec.CommandContext(ctx, "git", "-C", targetWT, "merge", "--abort").Run()
+				return fmt.Errorf("merge %s (%s) into %s failed: %v (%s)", wt, commitSHA, targetWT, mErr, strings.TrimSpace(string(out)))
+			}
+			if log != nil {
+				log.Info("harness full auto merged handoff revision", "projectId", projectID, "sessionId", it.SessionID, "source", wt, "commit", commitSHA, "target", targetWT)
+			}
+		}
+		return nil
+	}
+}
+
+func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionService, log *slog.Logger) func(ctx context.Context, req harnessloop.FixRequest) error {
+	if sessionSvc == nil {
+		return nil
+	}
+	return func(ctx context.Context, req harnessloop.FixRequest) error {
+		var grant sqlitestore.HarnessGrant
+		var hasGrant bool
+		if store != nil {
+			var gErr error
+			grant, gErr = store.GetHarnessGrant(ctx, req.SessionID)
+			if gErr != nil {
+				return gErr
+			}
+			if err := grant.ValidateApprovedForRun(); err != nil {
+				return err
+			}
+			if harnessloop.IsReadOnlyAuditScope(grant.Scope) {
+				return fmt.Errorf("auto-fix is disabled for READ_ONLY audit grant on session %s", req.SessionID)
+			}
+			hasGrant = true
+		}
+		target := resolveExecutorRoleTarget(ctx, store, req.SessionID, grant, hasGrant, req.ExecutorProvider, req.ExecutorModel, req.ExecutorEffort)
 		if log != nil {
 			log.Info("harness auto-fix starting", "sessionId", req.SessionID, "stage", req.Stage, "revision", req.Revision)
 		}
@@ -2477,7 +2883,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 		if log != nil {
 			log.Info("harness auto-fix sending prompt", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)
 		}
-		if err := sessionSvc.Send(ctx, req.SessionID, b.String(), nil); err != nil {
+		if err := sendSessionPromptWithResume(ctx, sessionSvc, req.SessionID, b.String(), target, log); err != nil {
 			return fmt.Errorf("session send: %w", err)
 		}
 		if convID != "" {
@@ -2531,6 +2937,138 @@ func waitForConversationTurnTerminal(ctx context.Context, store *sqlite.Store, c
 	}
 }
 
+type executorRoleTarget struct {
+	provider string
+	model    string
+	effort   string
+}
+
+func resolveExecutorRoleTarget(ctx context.Context, store *sqlite.Store, sid domain.SessionID, grant sqlitestore.HarnessGrant, hasGrant bool, provider, model, effort string) executorRoleTarget {
+	t := executorRoleTarget{
+		provider: strings.TrimSpace(provider),
+		model:    strings.TrimSpace(model),
+		effort:   strings.TrimSpace(effort),
+	}
+	lockedExec := false
+	if hasGrant {
+		if locked, ok := grant.LockedRoleConfig("EXECUTOR"); ok {
+			lockedExec = true
+			if p := strings.TrimSpace(locked.Provider); p != "" {
+				if t.provider != "" && !strings.EqualFold(p, t.provider) {
+					t.model = ""
+					t.effort = ""
+				}
+				t.provider = p
+			}
+			if m := strings.TrimSpace(locked.Model); m != "" {
+				t.model = m
+			}
+			if e := strings.TrimSpace(locked.Effort); e != "" {
+				t.effort = e
+			}
+		}
+	}
+	if store != nil && !lockedExec && (t.provider == "" || t.model == "" || t.effort == "") {
+		if cfg, err := store.ResolveRoleConfig(ctx, "", string(sid), "EXECUTOR"); err == nil {
+			if t.provider == "" {
+				t.provider = strings.TrimSpace(cfg.Provider)
+			}
+			if t.provider == "" || strings.EqualFold(strings.TrimSpace(cfg.Provider), t.provider) {
+				if t.model == "" {
+					t.model = strings.TrimSpace(cfg.Model)
+				}
+				if t.effort == "" {
+					t.effort = strings.TrimSpace(cfg.Effort)
+				}
+			}
+		}
+	}
+	return t
+}
+
+func executorSessionConfigMismatch(sess domain.Session, target executorRoleTarget) (providerMismatch, modelMismatch, effortMismatch bool) {
+	if target.provider != "" && !strings.EqualFold(strings.TrimSpace(string(sess.Harness)), target.provider) {
+		providerMismatch = true
+	}
+	if target.model != "" && strings.TrimSpace(sess.Metadata.Model) != target.model {
+		modelMismatch = true
+	}
+	if target.effort != "" && strings.TrimSpace(sess.Metadata.Effort) != target.effort {
+		effortMismatch = true
+	}
+	return providerMismatch, modelMismatch, effortMismatch
+}
+
+func ensureExecutorSessionConfig(ctx context.Context, sessionSvc controllers.SessionService, sid domain.SessionID, target executorRoleTarget, log *slog.Logger) error {
+	if target == (executorRoleTarget{}) {
+		return nil
+	}
+	sess, err := sessionSvc.Get(ctx, sid)
+	if err != nil {
+		return fmt.Errorf("read executor session %s: %w", sid, err)
+	}
+	provMismatch, modelMismatch, effortMismatch := executorSessionConfigMismatch(sess, target)
+	if !provMismatch && !modelMismatch && !effortMismatch {
+		return nil
+	}
+	if provMismatch {
+		return fmt.Errorf("executor session provider %q does not match locked Grant config %q (model=%q effort=%q); manual switch required", sess.Harness, target.provider, target.model, target.effort)
+	}
+	if log != nil {
+		log.Info("reconciling executor session config to locked Grant", "sessionId", sid, "haveModel", sess.Metadata.Model, "haveEffort", sess.Metadata.Effort, "wantModel", target.model, "wantEffort", target.effort)
+	}
+	if _, rErr := sessionSvc.RestoreWithSettings(ctx, sid, sessionmanager.RestoreSettings{
+		Model:  target.model,
+		Effort: target.effort,
+	}); rErr != nil {
+		if reconciler, ok := sessionSvc.(interface {
+			ReconcileLiveSettings(context.Context, domain.SessionID, string, string) error
+		}); ok && (errors.Is(rErr, sessionmanager.ErrNotRestorable) || strings.Contains(strings.ToLower(rErr.Error()), "not restorable")) {
+			if recErr := reconciler.ReconcileLiveSettings(ctx, sid, target.model, target.effort); recErr != nil {
+				return fmt.Errorf("executor session config mismatch (have provider=%q model=%q effort=%q, want provider=%q model=%q effort=%q): reconcile live settings failed: %w", sess.Harness, sess.Metadata.Model, sess.Metadata.Effort, target.provider, target.model, target.effort, recErr)
+			}
+		} else {
+			return fmt.Errorf("executor session config mismatch (have provider=%q model=%q effort=%q, want provider=%q model=%q effort=%q): restore with settings failed: %w", sess.Harness, sess.Metadata.Model, sess.Metadata.Effort, target.provider, target.model, target.effort, rErr)
+		}
+	}
+	updated, err := sessionSvc.Get(ctx, sid)
+	if err != nil {
+		return fmt.Errorf("re-read executor session %s after restore: %w", sid, err)
+	}
+	provMismatch, modelMismatch, effortMismatch = executorSessionConfigMismatch(updated, target)
+	if provMismatch || modelMismatch || effortMismatch {
+		return fmt.Errorf("executor session config mismatch after restore (have provider=%q model=%q effort=%q, want provider=%q model=%q effort=%q)", updated.Harness, updated.Metadata.Model, updated.Metadata.Effort, target.provider, target.model, target.effort)
+	}
+	return nil
+}
+
+func sendSessionPromptWithResume(ctx context.Context, sessionSvc controllers.SessionService, sid domain.SessionID, prompt string, target executorRoleTarget, log *slog.Logger) error {
+	if err := ensureExecutorSessionConfig(ctx, sessionSvc, sid, target, log); err != nil {
+		return err
+	}
+	err := sessionSvc.Send(ctx, sid, prompt, nil)
+	if err == nil {
+		return nil
+	}
+	lowErr := strings.ToLower(err.Error())
+	if !strings.Contains(lowErr, "not running") && !strings.Contains(lowErr, "exited") {
+		return err
+	}
+	if log != nil {
+		log.Info("waking stopped session controller before harness send", "sessionId", sid)
+	}
+	if err := ensureExecutorSessionConfig(ctx, sessionSvc, sid, target, log); err != nil {
+		return err
+	}
+	if _, resErr := sessionSvc.ResumeAgent(ctx, sid); resErr != nil {
+		return fmt.Errorf("resume stopped session agent: %w (send err: %v)", resErr, err)
+	}
+	if waitErr := waitForSessionIdle(ctx, sessionSvc, sid, 1*time.Minute); waitErr != nil {
+		return fmt.Errorf("wait for resumed session idle: %w", waitErr)
+	}
+	return sessionSvc.Send(ctx, sid, prompt, nil)
+}
+
 func waitForSessionIdle(ctx context.Context, sessionSvc controllers.SessionService, sid domain.SessionID, maxWait time.Duration) error {
 	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
 	defer cancel()
@@ -2552,6 +3090,128 @@ func waitForSessionIdle(ctx context.Context, sessionSvc controllers.SessionServi
 		case <-ticker.C:
 		}
 	}
+}
+
+var (
+	daemonBootIDOnce sync.Once
+	daemonBootIDVal  string
+)
+
+func harnessGrantBootID(appRunID string) string {
+	if trimmed := strings.TrimSpace(appRunID); trimmed != "" {
+		return trimmed
+	}
+	daemonBootIDOnce.Do(func() {
+		daemonBootIDVal = uuid.NewString()
+	})
+	return daemonBootIDVal
+}
+
+func recoverPendingGrantQAs(ctx context.Context, store *sqlite.Store, sessionSvc controllers.SessionService, bootID string, log *slog.Logger) {
+	if store == nil || sessionSvc == nil || ctx.Err() != nil {
+		return
+	}
+	pending, err := store.ListPendingGrantQADispatches(ctx)
+	if err != nil {
+		if log != nil {
+			log.Warn("list pending grant qa dispatches failed", "err", err)
+		}
+		return
+	}
+	for _, g := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		sid := g.SessionID
+		go func() {
+			defer sentryobs.RecoverBackground()
+			dispatchPendingGrantQA(ctx, store, sessionSvc, sid, bootID, log)
+		}()
+	}
+}
+
+func dispatchPendingGrantQA(ctx context.Context, store *sqlite.Store, sessionSvc controllers.SessionService, sid domain.SessionID, bootID string, log *slog.Logger) {
+	if store == nil || sessionSvc == nil {
+		return
+	}
+	grant, claimed, err := store.ClaimHarnessGrantQADispatch(ctx, sid, bootID)
+	if err != nil {
+		if log != nil {
+			log.Warn("claim grant qa dispatch failed", "sessionId", sid, "err", err)
+		}
+		return
+	}
+	if !claimed {
+		return
+	}
+	sess, found, err := store.GetSession(ctx, sid)
+	if err != nil || !found {
+		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
+		return
+	}
+	orchID := domain.SessionID(strings.TrimSpace(string(sess.ParentSessionID)))
+	if orchID == "" {
+		_, _ = store.MarkNeedsYou(ctx, sess.ID, "Thiếu liên kết chat giao task (parentSessionId) để đánh thức sau khi duyệt Grant.", nil)
+		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
+		return
+	}
+	orchSess, orchFound, orchErr := store.GetSession(ctx, orchID)
+	if orchErr != nil || !orchFound {
+		_, _ = store.MarkNeedsYou(ctx, sess.ID, fmt.Sprintf("Không tìm thấy chat giao task %s để tiếp tục QA sau khi duyệt Grant.", orchID), nil)
+		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
+		return
+	}
+	if orchSess.IsTerminated {
+		_, _ = store.MarkNeedsYou(ctx, sess.ID, fmt.Sprintf("Chat giao task %s đã kết thúc nên không thể mở lại để tiếp tục QA sau khi duyệt Grant.", orchID), nil)
+		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
+		return
+	}
+	if wakeErr := wakeParentChatForApprovedGrant(ctx, sessionSvc, orchID, sid, grant.BaseRevision, log); wakeErr != nil {
+		if log != nil {
+			log.Warn("notify orchestrator after grant approval failed", "sessionId", sid, "orchestratorId", orchID, "err", wakeErr)
+		}
+		_, _ = store.MarkNeedsYou(ctx, sess.ID, fmt.Sprintf("Không thể đánh thức chat giao task %s sau khi duyệt Grant: %v", orchID, wakeErr), nil)
+		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
+	}
+}
+
+func wakeParentChatForApprovedGrant(ctx context.Context, sessionSvc controllers.SessionService, orchID, sid domain.SessionID, baseRevision string, log *slog.Logger) error {
+	baseRev := strings.TrimSpace(baseRevision)
+	msg := fmt.Sprintf("Harness Grant approved for %s. Run `ao harness-review run %s` once to start independent read-only QA on the original card.", sid, sid)
+	if baseRev != "" {
+		msg = fmt.Sprintf("Harness Grant approved for %s (baseRevision: %s). Run `ao harness-review run %s` once to start independent read-only QA on the original card.", sid, baseRev, sid)
+	}
+	liveOrch, getErr := sessionSvc.Get(ctx, orchID)
+	if getErr == nil && liveOrch.Activity.State != domain.ActivityExited {
+		err := sessionSvc.Send(ctx, orchID, msg, nil)
+		if err == nil {
+			return nil
+		}
+		if !isControllerNotRunningErr(err) {
+			return err
+		}
+	}
+	if log != nil {
+		log.Info("resuming stopped parent chat after grant approval", "sessionId", sid, "parentSessionId", orchID)
+	}
+	if _, resErr := sessionSvc.ResumeAgent(ctx, orchID); resErr != nil {
+		return fmt.Errorf("resume stopped session agent: %w", resErr)
+	}
+	if waitErr := waitForSessionIdle(ctx, sessionSvc, orchID, 2*time.Minute); waitErr != nil {
+		return fmt.Errorf("wait for resumed session ready: %w", waitErr)
+	}
+	return sessionSvc.Send(ctx, orchID, msg, nil)
+}
+
+func isControllerNotRunningErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "not running") ||
+		strings.Contains(low, "exited") ||
+		strings.Contains(low, "stopped") ||
+		strings.Contains(low, "hibernated")
 }
 
 func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roChecker reviewcore.ReadOnlyChecker, baseURLFn func() string) func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
@@ -2636,6 +3296,14 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 			projEnv = nil
 		}
 		diffSummary := buildHarnessQADiffSummary(qaCtx, req.WorktreePath, baseRev)
+		reportSummary := ""
+		if reports, rErr := store.ListReportsBySession(qaCtx, req.SessionID); rErr == nil && len(reports) > 0 {
+			latest := reports[len(reports)-1]
+			reportSummary = strings.TrimSpace(latest.Note)
+			if reportSummary == "" {
+				reportSummary = strings.TrimSpace(latest.Message)
+			}
+		}
 		spec := reviewcore.LaunchSpec{
 			RunID:           req.RunID,
 			BatchID:         req.RunID + "-" + roundTag,
@@ -2655,6 +3323,8 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 				BaseRevision:     baseRev,
 				AllowedFiles:     allowedFiles,
 				DiffSummary:      diffSummary,
+				TaskSummary:      strings.TrimSpace(sess.DisplayName),
+				ReportSummary:    reportSummary,
 				DaemonURL:        daemonURL,
 				AccessToken:      req.AccessToken,
 			},
@@ -2905,43 +3575,52 @@ func startHarnessStaleWatcher(ctx context.Context, store *sqlite.Store, log *slo
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				grants, err := store.ListHarnessGrants(ctx)
-				if err != nil {
-					continue
-				}
-				for _, g := range grants {
-					snap, snapErr := store.GetHarnessReviewSnapshot(ctx, g.SessionID)
-					if snapErr != nil {
-						continue
-					}
-					if snap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass || snap.State.CurrentRevision == "" {
-						delete(pendingRevs, g.SessionID)
-						continue
-					}
-					sess, found, sessErr := store.GetSession(ctx, g.SessionID)
-					if sessErr != nil || !found || strings.TrimSpace(sess.Metadata.WorkspacePath) == "" {
-						continue
-					}
-					rev, _, revErr := harnessloop.ComputeWorktreeRevision(ctx, sess.Metadata.WorkspacePath)
-					if revErr != nil {
-						continue
-					}
-					if rev == snap.State.CurrentRevision {
-						delete(pendingRevs, g.SessionID)
-						continue
-					}
-					if prev, ok := pendingRevs[g.SessionID]; !ok || prev != rev {
-						pendingRevs[g.SessionID] = rev
-						continue
-					}
-					delete(pendingRevs, g.SessionID)
-					if _, markErr := store.MarkStale(ctx, g.SessionID, rev, "worktree modified after QA_PASS"); markErr != nil && log != nil {
-						log.Warn("mark stale after QA_PASS failed", "sessionId", g.SessionID, "err", markErr)
-					}
-				}
+				runHarnessStaleWatcherTick(ctx, store, log, pendingRevs)
 			}
 		}
 	}()
+}
+
+func runHarnessStaleWatcherTick(ctx context.Context, store *sqlite.Store, log *slog.Logger, pendingRevs map[domain.SessionID]string) {
+	grants, err := store.ListHarnessGrants(ctx)
+	if err != nil {
+		return
+	}
+	for _, g := range grants {
+		snap, snapErr := store.GetHarnessReviewSnapshot(ctx, g.SessionID)
+		if snapErr != nil {
+			continue
+		}
+		if snap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass || snap.State.CurrentRevision == "" {
+			delete(pendingRevs, g.SessionID)
+			continue
+		}
+		sess, found, sessErr := store.GetSession(ctx, g.SessionID)
+		if sessErr != nil || !found || strings.TrimSpace(sess.Metadata.WorkspacePath) == "" {
+			continue
+		}
+		rev, _, revErr := harnessloop.ComputeWorktreeRevision(ctx, sess.Metadata.WorkspacePath)
+		if revErr != nil {
+			continue
+		}
+		if rev == snap.State.CurrentRevision {
+			delete(pendingRevs, g.SessionID)
+			continue
+		}
+		ownedBySibling, ownErr := store.IsWorktreeOwnedBySibling(ctx, sess.Metadata.WorkspacePath, g.SessionID, rev)
+		if ownErr != nil || ownedBySibling {
+			delete(pendingRevs, g.SessionID)
+			continue
+		}
+		if prev, ok := pendingRevs[g.SessionID]; !ok || prev != rev {
+			pendingRevs[g.SessionID] = rev
+			continue
+		}
+		delete(pendingRevs, g.SessionID)
+		if _, markErr := store.MarkStale(ctx, g.SessionID, rev, "worktree modified after QA_PASS"); markErr != nil && log != nil {
+			log.Warn("mark stale after QA_PASS failed", "sessionId", g.SessionID, "err", markErr)
+		}
+	}
 }
 
 func buildHarnessCleanupReviewerFn(store *sqlite.Store, dataDir string, launcher reviewcore.Launcher) func(ctx context.Context, req harnessloop.QARequest) error {
@@ -3109,7 +3788,7 @@ func buildHarnessConfirmRunStoppedFn(dataDir string, launcher reviewcore.Launche
 				}
 			}
 			return true, ""
-		case sqlitestore.HarnessStageFix, "EXECUTOR_FIX":
+		case sqlitestore.HarnessStageInit, "INITIAL_EXEC", sqlitestore.HarnessStageFix, "EXECUTOR_FIX":
 			if chatSvc != nil {
 				owner := domain.SessionConversationOwner(state.SessionID)
 				if chatSvc.HasLiveControllerForOwner(owner) {

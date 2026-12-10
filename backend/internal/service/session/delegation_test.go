@@ -444,3 +444,122 @@ func TestSpawnNamesImplicitWorkerBranchesFromEveryEntryPoint(t *testing.T) {
 		})
 	}
 }
+
+
+func TestDelegateTaskAppliesHarnessRoleRouting(t *testing.T) {
+	cases := []struct {
+		name           string
+		provider       string
+		model          string
+		effort         string
+		wantHarness    domain.AgentHarness
+		wantEffort     string
+		wantEffOverrid bool
+	}{
+		{
+			name:           "agy applies harness model and preserves effort for validation",
+			provider:       "agy",
+			model:          "gemini-4-hydrogen",
+			effort:         "",
+			wantHarness:    domain.HarnessAgy,
+			wantEffort:     "",
+			wantEffOverrid: false,
+		},
+		{
+			name:           "agy with explicit role effort preserves it so unsupported effort is reported clearly",
+			provider:       "agy",
+			model:          "gemini-4-hydrogen",
+			effort:         "medium",
+			wantHarness:    domain.HarnessAgy,
+			wantEffort:     "medium",
+			wantEffOverrid: true,
+		},
+		{
+			name:           "codex applies harness model and effort",
+			provider:       "codex",
+			model:          "gpt-5.3-codex",
+			effort:         "high",
+			wantHarness:    domain.HarnessCodex,
+			wantEffort:     "high",
+			wantEffOverrid: true,
+		},
+	}
+
+	t.Run("explicit owner provider does not inherit model or effort from different role provider", func(t *testing.T) {
+		st := newFakeStore()
+		st.projects["ao"] = domain.ProjectRecord{ID: "ao", Kind: domain.ProjectKindScratch}
+		var gotCfg ports.SpawnConfig
+		cmd := &fakeCommander{}
+		cmd.spawnFunc = func(cfg ports.SpawnConfig) domain.SessionRecord {
+			gotCfg = cfg
+			return domain.SessionRecord{
+				ID:        "worker-explicit-1",
+				ProjectID: cfg.ProjectID,
+				Kind:      cfg.Kind,
+				Harness:   cfg.Harness,
+			}
+		}
+		svc := &Service{store: st, manager: cmd, runBackground: runInline}
+		svc.SetHarnessRoleResolver(func(_ context.Context, projectID, _ string, role string) (string, string, string, bool) {
+			if projectID == "ao" && role == "EXECUTOR" {
+				return "agy", "gemini-4-hydrogen", "high", true
+			}
+			return "", "", "", false
+		})
+		if _, err := svc.DelegateTask(context.Background(), DelegateTaskInput{
+			ProjectID:      "ao",
+			RequestedAgent: domain.HarnessCodex,
+			Brief:          "Explicit codex override",
+		}); err != nil {
+			t.Fatalf("DelegateTask failed: %v", err)
+		}
+		if gotCfg.Harness != domain.HarnessCodex || gotCfg.AgentConfig.Model != "" || gotCfg.AgentConfig.Effort != "" || gotCfg.EffortOverride {
+			t.Fatalf("expected explicit codex without agy model/effort, got harness=%q model=%q effort=%q override=%v", gotCfg.Harness, gotCfg.AgentConfig.Model, gotCfg.AgentConfig.Effort, gotCfg.EffortOverride)
+		}
+	})
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newFakeStore()
+			st.projects["ao"] = domain.ProjectRecord{ID: "ao", Kind: domain.ProjectKindScratch}
+			var gotCfg ports.SpawnConfig
+			cmd := &fakeCommander{}
+			cmd.spawnFunc = func(cfg ports.SpawnConfig) domain.SessionRecord {
+				gotCfg = cfg
+				rec := domain.SessionRecord{
+					ID:        "worker-routed-1",
+					ProjectID: cfg.ProjectID,
+					Kind:      cfg.Kind,
+					Harness:   cfg.Harness,
+					Metadata: domain.SessionMetadata{
+						Model:  cfg.AgentConfig.Model,
+						Effort: cfg.AgentConfig.Effort,
+					},
+				}
+				st.sessions[rec.ID] = rec
+				return rec
+			}
+			svc := &Service{store: st, manager: cmd, runBackground: runInline}
+			svc.SetHarnessRoleResolver(func(_ context.Context, projectID, _ string, role string) (string, string, string, bool) {
+				if projectID == "ao" && role == "EXECUTOR" {
+					return tc.provider, tc.model, tc.effort, true
+				}
+				return "", "", "", false
+			})
+
+			out, err := svc.DelegateTask(context.Background(), DelegateTaskInput{
+				ProjectID: "ao",
+				Brief:     "Verify connector and render page",
+			})
+			if err != nil {
+				t.Fatalf("DelegateTask failed: %v", err)
+			}
+			if out.WorkerID != "worker-routed-1" {
+				t.Fatalf("WorkerID = %q, want worker-routed-1", out.WorkerID)
+			}
+			if gotCfg.Harness != tc.wantHarness || gotCfg.AgentConfig.Model != tc.model || gotCfg.AgentConfig.Effort != tc.wantEffort || gotCfg.EffortOverride != tc.wantEffOverrid {
+				t.Fatalf("got SpawnConfig harness=%q model=%q effort=%q override=%v", gotCfg.Harness, gotCfg.AgentConfig.Model, gotCfg.AgentConfig.Effort, gotCfg.EffortOverride)
+			}
+		})
+	}
+}

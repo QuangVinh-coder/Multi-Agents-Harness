@@ -19,6 +19,7 @@ export function resumeAgentErrorMessage(error: unknown, status?: number): string
 		case "CHAT_USAGE_LIMITED": return appI18n.t("inspector.resumeUsageLimited");
 		case "CHAT_AUTH_REQUIRED":
 		case "AGENT_AUTH_REQUIRED": return appI18n.t("inspector.resumeAuthRequired");
+		case "SESSION_WORKSPACE_MISSING": return "Không tìm thấy thư mục worktree của phiên này (có thể đã bị xóa).";
 		default: return apiErrorMessage(error, `Failed to resume agent (${status ?? "unknown"})`);
 	}
 }

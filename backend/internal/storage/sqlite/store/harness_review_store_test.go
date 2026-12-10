@@ -14,7 +14,9 @@ import (
 func seedHarnessReviewSession(t *testing.T, s *sqlitestore.Store, projectID string) domain.SessionID {
 	t.Helper()
 	seedProject(t, s, projectID)
-	created, err := s.CreateSession(context.Background(), sampleRecord(projectID))
+	rec := sampleRecord(projectID)
+	rec.Metadata.WorkspacePath = t.TempDir()
+	created, err := s.CreateSession(context.Background(), rec)
 	if err != nil {
 		t.Fatalf("create session: %v", err)
 	}
@@ -49,7 +51,7 @@ func TestHarnessRoleConfigThreeTierInheritance(t *testing.T) {
 		t.Fatalf("unexpected APP resolved config: %+v", resolved)
 	}
 
-	// Tier 2: PROJECT overrides model + fallbacks, inherits effort from APP.
+	// Tier 2: PROJECT changes provider to anthropic with model + fallbacks; must NOT inherit effort from APP's openai provider.
 	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
 		ScopeType: sqlitestore.HarnessRoleScopeProject,
 		ScopeID:   "proj-1",
@@ -65,7 +67,7 @@ func TestHarnessRoleConfigThreeTierInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve PROJECT inheritance: %v", err)
 	}
-	if resolved.ScopeType != sqlitestore.HarnessRoleScopeProject || resolved.Provider != "anthropic" || resolved.Model != "claude-sonnet-4-5" || resolved.Effort != "high" {
+	if resolved.ScopeType != sqlitestore.HarnessRoleScopeProject || resolved.Provider != "anthropic" || resolved.Model != "claude-sonnet-4-5" || resolved.Effort != "" {
 		t.Fatalf("unexpected PROJECT resolved config: %+v", resolved)
 	}
 
@@ -98,6 +100,58 @@ func TestHarnessRoleConfigThreeTierInheritance(t *testing.T) {
 	}
 	if len(listed) != 1 || listed[0].Role != "EXECUTOR" {
 		t.Fatalf("unexpected listed configs: %+v", listed)
+	}
+}
+
+func TestHarnessRoleConfigProviderChangeClearsModelAndEffort(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	// APP: codex with explicit model & effort
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeApp,
+		Role:      "EXECUTOR",
+		Provider:  "codex",
+		Model:     "gpt-6-luna",
+		Effort:    "medium",
+	}); err != nil {
+		t.Fatalf("upsert APP role config: %v", err)
+	}
+
+	// PROJECT switches provider to agy with empty model/effort -> must clear codex model/effort
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeProject,
+		ScopeID:   "proj-switch",
+		Role:      "EXECUTOR",
+		Provider:  "agy",
+		Model:     "",
+		Effort:    "",
+	}); err != nil {
+		t.Fatalf("upsert PROJECT role config: %v", err)
+	}
+	resolved, err := s.ResolveRoleConfig(ctx, "proj-switch", "sess-switch", "EXECUTOR")
+	if err != nil {
+		t.Fatalf("resolve PROJECT switch: %v", err)
+	}
+	if resolved.Provider != "agy" || resolved.Model != "" || resolved.Effort != "" {
+		t.Fatalf("expected agy with cleared model/effort, got %+v", resolved)
+	}
+
+	// SESSION switches back to codex with empty model/effort -> clears anything inherited
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeSession,
+		ScopeID:   "sess-switch",
+		Role:      "EXECUTOR",
+		Provider:  "codex",
+	}); err != nil {
+		t.Fatalf("upsert SESSION switch: %v", err)
+	}
+	resolved, err = s.ResolveRoleConfig(ctx, "proj-switch", "sess-switch", "EXECUTOR")
+	if err != nil {
+		t.Fatalf("resolve SESSION switch: %v", err)
+	}
+	if resolved.Provider != "codex" || resolved.Model != "" || resolved.Effort != "" {
+		t.Fatalf("expected codex with cleared model/effort, got %+v", resolved)
 	}
 }
 

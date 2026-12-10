@@ -48,6 +48,14 @@ func grantResponse(grant access.Grant, now time.Time) AccessGrantResponse {
 // relayed marks text that an agent token sent as relayed through that token, in
 // the "[via <name>]" form the app draws under the tool's name. The second
 // result reports whether the caller is a token.
+func authenticatedParentSessionID(r *http.Request) domain.SessionID {
+	who := access.CallerFrom(r.Context())
+	if who.Kind == access.CallerSession {
+		return domain.SessionID(strings.TrimSpace(who.ID))
+	}
+	return ""
+}
+
 func relayed(r *http.Request, text string) (string, bool) {
 	who := access.CallerFrom(r.Context())
 	if who.Kind != access.CallerToken {

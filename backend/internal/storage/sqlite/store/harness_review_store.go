@@ -22,11 +22,13 @@ const (
 	HarnessAppScopeDefaultID = "default"
 
 	HarnessStageIdle   = "IDLE"
+	HarnessStageInit   = "INIT"
 	HarnessStageLint   = "LINT"
 	HarnessStageReview = "REVIEW"
 	HarnessStageQA     = "QA"
 	HarnessStageFix    = "FIX"
 
+	HarnessReviewStatusInitialExec    = "INITIAL_EXEC"
 	HarnessReviewStatusLintTest       = "LINT_TEST"
 	HarnessReviewStatusQAReview       = "QA_REVIEW"
 	HarnessReviewStatusExecutorFix    = "EXECUTOR_FIX"
@@ -113,6 +115,7 @@ type HarnessReviewState struct {
 	StaleAt            *time.Time       `json:"staleAt,omitempty"`
 	NeedsYouReason     string           `json:"needsYouReason,omitempty"`
 	ViolatingFiles     []string         `json:"violatingFiles,omitempty"`
+	InitialExecDone    bool             `json:"initialExecDone,omitempty"`
 	UpdatedAt          time.Time        `json:"updatedAt"`
 }
 
@@ -131,8 +134,9 @@ type HarnessReviewRound struct {
 	ReviewerModel    string                 `json:"reviewerModel"`
 	Summary          string                 `json:"summary"`
 	Findings         []HarnessReviewFinding `json:"findings"`
-	LintOutput       string                 `json:"lintOutput"`
-	StartedAt        time.Time              `json:"startedAt"`
+	LintOutput              string                 `json:"lintOutput"`
+	RealAppVerifiedRevision string                 `json:"realAppVerifiedRevision,omitempty"`
+	StartedAt               time.Time              `json:"startedAt"`
 	FinishedAt       *time.Time             `json:"finishedAt,omitempty"`
 }
 
@@ -367,6 +371,14 @@ func resolveRoleConfigQuery(ctx context.Context, q roleConfigQuerier, projectID,
 		resolved.ScopeID = cfg.ScopeID
 		resolved.UpdatedAt = cfg.UpdatedAt
 		if cfg.Provider != "" {
+			if !strings.EqualFold(strings.TrimSpace(cfg.Provider), strings.TrimSpace(resolved.Provider)) {
+				// Provider changed at this scope: drop inherited model/effort/fallbacks from the previous provider.
+				resolved.Provider = cfg.Provider
+				resolved.Model = cfg.Model
+				resolved.Effort = cfg.Effort
+				resolved.Fallbacks = cfg.Fallbacks
+				continue
+			}
 			resolved.Provider = cfg.Provider
 		}
 		if cfg.Model != "" {
@@ -415,6 +427,25 @@ func (s *Store) AcquireHarnessRun(ctx context.Context, in AcquireHarnessRunInput
 	state, found, err := loadReviewStateTx(ctx, tx, sessionID)
 	if err != nil {
 		return HarnessReviewRound{}, errors.Errorf("load harness review state %s: %w", sessionID, err)
+	}
+	// Atomically enforce shared worktree lock/blocker inside the same write tx so concurrent Executors cannot race.
+	var wtPath string
+	if wtErr := tx.QueryRowContext(ctx, `SELECT workspace_path FROM sessions WHERE id = ?`, sessionID).Scan(&wtPath); wtErr == nil && strings.TrimSpace(wtPath) != "" {
+		var blockingSID, blockingRunID, blockingStatus string
+		bErr := tx.QueryRowContext(ctx, `
+			SELECT s.id, COALESCE(r.active_run_id, ''), COALESCE(r.review_status, '')
+			FROM sessions s
+			JOIN harness_review_states r ON r.session_id = s.id
+			WHERE s.workspace_path = ? AND s.id != ?
+			  AND (COALESCE(r.active_run_id, '') != '' OR COALESCE(r.review_status, '') IN (?, ?, ?))
+			LIMIT 1
+		`, strings.TrimSpace(wtPath), sessionID, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale).Scan(&blockingSID, &blockingRunID, &blockingStatus)
+		if bErr == nil {
+			if blockingRunID != "" {
+				return HarnessReviewRound{}, fmt.Errorf("%w: shared worktree busy with session %s", ErrWorktreeBlockedOrBusy, blockingSID)
+			}
+			return HarnessReviewRound{}, fmt.Errorf("%w: shared worktree blocked by session %s (%s)", ErrWorktreeBlockedOrBusy, blockingSID, blockingStatus)
+		}
 	}
 	if found && state.ActiveRunID != "" {
 		if in.CoalesceDuplicate {
@@ -509,6 +540,26 @@ func (s *Store) AcquireHarnessRun(ctx context.Context, in AcquireHarnessRunInput
 	}
 	if _, err := insertHarnessChangeLogTx(ctx, tx, sessionID, ChangeLogEventHarnessReviewUpdated, reviewChangeLogPayload(updatedState), now); err != nil {
 		return HarnessReviewRound{}, err
+	}
+	if grantRow, gErr := loadHarnessGrantTx(ctx, tx, sessionID); gErr == nil {
+		grantChanged := grantRow.ApprovalStatus == HarnessGrantApproved
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE harness_session_grants
+			SET approval_status = CASE WHEN approval_status = ? THEN ? ELSE approval_status END,
+			    qa_dispatch_status = ?,
+			    qa_dispatch_owner = '',
+			    updated_at = ?
+			WHERE session_id = ?
+		`, string(HarnessGrantApproved), string(HarnessGrantRunning), string(HarnessQADispatchReviewStarted), now, sessionID); err != nil {
+			return HarnessReviewRound{}, errors.Errorf("mark harness grant qa started for %s: %w", sessionID, err)
+		}
+		if grantChanged {
+			if updatedGrant, uErr := loadHarnessGrantTx(ctx, tx, sessionID); uErr == nil {
+				if _, err := insertHarnessChangeLogTx(ctx, tx, sessionID, ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updatedGrant), now); err != nil {
+					return HarnessReviewRound{}, err
+				}
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -902,6 +953,13 @@ func (s *Store) CompleteHarnessRun(ctx context.Context, in CompleteHarnessRunInp
 	if state.EscalationLocked {
 		lockedInt = 1
 	}
+	if state.ReviewStatus == HarnessReviewStatusQAFail || state.ReviewStatus == HarnessReviewStatusCTOArbitration {
+		if summary := strings.TrimSpace(in.Summary); summary != "" {
+			state.NeedsYouReason = summary
+		}
+	} else if state.ReviewStatus == HarnessReviewStatusQAPass {
+		state.NeedsYouReason = ""
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_review_states
 		SET active_run_id = '',
@@ -916,9 +974,10 @@ func (s *Store) CompleteHarnessRun(ctx context.Context, in CompleteHarnessRunInp
 			qa_fail_count = ?,
 			last_lint_digest = ?,
 			escalation_locked = ?,
+			needs_you_reason = ?,
 			updated_at = ?
 		WHERE session_id = ?
-	`, HarnessStageIdle, state.ReviewStatus, state.LintAttempts, state.QAFailCount, state.LastLintDigest, lockedInt, now, sessionID); err != nil {
+	`, HarnessStageIdle, state.ReviewStatus, state.LintAttempts, state.QAFailCount, state.LastLintDigest, lockedInt, state.NeedsYouReason, now, sessionID); err != nil {
 		return HarnessReviewState{}, errors.Errorf("update harness review state %s: %w", sessionID, err)
 	}
 
@@ -1524,10 +1583,74 @@ func (s *Store) SetProjectHarnessCommands(ctx context.Context, projectID domain.
 	return nil
 }
 
+// GetProjectRealAppTestCommand returns Owner-configured real_app_test_cmd for a project.
+func (s *Store) GetProjectRealAppTestCommand(ctx context.Context, projectID domain.ProjectID) (string, error) {
+	var realAppTestCmd string
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT real_app_test_cmd
+		FROM projects
+		WHERE id = ? AND archived_at IS NULL
+	`, string(projectID)).Scan(&realAppTestCmd)
+	if err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return "", errors.Errorf("project %s not found", projectID)
+		}
+		return "", errors.Errorf("get project real-app test command %s: %w", projectID, err)
+	}
+	return strings.TrimSpace(realAppTestCmd), nil
+}
+
+// SetProjectRealAppTestCommand persists Owner-configured real_app_test_cmd on a project.
+func (s *Store) SetProjectRealAppTestCommand(ctx context.Context, projectID domain.ProjectID, realAppTestCmd string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE projects
+		SET real_app_test_cmd = ?
+		WHERE id = ? AND archived_at IS NULL
+	`, strings.TrimSpace(realAppTestCmd), string(projectID))
+	if err != nil {
+		return errors.Errorf("set project real-app test command %s: %w", projectID, err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return errors.Errorf("project %s not found", projectID)
+	}
+	return nil
+}
+
+// RecordHarnessRealAppVerification persists daemon real-app verification bound to (qaRoundID, revision).
+func (s *Store) RecordHarnessRealAppVerification(ctx context.Context, sessionID domain.SessionID, qaRoundID, revision string) error {
+	sid := strings.TrimSpace(string(sessionID))
+	rid := strings.TrimSpace(qaRoundID)
+	rev := strings.TrimSpace(revision)
+	if sid == "" || rid == "" || rev == "" {
+		return errors.New("sessionId, qaRoundId, and revision are required")
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.writeDB.ExecContext(ctx, `
+		UPDATE harness_review_rounds
+		SET real_app_verified_revision = ?
+		WHERE session_id = ? AND id = ? AND revision = ?
+	`, rev, sid, rid, rev)
+	if err != nil {
+		return errors.Errorf("record harness real-app verification %s: %w", rid, err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return ErrHarnessStaleRun
+	}
+	return nil
+}
+
 const harnessReviewStateColumns = `session_id, active_run_id, active_pid, active_pid_started_at,
 	active_reviewer_handle, active_launch_id, active_review_session_id,
 	active_stage, review_status, lint_attempts, qa_fail_count, current_revision, last_lint_digest,
-	lint_cmd, test_cmd, escalation_locked, stale_reason, stale_at, needs_you_reason, violating_files_json, updated_at`
+	lint_cmd, test_cmd, escalation_locked, stale_reason, stale_at, needs_you_reason, violating_files_json, initial_exec_done, updated_at`
 
 // GetHarnessReviewSnapshot returns the current review loop state and round history for one session.
 func (s *Store) GetHarnessReviewSnapshot(ctx context.Context, sessionID domain.SessionID) (HarnessReviewSnapshot, error) {
@@ -1552,7 +1675,7 @@ func (s *Store) GetHarnessReviewSnapshot(ctx context.Context, sessionID domain.S
 	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT id, session_id, run_id, stage, round_no, revision, status,
 			executor_provider, executor_model, reviewer_provider, reviewer_model,
-			summary, findings_json, lint_output, started_at, finished_at
+			summary, findings_json, lint_output, real_app_verified_revision, started_at, finished_at
 		FROM harness_review_rounds
 		WHERE session_id = ?
 		ORDER BY started_at ASC, round_no ASC, rowid ASC
@@ -1644,7 +1767,7 @@ func loadReviewRoundByIDTx(ctx context.Context, tx *sql.Tx, sessionID, roundID s
 	row := tx.QueryRowContext(ctx, `
 		SELECT id, session_id, run_id, stage, round_no, revision, status,
 			executor_provider, executor_model, reviewer_provider, reviewer_model,
-			summary, findings_json, lint_output, started_at, finished_at
+			summary, findings_json, lint_output, real_app_verified_revision, started_at, finished_at
 		FROM harness_review_rounds
 		WHERE session_id = ? AND id = ?
 	`, sessionID, roundID)
@@ -1716,7 +1839,7 @@ func loadLatestRoundForRunTx(ctx context.Context, tx *sql.Tx, sessionID, runID s
 	row := tx.QueryRowContext(ctx, `
 		SELECT id, session_id, run_id, stage, round_no, revision, status,
 			executor_provider, executor_model, reviewer_provider, reviewer_model,
-			summary, findings_json, lint_output, started_at, finished_at
+			summary, findings_json, lint_output, real_app_verified_revision, started_at, finished_at
 		FROM harness_review_rounds
 		WHERE session_id = ? AND run_id = ?
 		ORDER BY started_at DESC, round_no DESC, rowid DESC
@@ -1727,6 +1850,8 @@ func loadLatestRoundForRunTx(ctx context.Context, tx *sql.Tx, sessionID, runID s
 
 func reviewStatusForStage(stage string) string {
 	switch strings.ToUpper(strings.TrimSpace(stage)) {
+	case HarnessStageInit:
+		return HarnessReviewStatusInitialExec
 	case HarnessStageLint:
 		return HarnessReviewStatusLintTest
 	case HarnessStageQA, HarnessStageReview:
@@ -1791,6 +1916,7 @@ func scanReviewState(scanner reviewScanner) (HarnessReviewState, error) {
 	var (
 		sessionID          string
 		lockedInt          int
+		initialExecDoneInt int
 		pidStartedAt       sql.NullTime
 		staleAt            sql.NullTime
 		violatingFilesJSON string
@@ -1817,12 +1943,14 @@ func scanReviewState(scanner reviewScanner) (HarnessReviewState, error) {
 		&staleAt,
 		&state.NeedsYouReason,
 		&violatingFilesJSON,
+		&initialExecDoneInt,
 		&state.UpdatedAt,
 	); err != nil {
 		return HarnessReviewState{}, err
 	}
 	state.SessionID = domain.SessionID(sessionID)
 	state.EscalationLocked = lockedInt != 0
+	state.InitialExecDone = initialExecDoneInt != 0
 	if pidStartedAt.Valid {
 		t := pidStartedAt.Time
 		state.ActivePIDStartedAt = &t
@@ -1861,6 +1989,7 @@ func scanReviewRound(scanner reviewScanner) (HarnessReviewRound, error) {
 		&round.Summary,
 		&findingsJSON,
 		&round.LintOutput,
+		&round.RealAppVerifiedRevision,
 		&round.StartedAt,
 		&finishedAt,
 	); err != nil {

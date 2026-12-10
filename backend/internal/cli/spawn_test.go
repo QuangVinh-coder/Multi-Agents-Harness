@@ -567,10 +567,10 @@ func TestSpawnResolvesProjectFromEnvAndDefaultAgent(t *testing.T) {
 	if !strings.Contains(out, "[prompt 0 B, system 123 B]") {
 		t.Fatalf("output missing system-only prompt metrics: %s", out)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" || req.DisplayName != "worker" {
+	if req.ProjectID != "demo" || req.Harness != "" || req.DisplayName != "worker" {
 		t.Fatalf("spawn request = %#v", req)
 	}
-	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
+	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/sessions"}
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("requests=%#v want %#v", requests, want)
 	}
@@ -607,10 +607,10 @@ func TestSpawnResolvesProjectFromAOSessionID(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn failed: %v stderr=%s", err, errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" || req.ParentSessionID != "demo-1" {
+	if req.ProjectID != "demo" || req.Harness != "" || req.ParentSessionID != "demo-1" {
 		t.Fatalf("spawn request = %#v", req)
 	}
-	want := []string{"GET /api/v1/sessions/demo-1", "GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
+	want := []string{"GET /api/v1/sessions/demo-1", "GET /api/v1/projects/demo", "POST /api/v1/sessions"}
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("requests=%#v want %#v", requests, want)
 	}
@@ -686,7 +686,7 @@ func TestSpawnResolvesProjectFromCWD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("spawn failed: %v stderr=%s", err, errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 }
@@ -868,7 +868,7 @@ func TestSpawnTargetedReadinessAllowsAuthorizedAgent(t *testing.T) {
 	if errOut != "" {
 		t.Fatalf("stderr = %q, want no warning after fresh authorized probe", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -908,7 +908,7 @@ func TestSpawnUnauthorizedReadinessWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "may need auth according to daemon readiness") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -948,7 +948,7 @@ func TestSpawnUnknownAuthReadinessWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "auth status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -1045,7 +1045,7 @@ func TestSpawnInstalledWithUnknownAuthWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "auth status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -1085,7 +1085,7 @@ func TestSpawnUnknownInstallationWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "installation status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -1216,7 +1216,7 @@ func TestSpawnUnknownAuthEnsureWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "auth status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "codex" {
+	if req.ProjectID != "demo" || req.Harness != "" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 }
@@ -1236,7 +1236,7 @@ func TestSpawnCommand_RejectsInvalidKind(t *testing.T) {
 // TestResolveSpawnHarness_OrchestratorDefault asserts the orchestrator role falls
 // back to the project's orchestrator agent (and worker to the worker agent), while
 // an explicit --agent always wins.
-func TestResolveSpawnHarness_OrchestratorDefault(t *testing.T) {
+func TestResolveSpawnHarness_DefersDefaultToDaemon(t *testing.T) {
 	project := projectDetails{
 		ID: "demo",
 		Config: &projectConfig{
@@ -1244,24 +1244,17 @@ func TestResolveSpawnHarness_OrchestratorDefault(t *testing.T) {
 			Orchestrator: roleOverride{Agent: "claude-code"},
 		},
 	}
-	if got := resolveSpawnHarness("", "orchestrator", project); got != "claude-code" {
-		t.Fatalf("orchestrator default: got %q, want claude-code", got)
+	if got := resolveSpawnHarness("", "orchestrator", project); got != "" {
+		t.Fatalf("orchestrator default: got %q, want empty (daemon role routing)", got)
 	}
-	if got := resolveSpawnHarness("", "worker", project); got != "codex" {
-		t.Fatalf("worker default: got %q, want codex", got)
+	if got := resolveSpawnHarness("", "worker", project); got != "" {
+		t.Fatalf("worker default: got %q, want empty (daemon role routing)", got)
 	}
 	if got := resolveSpawnHarness("aider", "orchestrator", project); got != "aider" {
 		t.Fatalf("explicit agent: got %q, want aider", got)
 	}
-	// Unset kind is the default `ao spawn` path and must resolve to worker.agent.
-	if got := resolveSpawnHarness("", "", project); got != "codex" {
-		t.Fatalf("unset kind: got %q, want codex", got)
-	}
-	// Orchestrator spawn with no orchestrator.agent configured leaves the
-	// harness to the daemon, which fills the project's empty roles.
-	noOrch := projectDetails{ID: "demo", Config: &projectConfig{Worker: roleOverride{Agent: "codex"}}}
-	if got := resolveSpawnHarness("", "orchestrator", noOrch); got != "" {
-		t.Fatalf("missing orchestrator agent: got %q, want daemon-resolved empty harness", got)
+	if got := resolveSpawnHarness("", "", project); got != "" {
+		t.Fatalf("unset kind: got %q, want empty (daemon role routing)", got)
 	}
 }
 
@@ -1491,5 +1484,27 @@ func TestSpawnReportsBackgroundStartFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "ao session resume-agent demo-9") {
 		t.Fatalf("err = %v, want the retry command", err)
+	}
+}
+
+func TestSpawnForwardsReadOnlyAndScope(t *testing.T) {
+	cfg := setConfigEnv(t)
+	spawnStartPollInterval = time.Millisecond
+	t.Cleanup(func() { spawnStartPollInterval = 500 * time.Millisecond })
+	var requests []string
+	var body map[string]any
+	srv := spawnStartServer(t, []string{"ready"}, &requests, &body)
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+
+	_, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "spawn", "--project", "demo", "--agent", "codex", "--name", "audit-worker", "--read-only", "--scope", "READ_ONLY", "--prompt", "audit it")
+	if err != nil {
+		t.Fatalf("spawn --read-only failed: %v stderr=%s", err, errOut)
+	}
+	if body["readOnly"] != true {
+		t.Fatalf("readOnly = %v, want true", body["readOnly"])
+	}
+	if body["scope"] != "READ_ONLY" {
+		t.Fatalf("scope = %v, want READ_ONLY", body["scope"])
 	}
 }

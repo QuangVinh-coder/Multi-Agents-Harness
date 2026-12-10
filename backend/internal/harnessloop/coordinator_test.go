@@ -3,6 +3,7 @@ package harnessloop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -225,10 +226,9 @@ func TestCoordinator_ConcurrentTrigger_ErrHarnessRunBusy(t *testing.T) {
 func TestCoordinator_ReconcileOnStartup_VerifiesIdentityAndKillsTree(t *testing.T) {
 	s := sqlitetest.MustOpen(t)
 	ctx := context.Background()
-	worktree := initTestWorktree(t)
-	sidLive := seedCoordinatorSession(t, s, worktree)
-	sidRecycled := seedCoordinatorSession(t, s, worktree)
-	sidDead := seedCoordinatorSession(t, s, worktree)
+	sidLive := seedCoordinatorSession(t, s, initTestWorktree(t))
+	sidRecycled := seedCoordinatorSession(t, s, initTestWorktree(t))
+	sidDead := seedCoordinatorSession(t, s, initTestWorktree(t))
 
 	startSleep := func() (*exec.Cmd, int) {
 		var cmd *exec.Cmd
@@ -1356,4 +1356,439 @@ func TestCoordinator_ReconcileCapturedRuns_OnlyRecoversPreAPISnapshotAndKeepsNew
 	require.NoError(t, resB.err)
 	require.Equal(t, store.HarnessReviewStatusQAPass, resB.snap.State.ReviewStatus)
 	require.Empty(t, resB.snap.State.ActiveRunID)
+}
+
+func TestCoordinator_VerifyQARealApp_RecordsRoundAndRevisionAndSkipsQAFail(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	worktree := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, worktree)
+
+	var verifyCalls atomic.Int32
+	var shouldFail atomic.Bool
+	coord := &Coordinator{
+		Store: s,
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultVerifyQARealAppFn: func(ctx context.Context, req QARequest, res QAResult) error {
+			verifyCalls.Add(1)
+			if shouldFail.Load() {
+				return errors.New("real-app check failed")
+			}
+			return nil
+		},
+	}
+
+	// 1. TriggerReview records (qaRoundID, revision) once; SubmitQA inside TriggerReview must not run it twice.
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa ok"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	require.Equal(t, int32(1), verifyCalls.Load(), "VerifyQARealAppFn must run once per (qaRoundID, revision)")
+
+	// 2. QA_FAIL via SubmitQA must NOT be blocked by DefaultVerifyQARealAppFn.
+	shouldFail.Store(true)
+	rev, _, err := ComputeWorktreeRevision(ctx, worktree)
+	require.NoError(t, err)
+	roundFail, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-qa-fail-1", Stage: store.HarnessStageQA, Revision: rev,
+		LintCmd: "echo lint", TestCmd: "echo test",
+		ExecutorProvider: "openai", ExecutorModel: "gpt-5.4",
+		ReviewerProvider: "anthropic", ReviewerModel: "claude-sonnet-4-5",
+	})
+	require.NoError(t, err)
+	snapFail, err := coord.SubmitQA(ctx, SubmitQAInput{
+		SessionID: sid, RunID: "run-qa-fail-1", QARoundID: roundFail.ID, ExpectedRevision: rev,
+		Status: store.HarnessRoundStatusQAFail, Summary: "found bug",
+	})
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusQAFail, snapFail.State.ReviewStatus)
+	require.Equal(t, int32(1), verifyCalls.Load(), "QA_FAIL must not invoke DefaultVerifyQARealAppFn")
+
+	// 3. QA_PASS via SubmitQA on a new round MUST run DefaultVerifyQARealAppFn and block QA_PASS on failure.
+	roundPassFail, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-qa-pass-fail-1", Stage: store.HarnessStageQA, Revision: rev,
+		LintCmd: "echo lint", TestCmd: "echo test",
+		ExecutorProvider: "openai", ExecutorModel: "gpt-5.4",
+		ReviewerProvider: "anthropic", ReviewerModel: "claude-sonnet-4-5",
+	})
+	require.NoError(t, err)
+	_, err = coord.SubmitQA(ctx, SubmitQAInput{
+		SessionID: sid, RunID: "run-qa-pass-fail-1", QARoundID: roundPassFail.ID, ExpectedRevision: rev,
+		Status: store.HarnessRoundStatusPass, Summary: "model claims pass",
+	})
+	require.ErrorContains(t, err, "real-app check failed")
+	require.Equal(t, int32(2), verifyCalls.Load())
+	snapBlocked, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusNeedsYou, snapBlocked.State.ReviewStatus)
+}
+
+func TestCoordinator_InitialExecFailure_KeepsLockWhileExecutorAliveAndResumesOnceAfterStopped(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	dir := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, dir)
+	baseRev, _, revErr := ComputeWorktreeRevision(ctx, dir)
+	require.NoError(t, revErr)
+
+	var (
+		execAlive atomic.Bool
+		initCalls atomic.Int32
+	)
+	execAlive.Store(true)
+
+	coord := &Coordinator{
+		Store: s,
+		ConfirmRunStoppedFn: func(ctx context.Context, state store.HarnessReviewState) (bool, string) {
+			if execAlive.Load() {
+				return false, "initial executor turn is still active"
+			}
+			return true, ""
+		},
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true, Output: "ok"}, nil
+		},
+		DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "clean"}, nil
+		},
+	}
+
+	// 1. InitialExec fails while the underlying Executor process/turn is still alive.
+	failSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:          sid,
+		ExecutorProvider:   "openai",
+		ExecutorModel:      "gpt-5.4",
+		ReviewerProvider:   "anthropic",
+		ReviewerModel:      "claude-sonnet-4-5",
+		RequireInitialExec: true,
+		InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			require.NotEmpty(t, req.RunID)
+			snapDuring, gErr := s.GetHarnessReviewSnapshot(ctx, sid)
+			require.NoError(t, gErr)
+			require.Equal(t, store.HarnessStageInit, snapDuring.State.ActiveStage)
+			require.Equal(t, store.HarnessReviewStatusInitialExec, snapDuring.State.ReviewStatus)
+			return errors.New("initial exec timed out while turn still running")
+		},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, failSnap.State.ActiveRunID, "lock must stay held while old InitialExec is alive")
+	require.Equal(t, store.HarnessStageInit, failSnap.State.ActiveStage)
+	require.Equal(t, store.HarnessReviewStatusNeedsYou, failSnap.State.ReviewStatus)
+	require.False(t, failSnap.State.InitialExecDone)
+
+	// 2. New turn and startup reconcile must both refuse to unlock while Executor is alive.
+	_, busyErr := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:          sid,
+		ExecutorProvider:   "openai",
+		ExecutorModel:      "gpt-5.4",
+		ReviewerProvider:   "anthropic",
+		ReviewerModel:      "claude-sonnet-4-5",
+		RequireInitialExec: true,
+		InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			initCalls.Add(1)
+			return nil
+		},
+	})
+	require.ErrorIs(t, busyErr, store.ErrHarnessRunBusy)
+	require.Equal(t, int32(0), initCalls.Load())
+
+	reconciledWhileAlive, recErr := coord.ReconcileOnStartup(ctx)
+	require.NoError(t, recErr)
+	require.Empty(t, reconciledWhileAlive)
+
+	// 3. Once Executor stops, reconcile releases the lock and resume runs InitialExec ONCE.
+	execAlive.Store(false)
+	reconciledAfterStop, recErr := coord.ReconcileOnStartup(ctx)
+	require.NoError(t, recErr)
+	require.Equal(t, []domain.SessionID{sid}, reconciledAfterStop)
+
+	resumedSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:          sid,
+		ExecutorProvider:   "openai",
+		ExecutorModel:      "gpt-5.4",
+		ReviewerProvider:   "anthropic",
+		ReviewerModel:      "claude-sonnet-4-5",
+		RequireInitialExec: true,
+		InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			initCalls.Add(1)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), initCalls.Load())
+	require.True(t, resumedSnap.State.InitialExecDone)
+	require.Equal(t, store.HarnessReviewStatusQAPass, resumedSnap.State.ReviewStatus)
+	require.Empty(t, resumedSnap.State.ActiveRunID)
+
+	// 4. Subsequent TriggerReview after InitialExecDone=1 must not re-run InitialExecFn.
+	_, err = s.MarkStale(ctx, sid, baseRev, "re-verify without re-running initial exec")
+	require.NoError(t, err)
+	rerunSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:          sid,
+		ExecutorProvider:   "openai",
+		ExecutorModel:      "gpt-5.4",
+		ReviewerProvider:   "anthropic",
+		ReviewerModel:      "claude-sonnet-4-5",
+		RequireInitialExec: true,
+		InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			initCalls.Add(1)
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), initCalls.Load(), "InitialExecFn must not re-run when InitialExecDone=1")
+	require.Equal(t, store.HarnessReviewStatusQAPass, rerunSnap.State.ReviewStatus)
+}
+
+func TestTriggerReview_PassesLockedExecutorConfigToInitialAndFix(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+	baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp,
+		Role:      "EXECUTOR",
+		Provider:  "codex",
+		Model:     "gpt-5.4",
+		Effort:    "high",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp,
+		Role:      "TESTER",
+		Provider:  "claude-code",
+		Model:     "claude-sonnet-4-5",
+		Effort:    "medium",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID: sid,
+		Scope:     "a.txt",
+		Role:      "EXECUTOR",
+		Model:     "gpt-5.4",
+		OwnerOLID: "OL-LOCKED-CFG",
+		Phase:     store.HarnessPhase2,
+	})
+	require.NoError(t, err)
+	_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+	require.NoError(t, err)
+
+	var initReqs []InitialExecRequest
+	var fixReqs []FixRequest
+	var lintRuns, qaRuns int
+
+	coord := &Coordinator{
+		Store: s,
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			lintRuns++
+			if lintRuns == 1 {
+				return LintTestResult{Passed: false, Output: "lint fail", Digest: "d1"}, nil
+			}
+			return LintTestResult{Passed: true, Output: "ok"}, nil
+		},
+	}
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:          sid,
+		WorktreePath:       wt,
+		RequireInitialExec: true,
+		InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			initReqs = append(initReqs, req)
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "a.txt"), []byte("init\n"), 0o644))
+			return nil
+		},
+		AutoFixFn: func(ctx context.Context, req FixRequest) error {
+			fixReqs = append(fixReqs, req)
+			return nil
+		},
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			qaRuns++
+			if qaRuns == 1 {
+				return QAResult{
+					Status:  store.HarnessRoundStatusQAFail,
+					Summary: "needs fix",
+					Findings: []store.HarnessReviewFinding{{
+						ID:          "F-1",
+						Tier:        "TIER_B",
+						Title:       "fix bug",
+						File:        "a.txt",
+						Description: "fix it",
+					}},
+				}, nil
+			}
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+
+	require.Len(t, initReqs, 1)
+	require.Equal(t, "codex", initReqs[0].ExecutorProvider)
+	require.Equal(t, "gpt-5.4", initReqs[0].ExecutorModel)
+	require.Equal(t, "high", initReqs[0].ExecutorEffort)
+
+	require.Len(t, fixReqs, 2)
+	for i, req := range fixReqs {
+		require.Equal(t, "codex", req.ExecutorProvider, "fix request %d provider", i)
+		require.Equal(t, "gpt-5.4", req.ExecutorModel, "fix request %d model", i)
+		require.Equal(t, "high", req.ExecutorEffort, "fix request %d effort", i)
+	}
+}
+
+type fakeExecROChecker struct {
+	err error
+}
+
+func (f fakeExecROChecker) CheckExecutorReadOnly(_ context.Context, _ domain.SessionID, _ string) error {
+	return f.err
+}
+
+func TestCoordinator_ReadOnlyGrant_UnsupportedExecutorMarksNeedsYouBeforeInitialExec(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+	baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp,
+		Role:      "EXECUTOR",
+		Provider:  "agy",
+		Model:     "gemini-4-neon-medium",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp,
+		Role:      "TESTER",
+		Provider:  "codex",
+		Model:     "gpt-6-luna",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID: sid,
+		Scope:     "READ_ONLY",
+		Role:      "EXECUTOR",
+		Model:     "gemini-4-neon-medium",
+		OwnerOLID: "OL-2026-12-10-RO1",
+		Phase:     store.HarnessPhase2,
+	})
+	require.NoError(t, err)
+	_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+	require.NoError(t, err)
+
+	initCalled := false
+	coord := &Coordinator{
+		Store:                   s,
+		ExecutorReadOnlyChecker: fakeExecROChecker{err: errors.New(`adapter "agy" cannot enforce read-only mode`)},
+		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			initCalled = true
+			return nil
+		},
+	}
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:          sid,
+		WorktreePath:       wt,
+		RequireInitialExec: true,
+	})
+	require.NoError(t, err)
+	require.False(t, initCalled, "InitialExecFn must NOT run when Executor adapter cannot enforce read-only")
+	require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+	require.Contains(t, snap.State.NeedsYouReason, "agy")
+	require.Empty(t, snap.State.ActiveRunID)
+}
+
+func TestCoordinator_ReadOnlyGrant_SubmitQAFailDoesNotEnterExecutorFix(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+	baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp,
+		Role:      "EXECUTOR",
+		Provider:  "codex",
+		Model:     "gpt-6.2-sol",
+		Effort:    "low",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp,
+		Role:      "TESTER",
+		Provider:  "codex",
+		Model:     "gpt-6-luna",
+		Effort:    "medium",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID: sid,
+		Scope:     "READ_ONLY",
+		Role:      "EXECUTOR",
+		Model:     "gpt-6.2-sol",
+		OwnerOLID: "OL-2026-12-10-RO2",
+		Phase:     store.HarnessPhase2,
+	})
+	require.NoError(t, err)
+	_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+	require.NoError(t, err)
+
+	autoFixCalled := false
+	coord := &Coordinator{
+		Store:                   s,
+		ExecutorReadOnlyChecker: fakeExecROChecker{err: nil},
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true, Output: "ok"}, nil
+		},
+		DefaultAutoFixFn: func(ctx context.Context, req FixRequest) error {
+			autoFixCalled = true
+			return nil
+		},
+	}
+
+	var submitErr error
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID: sid,
+		WorktreePath: wt,
+		AutoQAFn: func(qaCtx context.Context, req QARequest) (QAResult, error) {
+			_, submitErr = coord.SubmitQA(qaCtx, SubmitQAInput{
+				SessionID:        sid,
+				RunID:            req.RunID,
+				QARoundID:        req.QARoundID,
+				ExpectedRevision: req.Revision,
+				Status:           store.HarnessRoundStatusQAFail,
+				Summary:          "Reproduced defect on clean worktree",
+				Findings: []store.HarnessReviewFinding{{
+					ID:          "AC-1",
+					Tier:        "TIER_B",
+					Title:       "Bad error UI",
+					Description: "Shows done on invalid input",
+				}},
+			})
+			return QAResult{
+				Status:  store.HarnessRoundStatusQAFail,
+				Summary: "Reproduced defect on clean worktree",
+			}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, submitErr)
+	require.False(t, autoFixCalled, "AutoFixFn must remain disabled for READ_ONLY audit")
+	require.Equal(t, store.HarnessReviewStatusQAFail, snap.State.ReviewStatus)
+	require.Empty(t, snap.State.ActiveRunID)
 }

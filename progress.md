@@ -152,3 +152,171 @@
   - Skills: `.agents/skills/agent-orchestrate/SKILL.md`, `.agents/skills/agent-plan-executor/SKILL.md`, `.agents/skills/agent-qa-tester/SKILL.md`, `.agents/skills/agent-review-scorecard/SKILL.md`
   - Rules: `.agents/rules/harness-company-workflow.md`, `.agents/rules/harness-execution-contract.md`, `.agents/rules/harness-review-scorecard.md`
   - Kiểm tra trên bản sao sạch không dùng skill cài sẵn trên máy: `CLEAN_CHECKOUT_SKILLS_OK` (exit 0).
+
+## Xác minh Stage A Full Auto (`verifier-fa`, `codex/m2-slice-1-qa-round-fence`)
+- **Build & Test đơn vị / Tích hợp (KHÔNG PHẢI `REAL_RUNTIME`, `GOTOOLCHAIN=auto`):**
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (exit 0).
+  - `go test -count=1 ./internal/harnessloop/...`: **PASS** (`69.982s`).
+  - `go test -count=1 ./internal/httpd/controllers -run TestHarness`: **PASS** (`13.481s`).
+  - `go test -count=1 ./internal/daemon/... -run TestHarness`: **PASS** (`33.272s`).
+  - `go test -count=1 ./internal/storage/sqlite/store -run TestHarness`: **FAIL** (`2.679s`) ở 3 ca có sẵn trong `harness_review_store_test.go` (`TestHarnessReviewReconcileInterruptedRuns`, `TestHarnessReviewBlocksVerdictResubmissionWhenNeedsYou`, `TestHarnessReviewReconcileDoesNotBlockConcurrentQAPass` — cùng lỗi `shared worktree has an active or blocked task`); nhóm `TestHarnessFullAuto*` đạt.
+- **Kịch bản A `REAL_RUNTIME` (`ao-spike.exe serve --foreground --port 3131` + `codex` CLI thật, `AO_DATA_DIR=%TEMP%\ao-fa-scA\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`):** **PASS (tuần tự & stale watcher)**
+  - `batch_id`: `d735edd4-f6be-4c2e-bcd1-3ce89d4516f7` (`COMPLETED`, `total_count=3`, `done_count=3`, `blocked_count=0`).
+  - 3 session `repo-1`, `repo-2`, `repo-3` dùng chung `workspace_path` (`...\ao-fa-scA\ao-data\worktrees\repo\repo-1`) chạy tuần tự đúng thứ tự `1 -> 2 -> 3` không chồng chéo Executor:
+    - `repo-1` (`run_id=9485ab60-938a-47ed-a590-4cbf873273cd`): `INIT` -> `LINT` (`snap:0461692550772ab1`) -> `QA_PASS` -> handoff commit `985bc459450b00b60f69930bcf6ed7d9f435301c` (tạo `a.txt`), giữ nguyên `QA_PASS` (`stale_reason=""`) suốt >6.5 phút trong khi `repo-2` và `repo-3` chạy qua nhiều chu kỳ `startHarnessStaleWatcher` (1s/lần).
+    - `repo-2` (`run_id=292c3473-884b-4ace-ad33-c9ac059ec101`): bắt đầu sau khi `repo-1` xong (`18:42:45`), `QA_FAIL` -> `EXECUTOR_FIX` (`18:45:27..18:46:47`) -> `QA_PASS` (`18:47:12`).
+    - `repo-3` (`run_id=bb44b52b-baf2-4ee5-ab70-5ce60a853b62`): bắt đầu sau khi `repo-2` xong (`18:47:13`) -> `QA_PASS` (`18:49:21`).
+  - Log: `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scA\ao-serve.log`, `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scA\scenarioA-monitor.log`.
+- **Kịch bản B `REAL_RUNTIME` (`ao-spike.exe serve --foreground --port 3132` + `codex` CLI thật, `AO_DATA_DIR=%TEMP%\ao-fa-scB\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`):** **FAIL**
+  - `batch_id`: `f4f9aef8-0c69-4166-b844-8ad3e9151caa`, `session_id`: `repo-1`, `run_id`: `2a9399b1-b89b-4c24-aff5-355b80a16419` (`review_status=INITIAL_EXEC`, `active_stage=INIT`, `active_pid=31312`, `initial_exec_done=0`).
+  - Khi kill tiến trình daemon `ao-spike.exe` (`PID 30104`) giữa `INITIAL_EXEC`, tiến trình `persistenthost` (`PID 31312`) cũng thoát theo (`OLD_EXECUTOR_31312_ALIVE=False`).
+  - Khi khởi động lại daemon #2 (`ao-serve-2.log`), `FullAutoManager.RecoverOnStartup` gọi `repo-1` lúc `18:50:53.310` nhưng `buildHarnessInitialExecFn` (`sessionSvc.Send`) lỗi ngay lúc `18:50:53.315`: `"Initial Executor turn failed: session send initial exec: the agent controller for this session is not running"`, làm `repo-1` chuyển `NEEDS_YOU` / `BLOCKED` (`done_count=0`, `blocked_count=1`, batch `COMPLETED`) thay vì khôi phục controller và chạy tiếp.
+  - Log: `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB\ao-serve-1.log`, `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB\ao-serve-2.log`.
+- **Chạy lại Kịch bản B sau bản vá `ResumeAgent` & sửa 3 test `store` (`verifier-fa`):** **PASS**
+  - `go test -count=1 ./internal/storage/sqlite/store -run TestHarness`: **PASS** (`2.732s`, toàn bộ pass).
+  - **Kịch bản B2 `REAL_RUNTIME` (`ao-spike.exe serve --foreground --port 3133` + `codex` CLI thật, `AO_DATA_DIR=%TEMP%\ao-fa-scB2\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`):**
+    - `batch_id`: `a12c61a2-fc85-4e54-92f7-4d8e936d6d6e`, `session_id`: `repo-1`.
+    - Vòng 1 (`run_id=0a216e2f-ff75-4f04-aed2-0bed9894b748`, `active_stage=INIT`, `active_pid=30596`, `initial_exec_done=0`): kill daemon #1 (`PID 29780`) giữa `INITIAL_EXEC` -> `persistenthost` (`PID 30596`) thoát theo trên Windows (`OLD_EXECUTOR_ALIVE=False`); vòng 1 ghi `INTERRUPTED` (`repo-1:INIT:1df5934d6690fdfd898cafcabee925fa2a3fad77:1`). (Khóa giữ khi PID còn sống đã được xác minh thêm ở mức integration qua `TestHarnessFullAuto_RestartRecovery_InitialExecInFlight_KeepsLockUntilExecutorStopped`).
+    - Khởi động lại daemon #2 (`ao-serve-2.log`): `FullAutoManager.RecoverOnStartup` nối lại `repo-1` đúng 1 lần qua `sendSessionPromptWithResume` (`ResumeAgent` + `Send`, `run_id=f70d2792-0f6f-4c45-b41c-8ceb4c6a1913`): `INIT` (`PASS`) -> `LINT` (`PASS`, `39c2753acd1a4c53f9af04ee590db1c019768b11`) -> `QA` (`PASS`, `39c2753acd1a4c53f9af04ee590db1c019768b11`), `initial_exec_done=1`, item `DONE`, batch `COMPLETED` (`done_count=1`, `blocked_count=0`).
+    - Log: `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB2\ao-serve-1.log`, `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB2\ao-serve-2.log`, `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB2\scenarioB2-monitor.log`.
+
+## Xác minh Stage B UI + Live Board SSE (`verifier-fa`, `codex/m2-slice-1-qa-round-fence`)
+- **Frontend Typecheck, Vitest & Build:**
+  - `npm run typecheck` (`tsgo --noEmit`): **PASS** (exit 0).
+  - `npx vitest run --config vite.renderer.config.ts src/renderer/components/HarnessFullAutoButton.test.tsx src/renderer/components/settings/HarnessRoleRoutingSection.test.tsx`: **PASS** (`2 files, 7/7 tests`: 4 `HarnessFullAutoButton` + 3 `HarnessRoleRoutingSection`, gồm lọc provider read-only cho `QA`).
+  - `npx vite build --config vite.renderer.config.ts`: **PASS** (exit 0, 9617 modules, `2m 14s`).
+- **Playwright Headless (`ao-spike.exe serve --port 3134` + Vite `:5182`, `AO_DATA_DIR=%TEMP%\ao-fa-stageB\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`, `#/projects/repo`):** **PASS** (`exit 0`)
+  - `Settings -> Phân vai`: hiển thị đủ 4 vai trò `Orchestrator`, `Executor`, `QA`, `CTO` (`SETTINGS_PHAN_VAI_OK: 4 roles visible`).
+  - Board toolbar `Full Auto`: mở menu gồm `Đến khi xong`, `Chạy trong X giờ` (mặc định `8`), và tóm tắt role (`FULL_AUTO_MENU_OK: defaultHours=8`).
+  - Bấm `Đến khi xong` -> UI cập nhật live qua SSE (không F5) hiển thị tiến độ `0/2` và nút `Dừng` (`FULL_AUTO_RUNNING_LIVE_SSE_OK`).
+  - Bấm `Dừng` -> UI cập nhật live qua SSE (không F5) sang trạng thái dừng (`FULL_AUTO_STOP_LIVE_SSE_OK`).
+  - Screenshots & logs: `C:\Users\DTVS\AppData\Local\Temp\ao-fa-stageB\stageB-settings-phan-vai.png`, `stageB-full-auto-menu.png`, `stageB-full-auto-running.png`, `stageB-full-auto-stopped.png`, `ao-serve.log`, `vite-dev.log`.
+
+## Chốt xác minh cuối Full Auto (`verifier-fa-3`, sau tích hợp 3 lane `@merge-handoff`, `@exec-grant-cfg`, `@qa-journey`)
+- **Build & Test đơn vị / Tích hợp (KHÔNG PHẢI `REAL_RUNTIME`, chạy với `-count=1`):**
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (exit 0).
+  - `go test -count=1 ./internal/storage/sqlite/... -run "TestMigrationVersionLedger|TestHarness"`: **PASS** (`sqlite` `0.328s`, `store` `3.348s`, exit 0).
+  - `go test -count=1 ./internal/harnessloop/...`: **PASS** (`92.660s`, exit 0).
+  - `go test -count=1 ./internal/httpd/controllers -run TestHarness`: **PASS** (`16.503s`, exit 0).
+  - `go test -count=1 ./internal/daemon/... -run TestHarness`: **PASS** (`47.645s`, exit 0).
+- **Kịch bản B3 `REAL_RUNTIME` — CLI sống sót qua lần kill daemon #1 (`ao-spike.exe serve --foreground --port 3135` + `codex` CLI thật, `AO_DATA_DIR=%TEMP%\ao-fa-scB3\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`):** **PASS**
+  - `batch_id`: `9c072548-2d91-46eb-acc2-319ed6eaaa57`, `session_id`: `repo-1`, `run_1`: `5b918cfc-86fe-4bfa-96cd-70cfe2768fa3`.
+  - Giữa `INITIAL_EXEC` (`13:40:47.532Z`), `persistenthost` (`ao-spike.exe`, `PID=28100`, `StartTime=2026-12-09T13:40:41.0619998Z`, tiến trình con `codex.exe` `PID=25328`) đang chạy.
+  - Kill chỉ daemon #1 (`PID=9296`, `SIGKILL` lúc `13:40:49.038Z`) -> kiểm tra lại lúc `13:40:51.066Z` xác nhận `PID=28100` (`StartTime=2026-12-09T13:40:41.0619998Z`) **vẫn sống**.
+  - Khởi động daemon #2 (`PID=25816` lúc `13:40:51.078Z`, listening `13:40:51.423Z`) trong lúc `PID=28100` còn sống: `ReconcileCapturedRuns` -> `buildHarnessConfirmRunStoppedFn` nhận diện `repo-1` (`20:40:51.430+07:00`), giữ khóa đến khi dừng sạch `PID=28100` qua `StopForOwner` và ghi `INTERRUPTED` cho `run_1`, không chạy song song turn thứ hai.
+  - Sau khi cleanup hoàn tất (`20:40:52.425+07:00`), `FullAutoManager.RecoverOnStartup` nối lại đúng **1** lần (`run_2=082ab315-919e-4463-b2ee-ce140c6e6b06`): `INIT (PASS)` -> `LINT (PASS)` -> `QA (QA_FAIL)` -> `FIX (snap:441a69ae695e1a9c)` -> `LINT (PASS)` -> `QA (PASS)`, `handoff_revision=19ff440e2cfd2f97fe925adb170c43d191a2e611`, item `DONE`, batch `COMPLETED` (`total_count=1`, `done_count=1`, `blocked_count=0`).
+  - Log: `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB3\ao-serve-1.log`, `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB3\ao-serve-2.log`, `C:\Users\DTVS\AppData\Local\Temp\ao-fa-scB3\scenarioB3-monitor.log`.
+
+
+## Role Routing khi giao task, Blocker/Dependency trên Board & Xác minh cô lập (`codex/m2-slice-1-qa-round-fence`)
+- **Test tự động sau bản vá cuối (`-count=1`):**
+  - `go test -count=1 ./internal/service/session -run TestDelegateTaskAppliesHarnessRoleRouting`: **PASS** (`0.400s` — kiểm `agy` giữ provider/model và bỏ qua `effort` không hỗ trợ; `codex` áp dụng đủ provider/model/effort).
+  - `go test -count=1 ./internal/harnessloop/...`: **PASS** (`80.887s` — gồm `TestFullAuto_NeedsYouDuringInitialExecStopsTurnAndAllowsIndependentWorktree`).
+  - `go test -count=1 ./internal/daemon/... -run TestHarness`: **PASS** (`43.235s` — gồm `TestHarnessBlockerFromReport_PersistsSurvivesCheckpointAndDeduplicates`).
+  - `npm run typecheck`: **PASS** (exit `0`); `npx vitest run --config vite.renderer.config.ts src/renderer/components/HarnessFullAutoButton.test.tsx src/renderer/components/settings/HarnessRoleRoutingSection.test.tsx`: **PASS** (`2 files, 9/9 tests`).
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (exit `0`).
+- **Xác minh Board thật trên daemon cô lập (`ao-spike.exe serve --foreground --port 3136` + Vite `:5186`, `AO_DATA_DIR=%TEMP%\ao-keywebsite-verify\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`, giữ nguyên app chính đang mở):** **PASS (`VERIFY_EXIT=0`)**
+  - Giao task thủ công (`POST /api/v1/orchestrators/delegate`, `projectId=keywebsite-test`) không truyền harness -> `keywebsite-test-1` tự nhận `harness="agy"`.
+  - Worker `keywebsite-test-2` báo `needs_input` (`"missing connector github-pat"`): Board tự cập nhật **không F5** sang **`Needs you · missing connector github-pat`** (`BOARD_NEEDS_YOU_LIVE_NO_F5_OK`) và giữ nguyên sau `checkpoint` preflight (`PREFLIGHT_PRESERVES_BLOCKER_OK`).
+  - Worker độc lập `keywebsite-test-3` (`harness="agy"`, Grant `PHASE_2` trên worktree riêng) chạy qua Full Auto (`batch_id=77c56a24-ba79-4b57-86d1-6c7188206dfe`): `INIT (PASS, exec=agy/gemini-4-neon)` -> `LINT_TEST (PASS)` -> `QA_REVIEW (PASS, rev=codex/gpt-6-luna)` -> **`QA_PASS`** (`totalCount=1, doneCount=1, blockedCount=0`), trên Board không F5 hiện đồng thời cả blocker `Needs you` lẫn `Ready` (`BOARD_FINAL_NO_F5: {"hasBlocker":true,"hasReady":true}`).
+  - Log & ảnh chụp: `C:\Users\DTVS\AppData\Local\Temp\ao-keywebsite-verify\ao-serve.log`, `ao-serve.err.log`, `vite-dev.log`, `isolated-board-needs-you.png`.
+
+## Sửa lỗi phân vai `ao spawn` & Nghiệm thu từ chat Orchestrator thật (`codex/m2-slice-1-qa-round-fence`)
+- **Nguyên nhân & Bản vá:**
+  - `backend/internal/cli/spawn.go` (`resolveSpawnHarness`): bỏ tự điền `project.Config.Worker.Agent` khi gọi `ao spawn` không truyền `--agent`, trả về chuỗi rỗng để daemon áp dụng thứ tự phân vai (`Grant -> Task -> Project -> App -> legacy Worker/Orchestrator fallback`).
+  - `backend/internal/service/session/service.go` (`applyHarnessRoleDefaults`): giữ nguyên `Effort` từ cấu hình vai thay vì âm thầm bỏ qua khi adapter không hỗ trợ, để `session_manager`/`spawn()` báo lỗi rõ `UNSUPPORTED_EFFORT`.
+- **Unit tests sau bản vá cuối (`-count=1`):**
+  - `go test -count=1 ./internal/cli -run "TestSpawnResolves|TestResolveSpawnHarness"`: **PASS** (`0.550s`).
+  - `go test -count=1 ./internal/service/session -run "TestDelegateTaskAppliesHarnessRoleRouting|TestSpawn"`: **PASS** (`0.484s`).
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (`exit 0`).
+- **Nghiệm thu `REAL_RUNTIME` từ chat Orchestrator thật trên daemon cô lập (`ao.exe serve --foreground --port 3137` + Vite `:5187`, `AO_DATA_DIR=%TEMP%\ao-orch-role-verify\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`, giữ nguyên app chính đang mở):** **PASS (`VERIFY_EXIT=0`)**
+  - Cấu hình: `project.config.worker.agent = "codex"` (cấu hình cũ); Role Configs: `ORCHESTRATOR = codex / gpt-6-luna / medium`, `EXECUTOR = agy / gemini-4-hydrogen`, `TESTER (QA) = codex / gpt-6-luna / medium`.
+  - **Orchestrator (`orch-role-test-1`):** `codex / gpt-6-luna / medium` nhận tin nhắn chat, tự chạy `ao spawn` **không truyền `--agent`** và tạo worker **`orch-role-test-2`** (`Agy KeyWebsite Task`).
+  - **Executor (`orch-role-test-2`):** `agy / gemini-4-hydrogen` (`effort=""`), thẻ tự hiện trên Kanban **không cần F5** (`BOARD_SHOWS_NEW_CARD_NO_F5_OK`) và ghi `hello.txt` (`hello-from-agy`).
+  - **Grant & QA độc lập (`run_id=683e2eac-fd4e-4c8e-b44b-0cdece83b71a`, `revision=snap:1c4abdfeafc6c72a`, `owner_ol_id=OL-ORCH-AGY-QA`, `phase=PHASE_2`):**
+    - `LINT`: **PASS** (`executor=agy/gemini-4-hydrogen`, `reviewer=codex/gpt-6-luna`).
+    - `QA`: **PASS** (`executor=agy/gemini-4-hydrogen`, `reviewer=codex/gpt-6-luna` — kiểm tra file `hello.txt` có nội dung `hello-from-agy`, không có lỗi).
+    - Board tự chuyển **`Ready`** **không cần F5** (`BOARD_READY_NO_F5_OK`).
+  - Log & ảnh chụp: `C:\Users\DTVS\AppData\Local\Temp\ao-orch-role-verify\ao-serve.log`, `ao-serve.err.log`, `vite-dev.log`, `orch-agy-codex-ready.png`, `ao-data\ao.db`.
+
+## Sửa lỗi đổi provider vẫn giữ model/effort cũ & Nghiệm thu đổi `Agy` -> `Codex` trong cùng phiên (`codex/m2-slice-1-qa-round-fence`)
+- **Bản vá gọn:**
+  - `backend/internal/storage/sqlite/store/harness_review_store.go` (`resolveRoleConfigQuery`): khi scope con đổi sang `Provider` khác với `resolved.Provider`, xóa `Model`, `Effort` và `Fallbacks` kế thừa từ provider cũ, chỉ dùng lựa chọn mới hoặc rỗng (mặc định của provider mới).
+  - `backend/internal/service/session/service.go` (`applyHarnessRoleDefaults`): khi Owner chọn `cfg.Harness` tường minh khác với provider của role config, không lấy `Model`/`Effort` từ role config cũ.
+  - `backend/internal/daemon/daemon.go` (`resolveExecutorRoleTarget`) & `backend/internal/harnessloop/coordinator.go` (`TriggerReview`): giữ nguyên cấu hình đã khóa trong Grant (`lockedExec`/`lockedTester`), chỉ fallback sang `ResolveRoleConfig` khi chưa khóa và cùng provider.
+- **Unit tests & Build (`-count=1`):**
+  - `go test -count=1 ./internal/storage/sqlite/store -run "TestHarnessRoleConfig"`: **PASS** (`1.638s` — gồm `TestHarnessRoleConfigProviderChangeClearsModelAndEffort`).
+  - `go test -count=1 ./internal/service/session -run "TestDelegateTaskAppliesHarnessRoleRouting"`: **PASS** (`0.417s` — gồm ca chọn `RequestedAgent: codex` không kế thừa model/effort của `agy`).
+  - `go test -count=1 ./internal/harnessloop -run "TestCoordinator|TestRole"`: **PASS** (`28.783s`).
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (`exit 0`).
+- **Nghiệm thu `REAL_RUNTIME` trên cùng daemon cô lập (`:3138` / `:5188`, `AO_DATA_DIR=%TEMP%\ao-provider-switch-verify\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`) và cùng chat Codex Orchestrator (`provider-switch-test-1`, không build lại hay restart giữa 2 lượt):** **PASS (`VERIFY_EXIT=0`)**
+  - **Task A (`provider-switch-test-2`):** `harness="agy"`, `model="gemini-4-hydrogen"`, `effort=""`, thẻ tự hiện trên Kanban không F5 (`BOARD_SHOWS_TASK_A_NO_F5_OK`), đã ghi `a.txt` (`task-a-agy`), Grant khóa `EXECUTOR = agy / gemini-4-hydrogen`.
+  - **Đổi Settings (`EXECUTOR`: `agy` -> `codex` / `gpt-6-luna` / `high`) rồi giao tiếp trong cùng chat `provider-switch-test-1` (không `--agent`):**
+  - **Task B (`provider-switch-test-3`):** `harness="codex"`, `model="gpt-6-luna"`, `effort="high"`, thẻ tự hiện trên Kanban không F5 (`BOARD_SHOWS_TASK_B_NO_F5_OK`), worker CLI chạy xong và ghi `b.txt` (`task-b-codex`). Task A vẫn giữ nguyên `agy / gemini-4-hydrogen` (`TASK_A_KEEPS_OLD_CONFIG_OK`).
+  - Log & ảnh chụp: `C:\Users\DTVS\AppData\Local\Temp\ao-provider-switch-verify\ao-serve.log`, `ao-serve.err.log`, `vite-dev.log`, `provider-switch-board.png`, `ao-data\ao.db`.
+
+## Tối ưu phản hồi UI & Full Access mặc định (`codex/m2-slice-1-qa-round-fence`)
+- **Nguyên nhân & Bản vá gọn:**
+  - `frontend/src/renderer/components/Sidebar.tsx`: bỏ `warmUpAgent` (`resumeAgentOnOpen`) và `prefetchWhenResting` trên `onMouseEnter`/`onMouseMove` để hover sidebar chỉ hiện preview từ dữ liệu đã có (`0` lượt resume khi rê chuột), chỉ resume đúng `1` lần khi mở chat hoặc gửi.
+  - `frontend/src/renderer/hooks/useAgentAccounts.ts` & `useAgentReadinessQuery.ts`: thêm `staleTime: 60_000` cho `useAgentAccounts`, `useAgentAccountUsage`, `useSessionAgentAccounts` và gộp request trùng (`ensureReadinessInFlight`) trong `ensureAgentReadiness`.
+  - `frontend/src/renderer/components/chat/ChatComposer.tsx`: hiển thị ngay nhãn `"Đang gửi…"` (`data-sending="true"`) khi `submitting || sendPending` mà không khóa chuyển view, giữ nội dung lỗi ở dải unsent để gửi lại.
+  - `backend/internal/storage/sqlite/migrations/20261210100000000_default_permission_mode.sql`, `app_settings_store.go`, `service/settings/service.go`, `controllers/settings.go`, `service/session/service.go`, `daemon/daemon.go`, `session_manager/manager.go`, `GeneralSettingsSection.tsx`: thêm cấu hình `defaultPermissionMode` (`PATCH /api/v1/settings/default-permission-mode`, mặc định `Full Access` = `bypass-permissions` khi Owner chọn) áp dụng cho agent mới ở chế độ thường và Full Auto; QA/CTO giữ nguyên chế độ chỉ đọc (`--sandbox read-only` / `--sandbox --mode auto`).
+- **Kiểm chứng tự động (`-count=1` & Vitest):**
+  - `go test -count=1 ./internal/storage/sqlite/... -run "TestMigrationVersionLedger|TestSetDefaultSessionMode|TestAppSettings"`: **PASS**.
+  - `go test -count=1 ./internal/service/settings/... ./internal/httpd/controllers -run "TestSettings|TestHarness"`: **PASS** (`1.207s` / `11.614s`).
+  - `go test -count=1 ./internal/service/session -run "TestDelegateTaskAppliesHarnessRoleRouting|TestSpawn"`: **PASS** (`0.571s`).
+  - `go test -count=1 ./internal/session_manager -run "TestChatSpawn|TestSpawnPermission"` & `./internal/adapters/chatdriver/agyacp -run TestPermissionPolicy`: **PASS** (`1.271s` / `0.188s`).
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (`exit 0`).
+  - `npm run typecheck`: **PASS** (`0` lỗi).
+  - `npx vitest run --config vite.renderer.config.ts src/renderer/components/settings/GeneralSettingsSection.test.tsx src/renderer/components/Sidebar.test.tsx src/renderer/components/chat/ChatComposer.optimistic.test.tsx`: **PASS** (`260/260` + `22/22`).
+- **Đo trước/sau & Nghiệm thu `REAL_RUNTIME` trên daemon cô lập (`:3139` / `:5189`, `AO_DATA_DIR=%TEMP%\ao-perf-after\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`):** **PASS (`AFTER_VERIFY_EXIT=0`)**
+  - Hover 2 phiên đã dừng: **Trước** `48` requests, **`2` resume** -> **Sau** `38` requests, **`0` resume**; bấm mở phiên đã dừng -> **`1` resume** (`openMs=258ms`).
+  - Chuyển Chat ↔ Board: `boardReqCount` giảm **`12 -> 6`**; gửi tin khi `/send` chậm `1200ms` -> `"Đang gửi…"` hiện sau **`207ms`**, chuyển Board trong lúc gửi mất **`284ms`**.
+  - Full Access (`bypass-permissions`): `perf-after-test-4` (**Codex**) và `perf-after-test-5` (**Agy**) đều nhận `session_permissions="bypass-permissions"` và chạy xong không cần Accept lặp; Codex QA (`--sandbox read-only`) trả **`200 QA_PASS`** và Board tự lên `Ready` qua SSE.
+
+## Sửa luồng mở lại chat khi mất worktree & Nghiệm thu resume với Codex CLI thật (`codex/m2-slice-1-qa-round-fence`)
+- **Xác định nguyên nhân:**
+  1. Trong smoke test trước (`ao-perf-after`), gọi `POST /api/v1/sessions/{id}/kill` đã xóa worktree của `perf-after-test-2` trên đĩa rồi giữ row bằng SQLite `UPDATE`, nên `cfg.Workdir` không còn tồn tại.
+  2. Ở phía app, `persistenthost/host.go` không kiểm tra sự tồn tại của `cfg.Workdir` trước `spawnDetached`, dẫn tới `cmd.Start()` trên Windows trả lỗi OS thô `"The directory name is invalid"` (409 `CHAT_DRIVER_UNAVAILABLE`) thay vì báo rõ mất worktree.
+- **Bản vá gọn:**
+  - `backend/internal/ports/chat.go`: thêm `ErrChatWorkspaceMissing`.
+  - `backend/internal/adapters/chatdriver/persistenthost/host.go`: kiểm tra `os.Stat(cfg.Workdir)` là thư mục tồn tại trước khi `spawnDetached`, trả `ports.ErrChatWorkspaceMissing` nếu thiếu.
+  - `backend/internal/service/session/service.go` (`mapSessionError`): map `ErrChatWorkspaceMissing` -> `409 SESSION_WORKSPACE_MISSING` (`"Không tìm thấy thư mục worktree của phiên này (có thể đã bị xóa)."`).
+  - `frontend/src/renderer/hooks/useCanResumeAgent.ts`: map `SESSION_WORKSPACE_MISSING` sang thông báo rõ trên UI.
+- **Unit tests & Build (`-count=1`):**
+  - `go test -count=1 ./internal/adapters/chatdriver/persistenthost/... ./internal/service/session -run "TestResume|TestHost|TestSession"`: **PASS** (`3.664s` / `2.330s`).
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (`exit 0`).
+- **Nghiệm thu `REAL_RUNTIME` trên daemon cô lập với Codex CLI thật (`ao-resume-verify`, `:3139` / `:5189`, `AO_DATA_DIR=%TEMP%\ao-resume-verify\ao-data`):** **PASS (`RESUME_VERIFY_EXIT=0`)**
+  - Hover 3 phiên đã dừng (`resume-test-1`, `resume-test-2`, `resume-test-3`): **`HOVER_RESUME_COUNT: 0`**.
+  - Bấm mở `resume-test-1` (worktree còn nguyên): **`1` lượt `POST /api/v1/sessions/resume-test-1/resume-agent` (`200`)**, gửi tin `"Reply with the exact token RESUME_CHAT_OK"` -> Codex CLI thật trả lời (`RESUMED_AGENT_REPLIED: true`).
+  - Bấm mở `resume-test-3` (đã xóa thư mục worktree): **`POST /api/v1/sessions/resume-test-3/resume-agent` (`409`)**, UI hiện thông báo `"Không tìm thấy thư mục worktree của phiên này (có thể đã bị xóa)."` (`MISSING_WORKTREE_UI_ERROR_SHOWN_OK`).
+  - Log & ảnh chụp: `C:\Users\DTVS\AppData\Local\Temp\ao-resume-verify\ao-serve-2.err.log`, `resume-missing-wt.png`.
+
+## Sửa trạng thái Kanban & Nghiệm thu luồng audit Orchestrator trên FastRestore (`codex/m2-slice-1-qa-round-fence`)
+- **Bản vá gọn:**
+  - `frontend/src/renderer/lib/harness-grant-api.ts` (`applyHarnessGrantToSession`):
+    - Tách `hasPendingAccept` (`activity.state === "waiting_input"` -> cột `Needs you` `"Chờ duyệt (Accept)"`; khi duyệt/từ chối SSE xóa trạng thái chờ và tính lại cột theo trạng thái thực tế).
+    - Tách `applyReviewStageToSession` áp dụng thống nhất cả khi có và chưa có Grant: `LINT_TEST`/`QA_REVIEW` -> `Validating`, `QA_PASS` -> `Ready`, `QA_FAIL`/`CTO_ARBITRATION` -> `Needs you` kèm lý do (`qaFailReason`), `STALE` -> `Needs you` `"Cần kiểm lại"`. Thẻ mới có `report --done` nhưng chưa có verdict QA chính thức không tự lên `Ready`.
+  - `frontend/src/renderer/components/SessionsBoardAdapters.tsx` (`harnessCardStatusPresentation`): đồng bộ badge/màu/nhãn với các trạng thái trên.
+  - `backend/internal/storage/sqlite/store/harness_review_store.go`: cập nhật `needs_you_reason` khi `QA_FAIL`/`CTO_ARBITRATION` và xóa khi `QA_PASS`.
+  - `backend/internal/cli/harness_review.go` & `root.go`: thêm lệnh `ao harness-review run <sessionId>` và `ao harness-review status <sessionId>` nối luồng audit từ chat Orchestrator vào endpoint cấu trúc của daemon (giữ nguyên kiểm tra Grant, QA chỉ đọc và không tự bấm Accept).
+- **Kiểm chứng:**
+  - `go build -o ..\ao-spike.exe ./cmd/ao`: **PASS** (`exit 0`); `go test -count=1 ./internal/storage/sqlite/store -run "TestHarness"`: **PASS** (`2.900s`).
+  - `npm run typecheck`: **PASS** (`0` lỗi); `HarnessFullAutoButton.test.tsx`: **PASS** (`6/6`).
+  - **Nghiệm thu `REAL_RUNTIME` trên dự án `FastRestore` (`ao-fastrestore-kanban`, `:3139` / `:5189`, không sửa code FastRestore):** **PASS (`FASTRESTORE_VERIFY_EXIT=0`)**
+    - Orchestrator (`fastrestore-1`, `codex / gpt-6-luna`) tự chia 2 thẻ lên Board không F5: `fastrestore-2` (`FR Tech Check`, `agy / gemini-4-hydrogen`) và `fastrestore-3` (`FR AppData Audit`, `agy / gemini-4-hydrogen`).
+    - Sau `ao report --done` chưa có QA verdict: `fastrestore-2` ở `Working sessions` (không lên `Ready`).
+    - Pending approval -> `Needs you sessions` (`Chờ duyệt Harness`), duyệt xong rời trạng thái chờ (`Đã duyệt · Chờ chạy`).
+    - Orchestrator chạy `ao harness-review run fastrestore-2`: `Validating` (`sawValidating: true`) -> Codex QA (`--sandbox read-only`) trả `QA_PASS` -> `Ready sessions` (`sawReady: true`) không F5.
+    - Gửi verdict sai revision (`wrong-revision-000`): trả **`409`**, `fastrestore-2` giữ nguyên `Ready sessions`.
+    - `fastrestore-3` qua QA độc lập: **`200 QA_PASS`**.
+    - Ảnh chụp & log: `C:\Users\DTVS\AppData\Local\Temp\ao-fastrestore-kanban\fastrestore-kanban-verified.png`, `ao-serve.err.log`.
+
+## Bàn giao 11/12/2026 — Full Auto và QA sau restart
+
+- **Đã kiểm chứng trên daemon cô lập:** Giao audit từ chat, phân vai theo Settings, Grant `READ_ONLY` trên thẻ gốc và Executor Codex bị chặn ghi ngay cả khi app mặc định Full Access. Quyền chỉ đọc còn hiệu lực sau restart và mở lại phiên. Adapter Agy chưa hỗ trợ ép chỉ đọc cho Executor audit, nên thẻ chuyển `Needs you` trước khi chạy.
+- **QA sau duyệt Grant:** Hai ca kiểm thực tế gồm duyệt khi chat giao việc đã `exited` và restart ngay sau khi lưu Grant kèm duyệt lặp. Đúng chat cha được mở lại. Mỗi thẻ có đúng một vòng QA. Board cập nhật `Validating → Needs you` hoặc `Ready` qua SSE, không F5. Bằng chứng cục bộ nằm trong `%TEMP%/ao-yt-qa-resume`.
+- **Model Agy:** Lượt test cấu hình Neon Medium nhưng runtime chạy Hydrogen High. Chat hiển thị model thực tế và báo dùng model dự phòng. Khi runtime chưa xác nhận, UI hiện `Chưa xác nhận`.
+- **Việc cần làm tiếp:** Sửa kiểm tra trùng và phục hồi ở đoạn **sau khi ghi vòng `LINT` nhưng trước khi tạo vòng `QA`**. `harness_grant_store.go` đang đếm mọi vòng sau khi duyệt, kể cả `LINT`, và `harness_review_store.go` có thể đánh dấu dispatch `REVIEW_STARTED` khi giữ khóa cho lượt lint. Test restart đúng điểm này. Yêu cầu Grant giữ nguyên, QA chạy đúng một lần trên thẻ và revision đã duyệt, Board cập nhật không F5.
+- **Nghiệm thu Full Loop còn lại:** Chạy một task sửa lỗi nhỏ trên dự án thật qua Full Auto để xác minh `Executor → QA_FAIL → tự sửa → QA_PASS` và người dùng chỉ cần kiểm kết quả cuối. Giữ giới hạn một Orchestrator đang hoạt động mỗi dự án. Quản lý tài khoản Agy giữ tắt theo `POL-02`. Xoay tài khoản thuộc lát riêng.
+- **OpenAPI:** `TestRouteSpecParity` vẫn fail ở 15 route Harness, gồm Grant, Review, role config, lệnh kiểm thử dự án và quyền mặc định. Bổ sung spec và sinh lại client TypeScript trước khi chốt phát hành.

@@ -16,6 +16,7 @@ import { ComputerUseSection } from "./ComputerUseSection";
 import { ConnectMobileContent } from "./ConnectMobileContent";
 import { ConnectorsSection } from "./ConnectorsSection";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
+import { HarnessRoleRoutingSection } from "./HarnessRoleRoutingSection";
 import { HarnessSettingsSection } from "./HarnessSettingsSection";
 import { KeyboardShortcutsContent } from "./KeyboardShortcutsContent";
 import { MobileDevicesSection } from "./MobileDevicesSection";
@@ -117,6 +118,12 @@ const globalSettingsCatalog: SettingsCatalogItem[] = [
 		icon: Bot,
 		label: (t) => t("settings.harness"),
 		render: (_t, titleHidden, { focusAgentId, hostId, harnessView, onHarnessViewChange, startLogin, showDiagnostics }) => <HarnessSettingsSection focusAgentId={focusAgentId} {...(hostId ? { hostId } : {})} {...(harnessView ? { initialView: harnessView } : {})} {...(onHarnessViewChange ? { onViewChange: onHarnessViewChange } : {})} {...(startLogin ? { startLogin } : {})} {...(showDiagnostics ? { showDiagnostics } : {})} titleHidden={titleHidden} />,
+	},
+	{
+		id: "roleRouting",
+		icon: Users,
+		label: () => "Phân vai",
+		render: (_t, titleHidden) => <HarnessRoleRoutingSection titleHidden={titleHidden} />,
 	},
 	{
 		id: "connectors",

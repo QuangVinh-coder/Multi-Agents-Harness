@@ -30,7 +30,7 @@ import { freshMachineSimActive, setFreshMachineSim } from "../../lib/fresh-machi
 import { agentReadinessQueryKey } from "../../hooks/useAgentReadinessQuery";
 import { githubAuthRequirementQueryOptions, systemRequirementsQueryKey } from "../../hooks/useSystemRequirementsGate";
 import { BotsExperienceRow } from "./BotsExperienceRow";
-import { useSettings, useUpdateCommitAttribution, useUpdateSessionInterface, useUpdateSessionRetention, useUpdateCanvas, useUpdateSkillSharing, useUpdateVersionRefresh } from "../../hooks/useSettings";
+import { useSettings, useUpdateCommitAttribution, useUpdateDefaultPermissionMode, useUpdateSessionInterface, useUpdateSessionRetention, useUpdateCanvas, useUpdateSkillSharing, useUpdateVersionRefresh, type DefaultPermissionModeValue } from "../../hooks/useSettings";
 import { useEditorPreference, useSetPreferredEditor } from "../../hooks/useEditorHandoff";
 import { OpenTargetIcon } from "../OpenTargetIcon";
 import type { EditorId } from "../../../shared/editor-handoff";
@@ -71,6 +71,35 @@ function SessionInterfaceRow() {
 				options={interfaceOptions}
 				onChange={(mode) => update(mode)}
 				disabled={isLoading || saving || !chatAvailable}
+			/>
+		</SettingsRow>
+	);
+}
+
+function DefaultPermissionModeRow() {
+	const { settings, isLoading, error } = useSettings();
+	const { update, saving, error: saveError } = useUpdateDefaultPermissionMode();
+	const currentMode = ((settings as { defaultPermissionMode?: string } | undefined)?.defaultPermissionMode ?? "auto") as DefaultPermissionModeValue;
+	const options = [
+		{ value: "bypass-permissions", label: "Full Access" },
+		{ value: "auto", label: "Auto" },
+		{ value: "accept-edits", label: "Accept edits" },
+		{ value: "default", label: "Default" },
+	] satisfies SettingsOption<DefaultPermissionModeValue>[];
+	const note = saveError ?? error;
+	const failed = Boolean(saveError || error);
+
+	return (
+		<SettingsRow
+			label="Quyền mặc định cho agent mới"
+			description={note ? <span className={cn(failed && "text-error")} role={failed ? "alert" : undefined}>{note}</span> : "Áp dụng cho agent mới ở chế độ thường và Full Auto (QA/CTO giữ chỉ đọc)."}
+		>
+			<SettingsOptionMenu
+				aria-label="Quyền mặc định cho agent mới"
+				value={currentMode || "auto"}
+				options={options}
+				onChange={(mode) => update(mode)}
+				disabled={isLoading || saving}
 			/>
 		</SettingsRow>
 	);
@@ -497,6 +526,7 @@ export function GeneralSettingsSection({
 			{/* Sessions */}
 			<SettingsSection title={t("settings.sessions")} grouped>
 				<SessionInterfaceRow />
+				<DefaultPermissionModeRow />
 				<DefaultEditorRow />
 				<SettingsRow label={t("settings.chatSendKey.label")}>
 					<SettingsOptionMenu

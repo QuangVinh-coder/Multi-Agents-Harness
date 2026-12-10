@@ -281,6 +281,24 @@ func (m *Manager) completeAsyncChatSpawn(ctx context.Context, in asyncChatSpawn)
 		return
 	}
 	stageStarted = time.Now()
+	if in.cfg.ReadOnly || record.Metadata.ReadOnly {
+		var diffBaseSHA string
+		if in.projectKind == domain.ProjectKindSingleRepo {
+			diffBaseSHA, _ = resolveSpawnDiffBase(ctx, ws.Path, ws.BaseRef)
+		}
+		scope := strings.TrimSpace(in.cfg.GrantScope)
+		if scope == "" {
+			scope = "READ_ONLY"
+		}
+		m.attachReadOnlyAuditGrant(ctx, id, scope, record.Metadata.Model, diffBaseSHA)
+		if roErr := m.checkExecutorReadOnly(ctx, in.cfg.Harness, domain.SessionModeChat); roErr != nil {
+			if _, stErr := m.setProvisionState(ctx, id, domain.SessionProvisionReady, ""); stErr != nil {
+				m.logger.Warn("set provision ready for unsupported read-only async spawn failed", "sessionId", id, "err", stErr)
+			}
+			m.markReadOnlyUnsupportedNeedsYou(ctx, id, in.cfg.Harness, roErr)
+			return
+		}
+	}
 	started := BeginSpawnStep(ctx, SpawnStepAgentStart)
 	if _, err := m.launchChatController(ctx, chatSpawn{
 		cfg:              in.cfg,

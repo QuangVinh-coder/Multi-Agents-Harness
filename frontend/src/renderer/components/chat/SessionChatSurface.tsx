@@ -900,16 +900,22 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 		const word = reveal.text.trim();
 		if (word && reveal.find) openFind({ id: crypto.randomUUID(), query: word, messageId: reveal.messageId });
 	}, [conversationShown, heldReveal, navigateToAnnotation, openFind, uiSessionId]);
+	const liveModelOption = providerOptions.find((option) => option.category === "model" || option.id === "model");
+	const isAgyHarness = renderSnapshot?.harness === "agy";
+	const agyRuntimeConfirmed =
+		!isAgyHarness ||
+		Boolean(targetChatControllerReady && configOptions.loaded && liveModelOption?.currentValue);
+	const unconfirmedModelLabel = isAgyHarness && !agyRuntimeConfirmed ? "Chưa xác nhận" : undefined;
 	const settingsLoading = savedSettingsOnly || Boolean(renderSnapshot && can(renderSnapshot, "config_options") && !configOptions.loaded && !configOptions.error);
 	// The model the running agent reports, kept so this chat names it at once the next time it loads.
 	const liveModel = settingsLoading || !targetChatControllerReady || controllerTransitioning ? undefined
-		: providerOptions.find((option) => option.category === "model" || option.id === "model")?.currentValue ?? snapshot?.settings?.model;
+		: liveModelOption?.currentValue ?? (isAgyHarness ? undefined : snapshot?.settings?.model);
 	useEffect(() => {
 		if (liveModel && snapshot?.harness) rememberChatLastModel(uiSessionId, snapshot.harness, liveModel);
 	}, [liveModel, snapshot?.harness, uiSessionId]);
 	const lastModel = useMemo(
-		() => settingsLoading ? readChatLastModel(uiSessionId, renderSnapshot?.harness) : undefined,
-		[renderSnapshot?.harness, settingsLoading, uiSessionId],
+		() => (!isAgyHarness && settingsLoading ? readChatLastModel(uiSessionId, renderSnapshot?.harness) : undefined),
+		[isAgyHarness, renderSnapshot?.harness, settingsLoading, uiSessionId],
 	);
 	const stoppedTurnId = renderSnapshot ? continuableTurnId(renderSnapshot) : "";
 	useEffect(() => {
@@ -932,7 +938,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// Until the agent's own settings arrive the bar shows the saved ones, disabled. With
 	// none saved yet it waits, so defaults never pass for the chat's own.
 	const settingsReady = Boolean(renderSnapshot) && !optimisticChat && (targetChatControllerReady || agentResuming || savedSettingsOnly) &&
-		(!settingsLoading || Boolean(renderSnapshot?.settings?.model || renderSnapshot?.settings?.approvalMode));
+		(!settingsLoading || isAgyHarness || Boolean(renderSnapshot?.settings?.model || renderSnapshot?.settings?.approvalMode));
 	// The session's own settings have taken over; a later restart must not bring the launch chips back.
 	useEffect(() => {
 		if (settingsReady && !settingsLoading && launchSettings) forgetLaunchSettings(queryClient, session.id, hostId);
@@ -1186,6 +1192,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				settingsReady={settingsReady}
 				settingsLoading={settingsLoading}
 				lastModel={lastModel}
+				unconfirmedModelLabel={unconfirmedModelLabel}
 				openingStartedAt={openingStartedAt}
 				// A task started from the new chat page keeps its chips until the agent's own settings load.
 				draftSettings={launchSettings && (!settingsReady || settingsLoading) ? <LaunchSettingsBar {...launchSettings} /> : undefined}

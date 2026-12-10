@@ -9066,6 +9066,124 @@ paths:
       summary: Speculatively create the next task's worktree
       tags:
       - projects
+  /api/v1/projects/{projectId}/harness-full-auto:
+    get:
+      operationId: getHarnessFullAuto
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FullAutoSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Fetch the latest Full Auto batch snapshot for a project
+      tags:
+      - projects
+  /api/v1/projects/{projectId}/harness-full-auto/start:
+    post:
+      operationId: startHarnessFullAuto
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartFullAutoRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FullAutoSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Start a project-wide Full Auto batch for Grant-approved tasks
+      tags:
+      - projects
+  /api/v1/projects/{projectId}/harness-full-auto/stop:
+    post:
+      operationId: stopHarnessFullAuto
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FullAutoSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Gracefully stop an active project-wide Full Auto batch at the next
+        turn boundary
+      tags:
+      - projects
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -29948,6 +30066,102 @@ components:
       - server
       - callbackUrl
       type: object
+    FullAutoItemDTO:
+      properties:
+        batchId:
+          type: string
+        blockReason:
+          type: string
+        isIntegration:
+          type: boolean
+        seqOrder:
+          type: integer
+        sessionId:
+          type: string
+        status:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+        worktreePath:
+          type: string
+      required:
+      - batchId
+      - sessionId
+      - worktreePath
+      - seqOrder
+      - isIntegration
+      - status
+      - updatedAt
+      type: object
+    FullAutoRunDTO:
+      properties:
+        blockedCount:
+          type: integer
+        deadlineAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        doneCount:
+          type: integer
+        durationHours:
+          format: double
+          type: number
+        id:
+          type: string
+        integrationSessionId:
+          type: string
+        mode:
+          type: string
+        projectId:
+          type: string
+        roleSummary:
+          additionalProperties:
+            $ref: '#/components/schemas/HarnessRoleConfig'
+          type: object
+        startedAt:
+          format: date-time
+          type: string
+        status:
+          type: string
+        stoppedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        totalCount:
+          type: integer
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - id
+      - projectId
+      - mode
+      - durationHours
+      - status
+      - startedAt
+      - totalCount
+      - doneCount
+      - blockedCount
+      - updatedAt
+      type: object
+    FullAutoSnapshotDTO:
+      properties:
+        items:
+          items:
+            $ref: '#/components/schemas/FullAutoItemDTO'
+          type: array
+        run:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/FullAutoRunDTO'
+            type: object
+      required:
+      - run
+      - items
+      type: object
     GetPRStackResponse:
       properties:
         parent:
@@ -30102,6 +30316,37 @@ components:
             type: string
           maxItems: 20000
           type: array
+      type: object
+    HarnessRoleConfig:
+      properties:
+        effort:
+          type: string
+        fallbacks:
+          items:
+            type: string
+          type: array
+        model:
+          type: string
+        provider:
+          type: string
+        role:
+          type: string
+        scopeId:
+          type: string
+        scopeType:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - scopeType
+      - scopeId
+      - role
+      - provider
+      - model
+      - effort
+      - fallbacks
+      - updatedAt
       type: object
     IdentityResponse:
       properties:
@@ -35966,6 +36211,18 @@ components:
       required:
       - targetAccountId
       - idempotencyKey
+      type: object
+    StartFullAutoRequest:
+      properties:
+        durationHours:
+          format: double
+          type: number
+        integrationSessionId:
+          type: string
+        mode:
+          type: string
+      required:
+      - mode
       type: object
     StartPreviewServerRequest:
       properties:

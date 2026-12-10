@@ -174,6 +174,62 @@ export interface SubmitHarnessQaPayload {
 	reviewerModel?: string;
 }
 
+export type HarnessFullAutoMode = "until_done" | "timed" | (string & {});
+
+export type HarnessFullAutoStatus =
+	| "RUNNING"
+	| "STOPPING"
+	| "COMPLETED"
+	| "STOPPED"
+	| "TIMED_OUT"
+	| (string & {});
+
+export type HarnessFullAutoItemStatus =
+	| "PENDING"
+	| "RUNNING"
+	| "DONE"
+	| "BLOCKED"
+	| (string & {});
+
+export interface HarnessFullAutoRun {
+	id: string;
+	projectId: string;
+	mode: HarnessFullAutoMode;
+	durationHours: number;
+	status: HarnessFullAutoStatus;
+	startedAt: string;
+	deadlineAt?: string;
+	stoppedAt?: string;
+	totalCount: number;
+	doneCount: number;
+	blockedCount: number;
+	integrationSessionId?: string;
+	roleSummary?: Record<string, HarnessRoleConfig>;
+	updatedAt: string;
+}
+
+export interface HarnessFullAutoItem {
+	batchId: string;
+	sessionId: string;
+	worktreePath: string;
+	seqOrder: number;
+	isIntegration: boolean;
+	status: HarnessFullAutoItemStatus;
+	blockReason?: string;
+	updatedAt: string;
+}
+
+export interface HarnessFullAutoSnapshot {
+	run: HarnessFullAutoRun | null;
+	items: HarnessFullAutoItem[];
+}
+
+export interface StartHarnessFullAutoPayload {
+	mode: "until_done" | "timed";
+	durationHours?: number;
+	integrationSessionId?: string;
+}
+
 export const HARNESS_GRANTS_QUERY_KEY = ["harness", "grants"] as const;
 export const harnessGrantQueryKey = (sessionId: string) => ["harness", "grant", sessionId] as const;
 export const HARNESS_ROLE_CONFIGS_QUERY_KEY = ["harness", "role-configs"] as const;
@@ -181,6 +237,8 @@ export const harnessRoleConfigsQueryKey = (scopeType?: string, scopeId?: string)
 	["harness", "role-configs", scopeType ?? "all", scopeId ?? "all"] as const;
 export const HARNESS_REVIEW_QUERY_ROOT = ["harness", "review"] as const;
 export const harnessReviewQueryKey = (sessionId: string) => ["harness", "review", sessionId] as const;
+export const HARNESS_FULL_AUTO_QUERY_ROOT = ["harness", "full-auto"] as const;
+export const harnessFullAutoQueryKey = (projectId: string) => ["harness", "full-auto", projectId] as const;
 
 const OL_ID_PATTERN = /^OL-[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -242,6 +300,7 @@ const HARNESS_SSE_INVALIDATE_DEBOUNCE_MS = 150;
 const HARNESS_SSE_EVENT_TYPES = [
 	"harness_grant_updated",
 	"harness_review_updated",
+	"harness_full_auto_updated",
 	"harness.grant_updated",
 	"harness.grant_approved",
 	"harness.grant_rejected",
@@ -255,6 +314,7 @@ const HARNESS_SSE_EVENT_TYPES = [
 	"harness.run_completed",
 	"harness.lint_completed",
 	"harness.cto_arbitration",
+	"harness.full_auto_updated",
 ] as const;
 
 let harnessSseRefCount = 0;
@@ -269,8 +329,10 @@ let harnessSseUnsubscribeBaseUrl: (() => void) | undefined;
 let harnessSseQueryClient: QueryClient | undefined;
 const harnessSsePendingGrantSessions = new Set<string>();
 const harnessSsePendingReviewSessions = new Set<string>();
+const harnessSsePendingFullAutoProjects = new Set<string>();
 let harnessSseInvalidateAllGrants = false;
 let harnessSseInvalidateAllReviews = false;
+let harnessSseInvalidateAllFullAuto = false;
 let harnessSseInvalidateRoleConfigs = false;
 
 function flushHarnessSseInvalidations() {
@@ -279,20 +341,26 @@ function flushHarnessSseInvalidations() {
 	if (!qc) {
 		harnessSsePendingGrantSessions.clear();
 		harnessSsePendingReviewSessions.clear();
+		harnessSsePendingFullAutoProjects.clear();
 		harnessSseInvalidateAllGrants = false;
 		harnessSseInvalidateAllReviews = false;
+		harnessSseInvalidateAllFullAuto = false;
 		harnessSseInvalidateRoleConfigs = false;
 		return;
 	}
 	const grantSessions = Array.from(harnessSsePendingGrantSessions);
 	const reviewSessions = Array.from(harnessSsePendingReviewSessions);
+	const fullAutoProjects = Array.from(harnessSsePendingFullAutoProjects);
 	const allGrants = harnessSseInvalidateAllGrants;
 	const allReviews = harnessSseInvalidateAllReviews;
+	const allFullAuto = harnessSseInvalidateAllFullAuto;
 	const roleConfigs = harnessSseInvalidateRoleConfigs;
 	harnessSsePendingGrantSessions.clear();
 	harnessSsePendingReviewSessions.clear();
+	harnessSsePendingFullAutoProjects.clear();
 	harnessSseInvalidateAllGrants = false;
 	harnessSseInvalidateAllReviews = false;
+	harnessSseInvalidateAllFullAuto = false;
 	harnessSseInvalidateRoleConfigs = false;
 
 	if (allGrants || grantSessions.length > 0) {
@@ -308,6 +376,13 @@ function flushHarnessSseInvalidations() {
 			void qc.invalidateQueries({ queryKey: harnessReviewQueryKey(sessionId) });
 		}
 	}
+	if (allFullAuto) {
+		void qc.invalidateQueries({ queryKey: HARNESS_FULL_AUTO_QUERY_ROOT });
+	} else {
+		for (const projectId of fullAutoProjects) {
+			void qc.invalidateQueries({ queryKey: harnessFullAutoQueryKey(projectId) });
+		}
+	}
 	if (roleConfigs) {
 		void qc.invalidateQueries({ queryKey: HARNESS_ROLE_CONFIGS_QUERY_KEY });
 	}
@@ -315,18 +390,25 @@ function flushHarnessSseInvalidations() {
 
 function scheduleHarnessSseInvalidation(opts: {
 	sessionId?: string;
+	projectId?: string;
 	grant?: boolean;
 	review?: boolean;
+	fullAuto?: boolean;
 	allGrants?: boolean;
 	allReviews?: boolean;
+	allFullAuto?: boolean;
 	roleConfigs?: boolean;
 }) {
 	if (opts.sessionId) {
 		if (opts.grant) harnessSsePendingGrantSessions.add(opts.sessionId);
-		if (opts.review || !opts.grant) harnessSsePendingReviewSessions.add(opts.sessionId);
+		if (opts.review || (!opts.grant && !opts.fullAuto)) harnessSsePendingReviewSessions.add(opts.sessionId);
+	}
+	if (opts.projectId && opts.fullAuto) {
+		harnessSsePendingFullAutoProjects.add(opts.projectId);
 	}
 	if (opts.allGrants) harnessSseInvalidateAllGrants = true;
 	if (opts.allReviews) harnessSseInvalidateAllReviews = true;
+	if (opts.allFullAuto) harnessSseInvalidateAllFullAuto = true;
 	if (opts.roleConfigs) harnessSseInvalidateRoleConfigs = true;
 	if (harnessSseInvalidateTimer !== undefined) return;
 	harnessSseInvalidateTimer = setTimeout(flushHarnessSseInvalidations, HARNESS_SSE_INVALIDATE_DEBOUNCE_MS);
@@ -343,8 +425,10 @@ function recordHarnessLastEventId(event: Event) {
 interface HarnessEventInfo {
 	type?: string;
 	sessionId?: string;
+	projectId?: string;
 	grantPayload?: Partial<HarnessGrant>;
 	reviewPayload?: Partial<HarnessReviewState>;
+	fullAutoPayload?: HarnessFullAutoSnapshot;
 }
 
 function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
@@ -355,8 +439,10 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 		const parsed = JSON.parse(raw) as {
 			type?: unknown;
 			sessionId?: unknown;
+			projectId?: unknown;
 			payload?: {
 				sessionId?: unknown;
+				projectId?: unknown;
 				approvalStatus?: unknown;
 				phase?: unknown;
 				runId?: unknown;
@@ -371,6 +457,8 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 				violatingFiles?: unknown;
 				updatedAt?: unknown;
 				state?: { sessionId?: unknown };
+				run?: { projectId?: unknown } | null;
+				items?: unknown;
 			};
 		};
 		const type = typeof parsed.type === "string" ? parsed.type : undefined;
@@ -381,6 +469,14 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 					? parsed.payload.sessionId
 					: typeof parsed.payload?.state?.sessionId === "string" && parsed.payload.state.sessionId
 						? parsed.payload.state.sessionId
+						: undefined;
+		const projectId =
+			typeof parsed.projectId === "string" && parsed.projectId
+				? parsed.projectId
+				: typeof parsed.payload?.projectId === "string" && parsed.payload.projectId
+					? parsed.payload.projectId
+					: typeof parsed.payload?.run?.projectId === "string" && parsed.payload.run.projectId
+						? parsed.payload.run.projectId
 						: undefined;
 		const p = parsed.payload;
 		const grantPayload =
@@ -411,14 +507,28 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 						...(typeof p.updatedAt === "string" ? { updatedAt: p.updatedAt } : {}),
 					}
 				: undefined;
-		return { type, sessionId, grantPayload, reviewPayload };
+		const fullAutoPayload =
+			p && (p.run !== undefined || Array.isArray(p.items))
+				? {
+						run: (p.run ?? null) as HarnessFullAutoRun | null,
+						items: Array.isArray(p.items) ? (p.items as HarnessFullAutoItem[]) : [],
+					}
+				: undefined;
+		return { type, sessionId, projectId, grantPayload, reviewPayload, fullAutoPayload };
 	} catch {
 		return null;
 	}
 }
 
 function applyOptimisticHarnessSseUpdate(info: HarnessEventInfo | null) {
-	if (!info?.sessionId || !harnessSseQueryClient) return;
+	if (!info || !harnessSseQueryClient) return;
+	if (info.projectId && info.fullAutoPayload) {
+		harnessSseQueryClient.setQueryData<HarnessFullAutoSnapshot>(
+			harnessFullAutoQueryKey(info.projectId),
+			info.fullAutoPayload,
+		);
+	}
+	if (!info.sessionId) return;
 	const sid = info.sessionId;
 	if (info.grantPayload) {
 		const grantPatch = info.grantPayload;
@@ -457,6 +567,7 @@ function isHarnessCdcEventType(type?: string): boolean {
 	return (
 		type === "harness_grant_updated" ||
 		type === "harness_review_updated" ||
+		type === "harness_full_auto_updated" ||
 		type.startsWith("harness.")
 	);
 }
@@ -493,7 +604,12 @@ function ensureHarnessEventSource() {
 			harnessSseHasOpened = true;
 			harnessSseSawDisconnect = false;
 			if (isReconnect) {
-				scheduleHarnessSseInvalidation({ allGrants: true, allReviews: true, roleConfigs: true });
+				scheduleHarnessSseInvalidation({
+					allGrants: true,
+					allReviews: true,
+					allFullAuto: true,
+					roleConfigs: true,
+				});
 			}
 		};
 
@@ -516,14 +632,24 @@ function ensureHarnessEventSource() {
 			const info = parseHarnessEventPayload(event);
 			const effectiveType = info?.type ?? event.type;
 			const isGrant = effectiveType.includes("grant");
-			const isReview = effectiveType.includes("review") || effectiveType.includes("qa") || effectiveType.includes("lint") || effectiveType.includes("run") || effectiveType.includes("cto");
+			const isFullAuto = effectiveType.includes("full_auto");
+			const isReview =
+				!isFullAuto &&
+				(effectiveType.includes("review") ||
+					effectiveType.includes("qa") ||
+					effectiveType.includes("lint") ||
+					effectiveType.includes("run") ||
+					effectiveType.includes("cto"));
 			applyOptimisticHarnessSseUpdate(info);
 			scheduleHarnessSseInvalidation({
 				sessionId: info?.sessionId,
+				projectId: info?.projectId,
 				grant: isGrant,
 				review: isReview,
+				fullAuto: isFullAuto,
 				allGrants: !info?.sessionId && isGrant,
 				allReviews: !info?.sessionId && isReview,
+				allFullAuto: !info?.projectId && isFullAuto,
 				roleConfigs: effectiveType.includes("role"),
 			});
 		};
@@ -535,14 +661,24 @@ function ensureHarnessEventSource() {
 			if (!isHarnessCdcEventType(info?.type)) return;
 			const effectiveType = info?.type ?? "";
 			const isGrant = effectiveType.includes("grant");
-			const isReview = effectiveType.includes("review") || effectiveType.includes("qa") || effectiveType.includes("lint") || effectiveType.includes("run") || effectiveType.includes("cto");
+			const isFullAuto = effectiveType.includes("full_auto");
+			const isReview =
+				!isFullAuto &&
+				(effectiveType.includes("review") ||
+					effectiveType.includes("qa") ||
+					effectiveType.includes("lint") ||
+					effectiveType.includes("run") ||
+					effectiveType.includes("cto"));
 			applyOptimisticHarnessSseUpdate(info);
 			scheduleHarnessSseInvalidation({
 				sessionId: info?.sessionId,
+				projectId: info?.projectId,
 				grant: isGrant,
 				review: isReview,
+				fullAuto: isFullAuto,
 				allGrants: !info?.sessionId && isGrant,
 				allReviews: !info?.sessionId && isReview,
+				allFullAuto: !info?.projectId && isFullAuto,
 				roleConfigs: effectiveType.includes("role"),
 			});
 		};
@@ -564,8 +700,10 @@ function releaseHarnessEventSource() {
 	}
 	harnessSsePendingGrantSessions.clear();
 	harnessSsePendingReviewSessions.clear();
+	harnessSsePendingFullAutoProjects.clear();
 	harnessSseInvalidateAllGrants = false;
 	harnessSseInvalidateAllReviews = false;
+	harnessSseInvalidateAllFullAuto = false;
 	harnessSseInvalidateRoleConfigs = false;
 	harnessSseUnsubscribeBaseUrl?.();
 	harnessSseUnsubscribeBaseUrl = undefined;
@@ -808,6 +946,77 @@ export function useHarnessGrantMutations(sessionId: string) {
 	return { upsert, approve, reject, markRunning, sendRunPrompt };
 }
 
+export async function fetchHarnessFullAuto(projectId: string): Promise<HarnessFullAutoSnapshot> {
+	const url = `${resolveApiBaseUrl()}/api/v1/projects/${encodeURIComponent(projectId)}/harness-full-auto`;
+	const response = await fetch(url);
+	if (response.status === 404) {
+		return { run: null, items: [] };
+	}
+	if (!response.ok) {
+		throw new Error(await parseErrorMessage(response));
+	}
+	return (await response.json()) as HarnessFullAutoSnapshot;
+}
+
+export async function startHarnessFullAuto(
+	projectId: string,
+	payload: StartHarnessFullAutoPayload,
+): Promise<HarnessFullAutoSnapshot> {
+	return harnessFetch<HarnessFullAutoSnapshot>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-full-auto/start`,
+		{
+			method: "POST",
+			body: JSON.stringify(payload),
+		},
+	);
+}
+
+export async function stopHarnessFullAuto(projectId: string): Promise<HarnessFullAutoSnapshot> {
+	return harnessFetch<HarnessFullAutoSnapshot>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-full-auto/stop`,
+		{
+			method: "POST",
+		},
+	);
+}
+
+export function useHarnessFullAuto(projectId?: string, enabled = true) {
+	const active = enabled && Boolean(projectId);
+	useHarnessEventsSubscription(active);
+	return useQuery({
+		queryKey: projectId ? harnessFullAutoQueryKey(projectId) : ["harness", "full-auto", "none"],
+		queryFn: () =>
+			projectId ? fetchHarnessFullAuto(projectId) : Promise.resolve({ run: null, items: [] }),
+		enabled: active,
+	});
+}
+
+export function useHarnessFullAutoMutations(projectId: string) {
+	const queryClient = useQueryClient();
+
+	const invalidate = async (snapshot?: HarnessFullAutoSnapshot) => {
+		if (snapshot) {
+			queryClient.setQueryData(harnessFullAutoQueryKey(projectId), snapshot);
+		}
+		await Promise.all([
+			queryClient.invalidateQueries({ queryKey: harnessFullAutoQueryKey(projectId) }),
+			queryClient.invalidateQueries({ queryKey: HARNESS_GRANTS_QUERY_KEY }),
+		]);
+	};
+
+	const start = useMutation({
+		mutationFn: (payload: StartHarnessFullAutoPayload) => startHarnessFullAuto(projectId, payload),
+		onSuccess: (snapshot) => invalidate(snapshot),
+	});
+
+	const stop = useMutation({
+		mutationFn: () => stopHarnessFullAuto(projectId),
+		onSuccess: (snapshot) => invalidate(snapshot),
+	});
+
+	return { start, stop };
+}
+
 export function harnessStatusLabel(status: HarnessApprovalStatus): string {
 	switch (status) {
 		case "PENDING_APPROVAL":
@@ -821,16 +1030,145 @@ export function harnessStatusLabel(status: HarnessApprovalStatus): string {
 	}
 }
 
+export function formatNeedsYouDisplayStatus(reason?: string): string {
+	const trimmed = reason?.trim() ?? "";
+	if (!trimmed) {
+		return "Needs you";
+	}
+	const concise = trimmed.length > 72 ? `${trimmed.slice(0, 69)}...` : trimmed;
+	return `Needs you · ${concise}`;
+}
+
+function hasPendingAccept(session: WorkspaceSession): boolean {
+	return session.activity?.state === "waiting_input";
+}
+
+function qaFailReason(review: HarnessReviewSnapshot | undefined, stage: string): string {
+	const explicit = review?.state?.needsYouReason?.trim();
+	if (explicit) return explicit;
+	const rounds = review?.rounds ?? [];
+	for (let i = rounds.length - 1; i >= 0; i -= 1) {
+		const round = rounds[i];
+		if (round && (round.status === "QA_FAIL" || round.status === "FAIL") && round.summary?.trim()) {
+			return round.summary.trim();
+		}
+	}
+	return stage;
+}
+
+function applyReviewStageToSession(
+	session: WorkspaceSession,
+	stage: string,
+	review?: HarnessReviewSnapshot,
+	waitingOn?: string,
+	approvalStatus?: HarnessApprovalStatus,
+): WorkspaceSession | undefined {
+	switch (stage) {
+		case "LINT_TEST":
+		case "QA_REVIEW":
+			return {
+				...session,
+				kanbanColumn: "validating",
+				status: "working",
+				displayStatus: stage,
+			};
+		case "EXECUTOR_FIX":
+			return {
+				...session,
+				kanbanColumn: "building",
+				status: "working",
+				displayStatus: "EXECUTOR_FIX",
+			};
+		case "NEEDS_YOU":
+			return {
+				...session,
+				kanbanColumn: "needs_review",
+				status: "needs_input",
+				displayStatus: formatNeedsYouDisplayStatus(review?.state?.needsYouReason),
+			};
+		case "STALE":
+			return {
+				...session,
+				kanbanColumn: "needs_review",
+				status: "needs_input",
+				displayStatus: "Cần kiểm lại",
+			};
+		case "CTO_ARBITRATION":
+		case "QA_FAIL":
+			return {
+				...session,
+				kanbanColumn: "needs_review",
+				status: "needs_input",
+				displayStatus: formatNeedsYouDisplayStatus(qaFailReason(review, stage)),
+			};
+		case "QA_PASS":
+			return {
+				...session,
+				kanbanColumn: "ready",
+				status: "idle",
+				displayStatus: "Ready",
+			};
+		default:
+			if (waitingOn?.trim()) {
+				return {
+					...session,
+					kanbanColumn: "needs_review",
+					status: "idle",
+					displayStatus: `Chờ ${waitingOn.trim()}`,
+				};
+			}
+			if (approvalStatus === "APPROVED_WAITING_RUN") {
+				return {
+					...session,
+					kanbanColumn: "needs_review",
+					status: "idle",
+					displayStatus: "Đã duyệt · Chờ chạy",
+				};
+			}
+			return undefined;
+	}
+}
+
 export function applyHarnessGrantToSession(
 	session: WorkspaceSession,
 	grant?: HarnessGrant,
 	review?: HarnessReviewSnapshot,
+	waitingOn?: string,
 ): WorkspaceSession {
-	if (!grant || session.isTerminated) {
+	if (session.isTerminated) {
 		return session;
+	}
+	const stage = effectiveReviewStage(review?.state);
+	if (hasPendingAccept(session)) {
+		return {
+			...session,
+			kanbanColumn: "needs_review",
+			status: "needs_input",
+			displayStatus: session.activity?.state === "waiting_input" ? "Chờ duyệt (Accept)" : (session.displayStatus || "Needs you"),
+		};
+	}
+	if (!grant) {
+		const mapped = applyReviewStageToSession(session, stage, review, waitingOn);
+		return mapped ?? session;
 	}
 	switch (grant.approvalStatus) {
 		case "PENDING_APPROVAL":
+			if (stage === "NEEDS_YOU") {
+				return {
+					...session,
+					kanbanColumn: "needs_review",
+					status: "needs_input",
+					displayStatus: formatNeedsYouDisplayStatus(review?.state?.needsYouReason),
+				};
+			}
+			if (session.activity?.state === "active" || session.status === "working") {
+				return {
+					...session,
+					kanbanColumn: "building",
+					status: "working",
+					displayStatus: "Working",
+				};
+			}
 			return {
 				...session,
 				kanbanColumn: "needs_review",
@@ -846,68 +1184,14 @@ export function applyHarnessGrantToSession(
 			};
 		case "APPROVED_WAITING_RUN":
 		case "RUNNING": {
-			const stage = effectiveReviewStage(review?.state);
-			switch (stage) {
-				case "LINT_TEST":
-				case "QA_REVIEW":
-					return {
-						...session,
-						kanbanColumn: "validating",
-						status: "working",
-						displayStatus: stage,
-					};
-				case "EXECUTOR_FIX":
-					return {
-						...session,
-						kanbanColumn: "building",
-						status: "working",
-						displayStatus: "EXECUTOR_FIX",
-					};
-				case "NEEDS_YOU":
-					return {
-						...session,
-						kanbanColumn: "needs_review",
-						status: "needs_input",
-						displayStatus: "Needs you",
-					};
-				case "STALE":
-					return {
-						...session,
-						kanbanColumn: "needs_review",
-						status: "needs_input",
-						displayStatus: "Cần kiểm lại",
-					};
-				case "CTO_ARBITRATION":
-				case "QA_FAIL":
-					return {
-						...session,
-						kanbanColumn: "needs_review",
-						status: "needs_input",
-						displayStatus: stage,
-					};
-				case "QA_PASS":
-					return {
-						...session,
-						kanbanColumn: "ready",
-						status: "idle",
-						displayStatus: "Ready",
-					};
-				default:
-					if (grant.approvalStatus === "APPROVED_WAITING_RUN") {
-						return {
-							...session,
-							kanbanColumn: "needs_review",
-							status: "idle",
-							displayStatus: "Đã duyệt · Chờ chạy",
-						};
-					}
-					return {
-						...session,
-						kanbanColumn: "building",
-						status: "working",
-						displayStatus: "Working",
-					};
-			}
+			const mapped = applyReviewStageToSession(session, stage, review, waitingOn, grant.approvalStatus);
+			if (mapped) return mapped;
+			return {
+				...session,
+				kanbanColumn: "building",
+				status: "working",
+				displayStatus: "Working",
+			};
 		}
 	}
 }

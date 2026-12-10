@@ -164,6 +164,29 @@ export function useUpdateSessionInterface() {
 	};
 }
 
+export type DefaultPermissionModeValue = "" | "default" | "accept-edits" | "auto" | "bypass-permissions";
+
+export function useUpdateDefaultPermissionMode() {
+	const queryClient = useQueryClient();
+	const mutation = useMutation({
+		mutationFn: async (mode: DefaultPermissionModeValue) => {
+			// eslint-disable-next-line @typescript-eslint/no-explicit-any
+			const { data, error } = await (apiClient as any).PATCH("/api/v1/settings/default-permission-mode", {
+				body: { defaultPermissionMode: mode },
+			});
+			if (error) throw error;
+			return data;
+		},
+		onSuccess: () => queryClient.invalidateQueries({ queryKey: settingsQueryKey }),
+	});
+
+	return {
+		update: (mode: DefaultPermissionModeValue) => mutation.mutate(mode),
+		saving: mutation.isPending,
+		error: mutation.error ? apiErrorMessage(mutation.error) : undefined,
+	};
+}
+
 /** Saves which models one harness offers without replacing other harnesses' entries. */
 export function useUpdateHarnessDefault(hostId?: string) {
 	const queryClient = useQueryClient();

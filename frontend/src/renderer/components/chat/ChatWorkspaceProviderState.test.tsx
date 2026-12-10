@@ -598,3 +598,44 @@ describe("empty project session permissions", () => {
 		expect(remember).toHaveBeenCalledWith("auto");
 	});
 });
+
+describe("agy runtime fallback display", () => {
+	it("shows the runtime Hydrogen High model and fallback badge when Neon Medium falls back", () => {
+		const agySnapshot: ConversationSnapshot = {
+			...withoutPendingApproval(chatFixture),
+			harness: "agy",
+			settings: { model: "gemini-4-hydrogen", reasoningEffort: "high", approvalMode: "default" },
+			modelReroute: {
+				fromModel: "gemini-4-neon-medium",
+				toModel: "gemini-4-hydrogen",
+				reason: "gemini-4-neon-medium isn't available in Agy Chat. Using gemini-4-hydrogen instead.",
+				at: "2026-12-10T15:00:00Z",
+			},
+			controller: { state: "ready" },
+		};
+		render(
+			<ChatWorkspace
+				snapshot={agySnapshot}
+				agentSwitch={{ projectId: "appdowloadyoutube", onPendingChange: vi.fn() }}
+				configOptions={[
+					{
+						id: "model",
+						name: "Model",
+						category: "model",
+						type: "select",
+						currentValue: "gemini-4-hydrogen-high",
+						choices: [
+							{ value: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)" },
+							{ value: "gemini-4-hydrogen-medium", name: "Gemini 4 Hydrogen (Medium)" },
+						],
+					},
+				]}
+				onChooseConfigOption={vi.fn()}
+			/>,
+		);
+		const picker = screen.getByRole("button", { name: /Agent, model and reasoning effort/i });
+		expect(picker).toHaveTextContent("Gemini 4 Hydrogen");
+		expect(picker).toHaveTextContent("High");
+		expect(screen.getByTestId("chat-model-fallback-badge")).toHaveTextContent("Đã dùng model dự phòng");
+	});
+});

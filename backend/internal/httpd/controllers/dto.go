@@ -768,6 +768,10 @@ type SpawnSessionRequest struct {
 	// ignores them.
 	FastMode          bool   `json:"fastMode,omitempty"`
 	AutoCompactWindow string `json:"autoCompactWindow,omitempty" enum:"200k,500k,1m,off"`
+	// ReadOnly pins adapter-enforced read-only workspace confinement for audit workers.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// Scope optionally pins the initial Harness Grant AllowedFiles scope (e.g. READ_ONLY).
+	Scope string `json:"scope,omitempty" maxLength:"512"`
 
 	// RequestedOutput asks for a specific deliverable. artifact tells the worker to
 	// write a file in its artifact directory instead of opening a PR. onboarding
@@ -1630,6 +1634,10 @@ type DelegateTaskRequest struct {
 	// ignores them.
 	FastMode          bool   `json:"fastMode,omitempty"`
 	AutoCompactWindow string `json:"autoCompactWindow,omitempty" enum:"200k,500k,1m,off"`
+	// ReadOnly pins adapter-enforced read-only workspace confinement for audit workers.
+	ReadOnly bool `json:"readOnly,omitempty"`
+	// Scope optionally pins the initial Harness Grant AllowedFiles scope (e.g. READ_ONLY).
+	Scope string `json:"scope,omitempty" maxLength:"512"`
 	// Attachments are files pasted, dropped, or picked into the delegated task
 	// brief. Each carries bytes as standard base64 (no data: URL prefix). The
 	// daemon writes them into the spawned worker worktree and appends path
@@ -4933,7 +4941,8 @@ type SettingsResponse struct {
 	HarnessDefaults map[string]domain.HarnessDefault `json:"harnessDefaults,omitempty"`
 	// DefaultSessionMode applies to sessions created from now on. Changing it
 	// never alters an existing session; only an explicit interface transition can.
-	DefaultSessionMode string `json:"defaultSessionMode" enum:"chat,tui"`
+	DefaultSessionMode    string `json:"defaultSessionMode" enum:"chat,tui"`
+	DefaultPermissionMode string `json:"defaultPermissionMode,omitempty"`
 	// ChatHarnesses are the agents that can run in chat mode today. Empty means
 	// chat cannot be used yet, which a client should say plainly.
 	ChatHarnesses []string `json:"chatHarnesses"`
@@ -4978,6 +4987,11 @@ type AgentInstallerCatalogResponse struct {
 // UpdateSessionInterfaceRequest changes the default interface for new sessions.
 type UpdateSessionInterfaceRequest struct {
 	DefaultSessionMode string `json:"defaultSessionMode" enum:"chat,tui"`
+}
+
+// UpdateDefaultPermissionModeRequest changes the default permission mode for new sessions.
+type UpdateDefaultPermissionModeRequest struct {
+	DefaultPermissionMode string `json:"defaultPermissionMode"`
 }
 
 // UpdateHarnessDefaultRequest replaces one harness's picker preference.

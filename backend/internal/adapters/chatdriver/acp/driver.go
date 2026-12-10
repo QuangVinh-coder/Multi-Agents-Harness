@@ -543,6 +543,9 @@ func withoutModeOptions(options []acpsdk.SessionConfigOption) []acpsdk.SessionCo
 // Harness identifies the AO harness this ACP transport adapts.
 func (d *Driver) Harness() domain.AgentHarness { return d.cfg.Harness }
 
+// SupportsReadOnly reports whether this ACP binding enforces read-only confinement.
+func (d *Driver) SupportsReadOnly() bool { return d.cfg.ReadOnly != nil }
+
 // sessionPolicy picks the mode mapping and permission policy for a launch.
 func (d *Driver) sessionPolicy(
 	cfg LaunchConfig,

@@ -845,6 +845,10 @@ func (c chatLauncher) PreflightChatWithEnv(
 	return c.svc.PreflightChatWithEnv(ctx, harness, permissions, env)
 }
 
+func (c chatLauncher) PreflightReadOnlyChat(ctx context.Context, harness domain.AgentHarness) error {
+	return c.svc.PreflightReadOnlyChat(ctx, harness)
+}
+
 func (c chatLauncher) SupportsReviewChat(harness domain.AgentHarness) bool {
 	return c.svc.SupportsChat(harness)
 }
@@ -947,6 +951,10 @@ func (c chatLauncher) OpenChats() []domain.SessionID {
 
 func (c chatLauncher) HasLiveChatController(id domain.SessionID) bool {
 	return c.svc.HasLiveChatController(id)
+}
+
+func (c chatLauncher) IsControllerReadOnly(id domain.SessionID) (bool, bool) {
+	return c.svc.IsControllerReadOnly(id)
 }
 
 func (c chatLauncher) HibernateChat(ctx context.Context, id domain.SessionID) (bool, error) {

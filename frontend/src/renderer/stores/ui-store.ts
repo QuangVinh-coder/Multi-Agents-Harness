@@ -36,6 +36,7 @@ export type ChatSendKeyMode = "enter" | "mod-enter";
 export type GlobalSettingsSection =
 	| "general"
 	| "harness"
+	| "roleRouting"
 	| "connectors"
 	| "teams"
 	| "notifications"

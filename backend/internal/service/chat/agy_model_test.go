@@ -82,6 +82,9 @@ func TestAgyOpeningModelFallbackIsVisibleAndDurableBeforeFirstPrompt(t *testing.
 				if len(snapshot.Activities) != 1 || snapshot.Activities[0].Kind != domain.ActivityKindSystem || snapshot.Activities[0].Summary != wantNotice {
 					t.Fatalf("startup notices = %+v", snapshot.Activities)
 				}
+				if snapshot.Conversation.ModelReroute == nil || snapshot.Conversation.ModelReroute.FromModel != "claude-opus-4-6-thinking" || snapshot.Conversation.ModelReroute.ToModel != live {
+					t.Fatalf("saved model reroute = %+v, want from claude-opus-4-6-thinking to %s", snapshot.Conversation.ModelReroute, live)
+				}
 			}
 			assertSaved()
 			if _, err := svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "hello"}); err != nil {

@@ -87,6 +87,9 @@ var (
 	// no enforced mapping in this provider. Drivers must return it instead of
 	// silently running with a different permission policy.
 	ErrChatPermissionModeUnsupported = errors.New("chat permission mode is unsupported")
+	// ErrChatWorkspaceMissing reports that the session worktree directory does
+	// not exist on disk when starting or resuming a chat host.
+	ErrChatWorkspaceMissing = errors.New("session worktree directory is missing")
 	// ErrMCPSignInUnsupported reports a provider that cannot sign in to its own tool servers.
 	ErrMCPSignInUnsupported = errors.New("chat driver cannot sign in to MCP servers")
 	// ErrMCPToggleUnsupported reports a provider that cannot turn its own tool servers on or off.
@@ -1278,6 +1281,13 @@ type ChatSandboxProber interface {
 	// error) when the sandbox cannot start, and nil when the provider does not
 	// support the probe so callers keep their previous behaviour.
 	ProbeSandbox(ctx context.Context, cfg ChatSandboxProbeConfig) error
+}
+
+// ChatReadOnlyCapability is implemented by a chat driver that can enforce a
+// provider-native read-only workspace sandbox when started or resumed with
+// ReadOnly=true.
+type ChatReadOnlyCapability interface {
+	SupportsReadOnly() bool
 }
 
 // ChatDriver opens conversations for one harness.

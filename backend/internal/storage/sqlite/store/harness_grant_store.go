@@ -12,6 +12,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/google/uuid"
 )
 
 // HarnessApprovalStatus represents the Milestone 1 Assignment Grant lifecycle state.
@@ -22,6 +23,17 @@ const (
 	HarnessGrantApproved HarnessApprovalStatus = "APPROVED_WAITING_RUN"
 	HarnessGrantRunning  HarnessApprovalStatus = "RUNNING"
 	HarnessGrantRejected HarnessApprovalStatus = "REJECTED"
+)
+
+// HarnessQADispatchStatus tracks durable single-run QA dispatch across approvals, restarts, and retries.
+type HarnessQADispatchStatus string
+
+const (
+	HarnessQADispatchNone          HarnessQADispatchStatus = ""
+	HarnessQADispatchPending       HarnessQADispatchStatus = "PENDING"
+	HarnessQADispatchWaking        HarnessQADispatchStatus = "WAKING"
+	HarnessQADispatchReviewStarted HarnessQADispatchStatus = "REVIEW_STARTED"
+	HarnessQADispatchFailed        HarnessQADispatchStatus = "FAILED"
 )
 
 const HarnessPhase2 = "PHASE_2"
@@ -55,6 +67,9 @@ type HarnessGrant struct {
 	DecisionNote      string                             `json:"decisionNote"`
 	BaseRevision      string                             `json:"baseRevision"`
 	LockedRoleConfigs map[string]LockedHarnessRoleConfig `json:"lockedRoleConfigs,omitempty"`
+	QADispatchStatus  HarnessQADispatchStatus            `json:"qaDispatchStatus,omitempty"`
+	QADispatchToken   string                             `json:"qaDispatchToken,omitempty"`
+	QADispatchOwner   string                             `json:"qaDispatchOwner,omitempty"`
 	DecidedAt         *time.Time                         `json:"decidedAt,omitempty"`
 	UpdatedAt         time.Time                          `json:"updatedAt"`
 }
@@ -132,7 +147,7 @@ func (g HarnessGrant) LockedRoleConfig(role string) (LockedHarnessRoleConfig, bo
 	return LockedHarnessRoleConfig{}, false
 }
 
-const harnessGrantColumns = `session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, locked_role_configs_json, decided_at, updated_at`
+const harnessGrantColumns = `session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at`
 
 // GetHarnessGrant loads a single session's Harness Assignment Grant.
 func (s *Store) GetHarnessGrant(ctx context.Context, sessionID domain.SessionID) (HarnessGrant, error) {
@@ -201,8 +216,8 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO harness_session_grants (
-			session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, locked_role_configs_json, decided_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, '{}', NULL, ?)
+			session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, '{}', '', '', '', NULL, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			scope = excluded.scope,
 			role = excluded.role,
@@ -221,6 +236,18 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 			locked_role_configs_json = CASE
 				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN '{}'
 				ELSE harness_session_grants.locked_role_configs_json
+			END,
+			qa_dispatch_status = CASE
+				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN ''
+				ELSE harness_session_grants.qa_dispatch_status
+			END,
+			qa_dispatch_token = CASE
+				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN ''
+				ELSE harness_session_grants.qa_dispatch_token
+			END,
+			qa_dispatch_owner = CASE
+				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN ''
+				ELSE harness_session_grants.qa_dispatch_owner
 			END,
 			decided_at = CASE
 				WHEN harness_session_grants.approval_status IN ('REJECTED', 'APPROVED_WAITING_RUN') THEN NULL
@@ -293,15 +320,44 @@ func (s *Store) ApproveHarnessGrantWithBaseRevision(ctx context.Context, session
 		effectiveBaseRev = strings.TrimSpace(effectiveBaseRev)
 	}
 
-	nextStatus := HarnessGrantApproved
-	if g.ApprovalStatus == HarnessGrantRunning {
-		nextStatus = HarnessGrantRunning
+	if g.ApprovalStatus == HarnessGrantApproved || g.ApprovalStatus == HarnessGrantRunning {
+		hasActiveOrRound, checkErr := hasActiveOrPostGrantRoundTx(ctx, tx, string(sessionID), g)
+		if checkErr != nil {
+			return HarnessGrant{}, checkErr
+		}
+		if hasActiveOrRound || (g.QADispatchToken != "" && g.QADispatchStatus != HarnessQADispatchFailed) {
+			return g, nil
+		}
+		token := g.QADispatchToken
+		if token == "" {
+			token = uuid.NewString()
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE harness_session_grants
+			SET qa_dispatch_status = ?, qa_dispatch_token = ?, qa_dispatch_owner = '', updated_at = ?
+			WHERE session_id = ?
+		`, string(HarnessQADispatchPending), token, now, string(sessionID)); err != nil {
+			return HarnessGrant{}, errors.Errorf("rearm pending qa dispatch for %s: %w", sessionID, err)
+		}
+		updated, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
+		if err != nil {
+			return HarnessGrant{}, errors.Errorf("reload approved harness grant %s: %w", sessionID, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return HarnessGrant{}, errors.Errorf("commit rearm harness grant %s: %w", sessionID, err)
+		}
+		return updated, nil
 	}
+
+	nextStatus := HarnessGrantApproved
+	dispatchToken := uuid.NewString()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
-		SET approval_status = ?, decision_note = ?, base_revision = ?, locked_role_configs_json = ?, decided_at = ?, updated_at = ?
+		SET approval_status = ?, decision_note = ?, base_revision = ?, locked_role_configs_json = ?,
+		    qa_dispatch_status = ?, qa_dispatch_token = ?, qa_dispatch_owner = '', decided_at = ?, updated_at = ?
 		WHERE session_id = ?
-	`, string(nextStatus), cleanNote, effectiveBaseRev, string(lockedBytes), now, now, string(sessionID)); err != nil {
+	`, string(nextStatus), cleanNote, effectiveBaseRev, string(lockedBytes),
+		string(HarnessQADispatchPending), dispatchToken, now, now, string(sessionID)); err != nil {
 		return HarnessGrant{}, errors.Errorf("approve harness grant %s: %w", sessionID, err)
 	}
 
@@ -332,17 +388,17 @@ func (s *Store) RejectHarnessGrant(ctx context.Context, sessionID domain.Session
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	res, err := tx.ExecContext(ctx, `
+	if res, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
-		SET approval_status = ?, decision_note = ?, decided_at = ?, updated_at = ?
+		SET approval_status = ?, decision_note = ?, qa_dispatch_status = '', qa_dispatch_token = '', qa_dispatch_owner = '', decided_at = ?, updated_at = ?
 		WHERE session_id = ?
-	`, string(HarnessGrantRejected), cleanNote, now, now, string(sessionID))
-	if err != nil {
+	`, string(HarnessGrantRejected), cleanNote, now, now, string(sessionID)); err != nil {
 		return HarnessGrant{}, errors.Errorf("reject harness grant %s: %w", sessionID, err)
-	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return HarnessGrant{}, ErrHarnessGrantNotFound
+	} else {
+		affected, _ := res.RowsAffected()
+		if affected == 0 {
+			return HarnessGrant{}, ErrHarnessGrantNotFound
+		}
 	}
 	updated, err := loadHarnessGrantTx(ctx, tx, string(sessionID))
 	if err != nil {
@@ -521,11 +577,201 @@ type harnessGrantScanner interface {
 	Scan(dest ...any) error
 }
 
+func hasActiveOrPostGrantRoundTx(ctx context.Context, tx *sql.Tx, sessionID string, g HarnessGrant) (bool, error) {
+	var activeRunID string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(active_run_id, '') FROM harness_review_states WHERE session_id = ?`, sessionID).Scan(&activeRunID)
+	if err != nil && !stderrors.Is(err, sql.ErrNoRows) {
+		return false, errors.Errorf("check active review state for %s: %w", sessionID, err)
+	}
+	if strings.TrimSpace(activeRunID) != "" {
+		return true, nil
+	}
+	since := g.UpdatedAt
+	if g.DecidedAt != nil && !g.DecidedAt.IsZero() {
+		since = *g.DecidedAt
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM harness_review_rounds
+		WHERE session_id = ? AND started_at >= ?
+	`, sessionID, since.UTC()).Scan(&count); err != nil {
+		return false, errors.Errorf("count post-grant review rounds for %s: %w", sessionID, err)
+	}
+	return count > 0, nil
+}
+
+// ClaimHarnessGrantQADispatch atomically claims a pending approved Grant's single QA wake for ownerBootID.
+func (s *Store) ClaimHarnessGrantQADispatch(ctx context.Context, sessionID domain.SessionID, ownerBootID string) (HarnessGrant, bool, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	sid := strings.TrimSpace(string(sessionID))
+	bootID := strings.TrimSpace(ownerBootID)
+	if sid == "" {
+		return HarnessGrant{}, false, errors.New("sessionId is required")
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, false, errors.Errorf("begin claim harness grant qa dispatch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	g, err := loadHarnessGrantTx(ctx, tx, sid)
+	if err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return HarnessGrant{}, false, nil
+		}
+		return HarnessGrant{}, false, errors.Errorf("load harness grant %s for dispatch claim: %w", sid, err)
+	}
+	if g.ApprovalStatus != HarnessGrantApproved && g.ApprovalStatus != HarnessGrantRunning {
+		return g, false, nil
+	}
+	if g.QADispatchStatus == HarnessQADispatchReviewStarted {
+		return g, false, nil
+	}
+	hasRound, err := hasActiveOrPostGrantRoundTx(ctx, tx, sid, g)
+	if err != nil {
+		return HarnessGrant{}, false, err
+	}
+	if hasRound {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE harness_session_grants
+			SET qa_dispatch_status = ?, qa_dispatch_owner = '', updated_at = ?
+			WHERE session_id = ?
+		`, string(HarnessQADispatchReviewStarted), now, sid); err != nil {
+			return HarnessGrant{}, false, errors.Errorf("mark harness grant qa started %s: %w", sid, err)
+		}
+		updated, err := loadHarnessGrantTx(ctx, tx, sid)
+		if err != nil {
+			return HarnessGrant{}, false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return HarnessGrant{}, false, err
+		}
+		return updated, false, nil
+	}
+	if g.QADispatchStatus == HarnessQADispatchWaking && bootID != "" && g.QADispatchOwner == bootID {
+		return g, false, nil
+	}
+	if g.QADispatchStatus == HarnessQADispatchFailed {
+		return g, false, nil
+	}
+
+	token := g.QADispatchToken
+	if token == "" {
+		token = uuid.NewString()
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE harness_session_grants
+		SET qa_dispatch_status = ?, qa_dispatch_token = ?, qa_dispatch_owner = ?, updated_at = ?
+		WHERE session_id = ?
+	`, string(HarnessQADispatchWaking), token, bootID, now, sid); err != nil {
+		return HarnessGrant{}, false, errors.Errorf("claim harness grant qa dispatch %s: %w", sid, err)
+	}
+	updated, err := loadHarnessGrantTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessGrant{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, false, errors.Errorf("commit claim harness grant qa dispatch %s: %w", sid, err)
+	}
+	return updated, true, nil
+}
+
+// MarkHarnessGrantQADispatchFailed records a pre-QA wake failure when no review has started for expectedToken.
+func (s *Store) MarkHarnessGrantQADispatchFailed(ctx context.Context, sessionID domain.SessionID, expectedToken string) error {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	sid := strings.TrimSpace(string(sessionID))
+	token := strings.TrimSpace(expectedToken)
+	if sid == "" {
+		return nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writeDB.ExecContext(ctx, `
+		UPDATE harness_session_grants
+		SET qa_dispatch_status = ?, qa_dispatch_owner = '', updated_at = ?
+		WHERE session_id = ?
+		  AND (? = '' OR qa_dispatch_token = ?)
+		  AND qa_dispatch_status != ?
+	`, string(HarnessQADispatchFailed), now, sid, token, token, string(HarnessQADispatchReviewStarted))
+	if err != nil {
+		return errors.Errorf("mark harness grant qa dispatch failed %s: %w", sid, err)
+	}
+	return nil
+}
+
+// ListPendingGrantQADispatches lists approved grants still waiting for QA startup recovery across daemon restarts.
+func (s *Store) ListPendingGrantQADispatches(ctx context.Context) ([]HarnessGrant, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT `+harnessGrantColumns+`
+		FROM harness_session_grants
+		WHERE approval_status IN (?, ?)
+		  AND qa_dispatch_status IN (?, ?)
+		ORDER BY updated_at ASC
+	`, string(HarnessGrantApproved), string(HarnessGrantRunning), string(HarnessQADispatchPending), string(HarnessQADispatchWaking))
+	if err != nil {
+		return nil, errors.Errorf("list pending grant qa dispatches: %w", err)
+	}
+	defer rows.Close()
+
+	var out []HarnessGrant
+	for rows.Next() {
+		g, scanErr := scanHarnessGrant(rows)
+		if scanErr != nil {
+			return nil, errors.Errorf("scan pending grant qa dispatch: %w", scanErr)
+		}
+		out = append(out, g)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.Errorf("iterate pending grant qa dispatches: %w", err)
+	}
+	return out, nil
+}
+
+// HasPostApprovalRoundOnRevision reports whether QA already started/ran for this approved Grant on revision.
+func (s *Store) HasPostApprovalRoundOnRevision(ctx context.Context, sessionID domain.SessionID, revision string) (bool, error) {
+	sid := strings.TrimSpace(string(sessionID))
+	rev := strings.TrimSpace(revision)
+	if sid == "" || rev == "" {
+		return false, nil
+	}
+	g, err := s.GetHarnessGrant(ctx, domain.SessionID(sid))
+	if err != nil {
+		if stderrors.Is(err, ErrHarnessGrantNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if g.ApprovalStatus != HarnessGrantApproved && g.ApprovalStatus != HarnessGrantRunning {
+		return false, nil
+	}
+	since := g.UpdatedAt
+	if g.DecidedAt != nil && !g.DecidedAt.IsZero() {
+		since = *g.DecidedAt
+	}
+	var count int
+	if err := s.readDB.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM harness_review_rounds
+		WHERE session_id = ? AND revision = ? AND started_at >= ?
+	`, sid, rev, since.UTC()).Scan(&count); err != nil {
+		return false, errors.Errorf("check post-approval round for %s at %s: %w", sid, rev, err)
+	}
+	return count > 0, nil
+}
+
 func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 	var (
 		sessionID       string
 		status          string
 		lockedRolesJSON string
+		qaStatus        string
 		decidedAt       sql.NullTime
 		g               HarnessGrant
 	)
@@ -540,6 +786,9 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 		&g.DecisionNote,
 		&g.BaseRevision,
 		&lockedRolesJSON,
+		&qaStatus,
+		&g.QADispatchToken,
+		&g.QADispatchOwner,
 		&decidedAt,
 		&g.UpdatedAt,
 	); err != nil {
@@ -547,6 +796,7 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 	}
 	g.SessionID = domain.SessionID(sessionID)
 	g.ApprovalStatus = HarnessApprovalStatus(status)
+	g.QADispatchStatus = HarnessQADispatchStatus(qaStatus)
 	if strings.TrimSpace(lockedRolesJSON) != "" && strings.TrimSpace(lockedRolesJSON) != "{}" {
 		if err := json.Unmarshal([]byte(lockedRolesJSON), &g.LockedRoleConfigs); err != nil {
 			return HarnessGrant{}, fmt.Errorf("unmarshal locked_role_configs_json: %w", err)

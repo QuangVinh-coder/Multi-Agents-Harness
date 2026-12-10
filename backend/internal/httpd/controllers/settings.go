@@ -3,6 +3,7 @@ package controllers
 import (
 	"context"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -43,6 +44,7 @@ type SettingsController struct {
 func (c *SettingsController) Register(r chi.Router) {
 	r.Get("/settings", c.get)
 	r.Patch("/settings/session-interface", c.setSessionInterface)
+	r.Patch("/settings/default-permission-mode", c.setDefaultPermissionMode)
 	r.Patch("/settings/chat-hibernation", c.setChatHibernation)
 	r.Patch("/settings/skill-sharing", c.setSkillSharing)
 	r.Patch("/settings/canvas", c.setCanvas)
@@ -88,6 +90,38 @@ func (c *SettingsController) setSessionInterface(w http.ResponseWriter, r *http.
 	}
 
 	snapshot, err := c.Svc.SetDefaultSessionMode(r.Context(), mode)
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, c.response(snapshot))
+}
+
+type defaultPermissionModeSettings interface {
+	SetDefaultPermissionMode(ctx context.Context, mode domain.PermissionMode) (settingssvc.Snapshot, error)
+}
+
+func (c *SettingsController) setDefaultPermissionMode(w http.ResponseWriter, r *http.Request) {
+	if c.Svc == nil {
+		apispec.NotImplemented(w, r, "PATCH", "/api/v1/settings/default-permission-mode")
+		return
+	}
+	svc, ok := c.Svc.(defaultPermissionModeSettings)
+	if !ok {
+		apispec.NotImplemented(w, r, "PATCH", "/api/v1/settings/default-permission-mode")
+		return
+	}
+	var req UpdateDefaultPermissionModeRequest
+	if !decodeConversationBody(w, r, &req) {
+		return
+	}
+	mode := domain.PermissionMode(strings.TrimSpace(req.DefaultPermissionMode))
+	if mode != "" && !mode.Valid() {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation",
+			"PERMISSION_MODE_INVALID", `defaultPermissionMode must be "", "default", "accept-edits", "auto", or "bypass-permissions"`, nil)
+		return
+	}
+	snapshot, err := svc.SetDefaultPermissionMode(r.Context(), mode)
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
@@ -296,6 +330,7 @@ func (c *SettingsController) response(snapshot settingssvc.Snapshot) SettingsRes
 	offering := c.Svc.Offering()
 	return SettingsResponse{
 		DefaultSessionMode:     string(snapshot.DefaultSessionMode),
+		DefaultPermissionMode:  string(snapshot.DefaultPermissionMode),
 		HarnessDefaults:        snapshot.HarnessDefaults,
 		ChatHarnesses:          names,
 		Client:                 offering.Client,

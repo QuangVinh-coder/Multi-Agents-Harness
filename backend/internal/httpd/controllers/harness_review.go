@@ -76,6 +76,9 @@ type runReviewRequest struct {
 	ExecutorModel    string `json:"executorModel"`
 	ReviewerProvider string `json:"reviewerProvider"`
 	ReviewerModel    string `json:"reviewerModel"`
+	Scope            string `json:"scope"`
+	OwnerOLID        string `json:"ownerOlId"`
+	ReadOnly         bool   `json:"readOnly"`
 }
 
 type reviewFindingDTO struct {
@@ -255,6 +258,44 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 	if c.Store != nil {
 		grant, gErr := c.Store.GetHarnessGrant(r.Context(), sid)
 		if gErr != nil {
+			if stderrors.Is(gErr, store.ErrHarnessGrantNotFound) {
+				if seeder, ok := c.Store.(interface {
+					UpsertHarnessGrant(context.Context, store.UpsertHarnessGrantInput) (store.HarnessGrant, error)
+				}); ok {
+					execModel := ""
+					if cfgs, lErr := c.Store.ListRoleConfigs(r.Context(), "", ""); lErr == nil {
+						for _, cfg := range cfgs {
+							if cfg.Role == "EXECUTOR" && strings.TrimSpace(cfg.Model) != "" {
+								if cfg.ScopeType == "TASK" && cfg.ScopeID == string(sid) {
+									execModel = cfg.Model
+									break
+								}
+								if cfg.ScopeType == "PROJECT" || execModel == "" {
+									execModel = cfg.Model
+								}
+							}
+						}
+					}
+					if execModel == "" {
+						execModel = "default"
+					}
+					scope := strings.TrimSpace(in.Scope)
+					if scope == "" && in.ReadOnly {
+						scope = "READ_ONLY"
+					}
+					if _, uErr := seeder.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
+						SessionID: sid,
+						Scope:     scope,
+						Role:      "EXECUTOR",
+						Model:     execModel,
+						OwnerOLID: strings.TrimSpace(in.OwnerOLID),
+						Phase:     "PHASE_2",
+					}); uErr == nil {
+						writeHarnessReviewError(w, r, store.ErrHarnessGrantNotApproved)
+						return
+					}
+				}
+			}
 			writeHarnessReviewError(w, r, gErr)
 			return
 		}
@@ -278,10 +319,23 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 				in.ReviewerModel = qaCfg.Model
 			}
 		}
-		if marker, ok := c.Store.(interface {
-			MarkHarnessGrantRunningIfWaiting(context.Context, domain.SessionID) (bool, error)
-		}); ok {
-			_, _ = marker.MarkHarnessGrantRunningIfWaiting(r.Context(), sid)
+		if fromAgent(r) {
+			if checker, ok := c.Store.(interface {
+				HasPostApprovalRoundOnRevision(context.Context, domain.SessionID, string) (bool, error)
+			}); ok {
+				if existingSnap, snapErr := c.Store.GetHarnessReviewSnapshot(r.Context(), sid); snapErr == nil {
+					checkRev := strings.TrimSpace(existingSnap.State.CurrentRevision)
+					if checkRev == "" {
+						checkRev = strings.TrimSpace(grant.BaseRevision)
+					}
+					if strings.TrimSpace(existingSnap.State.ActiveRunID) == "" && checkRev != "" {
+						if ran, err := checker.HasPostApprovalRoundOnRevision(r.Context(), sid, checkRev); err == nil && ran {
+							envelope.WriteJSON(w, http.StatusOK, toReviewSnapshotDTO(existingSnap))
+							return
+						}
+					}
+				}
+			}
 		}
 	}
 	snap, err := c.Coordinator.TriggerReview(context.WithoutCancel(r.Context()), harnessloop.TriggerReviewInput{
@@ -290,6 +344,7 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 		ExecutorModel:    in.ExecutorModel,
 		ReviewerProvider: in.ReviewerProvider,
 		ReviewerModel:    in.ReviewerModel,
+		CoalesceDuplicate: fromAgent(r),
 	})
 	if err != nil {
 		writeHarnessReviewError(w, r, err)
@@ -395,6 +450,8 @@ func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) 
 	switch {
 	case stderrors.Is(err, store.ErrHarnessRunBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
+	case stderrors.Is(err, store.ErrWorktreeBlockedOrBusy):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_WORKTREE_BUSY", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessStaleRun):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_STALE_RUN", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessVerdictConflict):

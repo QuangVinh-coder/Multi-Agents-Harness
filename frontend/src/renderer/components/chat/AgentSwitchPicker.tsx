@@ -237,6 +237,7 @@ export function AgentModelPicker({
 	loading,
 	loadingModels,
 	savedModel,
+	unconfirmedModelLabel,
 	title,
 	mark,
 	extras,
@@ -260,6 +261,8 @@ export function AgentModelPicker({
 	loadingModels?: boolean;
 	/** The model the session last ran, named while its current models load. */
 	savedModel?: string;
+	/** Label shown when runtime has not confirmed a live model yet. */
+	unconfirmedModelLabel?: string;
 	title?: string;
 	/** A flag on the trigger, such as a substituted model. */
 	mark?: ReactNode;
@@ -664,7 +667,11 @@ export function AgentModelPicker({
 			>
 				{chipAccount ? <ProviderMarkWithAccount provider={shownHarness} name={chipAccount.name} email={chipAccount.email} color={chipAccount.color} letters={chipAccount.letters} />
 					: <ProviderMark provider={terminal ? currentHarness : shownHarness} className="size-3.5" />}
-				{loadingModels && !savedLabel && !pending && !terminal ? (
+				{unconfirmedModelLabel && !pending && !terminal ? (
+					<span className="min-w-0 max-w-[28ch] truncate text-muted-foreground" data-testid="chat-model-unconfirmed">
+						{unconfirmedModelLabel}
+					</span>
+				) : loadingModels && !savedLabel && !pending && !terminal ? (
 					<span className="flex items-center gap-1.5 text-muted-foreground">
 						<Loader2 aria-hidden="true" className="size-3 animate-spin" />
 						{t("settings.models.loading")}

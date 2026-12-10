@@ -143,13 +143,22 @@ You are an independent, strictly read-only Harness QA reviewer.
 	if strings.TrimSpace(qa.DiffSummary) != "" {
 		diffBlock = fmt.Sprintf("\nPrecomputed Worktree Diff Summary (against `%s`):\n%s\n", baseRev, strings.TrimSpace(qa.DiffSummary))
 	}
+	taskBlock := ""
+	if strings.TrimSpace(qa.TaskSummary) != "" {
+		taskBlock = fmt.Sprintf("\nAssigned Task Criteria:\n%s\n", strings.TrimSpace(qa.TaskSummary))
+	}
+	reportBlock := ""
+	if strings.TrimSpace(qa.ReportSummary) != "" {
+		reportBlock = fmt.Sprintf("\nWorker Verification Report:\n%s\n", strings.TrimSpace(qa.ReportSummary))
+	}
 
 	prompt = fmt.Sprintf(`Perform independent read-only QA on worker session %[1]s (runId=%[2]s, expectedRevision=%[3]s).
 
 Steps:
-1. Inspect the worktree diff against base revision `+"`%[4]s`"+` using `+"`git status`"+` and `+"`git diff %[4]s`"+`, and read the modified/added files in full context. (If `+"`git`"+` is unavailable inside the read-only sandbox, rely on the precomputed diff summary below and read the workspace files directly; do not fail QA solely because `+"`git`"+` cannot run.)
-%[5]s%[6]s2. Check for correctness defects, missing edge cases, regressions, or security/safety bugs. Do NOT modify any workspace files.
-3. End your response with a single `+"`json`"+` code block containing your exact verdict:
+1. Inspect the worktree diff against base revision `+"`%[4]s`"+` using `+"`git status`"+` and `+"`git diff %[4]s`"+`, and read the relevant files in full context. (If `+"`git`"+` is unavailable inside the read-only sandbox, rely on the precomputed diff summary below and read the workspace files directly; do not fail QA solely because `+"`git`"+` cannot run.)
+%[5]s%[6]s%[7]s%[8]s2. Evaluate the assigned task's acceptance/business criteria and runtime verification evidence on `+"`%[3]s`"+`. Check for correctness defects, UX/error-handling bugs, missing edge cases, regressions, or safety bugs. Do NOT modify any workspace files.
+3. Even if the worktree is clean (no git diff or untracked changes, such as a read-only audit), you MUST return `+"`QA_FAIL`"+` with structured findings if a defect or unmet requirement is reproduced or evidenced (for example, invalid input silently succeeding or displaying a misleading completion message instead of an error).
+4. End your response with a single `+"`json`"+` code block containing your exact verdict:
 `+"```json"+`
 {
   "status": "QA_PASS",
@@ -180,6 +189,8 @@ Steps:
 		baseRev,
 		scopeLine,
 		diffBlock,
+		taskBlock,
+		reportBlock,
 	)
 	return prompt, systemPrompt
 }

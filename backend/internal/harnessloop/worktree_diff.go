@@ -117,6 +117,12 @@ func CheckAllowedFiles(changedFiles, allowedPatterns []string) []string {
 }
 
 // EnforceWorktreeDiffScope compares the worktree against baseRevision and enforces AllowedFiles.
+// IsReadOnlyAuditScope reports whether the Grant scope forbids all file edits.
+func IsReadOnlyAuditScope(scope string) bool {
+	s := strings.ToUpper(strings.TrimSpace(scope))
+	return s == "READ_ONLY" || s == "READ-ONLY" || s == "AUDIT_ONLY" || s == "AUDIT-ONLY"
+}
+
 // On violation, it leaves the worktree diff intact and returns ErrScopeViolation along with ViolatingFiles.
 func EnforceWorktreeDiffScope(ctx context.Context, worktreePath, baseRevision, scope string) (DiffScopeResult, error) {
 	base := strings.TrimSpace(baseRevision)
@@ -126,6 +132,17 @@ func EnforceWorktreeDiffScope(ctx context.Context, worktreePath, baseRevision, s
 	changed, err := ListWorktreeChangedFiles(ctx, worktreePath, base)
 	if err != nil {
 		return DiffScopeResult{BaseRevision: base}, err
+	}
+	if IsReadOnlyAuditScope(scope) {
+		res := DiffScopeResult{
+			BaseRevision:   base,
+			ChangedFiles:   changed,
+			ViolatingFiles: append([]string(nil), changed...),
+		}
+		if len(res.ViolatingFiles) > 0 {
+			return res, fmt.Errorf("%w (READ_ONLY audit): %s", ErrScopeViolation, strings.Join(res.ViolatingFiles, ", "))
+		}
+		return res, nil
 	}
 	allowed := ParseAllowedFiles(scope)
 	violating := CheckAllowedFiles(changed, allowed)

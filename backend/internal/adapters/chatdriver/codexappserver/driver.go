@@ -108,6 +108,10 @@ type Driver struct {
 	connectHost  persistentConnectFunc
 }
 
+// SupportsReadOnly reports that Codex natively enforces a read-only sandbox
+// on threads and turns when ChatStartConfig.ReadOnly is true.
+func (*Driver) SupportsReadOnly() bool { return true }
+
 // New builds a Chat driver over the existing Codex agent plugin.
 func New(plugin codexPlugin, log *slog.Logger) *Driver {
 	if log == nil {

@@ -1,5 +1,6 @@
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { OrchestratorStartingChat } from "./chat/OrchestratorStartingChat";
+import { HarnessFullAutoButton } from "./HarnessFullAutoButton";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -69,7 +70,7 @@ import {
 	BoardSessionCardAdapter,
 	sessionsBoardLabels,
 } from "./SessionsBoardAdapters";
-import { applyHarnessGrantToSession, useHarnessGrants, useHarnessReviews } from "../lib/harness-grant-api";
+import { applyHarnessGrantToSession, useHarnessFullAuto, useHarnessGrants, useHarnessReviews } from "../lib/harness-grant-api";
 
 /** Focus here keeps Cmd/Ctrl+F for itself (its own find, or plain text editing). */
 const BOARD_FIND_YIELDS_TO = "[role='dialog'], input, textarea, [contenteditable='true'], [role='textbox'], .xterm, .terminal-surface, .monaco-editor, .cm-editor, iframe, webview, [data-chat-find-scope], [data-chat-find-surface]";
@@ -214,23 +215,43 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const [shareOpen, setShareOpen] = useState(false);
 	const shareTargetWorkspace = shareTarget ? workspaces.find((candidate) => candidate.id === shareTarget.workspaceId) : undefined;
 	const harnessGrants = useHarnessGrants(!hostId).data;
-	const grantedSessionIds = useMemo(
-		() =>
-			activeSessions
-				.filter((session) => {
-					const status = harnessGrants?.get(session.id)?.approvalStatus;
-					return status === "RUNNING" || status === "APPROVED_WAITING_RUN";
-				})
-				.map((session) => session.id),
-		[activeSessions, harnessGrants],
-	);
-	const harnessReviews = useHarnessReviews(grantedSessionIds, !hostId);
+	const activeSessionIds = useMemo(() => activeSessions.map((session) => session.id), [activeSessions]);
+	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
+	const fullAutoQuery = useHarnessFullAuto(projectId ?? "", !hostId && Boolean(projectId));
+	const waitingOnBySession = useMemo(() => {
+		const map = new Map<string, string>();
+		const items = fullAutoQuery.data?.items ?? [];
+		if (items.length === 0) return map;
+		const labelFor = (id: string) => activeSessions.find((s) => s.id === id)?.title?.trim() || id;
+		const unfinishedRegular = items.filter((item) => !item.isIntegration && item.status !== "DONE" && item.status !== "SKIPPED");
+		for (const item of items) {
+			if (item.status !== "PENDING") continue;
+			if (item.isIntegration) {
+				if (unfinishedRegular.length > 0) {
+					map.set(item.sessionId, unfinishedRegular.slice(0, 2).map((dep) => labelFor(dep.sessionId)).join(", "));
+				}
+				continue;
+			}
+			const blocker = items.find(
+				(other) =>
+					!other.isIntegration &&
+					other.worktreePath === item.worktreePath &&
+					other.seqOrder < item.seqOrder &&
+					other.status !== "DONE" &&
+					other.status !== "SKIPPED",
+			);
+			if (blocker) {
+				map.set(item.sessionId, labelFor(blocker.sessionId));
+			}
+		}
+		return map;
+	}, [fullAutoQuery.data, activeSessions]);
 	const boardSessions = activeSessions.map((session) => {
 		const baseSession =
 			session.status === "no_signal" || session.displayStatus === "No signal"
 				? { ...session, kanbanColumn: "building" as const }
 				: session;
-		return applyHarnessGrantToSession(baseSession, harnessGrants?.get(session.id), harnessReviews.get(session.id));
+		return applyHarnessGrantToSession(baseSession, harnessGrants?.get(session.id), harnessReviews.get(session.id), waitingOnBySession.get(session.id));
 	});
 	// Search narrows the cards already loaded for this board; lanes and their
 	// order are the grid's, so a match stays where it was. Each board scope
@@ -365,6 +386,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
+			{!guest ? <HarnessFullAutoButton projectId={projectId} /> : null}
 			{guest ? leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} />}
 		</>
 	) : hostOffline ? (

@@ -81,6 +81,7 @@ export function surfaceOf(target: EventTarget | null): UiSurface | undefined {
 export function settingsSurface(section: string): UiSurface {
 	switch (section) {
 		case "harness":
+		case "roleRouting":
 			return "settings_agents";
 		case "teams":
 			return "settings_teams";

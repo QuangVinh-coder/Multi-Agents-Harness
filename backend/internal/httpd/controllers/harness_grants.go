@@ -32,9 +32,10 @@ type HarnessGrantService interface {
 
 // HarnessGrantsController exposes Milestone 1 Role Routing & Assignment Grant endpoints.
 type HarnessGrantsController struct {
-	Svc       HarnessGrantService
-	Events    HarnessEventPublisher
-	CDCSource cdc.Source
+	Svc        HarnessGrantService
+	Events     HarnessEventPublisher
+	CDCSource  cdc.Source
+	OnApproved func(ctx context.Context, sessionID string)
 }
 
 // Register mounts the Harness grant routes on /api/v1.
@@ -137,6 +138,9 @@ func (c *HarnessGrantsController) approve(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		writeHarnessGrantError(w, r, err)
 		return
+	}
+	if c.OnApproved != nil {
+		go c.OnApproved(context.WithoutCancel(r.Context()), string(g.SessionID))
 	}
 	envelope.WriteJSON(w, http.StatusOK, g)
 }

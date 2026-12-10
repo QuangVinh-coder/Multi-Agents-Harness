@@ -641,7 +641,7 @@ afterEach(() => {
 });
 
 describe("Sidebar", () => {
-	it.each([true, false])("only warms an adopted session on hover (needsResume=%s)", async (needsResume) => {
+	it.each([true, false])("never resumes a stopped session on hover (needsResume=%s)", async (needsResume) => {
 		vi.useFakeTimers();
 		try {
 			trustedApi.current = true;
@@ -651,14 +651,13 @@ describe("Sidebar", () => {
 			});
 			fireEvent.mouseEnter(screen.getByLabelText("Open fix login"));
 			await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-			if (needsResume) expect(postMock).not.toHaveBeenCalled();
-			else expect(postMock).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/resume-agent", { params: { path: { sessionId: session.id } } });
+			expect(postMock).not.toHaveBeenCalled();
 		} finally {
 			vi.useRealTimers();
 		}
 	});
 
-	it("reads a chat's history once the pointer rests on its row, not while it sweeps past", async () => {
+	it("shows hover preview from loaded session data without prefetching conversation history", async () => {
 		vi.useFakeTimers();
 		try {
 			trustedApi.current = true;
@@ -666,20 +665,9 @@ describe("Sidebar", () => {
 			const row = screen.getByLabelText("Open fix login");
 			const conversationReads = () => getMock.mock.calls.filter(([path]) => path === "/api/v1/sessions/{sessionId}/conversation").length;
 			fireEvent.mouseEnter(row);
-			// A slow sweep: well past the rest time on the row, but never still for it.
-			for (let i = 0; i < 6; i++) {
-				await act(async () => { await vi.advanceTimersByTimeAsync(60); });
-				fireEvent.mouseMove(row);
-			}
-			expect(conversationReads()).toBe(0);
-			fireEvent.mouseLeave(row);
+			fireEvent.mouseMove(row);
 			await act(async () => { await vi.advanceTimersByTimeAsync(500); });
 			expect(conversationReads()).toBe(0);
-
-			fireEvent.mouseEnter(row);
-			fireEvent.mouseMove(row);
-			await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-			expect(conversationReads()).toBe(1);
 		} finally {
 			vi.useRealTimers();
 		}

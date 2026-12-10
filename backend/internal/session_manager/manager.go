@@ -538,6 +538,7 @@ type Manager struct {
 	// back without advertising the provider path.
 	openTranscriptFile func(string) (*os.File, error)
 	harnessUseGate     HarnessUseGate
+	readOnlyAuditStore ReadOnlyAuditStore
 	// lookPath is exec.LookPath in production; tests substitute a stub so
 	// they don't need real binaries on PATH. Returns ports.ErrAgentBinaryNotFound
 	// when the binary is missing so the sentinel propagates through toAPIError.
@@ -1154,6 +1155,168 @@ func New(d Deps) *Manager {
 	return m
 }
 
+// ReadOnlyAuditStore persists READ_ONLY Grant scope and surfaces unsupported
+// read-only Executor adapters as Needs you before launching an audit turn.
+type ReadOnlyAuditStore interface {
+	AttachReadOnlyAuditGrant(ctx context.Context, sessionID domain.SessionID, scope, model, baseRevision string) error
+	MarkReadOnlyUnsupportedNeedsYou(ctx context.Context, sessionID domain.SessionID, reason string) error
+	IsReadOnlyAuditSession(ctx context.Context, sessionID domain.SessionID) bool
+}
+
+func (m *Manager) isReadOnlyAuditSession(ctx context.Context, rec domain.SessionRecord) bool {
+	if rec.Metadata.ReadOnly {
+		return true
+	}
+	if m == nil || m.readOnlyAuditStore == nil {
+		return false
+	}
+	return m.readOnlyAuditStore.IsReadOnlyAuditSession(ctx, rec.ID)
+}
+
+// SetReadOnlyAuditStore wires durable Grant / Needs-you hooks for read-only audits.
+func (m *Manager) SetReadOnlyAuditStore(store ReadOnlyAuditStore) {
+	if m != nil {
+		m.readOnlyAuditStore = store
+	}
+}
+
+type readOnlyChatPreflighter interface {
+	PreflightReadOnlyChat(ctx context.Context, harness domain.AgentHarness) error
+}
+
+type readOnlyChatControllerInspector interface {
+	IsControllerReadOnly(sessionID domain.SessionID) (readOnly bool, live bool)
+}
+
+func (m *Manager) checkExecutorReadOnly(ctx context.Context, harness domain.AgentHarness, mode domain.SessionMode) error {
+	if mode != domain.SessionModeChat {
+		return fmt.Errorf("session mode %q does not enforce adapter-level read-only confinement; switch to Chat with a read-only-capable adapter (e.g. codex)", mode)
+	}
+	if m == nil || m.chat == nil {
+		return fmt.Errorf("chat mode is unavailable for %q; cannot enforce read-only confinement", harness)
+	}
+	if preflighter, ok := m.chat.(readOnlyChatPreflighter); ok {
+		return preflighter.PreflightReadOnlyChat(ctx, harness)
+	}
+	return fmt.Errorf("chat service does not advertise read-only enforcement for %q", harness)
+}
+
+func (m *Manager) attachReadOnlyAuditGrant(ctx context.Context, id domain.SessionID, scope, model, baseRevision string) {
+	if m == nil || m.readOnlyAuditStore == nil {
+		return
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = "READ_ONLY"
+	}
+	if err := m.readOnlyAuditStore.AttachReadOnlyAuditGrant(ctx, id, scope, model, baseRevision); err != nil {
+		m.logger.Warn("attach READ_ONLY audit grant before launch failed", "sessionId", id, "err", err)
+	}
+}
+
+func (m *Manager) markReadOnlyUnsupportedNeedsYou(ctx context.Context, id domain.SessionID, harness domain.AgentHarness, roErr error) {
+	if m == nil || m.readOnlyAuditStore == nil {
+		return
+	}
+	reason := fmt.Sprintf("Adapter %q không hỗ trợ ép chế độ chỉ đọc (READ_ONLY) cho Executor: %v", harness, roErr)
+	if err := m.readOnlyAuditStore.MarkReadOnlyUnsupportedNeedsYou(ctx, id, reason); err != nil {
+		m.logger.Warn("mark Needs you for unsupported read-only executor failed", "sessionId", id, "err", err)
+	}
+}
+
+// EnforceReadOnly guarantees that a session about to execute a READ_ONLY audit
+// runs with adapter-level read-only confinement, restarting any live non-read-only
+// controller before the turn begins.
+func (m *Manager) EnforceReadOnly(ctx context.Context, id domain.SessionID) error {
+	rec, err := m.getRecord(ctx, id)
+	if err != nil {
+		return err
+	}
+	mode := domain.NormalizeSessionMode(rec.Mode)
+	if roErr := m.checkExecutorReadOnly(ctx, rec.Harness, mode); roErr != nil {
+		return roErr
+	}
+	needRestart := false
+	if inspector, ok := m.chat.(readOnlyChatControllerInspector); ok {
+		ctrlRO, live := inspector.IsControllerReadOnly(id)
+		if live && !ctrlRO {
+			needRestart = true
+		}
+	}
+	if needRestart {
+		if _, exitErr := m.ExitAgent(ctx, id); exitErr != nil && !errors.Is(exitErr, ErrAgentExited) {
+			return fmt.Errorf("stop non-read-only controller before enforcing READ_ONLY: %w", exitErr)
+		}
+		rec, err = m.getRecord(ctx, id)
+		if err != nil {
+			return err
+		}
+	}
+	if !rec.Metadata.ReadOnly {
+		rec.Metadata.ReadOnly = true
+		if err := m.store.UpdateSession(ctx, rec); err != nil {
+			return fmt.Errorf("persist Metadata.ReadOnly: %w", err)
+		}
+	}
+	// Ensure READ_ONLY Grant scope is durably attached so subsequent restarts/resumes
+	// also retain ReadOnly=true via IsReadOnlyAuditSession.
+	if m.readOnlyAuditStore != nil && !m.readOnlyAuditStore.IsReadOnlyAuditSession(ctx, id) {
+		m.attachReadOnlyAuditGrant(ctx, id, "READ_ONLY", rec.Metadata.Model, rec.Metadata.DiffBaseSHA)
+	}
+	if needRestart {
+		if _, resErr := m.ResumeAgentWithMode(ctx, id); resErr != nil {
+			return fmt.Errorf("resume controller in read-only mode: %w", resErr)
+		}
+	}
+	return nil
+}
+
+// ReconcileLiveSettings updates model/effort on a non-terminated Chat session
+// by exiting any live controller cleanly, persisting the new settings, and
+// resuming the controller under the updated config (and ReadOnly if enabled).
+func (m *Manager) ReconcileLiveSettings(ctx context.Context, id domain.SessionID, model, effort string) error {
+	rec, err := m.getRecord(ctx, id)
+	if err != nil {
+		return err
+	}
+	if rec.IsTerminated {
+		_, err = m.RestoreWithSettings(ctx, id, RestoreSettings{Model: model, Effort: effort})
+		return err
+	}
+	picks := RestoreSettings{
+		Model:  strings.TrimSpace(model),
+		Effort: strings.TrimSpace(effort),
+	}
+	resolvedModel, resolvedEffort, err := m.resolveRestoreSettings(ctx, rec, picks)
+	if err != nil {
+		return err
+	}
+	if rec.Activity.State != domain.ActivityExited && m.chat != nil && m.chat.HasLiveChatController(id) {
+		if _, exitErr := m.ExitAgent(ctx, id); exitErr != nil && !errors.Is(exitErr, ErrAgentExited) {
+			return fmt.Errorf("stop live controller before reconciling settings: %w", exitErr)
+		}
+		rec, err = m.getRecord(ctx, id)
+		if err != nil {
+			return err
+		}
+	}
+	if saver, ok := m.chat.(chatModelSaver); ok && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat {
+		if err := saver.SaveConversationModel(ctx, id, resolvedModel, resolvedEffort); err != nil {
+			return fmt.Errorf("save conversation model: %w", err)
+		}
+	}
+	if rec.Metadata.Model != resolvedModel || rec.Metadata.Effort != resolvedEffort {
+		rec.Metadata.Model, rec.Metadata.Effort = resolvedModel, resolvedEffort
+		if err := m.store.UpdateSession(ctx, rec); err != nil {
+			return fmt.Errorf("persist reconciled model/effort: %w", err)
+		}
+	}
+	if _, resErr := m.ResumeAgentWithMode(ctx, id); resErr != nil {
+		return fmt.Errorf("resume controller with reconciled settings: %w", resErr)
+	}
+	return nil
+}
+
 // Spawn creates the session row (which assigns the "{project}-{n}" id), then the
 // workspace and runtime, then reports completion to the LCM. If workspace
 // materialization fails the still-seed row is deleted outright; a later failure
@@ -1239,9 +1402,6 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			ceiling := projectPermission
 			if ceiling == "" && isOrchestrator {
 				ceiling = parentPermission
-				if ceiling == "" {
-					ceiling = ports.PermissionModeAuto
-				}
 			}
 			requested := cfg.AgentConfig.Permissions
 			if requested == "" && resolvedHarness == domain.HarnessUnreal {
@@ -1635,6 +1795,11 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	// The attachments are named now (spawnAttachmentRefs is derived, not read
 	// from disk) so the opening prompt is complete before the files land.
 	if asyncChat {
+		asyncPrompt := appendAttachmentReferences(prompt, spawnAttachmentRefs(cfg.Attachments))
+		if (cfg.ReadOnly || rec.Metadata.ReadOnly) && m.checkExecutorReadOnly(ctx, cfg.Harness, mode) != nil {
+			// Adapter cannot enforce read-only; do not queue an opening turn.
+			asyncPrompt = ""
+		}
 		started, promptBytes, systemPromptBytes, err := m.beginAsyncChatSpawn(ctx, asyncChatSpawn{
 			attribution:       spawnAttr,
 			cfg:               cfg,
@@ -1642,7 +1807,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			projectKind:       projectKind,
 			record:            rec,
 			branch:            branch,
-			prompt:            appendAttachmentReferences(prompt, spawnAttachmentRefs(cfg.Attachments)),
+			prompt:            asyncPrompt,
 			systemPrompt:      systemPrompt,
 			systemPromptFile:  systemPromptFile,
 			promptBytes:       promptBytes,
@@ -1723,6 +1888,30 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnAttachments, err)
 		}
 		prompt = appendAttachmentReferences(prompt, refs)
+	}
+
+	if cfg.ReadOnly || rec.Metadata.ReadOnly {
+		var diffBaseSHA string
+		if projectKind == domain.ProjectKindSingleRepo {
+			diffBaseSHA, _ = resolveSpawnDiffBase(ctx, ws.Path, ws.BaseRef)
+		}
+		scope := strings.TrimSpace(cfg.GrantScope)
+		if scope == "" {
+			scope = "READ_ONLY"
+		}
+		m.attachReadOnlyAuditGrant(ctx, id, scope, agentConfig.Model, diffBaseSHA)
+		if roErr := m.checkExecutorReadOnly(ctx, cfg.Harness, mode); roErr != nil {
+			if _, wsErr := m.store.SetSessionProvisionedWorkspace(ctx, id, ws.Branch, ws.Path, ws.RepoPath, m.clock()); wsErr != nil {
+				m.logger.Warn("publish workspace for unsupported read-only spawn failed", "sessionId", id, "err", wsErr)
+			}
+			_, _ = m.setProvisionState(ctx, id, domain.SessionProvisionReady, "")
+			m.markReadOnlyUnsupportedNeedsYou(ctx, id, cfg.Harness, roErr)
+			updated, gErr := m.getRecord(ctx, id)
+			if gErr == nil {
+				rec = updated
+			}
+			return rec, promptBytes, systemPromptBytes, nil
+		}
 	}
 
 	// Everything above is shared: project, harness, prompts, seed row, worktree,
@@ -7230,6 +7419,7 @@ func resolveTerminateOnPRMerge(cfg ports.SpawnConfig, projectConfig domain.Proje
 func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectConfig, defaultPolicy *bool, now time.Time) domain.SessionRecord {
 	return domain.SessionRecord{
 		ProjectID:           cfg.ProjectID,
+		ParentSessionID:     cfg.ParentSessionID,
 		IssueID:             cfg.IssueID,
 		AutomationRunID:     cfg.AutomationRunID,
 		ClientRequestID:     cfg.ClientRequestID,
@@ -7246,6 +7436,7 @@ func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectCo
 		Mode: domain.NormalizeSessionMode(cfg.RequestedMode),
 		Metadata: domain.SessionMetadata{
 			Permissions: applySpawnAgentConfig(effectiveAgentConfig(cfg.Harness, cfg.Kind, projectConfig), cfg.AgentConfig).Permissions,
+			ReadOnly:    cfg.ReadOnly,
 			RoleAgent:   roleOverride(cfg.Kind, projectConfig).Harness,
 		},
 		RequestedOutput:    cfg.RequestedOutput,

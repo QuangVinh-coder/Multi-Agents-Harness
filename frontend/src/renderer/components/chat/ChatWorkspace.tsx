@@ -531,6 +531,8 @@ export interface ChatWorkspaceProps {
 	settingsLoading?: boolean;
 	/** The model this chat's agent last reported running, named while its settings load. */
 	lastModel?: string;
+	/** Label rendered while runtime has not confirmed a live model (e.g. Agy pre-connect). */
+	unconfirmedModelLabel?: string;
 	/** Freeze agent-owned Chat controls while a durable session mutation owns input. */
 	agentInputDisabled?: boolean;
 	/** Fence new agent work without blocking decisions required by the current turn. */
@@ -969,6 +971,7 @@ function ChatWorkspaceContent({
 	settingsReady = true,
 	settingsLoading = false,
 	lastModel,
+	unconfirmedModelLabel,
 	agentInputDisabled = false,
 	newWorkDisabled = false,
 	pendingInPlaceStart = false,
@@ -2079,14 +2082,41 @@ function ChatWorkspaceContent({
 			: compactRefusal;
 	const stableUsage = useStableValue(snapshot.usage);
 	const { t } = useTranslation();
-	// A reroute describes the model it was recorded against; once the user picks a
-	// different model it no longer says anything about the next turn.
+	const agyFallbackFromActivity = useMemo(() => {
+		if (snapshot.harness !== "agy") return undefined;
+		for (let i = snapshot.items.length - 1; i >= 0; i--) {
+			const item = snapshot.items[i];
+			if (item.kind !== "activity" || !item.providerItemId) continue;
+			const marker = ":agy-model-fallback:";
+			const idx = item.providerItemId.indexOf(marker);
+			if (idx === -1) continue;
+			const rest = item.providerItemId.slice(idx + marker.length);
+			const sep = rest.indexOf(":");
+			if (sep === -1) continue;
+			const fromModel = rest.slice(0, sep);
+			const toModel = rest.slice(sep + 1);
+			if (!toModel) continue;
+			return { fromModel: fromModel || undefined, toModel, reason: item.summary, at: item.createdAt ?? "" };
+		}
+		return undefined;
+	}, [snapshot.harness, snapshot.items]);
+	const candidateReroute = snapshot.modelReroute ?? agyFallbackFromActivity;
+	const liveReportedModel =
+		configOptions?.find((option) => option.category === "model" || option.id === "model")?.currentValue ??
+		snapshot.settings.model;
+	// A reroute describes the model it was recorded against; keep it while either the
+	// original pick or the fallback target matches the active model, clearing only if
+	// the user switches to a third model.
 	const currentModelReroute =
-		snapshot.modelReroute &&
-		(!snapshot.modelReroute.fromModel ||
-			!snapshot.settings.model ||
-			snapshot.modelReroute.fromModel === snapshot.settings.model)
-			? snapshot.modelReroute
+		candidateReroute &&
+		(!candidateReroute.fromModel ||
+			!liveReportedModel ||
+			candidateReroute.fromModel === liveReportedModel ||
+			candidateReroute.toModel === liveReportedModel ||
+			(snapshot.harness === "agy" &&
+				Boolean(snapshot.settings.model) &&
+				candidateReroute.toModel === snapshot.settings.model))
+			? candidateReroute
 			: undefined;
 	const stableModelReroute = useStableValue(currentModelReroute);
 	const stablePendingApproval = useStableValue(pendingApproval);
@@ -2102,6 +2132,7 @@ function ChatWorkspaceContent({
 					// While the agent wakes or starts; a chat reads "hibernated" until ready.
 					modelsLoading={settingsLoading}
 					lastModel={lastModel}
+					unconfirmedModelLabel={unconfirmedModelLabel}
 					models={models ?? []}
 					settings={stableSettings}
 					onRememberPermissions={onRememberPermissions}
@@ -2139,6 +2170,7 @@ function ChatWorkspaceContent({
 			settingsLocked,
 			settingsLoading,
 			lastModel,
+			unconfirmedModelLabel,
 			configOptionError,
 			configOptionPending,
 			configOptions,

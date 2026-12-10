@@ -140,6 +140,7 @@ export function TurnSettingsBar({
 	afterPicker,
 	modelsLoading,
 	lastModel,
+	unconfirmedModelLabel,
 	unsetModelLabel,
 	children,
 }: {
@@ -197,6 +198,8 @@ export function TurnSettingsBar({
 	modelsLoading?: boolean;
 	/** The model the chat's agent last reported running, when none is saved. */
 	lastModel?: string;
+	/** Label rendered when runtime has not confirmed a model yet. */
+	unconfirmedModelLabel?: string;
 	/** What no chosen model means here, such as a Cloud task's project or agent default, in place of "Choose a model". */
 	unsetModelLabel?: string;
 	/** Inline controls on the right model row, before the mode/approval picker — queue vs steer. */
@@ -485,7 +488,24 @@ export function TurnSettingsBar({
 								loading={configPending && !nativeModelMenu}
 								loadingModels={modelsLoading}
 								savedModel={settings.model || lastModel}
-								title={reroute ? `The provider answered with ${rerouted} instead of ${reroute.fromModel ?? chosenLabel}` : undefined}
+								unconfirmedModelLabel={unconfirmedModelLabel}
+								title={
+									reroute && !unconfirmedModelLabel
+										? `Đã dùng model dự phòng: ${rerouted ?? reroute.toModel}${
+												reroute.fromModel ? ` (thay cho ${reroute.fromModel})` : ""
+											}${reroute.reason ? ` — ${reroute.reason}` : ""}`
+										: undefined
+								}
+								mark={
+									reroute && !unconfirmedModelLabel ? (
+										<span
+											className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-300"
+											data-testid="chat-model-fallback-badge"
+										>
+											Đã dùng model dự phòng
+										</span>
+									) : undefined
+								}
 								extras={pickerExtras}
 								autoCompact={pickerAutoCompact}
 								onCloseAutoFocus={restoreComposerFocus}

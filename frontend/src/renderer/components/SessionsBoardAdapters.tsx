@@ -66,13 +66,94 @@ import { MovedHereNote } from "./MovedHereNote";
 import { MovedToCloudNote } from "./MovedToCloudNote";
 import { useSessionContentExpired } from "../stores/content-expired-sessions-store";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
-import { effectiveReviewStage, type HarnessGrant, type HarnessReviewSnapshot } from "../lib/harness-grant-api";
+import { effectiveReviewStage, formatNeedsYouDisplayStatus, type HarnessGrant, type HarnessReviewSnapshot } from "../lib/harness-grant-api";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
 
-function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessReviewSnapshot) {
-	if (!grant) return undefined;
+function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessReviewSnapshot, displayStatus?: string, activityState?: string) {
+	if (displayStatus === "Chờ duyệt (Accept)") {
+		return {
+			className: "text-status-in-review",
+			indicatorClassName: "bg-status-in-review",
+			label: displayStatus,
+			tone: "var(--color-status-in-review)",
+		};
+	}
+	const stage = effectiveReviewStage(review?.state);
+	const stagePresentation = (() => {
+		switch (stage) {
+			case "LINT_TEST":
+			case "QA_REVIEW":
+				return {
+					className: "text-status-validating",
+					indicatorClassName: "bg-status-validating animate-status-pulse",
+					label: stage,
+					tone: "var(--color-status-validating)",
+				};
+			case "EXECUTOR_FIX":
+				return {
+					className: "text-status-working",
+					indicatorClassName: "bg-status-working animate-status-pulse",
+					label: "EXECUTOR_FIX",
+					tone: "var(--color-status-working)",
+				};
+			case "NEEDS_YOU":
+				return {
+					className: "text-status-in-review",
+					indicatorClassName: "bg-status-in-review",
+					label: formatNeedsYouDisplayStatus(review?.state?.needsYouReason),
+					tone: "var(--color-status-in-review)",
+				};
+			case "STALE":
+				return {
+					className: "text-status-in-review",
+					indicatorClassName: "bg-status-in-review",
+					label: "Cần kiểm lại",
+					tone: "var(--color-status-in-review)",
+				};
+			case "CTO_ARBITRATION":
+			case "QA_FAIL":
+				return {
+					className: "text-status-in-review",
+					indicatorClassName: "bg-status-in-review",
+					label: displayStatus?.trim() || stage,
+					tone: "var(--color-status-in-review)",
+				};
+			case "QA_PASS":
+				return {
+					className: "text-status-ready",
+					indicatorClassName: "bg-status-ready",
+					label: "Ready",
+					tone: "var(--color-status-ready)",
+				};
+			default:
+				return undefined;
+		}
+	})();
+	if (!grant) {
+		if (stagePresentation) return stagePresentation;
+		if (displayStatus?.startsWith("Chờ ")) {
+			return {
+				className: "text-status-in-review",
+				indicatorClassName: "bg-status-in-review",
+				label: displayStatus,
+				tone: "var(--color-status-in-review)",
+			};
+		}
+		return undefined;
+	}
 	switch (grant.approvalStatus) {
 		case "PENDING_APPROVAL":
+			if (stage === "NEEDS_YOU") {
+				return stagePresentation;
+			}
+			if (activityState === "active") {
+				return {
+					className: "text-status-working",
+					indicatorClassName: "bg-status-working animate-status-pulse",
+					label: "Working",
+					tone: "var(--color-status-working)",
+				};
+			}
 			return {
 				className: "text-status-in-review",
 				indicatorClassName: "bg-status-in-review",
@@ -88,68 +169,29 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 			};
 		case "APPROVED_WAITING_RUN":
 		case "RUNNING": {
-			const stage = effectiveReviewStage(review?.state);
-			switch (stage) {
-				case "LINT_TEST":
-				case "QA_REVIEW":
-					return {
-						className: "text-status-validating",
-						indicatorClassName: "bg-status-validating animate-status-pulse",
-						label: stage,
-						tone: "var(--color-status-validating)",
-					};
-				case "EXECUTOR_FIX":
-					return {
-						className: "text-status-working",
-						indicatorClassName: "bg-status-working animate-status-pulse",
-						label: "EXECUTOR_FIX",
-						tone: "var(--color-status-working)",
-					};
-				case "NEEDS_YOU":
-					return {
-						className: "text-status-in-review",
-						indicatorClassName: "bg-status-in-review",
-						label: "Needs you",
-						tone: "var(--color-status-in-review)",
-					};
-				case "STALE":
-					return {
-						className: "text-status-in-review",
-						indicatorClassName: "bg-status-in-review",
-						label: "Cần kiểm lại",
-						tone: "var(--color-status-in-review)",
-					};
-				case "CTO_ARBITRATION":
-				case "QA_FAIL":
-					return {
-						className: "text-status-in-review",
-						indicatorClassName: "bg-status-in-review",
-						label: stage,
-						tone: "var(--color-status-in-review)",
-					};
-				case "QA_PASS":
-					return {
-						className: "text-status-ready",
-						indicatorClassName: "bg-status-ready",
-						label: "Ready",
-						tone: "var(--color-status-ready)",
-					};
-				default:
-					if (grant.approvalStatus === "APPROVED_WAITING_RUN") {
-						return {
-							className: "text-status-validating",
-							indicatorClassName: "bg-status-validating",
-							label: "Đã duyệt · Chờ chạy",
-							tone: "var(--color-status-validating)",
-						};
-					}
-					return {
-						className: "text-status-working",
-						indicatorClassName: "bg-status-working animate-status-pulse",
-						label: "Working",
-						tone: "var(--color-status-working)",
-					};
+			if (stagePresentation) return stagePresentation;
+			if (displayStatus?.startsWith("Chờ ")) {
+				return {
+					className: "text-status-in-review",
+					indicatorClassName: "bg-status-in-review",
+					label: displayStatus,
+					tone: "var(--color-status-in-review)",
+				};
 			}
+			if (grant.approvalStatus === "APPROVED_WAITING_RUN") {
+				return {
+					className: "text-status-validating",
+					indicatorClassName: "bg-status-validating",
+					label: "Đã duyệt · Chờ chạy",
+					tone: "var(--color-status-validating)",
+				};
+			}
+			return {
+				className: "text-status-working",
+				indicatorClassName: "bg-status-working animate-status-pulse",
+				label: "Working",
+				tone: "var(--color-status-working)",
+			};
 		}
 	}
 }
@@ -197,7 +239,7 @@ export function toBoardSessionPresentation(
 		provider: session.provider,
 		status: session.status,
 		statusReadiness: session.statusReadiness,
-		statusPresentation: provisioningStatus ?? failedStartStatus ?? importStatus ?? harnessCardStatusPresentation(harnessGrant, harnessReview),
+		statusPresentation: provisioningStatus ?? failedStartStatus ?? importStatus ?? harnessCardStatusPresentation(harnessGrant, harnessReview, session.displayStatus, session.activity?.state),
 		title: session.title,
 		trackerIssue: issue,
 		updatedAt: session.updatedAt,

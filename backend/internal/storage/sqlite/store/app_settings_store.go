@@ -23,7 +23,8 @@ type AppSettings struct {
 	// not name one. Never applied to an existing session: only an explicit
 	// interface transition changes a live session's committed mode, so
 	// changing this only affects sessions created afterwards.
-	DefaultSessionMode domain.SessionMode
+	DefaultSessionMode    domain.SessionMode
+	DefaultPermissionMode domain.PermissionMode
 	// VersionRefresh moves idle open sessions to a harness release installed
 	// while they ran.
 	VersionRefresh bool
@@ -57,11 +58,16 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 	if err := json.Unmarshal([]byte(row.HarnessDefaults), &defaults); err != nil {
 		return AppSettings{}, errors.Errorf("read harness defaults: %w", err)
 	}
+	var defaultPermRaw string
+	if err := s.readDB.QueryRowContext(ctx, `SELECT default_permission_mode FROM app_settings LIMIT 1`).Scan(&defaultPermRaw); err != nil {
+		return AppSettings{}, errors.Errorf("read default permission mode: %w", err)
+	}
 	return AppSettings{
 		HarnessDefaults: defaults,
 		// Normalized on read: a value written by a build that knows a mode this
 		// one does not must still resolve to something dispatchable.
-		DefaultSessionMode:   domain.NormalizeSessionMode(row.DefaultSessionMode),
+		DefaultSessionMode:    domain.NormalizeSessionMode(row.DefaultSessionMode),
+		DefaultPermissionMode: domain.PermissionMode(defaultPermRaw),
 		VersionRefresh:       row.VersionRefresh,
 		ComputerUse:          row.ComputerUse,
 		CommitAttribution:    row.CommitAttribution,
@@ -86,6 +92,19 @@ func (s *Store) SetDefaultSessionMode(ctx context.Context, mode domain.SessionMo
 		UpdatedAt:          now,
 	}); err != nil {
 		return errors.Errorf("set session mode: %w", err)
+	}
+	return nil
+}
+
+// SetDefaultPermissionMode persists the default permission mode for new sessions.
+func (s *Store) SetDefaultPermissionMode(ctx context.Context, mode domain.PermissionMode, now time.Time) error {
+	if mode != "" && !mode.Valid() {
+		return errors.Errorf("invalid permission mode %q", mode)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if _, err := s.writeDB.ExecContext(ctx, `UPDATE app_settings SET default_permission_mode = ?, updated_at = ?`, string(mode), now.UTC()); err != nil {
+		return errors.Errorf("set default permission mode: %w", err)
 	}
 	return nil
 }

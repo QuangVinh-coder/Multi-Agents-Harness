@@ -17,6 +17,7 @@ const idle = { update: vi.fn(), saving: false, error: undefined };
 vi.mock("../../hooks/useSettings", () => ({
 	useSettings: () => ({ settings: settingsMock(), isLoading: false, error: null }),
 	useUpdateSessionInterface: () => idle,
+	useUpdateDefaultPermissionMode: () => idle,
 	useUpdateVersionRefresh: () => idle,
 	useUpdateSessionRetention: () => ({ update: updateRetentionMock, saving: false, error: undefined }),
 	useUpdateSkillSharing: () => ({ update: updateSkillSharingMock, saving: false, error: skillSharingError.current }),

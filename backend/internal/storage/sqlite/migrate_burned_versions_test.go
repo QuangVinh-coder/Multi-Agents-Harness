@@ -334,6 +334,10 @@ var shippedMigrations = map[int64]string{
 	20261208185900000: "20261208185900000_harness_m2_review_loop.sql",
 	20261208200000000: "20261208200000000_harness_m2_changelog_and_locks.sql",
 	20261208231500000: "20261208231500000_harness_m2_reviewer_handles.sql",
+	20261209120000000: "20261209120000000_harness_full_auto.sql",
+	20261209150000000: "20261209150000000_harness_real_app_cmd.sql",
+	20261210100000000: "20261210100000000_default_permission_mode.sql",
+	20261210223000000: "20261210223000000_harness_grant_qa_dispatch.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they

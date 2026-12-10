@@ -106,6 +106,17 @@ func RunLintTest(
 	timeout time.Duration,
 	onStart func(pid int),
 ) (LintTestResult, error) {
+	return RunLintTestWithEnv(ctx, worktreePath, lintCmd, testCmd, nil, timeout, onStart)
+}
+
+// RunLintTestWithEnv executes lintCmd then testCmd inside worktreePath with optional env overrides.
+func RunLintTestWithEnv(
+	ctx context.Context,
+	worktreePath, lintCmd, testCmd string,
+	envOverrides []string,
+	timeout time.Duration,
+	onStart func(pid int),
+) (LintTestResult, error) {
 	worktreePath = strings.TrimSpace(worktreePath)
 	if worktreePath == "" {
 		return LintTestResult{}, errors.New("worktree path is required")
@@ -149,6 +160,9 @@ func RunLintTest(
 
 		cmd := shellCommand(runCtx, s.cmd)
 		cmd.Dir = worktreePath
+		if len(envOverrides) > 0 {
+			cmd.Env = mergeEnvOverrides(os.Environ(), envOverrides)
+		}
 		cmd.Stdout = outBuf
 		cmd.Stderr = outBuf
 		aoprocess.ConfigureTreeCancellation(cmd)
@@ -197,6 +211,32 @@ func RunLintTest(
 		Passed: true,
 		Output: outBuf.String(),
 	}, nil
+}
+
+func mergeEnvOverrides(base, overrides []string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	overrideKeys := make(map[string]struct{}, len(overrides))
+	for _, ov := range overrides {
+		if k, _, ok := strings.Cut(ov, "="); ok {
+			if runtime.GOOS == "windows" {
+				k = strings.ToUpper(k)
+			}
+			overrideKeys[k] = struct{}{}
+		}
+	}
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if ok {
+			if runtime.GOOS == "windows" {
+				k = strings.ToUpper(k)
+			}
+			if _, replaced := overrideKeys[k]; replaced {
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	return append(out, overrides...)
 }
 
 // IsProcessAlive reports whether pid currently corresponds to a running OS process.

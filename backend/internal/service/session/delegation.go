@@ -128,6 +128,7 @@ func (s *Service) DelegateTask(ctx context.Context, in DelegateTaskInput) (Deleg
 		FastMode:          in.FastMode,
 		AutoCompactWindow: in.AutoCompactWindow,
 	}
+	s.applyHarnessRoleDefaults(ctx, &spawnCfg)
 	// This path does not go through spawn, so it runs the same check itself.
 	if err := refuseUnsupportedStartSettings(spawnCfg, project); err != nil {
 		return DelegateTaskOutcome{}, err

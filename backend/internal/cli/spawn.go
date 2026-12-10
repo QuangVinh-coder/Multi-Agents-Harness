@@ -41,6 +41,8 @@ type spawnOptions struct {
 	claimPR         string
 	noTakeover      bool
 	review          bool
+	readOnly        bool
+	scope           string
 	skipAgentCheck  bool
 	json            bool
 	trackerProvider string
@@ -67,6 +69,8 @@ type spawnRequest struct {
 	ApprovalMode        string `json:"approvalMode,omitempty"`
 	AccountID           string `json:"accountId,omitempty"`
 	RequestedOutput     string `json:"requestedOutput,omitempty"`
+	ReadOnly            bool   `json:"readOnly,omitempty"`
+	Scope               string `json:"scope,omitempty"`
 	DisplayName         string `json:"displayName"`
 	DisplayNameExplicit bool   `json:"displayNameExplicit,omitempty"`
 	TerminateOnPRMerge  *bool  `json:"terminateOnPrMerge,omitempty"`
@@ -132,6 +136,9 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			if opts.output != "" && opts.kind == "orchestrator" {
 				return usageError{fmt.Errorf("--output is supported for worker sessions only")}
+			}
+			if (opts.readOnly || strings.TrimSpace(opts.scope) != "") && opts.kind == "orchestrator" {
+				return usageError{fmt.Errorf("--read-only and --scope are supported for worker sessions only")}
 			}
 			if cmd.Flags().Changed("repo") {
 				return usageError{errRepoFlagRemoved}
@@ -223,6 +230,8 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				ApprovalMode:        strings.TrimSpace(opts.permission),
 				AccountID:           strings.TrimSpace(opts.account),
 				RequestedOutput:     opts.output,
+				ReadOnly:            opts.readOnly,
+				Scope:               strings.TrimSpace(opts.scope),
 				DisplayName:         name,
 				DisplayNameExplicit: true,
 				Async:               !opts.standalone && !botWorker,
@@ -323,6 +332,8 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.claimPR, "claim-pr", "", "Claim PR ownership metadata only for the spawned session; does not check out the PR branch")
 	f.BoolVar(&opts.noTakeover, "no-takeover", false, "Refuse if another active session owns the claimed PR (requires --claim-pr)")
 	f.BoolVar(&opts.review, "review", false, "Claim the PR to review it, not work on it: start with automatic CI and review-comment fixing and native auto-review off; implies --no-takeover (requires --claim-pr)")
+	f.BoolVar(&opts.readOnly, "read-only", false, "Enforce adapter read-only confinement and attach READ_ONLY Grant scope before launching the Executor audit")
+	f.StringVar(&opts.scope, "scope", "", "Harness Grant AllowedFiles scope to attach on spawn (use READ_ONLY for read-only audits)")
 	f.BoolVar(&opts.skipAgentCheck, "skip-agent-check", false, "Skip CLI readiness warnings (the daemon still validates launch readiness)")
 	f.BoolVar(&opts.json, "json", false, "Output as JSON")
 	return cmd
@@ -493,24 +504,10 @@ func pathContains(root, child string) bool {
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func resolveSpawnHarness(explicit, kind string, project projectDetails) string {
-	if harness := strings.TrimSpace(explicit); harness != "" {
-		return harness
-	}
-	if project.Config != nil {
-		if kind == "orchestrator" {
-			if harness := strings.TrimSpace(project.Config.Orchestrator.Agent); harness != "" {
-				return harness
-			}
-		} else {
-			if harness := strings.TrimSpace(project.Config.Worker.Agent); harness != "" {
-				return harness
-			}
-		}
-	}
-	// The project names no agent for this role. The daemon gives the project
-	// its most preferred agent for every empty role and spawns on it.
-	return ""
+func resolveSpawnHarness(explicit, _ string, _ projectDetails) string {
+	// Always defer default role resolution (Grant / Task -> Project -> App -> legacy Worker/Orchestrator fallback)
+	// to the daemon when --agent was not explicitly passed.
+	return strings.TrimSpace(explicit)
 }
 
 func (c *commandContext) preflightSpawnAgentAuth(ctx context.Context, cmd *cobra.Command, agentID string) error {

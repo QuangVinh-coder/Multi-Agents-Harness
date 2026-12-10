@@ -250,6 +250,24 @@ describe("AgentModelPicker", () => {
 		expect(screen.getByRole("button", { name: /Agent, model and reasoning effort/ })).toHaveTextContent("Loading models…");
 	});
 
+	it("shows Chưa xác nhận when runtime has not confirmed an Agy model yet", () => {
+		const onPendingChange = vi.fn();
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<AgentModelPicker
+					currentHarness="agy"
+					current={{ models: [], modelLabel: "Antigravity", efforts: [] }}
+					loadingModels={true}
+					savedModel="gemini-4-neon-medium"
+					unconfirmedModelLabel="Chưa xác nhận"
+					agentSwitch={{ projectId: "p", pending: undefined, onPendingChange }}
+				/>
+			</QueryClientProvider>,
+		);
+		expect(screen.getByTestId("chat-model-unconfirmed")).toHaveTextContent("Chưa xác nhận");
+		expect(screen.getByRole("button", { name: /Agent, model and reasoning effort/ })).not.toHaveTextContent("Neon");
+	});
+
 	it("names the saved model instead of loading when the agent's list knows it", async () => {
 		open(undefined, false, "codex", { modelLabel: "Codex" }, false, true, "gpt-x");
 		const trigger = screen.getByRole("button", { name: /Agent, model and reasoning effort/ });

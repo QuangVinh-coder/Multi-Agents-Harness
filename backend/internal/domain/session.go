@@ -322,6 +322,8 @@ type SessionMetadata struct {
 
 	// Permissions pins the resolved launch policy independently of future project defaults.
 	Permissions PermissionMode `json:"permissions,omitempty"`
+	// ReadOnly pins adapter-enforced read-only workspace confinement for audit sessions.
+	ReadOnly bool `json:"readOnly,omitempty"`
 
 	Branch            string `json:"branch,omitempty"`
 	WorkspacePath     string `json:"workspacePath,omitempty"`

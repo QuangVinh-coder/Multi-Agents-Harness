@@ -134,6 +134,8 @@ type HarnessQASpec struct {
 	BaseRevision     string
 	AllowedFiles     string
 	DiffSummary      string
+	TaskSummary      string
+	ReportSummary    string
 	DaemonURL        string
 	AccessToken      string
 }

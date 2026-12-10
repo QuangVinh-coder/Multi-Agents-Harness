@@ -89,7 +89,7 @@ import { dropdownMenuKit, MenuEntries, MenuKitContext, type MenuEntry } from "./
 import { isArchivedSession } from "../lib/standalone-archive";
 import { apiErrorCode, hasTrustedApiBaseUrl } from "../lib/api-client";
 import { useEdgeFade } from "../hooks/useEdgeFade";
-import { canResumeAgent, resumeAgentOnOpen, useCanResumeAgent } from "../hooks/useCanResumeAgent";
+import { useCanResumeAgent } from "../hooks/useCanResumeAgent";
 import { cloudSessionsQueryKey, sameActivityIgnoringClock, workspaceQueryKey, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { useCloudOffering } from "../hooks/useCloudOffering";
 import { useUnreadCommentThreads } from "../hooks/useCommentThreads";
@@ -195,9 +195,6 @@ const noDragStyle = isMac ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperti
 // right edge lines up. `.sidebar-icon-action` opts out of the sidebar focus fill
 // in styles.css; the Button's hover pill owns the fill.
 const ROW_ACTIONS_CLASS = "absolute inset-y-0 right-1 flex items-center gap-0.5";
-/** Long enough that sweeping the pointer across the list starts no agents. */
-const AGENT_WARM_UP_HOVER_MS = 300;
-/** How long the pointer rests on a chat row before its history is read. */
 const CHAT_PREFETCH_REST_MS = 100;
 const ROW_ACTION_BUTTON_CLASS = "sidebar-icon-action [&_svg]:size-icon-md";
 const HOVER_ACTION_CLASS = ROW_ACTION_BUTTON_CLASS;
@@ -3216,24 +3213,13 @@ const SessionRow = memo(function SessionRow({
 	const lastTouchAtRef = useRef(0);
 	const { boxRef: titleRef, textRef: titleTrackRef } = useTitleMarquee();
 	const suppressTouchOpenRef = useRef(false);
-	const hoverTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 	const marqueeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-	// A remote chat prefetches its page too; only a local agent can be woken from here.
 	const canPrefetchChat = session.mode === "chat" && !session.cloud && !active && !isDragging;
-	const canPrefetch = canPrefetchChat && !session.hostId;
-	useEffect(() => () => clearTimeout(hoverTimerRef.current), [canPrefetch]);
-	const resumeTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-	useEffect(() => () => clearTimeout(resumeTimerRef.current), [canPrefetch]);
-	// The row's menus (right-click and ⋮) open on their final rows: their data is
-	// read once the pointer rests on the row, or at once on a press or focus.
-	const menuPrefetchTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 	useEffect(() => () => {
-		clearTimeout(menuPrefetchTimerRef.current);
 		clearTimeout(marqueeTimerRef.current);
 	}, []);
 	const prefetchMenu = () => {
 		if (isListDraggingRef?.current) return;
-		clearTimeout(menuPrefetchTimerRef.current);
 		prefetchEditorHandoffState(queryClient, session);
 	};
 	const prefetchConversation = () => {
@@ -3245,24 +3231,6 @@ const SessionRow = memo(function SessionRow({
 			return;
 		}
 		void queryClient.prefetchInfiniteQuery(conversationQueryOptions(session.id, session.hostId));
-	};
-	// Reads the chat once the pointer rests on the row, not as it passes over: every
-	// move restarts the wait, so sweeping down the list, however slowly, reads nothing.
-	const prefetchWhenResting = () => {
-		if (isListDraggingRef?.current) return;
-		clearTimeout(hoverTimerRef.current);
-		hoverTimerRef.current = setTimeout(prefetchConversation, CHAT_PREFETCH_REST_MS);
-	};
-	// A stopped agent takes seconds to come back. Start it while the pointer rests
-	// on the row so the chat is ready when it opens; opening joins this request.
-	const warmUpAgent = () => {
-		if (!canPrefetch || isListDraggingRef?.current || session.needsResume || !hasTrustedApiBaseUrl() || !canResumeAgent(session)) return;
-		void resumeAgentOnOpen(session.id)
-			.catch(() => {})
-			.finally(() => {
-				void refreshWorkspaces();
-				void queryClient.invalidateQueries({ queryKey: conversationQueryKey(session.id) });
-			});
 	};
 	// A session shared from another organization is the sharer's to name.
 	const renamable = !session.cloud?.shared;
@@ -3341,8 +3309,6 @@ const SessionRow = memo(function SessionRow({
 				if (insideSortableItem) preview.triggerProps.onPointerEnter(event);
 				if (isListDraggingRef?.current) return;
 				const rowEl = event.currentTarget;
-				clearTimeout(menuPrefetchTimerRef.current);
-				menuPrefetchTimerRef.current = setTimeout(prefetchMenu, CHAT_PREFETCH_REST_MS);
 				clearTimeout(marqueeTimerRef.current);
 				marqueeTimerRef.current = setTimeout(() => {
 					rowEl.dataset.marqueeReady = "";
@@ -3350,7 +3316,6 @@ const SessionRow = memo(function SessionRow({
 			}}
 			onPointerLeave={(event) => {
 				if (insideSortableItem) preview.triggerProps.onPointerLeave(event);
-				clearTimeout(menuPrefetchTimerRef.current);
 				clearTimeout(marqueeTimerRef.current);
 				delete event.currentTarget.dataset.marqueeReady;
 			}}
@@ -3379,16 +3344,6 @@ const SessionRow = memo(function SessionRow({
 						isDragging && "!cursor-grabbing",
 					)}
 					onPointerDown={dragHandle?.onPointerDown}
-					onMouseEnter={() => {
-						if (!canPrefetchChat || isListDraggingRef?.current) return;
-						prefetchWhenResting();
-						if (canPrefetch) resumeTimerRef.current = setTimeout(warmUpAgent, AGENT_WARM_UP_HOVER_MS);
-					}}
-					onMouseMove={canPrefetchChat ? prefetchWhenResting : undefined}
-					onMouseLeave={() => {
-						clearTimeout(hoverTimerRef.current);
-						clearTimeout(resumeTimerRef.current);
-					}}
 					onFocus={prefetchConversation}
 					onClick={(event) => {
 						if (event.detail > 1) return;

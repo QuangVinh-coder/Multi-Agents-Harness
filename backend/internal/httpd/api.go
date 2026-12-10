@@ -162,10 +162,14 @@ type APIDeps struct {
 	Access *access.Registry
 	// HarnessGrants persists Harness role routing & Assignment Grants for sessions.
 	HarnessGrants controllers.HarnessGrantService
+	// OnHarnessGrantApproved notifies the parent Orchestrator when a Grant is approved.
+	OnHarnessGrantApproved func(ctx context.Context, sessionID string)
 	// HarnessReviewStore persists M2 role configs and review loop state.
 	HarnessReviewStore harnessloop.ReviewStore
 	// HarnessReview orchestrates M2 lint/test + independent QA review loops.
 	HarnessReview controllers.HarnessReviewCoordinator
+	// HarnessFullAuto orchestrates project-wide Full Auto batch runs.
+	HarnessFullAuto controllers.HarnessFullAutoService
 	// HarnessEvents publishes live Harness CDC events over SSE.
 	HarnessEvents controllers.HarnessEventPublisher
 }
@@ -248,9 +252,10 @@ type API struct {
 	sessionSearch *controllers.SessionSearchController
 	github        *controllers.GitHubController
 	access        *controllers.AccessController
-	harnessGrants *controllers.HarnessGrantsController
-	harnessReview *controllers.HarnessReviewController
-	events        *EventsController
+	harnessGrants   *controllers.HarnessGrantsController
+	harnessReview   *controllers.HarnessReviewController
+	harnessFullAuto *controllers.HarnessFullAutoController
+	events          *EventsController
 }
 
 // NewAPI constructs the API surface from its dependencies. cfg carries the
@@ -347,9 +352,10 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		prPreview:     &controllers.PRPreviewController{Svc: deps.PRPreview},
 		sessionSearch: &controllers.SessionSearchController{Svc: deps.SessionSearch},
 		github:        &controllers.GitHubController{Svc: deps.GitHub, Repos: deps.GitHubRepos},
-		harnessGrants: &controllers.HarnessGrantsController{Svc: deps.HarnessGrants, Events: harnessEvents, CDCSource: deps.CDC},
-		harnessReview: &controllers.HarnessReviewController{Store: deps.HarnessReviewStore, Coordinator: deps.HarnessReview, Events: harnessEvents, CDCSource: deps.CDC},
-		events:        &EventsController{Source: deps.CDC, Live: deps.Events},
+		harnessGrants:   &controllers.HarnessGrantsController{Svc: deps.HarnessGrants, Events: harnessEvents, CDCSource: deps.CDC, OnApproved: deps.OnHarnessGrantApproved},
+		harnessReview:   &controllers.HarnessReviewController{Store: deps.HarnessReviewStore, Coordinator: deps.HarnessReview, Events: harnessEvents, CDCSource: deps.CDC},
+		harnessFullAuto: &controllers.HarnessFullAutoController{Service: deps.HarnessFullAuto},
+		events:          &EventsController{Source: deps.CDC, Live: deps.Events},
 	}
 }
 
@@ -566,6 +572,7 @@ func (a *API) Register(root chi.Router) {
 			a.access.Register(r)
 			a.harnessGrants.Register(r)
 			a.harnessReview.Register(r)
+			a.harnessFullAuto.Register(r)
 			// Sibling REST controllers plug in here.
 		})
 		// Long-lived streams intentionally bypass the REST timeout middleware.

@@ -1627,6 +1627,18 @@ func (s *Service) HasLiveChatController(sessionID domain.SessionID) bool {
 	return controller != nil && controller.State() != ports.ChatControllerStopped
 }
 
+// IsControllerReadOnly reports whether sessionID currently owns a live Chat
+// controller whose launch configuration pinned ReadOnly=true.
+func (s *Service) IsControllerReadOnly(sessionID domain.SessionID) (readOnly bool, live bool) {
+	owner := domain.SessionConversationOwner(sessionID)
+	s.mu.RLock()
+	controller := s.controllers[sessionID]
+	cfg, ok := s.startConfigs[owner]
+	s.mu.RUnlock()
+	live = controller != nil && controller.State() != ports.ChatControllerStopped
+	return ok && cfg.ReadOnly, live
+}
+
 // HasLiveControllerForOwner is the typed-owner form used by reviewer chats.
 func (s *Service) HasLiveControllerForOwner(owner domain.ConversationOwner) bool {
 	controller, err := s.ControllerForOwner(owner)
@@ -2730,6 +2742,23 @@ func (s *Service) PreflightChat(
 		return err
 	}
 	return chatAdmissionError(driver, harness, caps, permissions)
+}
+
+// PreflightReadOnlyChat verifies that harness has a Chat driver that natively
+// enforces read-only workspace confinement before launching an audit turn.
+func (s *Service) PreflightReadOnlyChat(
+	ctx context.Context,
+	harness domain.AgentHarness,
+) error {
+	driver, err := s.drivers.Driver(harness)
+	if err != nil {
+		return errors.Errorf("%w: %s has no chat driver", ports.ErrChatUnsupported, harness)
+	}
+	roCap, ok := driver.(ports.ChatReadOnlyCapability)
+	if !ok || !roCap.SupportsReadOnly() {
+		return errors.Errorf("%w: adapter %q cannot enforce read-only mode", ports.ErrChatCapabilityUnavailable, harness)
+	}
+	return s.PreflightChat(ctx, harness, ports.PermissionModeAuto)
 }
 
 // PreflightReviewChat admits a Chat reviewer and proves the provider's

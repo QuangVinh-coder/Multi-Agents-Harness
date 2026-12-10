@@ -24,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
@@ -396,6 +397,9 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 	}
 	if !filepath.IsAbs(cfg.Workdir) {
 		return nil, errors.New("chat host start requires an absolute workdir")
+	}
+	if info, statErr := os.Stat(cfg.Workdir); statErr != nil || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s", ports.ErrChatWorkspaceMissing, cfg.Workdir)
 	}
 	if cfg.Prepare != nil {
 		prepared, err := cfg.Prepare(ctx)

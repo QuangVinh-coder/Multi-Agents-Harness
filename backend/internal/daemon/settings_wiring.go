@@ -29,7 +29,8 @@ func (s settingsStore) GetAppSettings(ctx context.Context) (settingssvc.Snapshot
 		return settingssvc.Snapshot{}, err
 	}
 	return settingssvc.Snapshot{
-		DefaultSessionMode:   row.DefaultSessionMode,
+		DefaultSessionMode:    row.DefaultSessionMode,
+		DefaultPermissionMode: row.DefaultPermissionMode,
 		HarnessDefaults:      row.HarnessDefaults,
 		VersionRefresh:       row.VersionRefresh,
 		ComputerUse:          row.ComputerUse,
@@ -49,6 +50,14 @@ func (s settingsStore) SetDefaultSessionMode(
 	now time.Time,
 ) error {
 	return s.store.SetDefaultSessionMode(ctx, mode, now)
+}
+
+func (s settingsStore) SetDefaultPermissionMode(
+	ctx context.Context,
+	mode domain.PermissionMode,
+	now time.Time,
+) error {
+	return s.store.SetDefaultPermissionMode(ctx, mode, now)
 }
 
 func (s settingsStore) SetVersionRefresh(ctx context.Context, enabled bool, now time.Time) error {

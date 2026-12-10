@@ -23,6 +23,8 @@ import (
 type ProjectHarnessCommandsStore interface {
 	GetProjectHarnessCommands(ctx context.Context, projectID domain.ProjectID) (lintCmd, testCmd string, err error)
 	SetProjectHarnessCommands(ctx context.Context, projectID domain.ProjectID, lintCmd, testCmd string) error
+	GetProjectRealAppTestCommand(ctx context.Context, projectID domain.ProjectID) (string, error)
+	SetProjectRealAppTestCommand(ctx context.Context, projectID domain.ProjectID, realAppTestCmd string) error
 }
 
 // ProjectsController owns the /projects routes. The controller depends only on
@@ -364,8 +366,9 @@ func (c *ProjectsController) setInstructions(w http.ResponseWriter, r *http.Requ
 }
 
 type projectHarnessCommandsPayload struct {
-	LintCmd string `json:"lintCmd"`
-	TestCmd string `json:"testCmd"`
+	LintCmd        string  `json:"lintCmd"`
+	TestCmd        string  `json:"testCmd"`
+	RealAppTestCmd *string `json:"realAppTestCmd,omitempty"`
 }
 
 func (c *ProjectsController) getHarnessCommands(w http.ResponseWriter, r *http.Request) {
@@ -378,9 +381,15 @@ func (c *ProjectsController) getHarnessCommands(w http.ResponseWriter, r *http.R
 		envelope.WriteError(w, r, err)
 		return
 	}
+	realAppCmd, err := c.HarnessCommands.GetProjectRealAppTestCommand(r.Context(), projectID(r))
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
 	envelope.WriteJSON(w, http.StatusOK, projectHarnessCommandsPayload{
-		LintCmd: lintCmd,
-		TestCmd: testCmd,
+		LintCmd:        lintCmd,
+		TestCmd:        testCmd,
+		RealAppTestCmd: &realAppCmd,
 	})
 }
 
@@ -402,13 +411,25 @@ func (c *ProjectsController) setHarnessCommands(w http.ResponseWriter, r *http.R
 		envelope.WriteError(w, r, err)
 		return
 	}
+	if in.RealAppTestCmd != nil {
+		if err := c.HarnessCommands.SetProjectRealAppTestCommand(r.Context(), projectID(r), *in.RealAppTestCmd); err != nil {
+			envelope.WriteError(w, r, err)
+			return
+		}
+	}
 	lintCmd, testCmd, err := c.HarnessCommands.GetProjectHarnessCommands(r.Context(), projectID(r))
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
 	}
+	realAppCmd, err := c.HarnessCommands.GetProjectRealAppTestCommand(r.Context(), projectID(r))
+	if err != nil {
+		envelope.WriteError(w, r, err)
+		return
+	}
 	envelope.WriteJSON(w, http.StatusOK, projectHarnessCommandsPayload{
-		LintCmd: lintCmd,
-		TestCmd: testCmd,
+		LintCmd:        lintCmd,
+		TestCmd:        testCmd,
+		RealAppTestCmd: &realAppCmd,
 	})
 }

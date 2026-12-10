@@ -3411,6 +3411,11 @@ export const ChatComposer = memo(function ChatComposer({
 								<TooltipContent side="bottom" shortcut="dictate">{dictating ? "Stop dictation" : "Dictate"}</TooltipContent>
 							</Tooltip>
 						) : null}
+						{!starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? (
+							<span className="text-xs text-muted-foreground" data-sending="true" role="status">
+								Đang gửi…
+							</span>
+						) : null}
 						<Tooltip>
 							<TooltipTrigger asChild>
 								<span className="inline-flex">
@@ -3419,6 +3424,7 @@ export const ChatComposer = memo(function ChatComposer({
 										variant="primary"
 										size="icon-sm"
 										shape="pill"
+										aria-busy={!starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? "true" : undefined}
 										disabled={canStopTurn ? Boolean(stopping) : canContinueTurn ? continuing : !sendActionEnabled}
 										onClick={canStopTurn ? onInterrupt : canContinueTurn ? continueTurn : undefined}
 										aria-label={canStopTurn ? (stopping ? "Stopping turn" : "Stop turn") : canContinueTurn ? "Continue turn" : sendActionLabel}

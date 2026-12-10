@@ -93,6 +93,11 @@ type SpawnConfig struct {
 	// task flow; artifact adds an artifact-delivery section to the worker prompt.
 	RequestedOutput domain.RequestedOutput
 
+	// ReadOnly pins adapter-enforced read-only workspace confinement for audit sessions.
+	ReadOnly bool
+	// GrantScope optionally pins the initial Harness Grant scope before running the Executor.
+	GrantScope string
+
 	// DisplayName is the user-facing sidebar label. Empty falls back to the
 	// session id in the read model (e.g. orchestrator sessions).
 	DisplayName string

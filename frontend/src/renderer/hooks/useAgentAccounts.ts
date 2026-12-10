@@ -54,7 +54,7 @@ export async function fetchAgentAccounts(refresh = false, hostId?: HostId) {
 
 /** Every account with its limits. The daemon reuses a reading for five minutes. */
 export function useAgentAccounts(enabled = true, hostId?: HostId) {
-	return useQuery({ queryKey: agentAccountsQueryKeyFor(hostId), queryFn: () => fetchAgentAccounts(false, hostId), refetchInterval: 60_000, enabled });
+	return useQuery({ queryKey: agentAccountsQueryKeyFor(hostId), queryFn: () => fetchAgentAccounts(false, hostId), staleTime: 60_000, refetchInterval: 60_000, enabled });
 }
 
 export const agentAccountProviderNames: Record<AgentAccountProvider, string> = { claude: "Claude Code", codex: "Codex", agy: "AGY" };
@@ -162,6 +162,7 @@ export function useAgentAccountUsage(days = 30, hostId?: HostId) {
 	return useQuery({
 		queryKey: [...usageQueryKey(hostId), days],
 		queryFn: async () => unwrap(await client(hostId).GET("/api/v1/agents/accounts/usage", { params: { query: { days } } }))?.usage ?? [],
+		staleTime: 60_000,
 		refetchInterval: 60_000,
 	});
 }
@@ -175,6 +176,7 @@ export function useSessionAgentAccounts(sessionId: string | undefined, hostId?: 
 	return useQuery({
 		queryKey: sessionAccountsKey(sessionId ?? "", hostId),
 		enabled: Boolean(sessionId),
+		staleTime: 60_000,
 		queryFn: () => fetchSessionAgentAccounts(sessionId ?? "", hostId),
 	});
 }

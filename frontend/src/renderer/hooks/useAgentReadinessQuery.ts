@@ -21,16 +21,28 @@ async function fetchAgentReadiness(hostId?: string): Promise<AgentReadiness> {
 	return data as AgentReadiness;
 }
 
+const ensureReadinessInFlight = new Map<string, Promise<AgentReadiness>>();
+
 export async function ensureAgentReadiness(
 	agentIds: string[] = [],
 	purpose: AgentReadinessPurpose = "display",
 	hostId?: string,
 ): Promise<AgentReadiness> {
-	const { data, error, response } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/agents/readiness/ensure", {
-		body: { agentIds, purpose },
+	const sortedIDs = [...new Set(agentIds.filter(Boolean))].sort();
+	const key = `${hostId ?? "local"}|${purpose}|${sortedIDs.join(",")}`;
+	const existing = ensureReadinessInFlight.get(key);
+	if (existing) return existing;
+	const request = (async () => {
+		const { data, error, response } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/agents/readiness/ensure", {
+			body: { agentIds: sortedIDs, purpose },
+		});
+		if (error || !data) throw new AgentCheckError("Readiness refresh", error, response?.status);
+		return data as AgentReadiness;
+	})().finally(() => {
+		ensureReadinessInFlight.delete(key);
 	});
-	if (error || !data) throw new AgentCheckError("Readiness refresh", error, response?.status);
-	return data as AgentReadiness;
+	ensureReadinessInFlight.set(key, request);
+	return request;
 }
 
 export function mergeAgentReadiness(
