@@ -320,3 +320,91 @@
 - **Việc cần làm tiếp:** Sửa kiểm tra trùng và phục hồi ở đoạn **sau khi ghi vòng `LINT` nhưng trước khi tạo vòng `QA`**. `harness_grant_store.go` đang đếm mọi vòng sau khi duyệt, kể cả `LINT`, và `harness_review_store.go` có thể đánh dấu dispatch `REVIEW_STARTED` khi giữ khóa cho lượt lint. Test restart đúng điểm này. Yêu cầu Grant giữ nguyên, QA chạy đúng một lần trên thẻ và revision đã duyệt, Board cập nhật không F5.
 - **Nghiệm thu Full Loop còn lại:** Chạy một task sửa lỗi nhỏ trên dự án thật qua Full Auto để xác minh `Executor → QA_FAIL → tự sửa → QA_PASS` và người dùng chỉ cần kiểm kết quả cuối. Giữ giới hạn một Orchestrator đang hoạt động mỗi dự án. Quản lý tài khoản Agy giữ tắt theo `POL-02`. Xoay tài khoản thuộc lát riêng.
 - **OpenAPI:** `TestRouteSpecParity` vẫn fail ở 15 route Harness, gồm Grant, Review, role config, lệnh kiểm thử dự án và quyền mặc định. Bổ sung spec và sinh lại client TypeScript trước khi chốt phát hành.
+
+## Xác minh độc lập Full Loop, Restart sau LINT & Sẵn sàng Owner UAT (`verifier-fl`, 11/12/2026)
+
+- **Phạm vi & môi trường cô lập (`POL-02`):**
+  - Không sửa mã nguồn Go/TS sản phẩm; không đụng repo ngoài (`AppDowloadYoutube` giữ nguyên).
+  - Dự án thử nghiệm cô lập: `C:\Users\DTVS\AppData\Local\Temp\ao-fl-verify\sample-app` (`project_id=sample-app`, bare remote `sample-origin.git`, commit nền `6351308e090938e250e54f5f505d73421c496065`, `lintCmd="npm run lint"`, `testCmd="npm test"`, `realAppTestCmd="npm run test:realapp"`).
+  - Dữ liệu daemon cô lập: `AO_DATA_DIR=C:\Users\DTVS\AppData\Local\Temp\ao-fl-verify\ao-data`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`, `defaultPermissionMode=bypass-permissions`.
+  - Binary & UI: `D:\Harness-Orchestrator-Lab\ao-spike.exe` (`serve --foreground --port 3141`, `AO_ALLOWED_ORIGINS=app://renderer,http://127.0.0.1:5191,http://localhost:5191`) + Vite renderer (`127.0.0.1:5191`, `VITE_AO_API_BASE_URL=http://127.0.0.1:3141`), Playwright headless (`boardReloadCount=1`, không F5 trong suốt luồng SSE).
+
+- **ID & cấu hình vai thực tế (`sample-app`):**
+  - **Phân vai (`harness_role_configs` & `locked_role_configs_json`):**
+    - `ORCHESTRATOR`: `agy` / `gemini-4-hydrogen-medium` / effort `""` *(ghi chú: `agy models` live trên máy chỉ cung cấp `gemini-4-hydrogen-{low,medium,high,xhigh}`, không có model `neon` trong catalog)*.
+    - `EXECUTOR`: `codex` / `gpt-6.2-sol` / effort `low`.
+    - `TESTER (QA)`: `codex` / `gpt-6-luna` / effort `""` (read-only `--sandbox read-only`, mặc định `Medium`).
+  - **Phiên & Grant:** `session_id` Orchestrator = `sample-app-1`, Worker/Executor = `sample-app-2` (`Fix SAVE10 promo UI and discount`, `owner_ol_id=OL-FL-VERIFY-01`, `phase=PHASE_2`, `scope=frontend/app.js,service/pricing.mjs,test/unit.test.mjs`, `qa_dispatch_token=afb56580-43d8-40eb-b3ed-d399da1cd83b`).
+  - **Revisions:** commit nền `6351308e090938e250e54f5f505d73421c496065` -> bản sửa đầu `snap:3b6ea4800f6b3cd8` -> bản tự sửa sau `QA_FAIL` `snap:df9ab19b76df209d`.
+
+- **Kết quả 4 kịch bản kiểm định (`REAL_RUNTIME`):**
+  1. **Kịch bản 1 (Phân vai + Chat Orchestrator tự nhiên -> Executor -> Grant card live):** **PASS**
+     - Mở Board `#/projects/sample-app` trước (`boardReloadCount=1`), gửi prompt tự nhiên qua UI chat `sample-app-1` (`agy`), Orchestrator tự spawn `sample-app-2` (`codex / gpt-6.2-sol / low`) qua Role Routing (không truyền `--agent`). Worker sửa `#promo-input` và mức giảm `10%` (`snap:3b6ea4800f6b3cd8`), thẻ `Harness · EXECUTOR` (`Chờ duyệt Harness`) tự hiện ở cột `Needs you` qua SSE không F5. *(Ghi chú: lượt gọi `harness-review/run` ban đầu từ Orchestrator không kèm `scope`/`ownerOlId` nên UI báo thiếu trường Phase 2 và khóa nút `Duyệt` cho tới khi điền đủ qua nút `Sửa` trên `HarnessGrantPanel`.)*
+  2. **Kịch bản 2 (Duyệt Grant 1 lần -> ghi vòng `LINT` trước khi mở `QA` -> kill & restart `ao-spike.exe`):** **PASS**
+     - Duyệt Grant 1 lần qua UI -> `LINT` round 1 (`run_id=0603b9c7-115d-4959-9378-eace214cdc3d`, `qa_round_id=sample-app-2:LINT:snap:3b6ea4800f6b3cd8:1`, `status=RUNNING`) được ghi khi chưa có vòng `QA`, `qa_dispatch_status=WAKING`.
+     - Kill daemon #1 (`PID=30476`) trước khi `QA` mở, khởi động lại `ao-spike.exe` #2 (`ao-serve-2.log`) trên cùng `AO_DATA_DIR`:
+       - Grant giữ nguyên đã duyệt (`RUNNING`, không cần duyệt lại).
+       - `sample-app-2` & revision `snap:3b6ea4800f6b3cd8` tự khôi phục đúng 1 lần (`run_id=b73d2054-1399-409b-9188-2ccbf104ec19`), `LINT` round 2 `PASS` -> `QA` (`sample-app-2:QA:snap:3b6ea4800f6b3cd8:1`, `codex / gpt-6-luna`) mở đúng **1** lần.
+       - Kiểm tra từ chối trùng/cũ trong lúc `QA` chạy: gọi trùng `/harness-review/run` -> **`409 HARNESS_RUN_BUSY`**; nộp `/qa-submit` với `runId` cũ, `qaRoundId` cũ (`LINT`), và `expectedRevision=deadbeef0000` -> cả 3 trả **`409 HARNESS_STALE_RUN`**.
+  3. **Kịch bản 3 (`QA_FAIL` -> Executor tự sửa -> Lint/Test lại -> QA app thật `QA_PASS` -> Ready live SSE & kiểm tra `STALE`):** **PASS**
+     - `QA` vòng 1 (`sample-app-2:QA:snap:3b6ea4800f6b3cd8:1`) trả **`QA_FAIL`** với 2 finding `TIER_B` trong `service/pricing.mjs` (bỏ qua khoảng trắng/chữ hoa-thường `" save10 "` và chấp nhận `price`/`qty` âm).
+     - `DefaultAutoFixFn` đánh thức `sample-app-2`, Executor tự sửa `service/pricing.mjs` và bổ sung 5 unit test trong `test/unit.test.mjs` (`snap:df9ab19b76df209d`).
+     - `LINT` (`sample-app-2:LINT:snap:df9ab19b76df209d:1`) **PASS** (`7/7` unit test đạt); `QA` (`sample-app-2:QA:snap:df9ab19b76df209d:1`) trả **`PASS` (`QA_PASS`)** và daemon chạy `realAppTestCmd` (`npm run test:realapp` trên server thật + dữ liệu tạm cô lập, `qa-submit` `200`, `1.89s`) trước khi chốt **`Ready`** qua SSE không F5 (`boardReloadCount=1`).
+     - Kiểm tra sửa ngoài lượt: sửa `README.md` trong worktree `sample-app-2` -> Board tự chuyển `Ready 1 -> Needs you 1 (Cần kiểm lại)` qua SSE không F5; hoàn tác `README.md` và chạy lại (`run_id=5be97dea-3313-4599-962f-0ab22a66b219`, `qa_round_id=sample-app-2:QA:snap:df9ab19b76df209d:2`, `QA_PASS`) -> Board trở lại trạng thái cuối **`Ready 1`**, `Needs you 0` không F5.
+  4. **Kịch bản 4 (Sẵn sàng Owner UAT):**
+     - **Tài sản chạy đã kiểm chứng:** `D:\Harness-Orchestrator-Lab\ao-spike.exe` (85,689,856 bytes), `D:\Harness-Orchestrator-Lab\frontend\dist\index.html`, `D:\Harness-Orchestrator-Lab\frontend\.vite\build\main.js`.
+     - **Lệnh khởi chạy UAT cô lập cho Owner (PowerShell, giữ `HARNESS_ENABLE_AGY_ACCOUNTS=0`):**
+       1. Terminal 1 (Daemon):
+          `$env:AO_DATA_DIR="$env:TEMP\ao-uat\ao-data"; $env:AO_RUN_FILE="$env:TEMP\ao-uat\ao-data\running.json"; $env:HARNESS_ENABLE_AGY_ACCOUNTS="0"; $env:AO_ALLOWED_ORIGINS="app://renderer,http://127.0.0.1:5191,http://localhost:5191"; D:\Harness-Orchestrator-Lab\ao-spike.exe serve --foreground --port 3141`
+       2. Terminal 2 (Frontend Web UI):
+          `Set-Location D:\Harness-Orchestrator-Lab\frontend; $env:VITE_AO_API_BASE_URL="http://127.0.0.1:3141"; node .\node_modules\vite\bin\vite.js --config vite.renderer.config.ts --host 127.0.0.1 --port 5191 --strictPort`
+          *(Hoặc chạy desktop app từ `D:\Harness-Orchestrator-Lab\frontend`: `$env:AO_DATA_DIR="$env:TEMP\ao-uat\ao-data"; $env:HARNESS_ENABLE_AGY_ACCOUNTS="0"; $env:AO_DEV_DAEMON_REUSE="D:\Harness-Orchestrator-Lab\ao-spike.exe"; npm run dev`)*
+     - **Các bước Owner UAT khuyến nghị:**
+       1. Mở `http://127.0.0.1:5191/` -> vào `Settings -> Phân vai` chọn phạm vi dự án, gán `Orchestrator = Agy`, `Executor = Codex (GPT-6.2-Sol)`, `QA = Codex (GPT-6-Luna)` chỉ đọc.
+       2. Mở Board dự án -> mở chat Orchestrator, gửi yêu cầu sửa một lỗi nhỏ và đợi thẻ worker + Grant xuất hiện ở `Needs you`.
+       3. Điền đủ `Phạm vi` + `Mã OL` (nếu thiếu) và bấm `Duyệt` 1 lần -> theo dõi thẻ chuyển `Validating` -> `Ready` trực tiếp qua SSE không cần F5; thử bấm `Chạy Harness` khi đang chạy hoặc sửa ngoài lượt để xác nhận chống chạy trùng và tự hạ `Cần kiểm lại`.
+     - **Đường dẫn log & ảnh chụp:**
+       - Logs & DB: `C:\Users\DTVS\AppData\Local\Temp\ao-fl-verify\ao-serve-1.log`, `ao-serve-2.log`, `vite-dev.log`, `pw-harness.log`, `ao-data\ao.db`.
+       - Screenshots (`C:\Users\DTVS\.gemini\antigravity\brain\1ad7e2e6-2654-4f9c-a72d-e6b65c992cb6\`): `01-settings-role-routing.png`, `02-board-initial.png`, `03-orchestrator-chat-sent.png`, `04-board-grant-card-live-no-f5.png`, `05-grant-panel-pending.png`, `06-grant-approved.png`, `08-qa-active-validating.png`, `09-inspector-qa-pass.png`, `10-board-ready.png`, `11-board-stale-no-f5.png`, `12-board-final-ready-no-f5.png`.
+
+
+## Codex kiểm lại Full Auto trên Board (11/12/2026)
+
+- Test Go tập trung cho handoff, hậu kiểm vòng QA và merge conflict đạt. `HarnessFullAutoButton.test.tsx` đạt 7/7.
+- Bấm `Đến khi xong` trên Board headless với task tích hợp được chọn cho cả hai batch. Dữ liệu, CLI và worktree thử đặt trong `%TEMP%/ao-hm-verify`. Grant thử được chuẩn bị trước trong DB cô lập. Script theo dõi kết nối lại sau khi tạo batch rồi giữ Board mở đến trạng thái cuối, không F5.
+- Merge sạch (`a98780c9-cedb-4ad8-b0dd-40f03c13f66e`): hai SHA bàn giao `fd354e1` và `fa9569c` được gộp vào `2f1b441`. Test sau merge thất bại như dự kiến. Codex sửa `cap.txt` từ 1 thành 2. Test chạy lại đạt, QA duyệt `snap:b023650926f95261`, Board lên `Ready`.
+- Merge conflict (`adc9fee4-961f-4b1b-89f4-c2fec815c808`): nhánh đầu gộp được, `source-b` conflict ở `a.txt`. Board sang `Needs you`; worktree tích hợp sạch và HEAD trở lại `3658e1077fde6e8d4d78179758d6d297526448e2`.
+- **Lỗi còn mở khi chạy lại (P1):** Bấm lại Full Auto với cùng task tích hợp tạo batch `22e3a8e5-022b-4421-adf3-80a2821d1a96`. `FullAutoManager.Start` bỏ qua hai thẻ nguồn đã `QA_PASS`, khiến batch chỉ có task tích hợp và chạy test trên SHA nền, chưa gộp hai nhánh. Lần thử lại phải giữ danh sách SHA bàn giao của batch trước hoặc dừng nếu thiếu nguồn.
+- Bằng chứng: `logs/codex-board-live.log`, `logs/codex-board-monitor.log`, `logs/codex-board-retry.log` và `shots/` dưới `%TEMP%/ao-hm-verify`.
+- Lượt thử lại hoàn tất với `QA_PASS` và lên `Ready` trên chính SHA nền `3658e1077fde6e8d4d78179758d6d297526448e2`, dù cả hai nhánh nguồn bị bỏ qua. Đây là lỗi nghiệm thu; chưa chốt Full Auto.
+
+### Sửa P1 chạy lại tích hợp
+
+- Khi chạy lại cùng task tích hợp, Harness giữ danh sách nguồn của batch trước trong SQLite. Nguồn vẫn có Grant hợp lệ và đúng SHA đã qua QA được dùng lại. Nguồn đã đổi được kiểm lại. Nguồn bị thiếu hoặc không còn Grant hợp lệ chặn cả batch. Batch cũ đang dở mà chỉ có task tích hợp cũng bị chặn khi khởi động lại.
+- Nút Full Auto trên Board headless đã chạy lại conflict thật, giữ đúng hai SHA nguồn, trả worktree về SHA ban đầu và hiện `Needs you` không F5. Trạng thái QA của các nhánh nguồn được chuẩn bị sẵn trong dữ liệu thử cô lập. Log: `%TEMP%/ao-hm-retry-fixed/board-fixture.log`.
+- Test Go dùng Git thật kiểm cả retry còn conflict và retry đã giải quyết conflict. Kiểm được cả hai SHA nguồn là tổ tiên của HEAD cuối. Test hồi quy về thiếu nguồn và Grant bị từ chối đạt. Hai HTTP E2E qua khi chạy riêng sau một lần timeout trong lượt chạy đồng thời.
+- Chưa qua lại toàn bộ luồng Board với CLI QA thật sau bản vá. Trên máy này, cả QA trong daemon lẫn `codex exec --sandbox read-only` độc lập đều gặp `app runtime provisioning service is unavailable`. Giữ sandbox QA chỉ đọc. Bằng chứng về merge sau giải conflict nằm ở test Go chạy Git thật; verdict QA trong test đó là dữ liệu kiểm thử.
+
+### Tự gỡ conflict khi tích hợp và sửa đường chạy Codex trên Windows
+
+- Full Auto giữ khóa worktree tích hợp trong lúc merge. Executor dùng cấu hình trong Grant để gỡ tối đa hai lượt conflict văn bản cùng sửa một tệp. Harness kiểm phạm vi sửa, trạng thái index và hai SHA cha trước khi chuyển sang test tích hợp và QA độc lập. Conflict ngoài Grant hoặc còn sau hai lượt chuyển `Needs you`. Khi có thay đổi ngoài dự kiến, Harness giữ lại worktree để kiểm tra.
+- Codex app-server độc lập bỏ các biến điều phối runtime riêng của Codex Desktop khỏi môi trường tiến trình con trên Windows. Ca `codex exec --sandbox read-only` đọc được tệp thử và bị từ chối khi ghi. Hai phiên QA Codex trong daemon thật cũng có lệnh PowerShell đọc tệp thành công, xác nhận lỗi provisioning ở lượt trước đã được xử lý cho đường chạy này.
+- Lượt Board thật `a14378d9-19c0-4bcf-97dd-54a70e3b0a34`: hai nguồn qua QA lần lượt bàn giao `0cbd83878fb9d6600ece5502cf11a372a33c430b` và `8dda4ab82dd6e7bd6c2af2e89df787d87b5ec62e`. Executor gỡ conflict `a.txt`, giữ cả `alpha` và `beta`; merge commit `491794b77417969c67e43b232aef6e50199f68d2` có đúng hai SHA cha. Test sau merge thất bại, Executor sửa `cap.txt` từ 1 thành 2, lượt test lại đạt và Codex QA ký `PASS` trên `snap:52ba14e4bd939382`. Ảnh trong cùng trang Board cho thấy cả ba thẻ `Ready` khi batch hoàn thành. Script lượt đầu dừng ở assert kỳ vọng nhầm `FAIL` thay vì `LINT_FAIL` sau khi đã chụp bằng chứng. Log và ảnh nằm trong `%TEMP%/ao-hm-auto-resolve/board.log` và `shots/final.png`.
+- Lượt xác minh sau sửa assert trên build cuối `e9ed167b-dbf2-42a9-955f-ba7dc0015a38` đạt `REAL_RUNTIME_PASS_BOTH_PARENTS_LINT_AUTOFIX_QA_READY_NO_F5`. Ba thẻ `DONE`, hai SHA nguồn là cha của merge commit `0d92293ab133422748c62ccdba818d212d427215`, lint thất bại rồi đạt, QA Codex độc lập ký `PASS` trên `snap:3e74ffb4f6964268`. Script xác nhận thẻ tích hợp ở `Ready` và không phát sinh điều hướng trang sau khi bấm Full Auto. Bằng chứng tại `%TEMP%/ao-hm-auto-resolve/board-verified.log` và `shots/verified.png`.
+- Sáu ca Git kiểm gỡ conflict, giới hạn lượt, Grant, giữ chỉnh sửa ngoài phạm vi và Stop đều đạt. Hai ca Go/HTTP chờ handoff bị timeout khi chạy đồng thời với các gói khác và đạt khi chạy riêng. Bản build xác minh dùng dữ liệu thử cô lập. Binary dev đang được app chính sử dụng giữ phiên bản trước.
+
+### Hồi quy sau merge sạch (12/12/2026)
+
+- Full Auto tích hợp lại SHA đã qua QA của nguồn `Ready` có Grant ghi hợp lệ. Với snapshot chưa commit, nguồn chạy lại cổng test/QA để có SHA bàn giao trước merge, không gọi lượt Executor ban đầu. Tiếp tục chạy các lệnh lint/test do Owner cấu hình trên revision tích hợp. Lỗi test hết lượt giữ `LINT_FAIL` trong hồ sơ và hiển thị `Needs you` kèm dòng lỗi trên Board.
+- Cả hai ca đều có A qua Codex QA thật và lên `Ready` trước khi tạo B. Code A và B nằm ở hai tệp riêng, Git xác nhận merge sạch và hai SHA cha, nhưng bộ test có sẵn từ commit nền phát hiện B làm hỏng hành vi A. Suite giữ nguyên nội dung qua kiểm thử. Grant cho môi trường thử được chuẩn bị trong SQLite cô lập; cả hai batch tích hợp kích hoạt từ nút Full Auto.
+- Ca hết lượt `6d1a5c40-e463-4f90-9a25-c6fa11d735c8` trên bản build cuối: lần test đầu thất bại, Executor hoàn tất một lượt sửa trong phạm vi có thể, lần test thứ hai vẫn thất bại. Thẻ tích hợp tự hiện `Needs you` với lý do `A regression: B broke legacy behavior; compat.txt must be 1`, không điều hướng trang. Harness không gọi QA khi cổng test còn lỗi. Bằng chứng tại `%TEMP%/ao-ready-regression/board-proof.log` và `shots/proof-blocked-final.png`.
+- Ca tự sửa `04640a14-34a0-4b85-871f-4968c6fb941b` trên cùng build: reuse hai SHA độc lập đã qua QA, merge sạch ở `a6cb79535a81fe1a8c106bf1174bfe1790a05fcb`, test phát hiện lỗi A. Executor chỉnh `compat.txt`, test lại đạt và Codex QA độc lập ký `PASS` trên `snap:1dd33f6cb8493397`. Ba thẻ hoàn tất, Board tự chuyển thẻ tích hợp sang `Ready` không F5. Cả hai ca đạt `REAL_RUNTIME_A_READY_CLEAN_MERGE_NO_F5_PASS` trong `board-proof.log`, ảnh ca tự sửa tại `shots/proof-recover-final.png`.
+- Test Go cho reuse nguồn Ready, retry, thiếu nguồn, lưu lý do lint fail và HTTP Full Auto đạt. Frontend typecheck đạt. Đã thử đường chạy đến khi xong; chưa chạy soak qua đêm. App chính vẫn dùng binary dev trước bản sửa.
+
+### Nghiệm thu Full Auto trên AppDowloadYoutube (12/12/2026)
+
+- Batch trên Board hoàn tất 2/2, không có mục bị chặn. Thẻ tích hợp `appdowloadyoutube-9` đạt `QA_PASS` trên `aa4d354ed772864e73c31937b0bd95d5175d4dd5`. EXE thử nghiệm được đóng gói từ revision này và Owner phản hồi chạy ổn.
+- Kiểm tra bằng mã trích từ EXE với máy chủ loopback trả HTTP 403 mô phỏng lỗi thiếu cookie. Nút Dừng hủy lượt retry đang chờ, chặn lượt kế tiếp khi một request retry đang chạy và vẫn cho tải một tệp mới sau khi dừng.
+- Trước push, `npm run typecheck` và `npm test -- src/renderer/components/HarnessFullAutoButton.test.tsx` đều đạt (exit 0, 7/7 ca Board). Lượt quét đúng 27 tệp staged bằng `scan_secrets.mjs` trả 0 phát hiện, exit 0.
+- Kiểm tra Go với `-count=1 -p 1` và bộ lọc Harness/FullAuto/Coordinator đạt ở `storage/sqlite/store` (3.721s) và `harnessloop` (229.818s).
+- Còn lại kiểm thử chạy qua đêm. Xoay tài khoản thuộc M2-Slice-2.

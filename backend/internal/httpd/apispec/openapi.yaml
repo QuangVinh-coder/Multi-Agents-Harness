@@ -7542,6 +7542,130 @@ paths:
         is signed in as
       tags:
       - github
+  /api/v1/harness/grants:
+    get:
+      operationId: listHarnessGrants
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessGrantsResponse'
+          description: OK
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List Harness Assignment Grants across sessions
+      tags:
+      - harness
+  /api/v1/harness/reviews:
+    get:
+      operationId: listHarnessReviews
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessReviewsResponse'
+          description: OK
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List Harness review loop snapshots across sessions
+      tags:
+      - harness
+  /api/v1/harness/role-configs:
+    get:
+      operationId: listHarnessRoleConfigs
+      parameters:
+      - description: Optional scope type filter (e.g. APP, PROJECT, SESSION).
+        in: query
+        name: scopeType
+        schema:
+          description: Optional scope type filter (e.g. APP, PROJECT, SESSION).
+          type: string
+      - description: Optional scope identifier filter.
+        in: query
+        name: scopeId
+        schema:
+          description: Optional scope identifier filter.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessRoleConfigsResponse'
+          description: OK
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List Harness role routing configurations
+      tags:
+      - harness
+    put:
+      operationId: upsertHarnessRoleConfig
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertHarnessRoleConfigRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessRoleConfigDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Create or update a Harness role routing configuration
+      tags:
+      - harness
   /api/v1/identity:
     get:
       operationId: getIdentity
@@ -8897,6 +9021,102 @@ paths:
                 $ref: '#/components/schemas/APIError'
           description: Internal Server Error
       summary: Replace a project's per-project config
+      tags:
+      - projects
+  /api/v1/projects/{id}/harness-commands:
+    get:
+      operationId: getProjectHarnessCommands
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectHarnessCommandsPayload'
+          description: OK
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Read Owner-configured lint, test, and real-app test commands for a
+        project
+      tags:
+      - projects
+    put:
+      operationId: setProjectHarnessCommands
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectHarnessCommandsPayload'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectHarnessCommandsPayload'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Set Owner-configured lint, test, and real-app test commands for a project
       tags:
       - projects
   /api/v1/projects/{id}/instructions:
@@ -16079,6 +16299,482 @@ paths:
       summary: Report whether a session can be forked
       tags:
       - sessions
+  /api/v1/sessions/{sessionId}/harness-grant:
+    get:
+      operationId: getSessionHarnessGrant
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessGrant'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the Harness Assignment Grant for a session
+      tags:
+      - harness
+    put:
+      operationId: upsertSessionHarnessGrant
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HarnessGrantUpsertRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessGrant'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Create or update the Harness Assignment Grant for a session
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-grant/approve:
+    post:
+      operationId: approveSessionHarnessGrant
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HarnessGrantDecisionRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessGrant'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Approve the Harness Assignment Grant for a session
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-grant/mark-running:
+    post:
+      operationId: markSessionHarnessGrantRunning
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessGrant'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Mark an approved Harness Assignment Grant as running
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-grant/reject:
+    post:
+      operationId: rejectSessionHarnessGrant
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HarnessGrantDecisionRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessGrant'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Reject the Harness Assignment Grant for a session
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-review:
+    get:
+      operationId: getSessionHarnessReview
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the Harness review loop snapshot for a session
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-review/qa-submit:
+    post:
+      operationId: submitSessionHarnessQA
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitHarnessQARequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Submit an independent QA verdict for an active Harness review run
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-review/run:
+    post:
+      operationId: runSessionHarnessReview
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunHarnessReviewRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Start a Harness lint/test and QA review run for a session
+      tags:
+      - harness
   /api/v1/sessions/{sessionId}/history:
     get:
       operationId: getSessionHistory
@@ -20793,6 +21489,43 @@ paths:
           description: Not Implemented
       summary: Choose whether new chat sessions get tools to drive desktop apps through
         Cua Driver
+      tags:
+      - settings
+  /api/v1/settings/default-permission-mode:
+    patch:
+      operationId: updateDefaultPermissionMode
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDefaultPermissionModeRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettingsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Choose the default permission mode for new sessions
       tags:
       - settings
   /api/v1/settings/harness-defaults/{agent}:
@@ -29475,6 +30208,11 @@ components:
           type: string
         projectId:
           type: string
+        readOnly:
+          type: boolean
+        scope:
+          maxLength: 512
+          type: string
         taskPreparation:
           type: string
       required:
@@ -30317,6 +31055,246 @@ components:
           maxItems: 20000
           type: array
       type: object
+    HarnessGrant:
+      properties:
+        approvalStatus:
+          type: string
+        baseRevision:
+          type: string
+        decidedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        decisionNote:
+          type: string
+        lockedRoleConfigs:
+          additionalProperties:
+            $ref: '#/components/schemas/LockedHarnessRoleConfig'
+          type: object
+        model:
+          type: string
+        ownerOlId:
+          type: string
+        phase:
+          type: string
+        qaDispatchOwner:
+          type: string
+        qaDispatchStatus:
+          type: string
+        qaDispatchToken:
+          type: string
+        role:
+          type: string
+        scope:
+          type: string
+        sessionId:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - sessionId
+      - scope
+      - role
+      - model
+      - ownerOlId
+      - phase
+      - approvalStatus
+      - decisionNote
+      - baseRevision
+      - updatedAt
+      type: object
+    HarnessGrantDecisionRequest:
+      properties:
+        note:
+          type: string
+      type: object
+    HarnessGrantUpsertRequest:
+      properties:
+        model:
+          type: string
+        ownerOlId:
+          type: string
+        phase:
+          type: string
+        role:
+          type: string
+        scope:
+          type: string
+      required:
+      - scope
+      - role
+      - model
+      - ownerOlId
+      - phase
+      type: object
+    HarnessReviewFindingDTO:
+      properties:
+        acId:
+          type: string
+        description:
+          type: string
+        evidence:
+          type: string
+        file:
+          type: string
+        id:
+          type: string
+        message:
+          type: string
+        scope:
+          type: string
+        severity:
+          type: string
+        tier:
+          type: string
+        title:
+          type: string
+      required:
+      - acId
+      - evidence
+      - scope
+      type: object
+    HarnessReviewRoundDTO:
+      properties:
+        executorModel:
+          type: string
+        executorProvider:
+          type: string
+        findings:
+          items:
+            $ref: '#/components/schemas/HarnessReviewFindingDTO'
+          type: array
+        finishedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        id:
+          type: string
+        lintOutput:
+          type: string
+        reviewerModel:
+          type: string
+        reviewerProvider:
+          type: string
+        revision:
+          type: string
+        roundNo:
+          type: integer
+        runId:
+          type: string
+        sessionId:
+          type: string
+        stage:
+          type: string
+        startedAt:
+          format: date-time
+          type: string
+        status:
+          type: string
+        summary:
+          type: string
+      required:
+      - id
+      - sessionId
+      - runId
+      - stage
+      - roundNo
+      - revision
+      - status
+      - executorProvider
+      - executorModel
+      - reviewerProvider
+      - reviewerModel
+      - summary
+      - findings
+      - startedAt
+      type: object
+    HarnessReviewSnapshotDTO:
+      properties:
+        rounds:
+          items:
+            $ref: '#/components/schemas/HarnessReviewRoundDTO'
+          type: array
+        state:
+          $ref: '#/components/schemas/HarnessReviewStateDTO'
+      required:
+      - state
+      - rounds
+      type: object
+    HarnessReviewStateDTO:
+      properties:
+        activePid:
+          type: integer
+        activePidStartedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        activeQaRoundId:
+          type: string
+        activeRunId:
+          type: string
+        activeStage:
+          type: string
+        currentRevision:
+          type: string
+        escalationLocked:
+          type: boolean
+        executorModel:
+          type: string
+        executorProvider:
+          type: string
+        lastLintDigest:
+          type: string
+        lintAttempts:
+          type: integer
+        lintCmd:
+          type: string
+        needsYouReason:
+          type: string
+        qaFailCount:
+          type: integer
+        reviewStatus:
+          type: string
+        reviewerModel:
+          type: string
+        reviewerProvider:
+          type: string
+        sessionId:
+          type: string
+        staleAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        staleReason:
+          type: string
+        testCmd:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+        violatingFiles:
+          items:
+            type: string
+          type: array
+      required:
+      - sessionId
+      - activeRunId
+      - activePid
+      - activeStage
+      - lintAttempts
+      - qaFailCount
+      - currentRevision
+      - lastLintDigest
+      - lintCmd
+      - testCmd
+      - escalationLocked
+      - updatedAt
+      type: object
     HarnessRoleConfig:
       properties:
         effort:
@@ -30347,6 +31325,49 @@ components:
       - effort
       - fallbacks
       - updatedAt
+      type: object
+    HarnessRoleConfigDTO:
+      properties:
+        effort:
+          type: string
+        fallbacks:
+          items:
+            $ref: '#/components/schemas/HarnessRoleFallbackDTO'
+          type: array
+        model:
+          type: string
+        provider:
+          type: string
+        role:
+          type: string
+        scopeId:
+          type: string
+        scopeType:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - scopeType
+      - scopeId
+      - role
+      - provider
+      - model
+      - effort
+      - fallbacks
+      - updatedAt
+      type: object
+    HarnessRoleFallbackDTO:
+      properties:
+        effort:
+          type: string
+        model:
+          type: string
+        provider:
+          type: string
+      required:
+      - provider
+      - model
       type: object
     IdentityResponse:
       properties:
@@ -30962,6 +31983,33 @@ components:
       - parent
       - entries
       type: object
+    ListHarnessGrantsResponse:
+      properties:
+        grants:
+          items:
+            $ref: '#/components/schemas/HarnessGrant'
+          type: array
+      required:
+      - grants
+      type: object
+    ListHarnessReviewsResponse:
+      properties:
+        reviews:
+          items:
+            $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+          type: array
+      required:
+      - reviews
+      type: object
+    ListHarnessRoleConfigsResponse:
+      properties:
+        configs:
+          items:
+            $ref: '#/components/schemas/HarnessRoleConfigDTO'
+          type: array
+      required:
+      - configs
+      type: object
     ListNotificationsResponse:
       properties:
         nextCursor:
@@ -31241,6 +32289,24 @@ components:
           type: string
       required:
       - prUrl
+      type: object
+    LockedHarnessRoleConfig:
+      properties:
+        effort:
+          type: string
+        fallbacks:
+          items:
+            type: string
+          type: array
+        model:
+          type: string
+        provider:
+          type: string
+      required:
+      - provider
+      - model
+      - effort
+      - fallbacks
       type: object
     MarkAllNotificationsReadRequest:
       properties:
@@ -32348,6 +33414,20 @@ components:
       required:
       - status
       - project
+      type: object
+    ProjectHarnessCommandsPayload:
+      properties:
+        lintCmd:
+          type: string
+        realAppTestCmd:
+          type:
+          - "null"
+          - string
+        testCmd:
+          type: string
+      required:
+      - lintCmd
+      - testCmd
       type: object
     ProjectOrDegraded:
       oneOf:
@@ -33490,6 +34570,23 @@ components:
       required:
       - ok
       - sessionId
+      type: object
+    RunHarnessReviewRequest:
+      properties:
+        executorModel:
+          type: string
+        executorProvider:
+          type: string
+        ownerOlId:
+          type: string
+        readOnly:
+          type: boolean
+        reviewerModel:
+          type: string
+        reviewerProvider:
+          type: string
+        scope:
+          type: string
       type: object
     SaveMediaArtifactRequest:
       properties:
@@ -35342,6 +36439,8 @@ components:
           description: New chat sessions get tools to drive desktop apps through Cua
             Driver (Settings, Computer use agents).
           type: boolean
+        defaultPermissionMode:
+          type: string
         defaultSessionMode:
           enum:
           - chat
@@ -36004,10 +37103,15 @@ components:
         prompt:
           maxLength: 102400
           type: string
+        readOnly:
+          type: boolean
         requestedOutput:
           enum:
           - artifact
           - onboarding
+          type: string
+        scope:
+          maxLength: 512
           type: string
         terminateOnPrMerge:
           type:
@@ -36328,6 +37432,26 @@ components:
           type: string
       required:
       - code
+      type: object
+    SubmitHarnessQARequest:
+      properties:
+        expectedRevision:
+          type: string
+        findings:
+          items:
+            $ref: '#/components/schemas/HarnessReviewFindingDTO'
+          type: array
+        qaRoundId:
+          type: string
+        runId:
+          type: string
+        status:
+          type: string
+        summary:
+          type: string
+      required:
+      - status
+      - summary
       type: object
     SubmitReviewInput:
       properties:
@@ -36901,6 +38025,13 @@ components:
       required:
       - enabled
       type: object
+    UpdateDefaultPermissionModeRequest:
+      properties:
+        defaultPermissionMode:
+          type: string
+      required:
+      - defaultPermissionMode
+      type: object
     UpdateHarnessDefaultRequest:
       properties:
         disabledModels:
@@ -37022,6 +38153,31 @@ components:
       - path
       - content
       - expectedFileFingerprint
+      type: object
+    UpsertHarnessRoleConfigRequest:
+      properties:
+        effort:
+          type: string
+        fallbacks:
+          items:
+            $ref: '#/components/schemas/HarnessRoleFallbackDTO'
+          type: array
+        model:
+          type: string
+        provider:
+          type: string
+        role:
+          type: string
+        scopeId:
+          type: string
+        scopeType:
+          type: string
+      required:
+      - scopeType
+      - scopeId
+      - role
+      - provider
+      - model
       type: object
     UsageHookMetadata:
       properties:
@@ -38229,3 +39385,5 @@ tags:
   name: link-preview
 - description: Local GitHub personal access token storage and repository listing
   name: github
+- description: Harness role routing, assignment grants, and QA review loops
+  name: harness

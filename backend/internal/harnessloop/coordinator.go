@@ -46,12 +46,14 @@ type ReviewStore interface {
 	TransitionHarnessStage(ctx context.Context, in store.TransitionHarnessStageInput) (store.HarnessReviewState, error)
 	CompleteHarnessRun(ctx context.Context, in store.CompleteHarnessRunInput) (store.HarnessReviewState, error)
 	MarkStale(ctx context.Context, sessionID domain.SessionID, currentRevision, reason string) (store.HarnessReviewState, error)
+	MarkStaleIfMatches(ctx context.Context, in store.MarkStaleIfMatchesInput) (store.HarnessReviewState, error)
 	MarkStaleKeepLock(ctx context.Context, sessionID domain.SessionID, runID, currentRevision, reason string) (store.HarnessReviewState, error)
 	MarkStaleKeepLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID, expectedRevision, currentRevision, reason string) (store.HarnessReviewState, error)
 	ReleaseStaleHarnessRun(ctx context.Context, sessionID domain.SessionID, runID string) (store.HarnessReviewState, error)
 	ReleaseHarnessRunLock(ctx context.Context, sessionID domain.SessionID, runID string) (store.HarnessReviewState, error)
 	ReleaseHarnessRunLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID string) (store.HarnessReviewState, error)
 	MarkNeedsYou(ctx context.Context, sessionID domain.SessionID, reason string, violatingFiles []string) (store.HarnessReviewState, error)
+	MarkNeedsYouIfMatches(ctx context.Context, in store.MarkNeedsYouIfMatchesInput) (store.HarnessReviewState, error)
 	MarkNeedsYouKeepLock(ctx context.Context, sessionID domain.SessionID, runID, reason string, violatingFiles []string) (store.HarnessReviewState, error)
 	MarkNeedsYouKeepLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID, expectedRevision, reason string, violatingFiles []string) (store.HarnessReviewState, error)
 	ReconcileInterruptedHarnessRuns(ctx context.Context, confirmStopped func(pid int) bool) ([]domain.SessionID, error)
@@ -72,15 +74,17 @@ type EventPublisher interface {
 
 // InitialExecRequest describes the initial task implementation turn dispatched to Executor.
 type InitialExecRequest struct {
-	SessionID        domain.SessionID
-	ProjectID        domain.ProjectID
-	RunID            string
-	WorktreePath     string
-	Scope            string
-	BaseRevision     string
-	ExecutorProvider string
-	ExecutorModel    string
-	ExecutorEffort   string
+	SessionID          domain.SessionID
+	ProjectID          domain.ProjectID
+	RunID              string
+	WorktreePath       string
+	Scope              string
+	BaseRevision       string
+	ExecutorProvider   string
+	ExecutorModel      string
+	ExecutorEffort     string
+	MergeConflictFiles []string
+	ShouldStop         func() bool
 }
 
 // FixRequest describes a lint or QA failure passed to an automated Executor fix hook.
@@ -121,23 +125,24 @@ type QAResult struct {
 
 // TriggerReviewInput configures a single TriggerReview invocation.
 type TriggerReviewInput struct {
-	SessionID         domain.SessionID
-	WorktreePath      string
-	LintCmd           string
-	TestCmd           string
-	Timeout           time.Duration
-	CoalesceDuplicate bool
-	ExecutorProvider  string
-	ExecutorModel     string
-	ReviewerProvider  string
-	ReviewerModel     string
-	RequireInitialExec bool
-	ShouldStopFn      func() bool
-	InitialExecFn     func(ctx context.Context, req InitialExecRequest) error
-	AutoFixFn         func(ctx context.Context, req FixRequest) error
-	AutoQAFn          func(ctx context.Context, req QARequest) (QAResult, error)
-	VerifyQARealAppFn func(ctx context.Context, req QARequest, res QAResult) error
-	CleanupReviewerFn func(ctx context.Context, req QARequest) error
+	SessionID            domain.SessionID
+	WorktreePath         string
+	LintCmd              string
+	TestCmd              string
+	Timeout              time.Duration
+	CoalesceDuplicate    bool
+	ExecutorProvider     string
+	ExecutorModel        string
+	ReviewerProvider     string
+	ReviewerModel        string
+	RequireInitialExec   bool
+	ShouldStopFn         func() bool
+	InitialExecFn        func(ctx context.Context, req InitialExecRequest) error
+	PrepareIntegrationFn func(ctx context.Context, req InitialExecRequest) error
+	AutoFixFn            func(ctx context.Context, req FixRequest) error
+	AutoQAFn             func(ctx context.Context, req QARequest) (QAResult, error)
+	VerifyQARealAppFn    func(ctx context.Context, req QARequest, res QAResult) error
+	CleanupReviewerFn    func(ctx context.Context, req QARequest) error
 }
 
 // SubmitQAInput records an independent QA verdict against an active QA run.
@@ -166,18 +171,18 @@ type Coordinator struct {
 	Access                   *access.Registry
 	ReadOnlyChecker          review.ReadOnlyChecker
 	ExecutorReadOnlyChecker  ExecutorReadOnlyChecker
-	RunLintFn           func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error)
-	ConfirmRunStoppedFn func(ctx context.Context, state store.HarnessReviewState) (stopped bool, reason string)
-	CleanupReviewerFn      func(ctx context.Context, req QARequest) error
-	DefaultInitialExecFn   func(ctx context.Context, req InitialExecRequest) error
-	DefaultAutoFixFn       func(ctx context.Context, req FixRequest) error
-	DefaultAutoQAFn        func(ctx context.Context, req QARequest) (QAResult, error)
+	RunLintFn                func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error)
+	ConfirmRunStoppedFn      func(ctx context.Context, state store.HarnessReviewState) (stopped bool, reason string)
+	CleanupReviewerFn        func(ctx context.Context, req QARequest) error
+	DefaultInitialExecFn     func(ctx context.Context, req InitialExecRequest) error
+	DefaultAutoFixFn         func(ctx context.Context, req FixRequest) error
+	DefaultAutoQAFn          func(ctx context.Context, req QARequest) (QAResult, error)
 	DefaultVerifyQARealAppFn func(ctx context.Context, req QARequest, res QAResult) error
-	WatchDebounce          time.Duration
-	autoFixMu           sync.Mutex
-	activeAutoFixRuns   map[domain.SessionID]string
-	verifyMu            sync.Mutex
-	verifiedRealApp     map[string]struct{}
+	WatchDebounce            time.Duration
+	autoFixMu                sync.Mutex
+	activeAutoFixRuns        map[domain.SessionID]string
+	verifyMu                 sync.Mutex
+	verifiedRealApp          map[string]struct{}
 }
 
 // CaptureStartupRuns snapshots active review runs before the HTTP API opens so startup reconcile only touches pre-boot runs.
@@ -407,7 +412,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		}
 	}
 	acquireStage := store.HarnessStageLint
-	if willRunInitialExec {
+	usesInitStage := willRunInitialExec || in.PrepareIntegrationFn != nil
+	if usesInitStage {
 		acquireStage = store.HarnessStageInit
 	}
 
@@ -431,6 +437,32 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	if in.CoalesceDuplicate && acqRound.RunID != runID {
 		return c.Store.GetHarnessReviewSnapshot(ctx, sid)
 	}
+	execReq := InitialExecRequest{
+		SessionID: sid, ProjectID: domain.ProjectID(projectID), RunID: runID,
+		WorktreePath: worktreePath, Scope: grant.Scope, BaseRevision: grant.BaseRevision,
+		ExecutorProvider: execProvider, ExecutorModel: execModel, ExecutorEffort: execEffort,
+		ShouldStop: in.ShouldStopFn,
+	}
+	markExecutorBlocked := func(reason string) (store.HarnessReviewSnapshot, error) {
+		cleanupCtx := context.WithoutCancel(ctx)
+		state, err := c.Store.MarkNeedsYouKeepLock(cleanupCtx, sid, runID, reason, nil)
+		if err != nil {
+			return store.HarnessReviewSnapshot{}, err
+		}
+		if c.confirmExecutorStopped(cleanupCtx, state) {
+			_, _ = c.Store.ReleaseHarnessRunLock(cleanupCtx, sid, runID)
+		}
+		return c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+	}
+	if in.PrepareIntegrationFn != nil {
+		if err := in.PrepareIntegrationFn(ctx, execReq); err != nil && !errors.Is(err, ErrCutoffReached) {
+			return markExecutorBlocked(fmt.Sprintf("Auto-merge before integration test failed: %v", err))
+		} else if errors.Is(err, ErrCutoffReached) || (in.ShouldStopFn != nil && in.ShouldStopFn()) {
+			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return updatedSnap, ErrCutoffReached
+		}
+	}
 
 	initialExecFn := in.InitialExecFn
 	if initialExecFn == nil {
@@ -441,25 +473,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 			return store.HarnessReviewSnapshot{}, errors.New("initial executor function is not configured")
 		}
-		if initErr := initialExecFn(ctx, InitialExecRequest{
-			SessionID:        sid,
-			ProjectID:        domain.ProjectID(projectID),
-			RunID:            runID,
-			WorktreePath:     worktreePath,
-			Scope:            grant.Scope,
-			BaseRevision:     grant.BaseRevision,
-			ExecutorProvider: execProvider,
-			ExecutorModel:    execModel,
-			ExecutorEffort:   execEffort,
-		}); initErr != nil {
-			keepState, keepErr := c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, fmt.Sprintf("Initial Executor turn failed: %v", initErr), nil)
-			if keepErr != nil {
-				keepState = store.HarnessReviewState{SessionID: sid, ActiveRunID: runID, ActiveStage: store.HarnessStageInit}
-			}
-			if c.confirmExecutorStopped(context.WithoutCancel(ctx), keepState) {
-				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-			}
-			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+		if initErr := initialExecFn(ctx, execReq); initErr != nil {
+			return markExecutorBlocked(fmt.Sprintf("Initial Executor turn failed: %v", initErr))
 		}
 		if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
 			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
@@ -529,8 +544,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		defer c.setAutoFixRun(sid, runID, false)
 	}
 
-	stageAlreadyAcquired := !willRunInitialExec
-	transitioningFromInit := willRunInitialExec
+	stageAlreadyAcquired := !usesInitStage
+	transitioningFromInit := usesInitStage
 
 	for {
 		snap, err = c.Store.GetHarnessReviewSnapshot(ctx, sid)
@@ -567,23 +582,35 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 
 			if !stageAlreadyAcquired {
 				if in.ShouldStopFn != nil && in.ShouldStopFn() {
-				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-				return updatedSnap, ErrCutoffReached
-			}
+					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+					updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					return updatedSnap, ErrCutoffReached
+				}
+				if hasGrant && strings.TrimSpace(grant.Scope) != "" {
+					diffRes, diffErr := EnforceWorktreeDiffScope(ctx, worktreePath, grant.BaseRevision, grant.Scope)
+					if errors.Is(diffErr, ErrScopeViolation) {
+						_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, diffErr.Error(), diffRes.ViolatingFiles)
+						_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
+						return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					}
+					if diffErr != nil {
+						_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+						return store.HarnessReviewSnapshot{}, diffErr
+					}
+				}
 
-			trInput := store.TransitionHarnessStageInput{
-				SessionID:   sid,
-				RunID:       runID,
-				NextStage:   store.HarnessStageLint,
-				NewRevision: rev,
-			}
-			if transitioningFromInit {
-				trInput.PreviousRoundStatus = store.HarnessRoundStatusPass
-				trInput.PreviousRoundSummary = "initial executor turn completed"
-				transitioningFromInit = false
-			}
-			if _, trErr := c.Store.TransitionHarnessStage(ctx, trInput); trErr != nil {
+				trInput := store.TransitionHarnessStageInput{
+					SessionID:   sid,
+					RunID:       runID,
+					NextStage:   store.HarnessStageLint,
+					NewRevision: rev,
+				}
+				if transitioningFromInit {
+					trInput.PreviousRoundStatus = store.HarnessRoundStatusPass
+					trInput.PreviousRoundSummary = "initial executor turn completed"
+					transitioningFromInit = false
+				}
+				if _, trErr := c.Store.TransitionHarnessStage(ctx, trInput); trErr != nil {
 					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 					return store.HarnessReviewSnapshot{}, trErr
 				}
@@ -658,12 +685,12 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			}
 
 			if in.ShouldStopFn != nil && in.ShouldStopFn() {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-			return updatedSnap, ErrCutoffReached
-		}
+				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				return updatedSnap, ErrCutoffReached
+			}
 
-		if fixErr := autoFixFn(ctx, FixRequest{
+			if fixErr := autoFixFn(ctx, FixRequest{
 				SessionID:        sid,
 				WorktreePath:     worktreePath,
 				Stage:            store.HarnessStageLint,
@@ -675,7 +702,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				ExecutorModel:    execModel,
 				ExecutorEffort:   execEffort,
 			}); fixErr != nil {
-				_, _ = c.Store.MarkNeedsYou(context.WithoutCancel(ctx), sid, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nil)
+				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nil)
+				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
 				return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 			}
 			if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
@@ -688,8 +716,9 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		if hasGrant && strings.TrimSpace(grant.Scope) != "" {
 			diffRes, diffErr := EnforceWorktreeDiffScope(ctx, worktreePath, grant.BaseRevision, grant.Scope)
 			if errors.Is(diffErr, ErrScopeViolation) {
-				_, _ = c.Store.MarkNeedsYou(ctx, sid, diffErr.Error(), diffRes.ViolatingFiles)
-				return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, diffErr.Error(), diffRes.ViolatingFiles)
+				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
+				return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 			}
 			if diffErr != nil {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
@@ -709,7 +738,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			return store.HarnessReviewSnapshot{}, revErr
 		}
 		if qaRev != rev {
-			_, _ = c.Store.MarkStale(context.WithoutCancel(ctx), sid, qaRev, "worktree modified between lint and QA")
+			_, _ = c.Store.MarkStaleKeepLock(context.WithoutCancel(ctx), sid, runID, qaRev, "worktree modified between lint and QA")
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 		}
@@ -836,8 +865,11 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			}
 		} else if snapErr == nil && curSnap.State.ActiveRunID != runID {
 			// External QA session already completed the run (e.g. QA_PASS or CTO_ARBITRATION).
+			if curSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
+				return c.verifyPostQAPassWorktree(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, curSnap), nil
+			}
 			normStatus := normalizeQAStatus(qaRes.Status)
-			if curSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass || normStatus == store.HarnessRoundStatusPass || curSnap.State.EscalationLocked || autoFixFn == nil {
+			if normStatus == store.HarnessRoundStatusPass || curSnap.State.EscalationLocked || autoFixFn == nil {
 				return curSnap, nil
 			}
 			if _, reAcqErr := c.Store.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
@@ -887,7 +919,11 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 							_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, cleanupReviewerFn, sid, runID, qaReq)
 						}
 					}
-					return store.HarnessReviewSnapshot{}, subErr
+					snapAfter, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					return snapAfter, subErr
+				}
+				if postSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
+					return c.verifyPostQAPassWorktree(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, postSnap), nil
 				}
 				return postSnap, nil
 			}
@@ -930,7 +966,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			ExecutorEffort:   execEffort,
 		}); fixErr != nil {
 			slog.Warn("harness auto-fix failed after QA_FAIL", "sessionId", sid, "runId", runID, "err", fixErr)
-			_, _ = c.Store.MarkNeedsYou(context.WithoutCancel(ctx), sid, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nil)
+			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nil)
+			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
 			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 		}
 		if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
@@ -1044,6 +1081,22 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 					return store.HarnessReviewSnapshot{}, vErr
 				}
 				c.markRealAppVerified(cleanupReq.QARoundID, cleanupReq.Revision)
+				// Re-verify worktree after real-app check so edits made during verification never slip into Ready.
+				postVerifyRev, postDrifted, postRevErr := VerifyWorktreeRevision(ctx, sess.Metadata.WorkspacePath, expectedRev)
+				if postRevErr != nil {
+					if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, fmt.Sprintf("Cannot verify worktree revision after QA real-app check: %v", postRevErr), nil); markErr != nil {
+						return store.HarnessReviewSnapshot{}, markErr
+					}
+					_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+					return store.HarnessReviewSnapshot{}, postRevErr
+				}
+				if postDrifted {
+					if _, markErr := c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, postVerifyRev, "worktree modified during QA real-app verification"); markErr != nil {
+						return store.HarnessReviewSnapshot{}, markErr
+					}
+					_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+					return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+				}
 			}
 		} else if sessErr == nil && found && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
 			actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, sess.Metadata.WorkspacePath, expectedRev)
@@ -1096,6 +1149,65 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 	}
 
 	return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+}
+
+func (c *Coordinator) verifyPostQAPassWorktree(
+	ctx context.Context,
+	sid domain.SessionID,
+	worktreePath string,
+	expectedRunID string,
+	expectedQARoundID string,
+	expectedRev string,
+	snap store.HarnessReviewSnapshot,
+) store.HarnessReviewSnapshot {
+	expectedRunID = strings.TrimSpace(expectedRunID)
+	expectedQARoundID = strings.TrimSpace(expectedQARoundID)
+	expectedRev = strings.TrimSpace(expectedRev)
+	if expectedRev == "" {
+		_, _ = c.Store.MarkNeedsYouIfMatches(ctx, store.MarkNeedsYouIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     expectedRunID,
+			ExpectedQARoundID: expectedQARoundID,
+			ExpectedRevision:  expectedRev,
+			Reason:            "QA_PASS missing verified currentRevision",
+		})
+		if updated, err := c.Store.GetHarnessReviewSnapshot(ctx, sid); err == nil {
+			return updated
+		}
+		return snap
+	}
+	actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, worktreePath, expectedRev)
+	if revErr != nil {
+		_, _ = c.Store.MarkNeedsYouIfMatches(ctx, store.MarkNeedsYouIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     expectedRunID,
+			ExpectedQARoundID: expectedQARoundID,
+			ExpectedRevision:  expectedRev,
+			Reason:            fmt.Sprintf("Cannot verify worktree after QA_PASS: %v", revErr),
+		})
+		if updated, err := c.Store.GetHarnessReviewSnapshot(ctx, sid); err == nil {
+			return updated
+		}
+		return snap
+	}
+	if drifted {
+		_, _ = c.Store.MarkStaleIfMatches(ctx, store.MarkStaleIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     expectedRunID,
+			ExpectedQARoundID: expectedQARoundID,
+			ExpectedRevision:  expectedRev,
+			CurrentRevision:   actualRev,
+			Reason:            "worktree modified after QA_PASS",
+		})
+		if updated, err := c.Store.GetHarnessReviewSnapshot(ctx, sid); err == nil {
+			return updated
+		}
+		return snap
+	}
+	if updated, err := c.Store.GetHarnessReviewSnapshot(ctx, sid); err == nil {
+		return updated
+	}
+	return snap
 }
 
 func cleanupAndRelease(ctx context.Context, st ReviewStore, cleanupFn func(context.Context, QARequest) error, sid domain.SessionID, runID string, req QARequest) error {

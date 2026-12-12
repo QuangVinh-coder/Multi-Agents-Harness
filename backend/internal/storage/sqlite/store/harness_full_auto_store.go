@@ -41,29 +41,29 @@ var (
 
 // HarnessFullAutoRun stores project-level Full Auto batch execution metadata and counters.
 type HarnessFullAutoRun struct {
-	ID                   string                        `json:"id"`
-	ProjectID            domain.ProjectID              `json:"projectId"`
-	Mode                 string                        `json:"mode"`
-	DurationHours        float64                       `json:"durationHours"`
-	Status               string                        `json:"status"`
-	StartedAt            time.Time                     `json:"startedAt"`
-	DeadlineAt           *time.Time                    `json:"deadlineAt,omitempty"`
-	StoppedAt            *time.Time                    `json:"stoppedAt,omitempty"`
-	TotalCount           int                           `json:"totalCount"`
-	DoneCount            int                           `json:"doneCount"`
-	BlockedCount         int                           `json:"blockedCount"`
-	IntegrationSessionID domain.SessionID              `json:"integrationSessionId,omitempty"`
-	RoleSummary          map[string]HarnessRoleConfig  `json:"roleSummary,omitempty"`
-	UpdatedAt            time.Time                     `json:"updatedAt"`
+	ID                   string                       `json:"id"`
+	ProjectID            domain.ProjectID             `json:"projectId"`
+	Mode                 string                       `json:"mode"`
+	DurationHours        float64                      `json:"durationHours"`
+	Status               string                       `json:"status"`
+	StartedAt            time.Time                    `json:"startedAt"`
+	DeadlineAt           *time.Time                   `json:"deadlineAt,omitempty"`
+	StoppedAt            *time.Time                   `json:"stoppedAt,omitempty"`
+	TotalCount           int                          `json:"totalCount"`
+	DoneCount            int                          `json:"doneCount"`
+	BlockedCount         int                          `json:"blockedCount"`
+	IntegrationSessionID domain.SessionID             `json:"integrationSessionId,omitempty"`
+	RoleSummary          map[string]HarnessRoleConfig `json:"roleSummary,omitempty"`
+	UpdatedAt            time.Time                    `json:"updatedAt"`
 }
 
 // HarnessFullAutoItem stores one session queued inside a Full Auto batch.
 type HarnessFullAutoItem struct {
-	BatchID       string           `json:"batchId"`
-	SessionID     domain.SessionID `json:"sessionId"`
-	WorktreePath  string           `json:"worktreePath"`
-	SeqOrder      int              `json:"seqOrder"`
-	IsIntegration bool             `json:"isIntegration"`
+	BatchID         string           `json:"batchId"`
+	SessionID       domain.SessionID `json:"sessionId"`
+	WorktreePath    string           `json:"worktreePath"`
+	SeqOrder        int              `json:"seqOrder"`
+	IsIntegration   bool             `json:"isIntegration"`
 	Status          string           `json:"status"`
 	BlockReason     string           `json:"blockReason,omitempty"`
 	HandoffRevision string           `json:"handoffRevision,omitempty"`
@@ -72,16 +72,17 @@ type HarnessFullAutoItem struct {
 
 // HarnessFullAutoSnapshot bundles a Full Auto batch and its ordered items.
 type HarnessFullAutoSnapshot struct {
-	Run   *HarnessFullAutoRun  `json:"run"`
+	Run   *HarnessFullAutoRun   `json:"run"`
 	Items []HarnessFullAutoItem `json:"items"`
 }
 
 // CreateHarnessFullAutoItemInput defines one task item to enqueue in a new Full Auto batch.
 type CreateHarnessFullAutoItemInput struct {
-	SessionID     domain.SessionID
-	WorktreePath  string
-	SeqOrder      int
-	IsIntegration bool
+	SessionID       domain.SessionID
+	WorktreePath    string
+	SeqOrder        int
+	IsIntegration   bool
+	HandoffRevision string // A verified source carried forward from a previous batch.
 }
 
 // CreateHarnessFullAutoRunInput supplies parameters to atomically create a Full Auto batch.
@@ -148,28 +149,37 @@ func (s *Store) CreateHarnessFullAutoRun(ctx context.Context, in CreateHarnessFu
 		deadline = in.DeadlineAt.UTC()
 	}
 
+	doneCount := 0
+	for _, item := range in.Items {
+		if item.HandoffRevision != "" && !item.IsIntegration {
+			doneCount++
+		}
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_full_auto_runs (
 			id, project_id, mode, duration_hours, status, started_at, deadline_at,
 			total_count, done_count, blocked_count, integration_session_id, role_summary_json, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
 	`, in.ID, pid, mode, dur, FullAutoStatusRunning, now, deadline,
-		len(in.Items), strings.TrimSpace(string(in.IntegrationSessionID)), roleSummaryJSON, now)
+		len(in.Items), doneCount, strings.TrimSpace(string(in.IntegrationSessionID)), roleSummaryJSON, now)
 	if err != nil {
 		return HarnessFullAutoSnapshot{}, errors.Errorf("insert full auto run: %w", err)
 	}
 
 	for _, item := range in.Items {
 		intFlag := 0
+		status := FullAutoItemPending
 		if item.IsIntegration {
 			intFlag = 1
+		} else if item.HandoffRevision != "" {
+			status = FullAutoItemDone
 		}
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO harness_full_auto_items (
-				batch_id, session_id, worktree_path, seq_order, is_integration, status, block_reason, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, '', ?)
+				batch_id, session_id, worktree_path, seq_order, is_integration, status, block_reason, handoff_revision, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)
 		`, in.ID, strings.TrimSpace(string(item.SessionID)), strings.TrimSpace(item.WorktreePath),
-			item.SeqOrder, intFlag, FullAutoItemPending, now)
+			item.SeqOrder, intFlag, status, item.HandoffRevision, now)
 		if err != nil {
 			return HarnessFullAutoSnapshot{}, errors.Errorf("insert full auto item %s: %w", item.SessionID, err)
 		}
@@ -190,19 +200,25 @@ func (s *Store) CreateHarnessFullAutoRun(ctx context.Context, in CreateHarnessFu
 
 // GetLatestHarnessFullAutoSnapshot returns the most recent Full Auto batch snapshot for a project.
 func (s *Store) GetLatestHarnessFullAutoSnapshot(ctx context.Context, projectID domain.ProjectID) (HarnessFullAutoSnapshot, error) {
-	pid := strings.TrimSpace(string(projectID))
+	return s.GetLatestFullAutoSnapshotForIntegration(ctx, projectID, "")
+}
+
+// GetLatestFullAutoSnapshotForIntegration finds the previous batch for this integration task.
+// An empty integration ID selects the latest project batch without filtering by task.
+func (s *Store) GetLatestFullAutoSnapshotForIntegration(ctx context.Context, projectID domain.ProjectID, integrationID domain.SessionID) (HarnessFullAutoSnapshot, error) {
+	args := []any{strings.TrimSpace(string(projectID))}
+	query := `SELECT id FROM harness_full_auto_runs WHERE project_id = ?`
+	if integrationID != "" {
+		query += ` AND integration_session_id = ?`
+		args = append(args, string(integrationID))
+	}
 	var batchID string
-	err := s.readDB.QueryRowContext(ctx, `
-		SELECT id FROM harness_full_auto_runs
-		WHERE project_id = ?
-		ORDER BY started_at DESC, rowid DESC
-		LIMIT 1
-	`, pid).Scan(&batchID)
+	err := s.readDB.QueryRowContext(ctx, query+` ORDER BY started_at DESC, rowid DESC LIMIT 1`, args...).Scan(&batchID)
 	if err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
 			return HarnessFullAutoSnapshot{Items: []HarnessFullAutoItem{}}, nil
 		}
-		return HarnessFullAutoSnapshot{}, errors.Errorf("get latest full auto run for %s: %w", pid, err)
+		return HarnessFullAutoSnapshot{}, errors.Errorf("get latest full auto run for %s: %w", projectID, err)
 	}
 	return loadFullAutoSnapshotByID(ctx, s.readDB, batchID)
 }
@@ -486,9 +502,9 @@ func (s *Store) HasActiveOrBlockedWorktreeRun(ctx context.Context, worktreePath 
 		FROM sessions s
 		JOIN harness_review_states r ON r.session_id = s.id
 		WHERE s.workspace_path = ? AND s.id != ?
-		  AND (COALESCE(r.active_run_id, '') != '' OR COALESCE(r.review_status, '') IN (?, ?, ?))
+		  AND (COALESCE(r.active_run_id, '') != '' OR COALESCE(r.review_status, '') IN (?, ?, ?, ?, ?))
 		LIMIT 1
-	`, wt, ex, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale).Scan(&blockingSessionID, &activeRunID, &reviewStatus)
+	`, wt, ex, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale, HarnessReviewStatusQAFail, HarnessRoundStatusLintFail).Scan(&blockingSessionID, &activeRunID, &reviewStatus)
 	if err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
 			return false, "", nil
@@ -599,7 +615,6 @@ func insertProjectHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, projectID,
 	seq, _ := res.LastInsertId()
 	return seq, nil
 }
-
 
 // PauseFullAutoItem returns a RUNNING item back to PENDING when Full Auto hits deadline or Stop cleanly,
 // recording the stage/step where it paused so the next run resumes without leaving it stuck RUNNING.

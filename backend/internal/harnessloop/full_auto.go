@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +25,7 @@ type FullAutoStore interface {
 	ListHarnessGrants(ctx context.Context) ([]store.HarnessGrant, error)
 	CreateHarnessFullAutoRun(ctx context.Context, in store.CreateHarnessFullAutoRunInput) (store.HarnessFullAutoSnapshot, error)
 	GetLatestHarnessFullAutoSnapshot(ctx context.Context, projectID domain.ProjectID) (store.HarnessFullAutoSnapshot, error)
+	GetLatestFullAutoSnapshotForIntegration(ctx context.Context, projectID domain.ProjectID, integrationID domain.SessionID) (store.HarnessFullAutoSnapshot, error)
 	ListActiveHarnessFullAutoSnapshots(ctx context.Context) ([]store.HarnessFullAutoSnapshot, error)
 	RequestStopHarnessFullAutoRun(ctx context.Context, projectID domain.ProjectID) (store.HarnessFullAutoSnapshot, error)
 	MarkFullAutoItemRunning(ctx context.Context, batchID string, sessionID domain.SessionID) (store.HarnessFullAutoSnapshot, error)
@@ -30,6 +34,7 @@ type FullAutoStore interface {
 	FinalizeHarnessFullAutoRun(ctx context.Context, batchID, finalStatus string) (store.HarnessFullAutoSnapshot, error)
 	MarkHarnessCheckpointRevision(ctx context.Context, sessionID domain.SessionID, revision string) error
 	SetFullAutoItemHandoffRevision(ctx context.Context, batchID string, sessionID domain.SessionID, handoffRevision string) error
+	IsWorktreeOwnedBySibling(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID, currentWorktreeRev string) (bool, error)
 }
 
 // StartFullAutoInput supplies parameters to start a project-level Full Auto batch.
@@ -46,12 +51,22 @@ type FullAutoManager struct {
 	Store           FullAutoStore
 	Coordinator     *Coordinator
 	NowFn           func() time.Time
-	MergeBranchesFn func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string) error
+	MergeBranchesFn func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
+
+	handoffHooks *handoffTestHooks
 
 	mu          sync.Mutex
 	activeStops map[string]chan struct{}
 	wg          sync.WaitGroup
 }
+
+type handoffTestHooks struct {
+	beforeCommitTree func(ctx context.Context, worktreePath string) error
+	beforeUpdateRef  func(ctx context.Context, worktreePath, newCommit string) error
+	afterUpdateRef   func(ctx context.Context, worktreePath, newCommit string) error
+}
+
+var errHandoffHeadMoved = errors.New("worktree HEAD moved concurrently before handoff ref update")
 
 func (m *FullAutoManager) now() time.Time {
 	if m != nil && m.NowFn != nil {
@@ -101,35 +116,101 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		}
 	}
 
+	integrationID := domain.SessionID(strings.TrimSpace(string(in.IntegrationSessionID)))
+	var retrySources map[domain.SessionID]store.HarnessFullAutoItem
+	if integrationID != "" {
+		previous, err := m.Store.GetLatestFullAutoSnapshotForIntegration(ctx, pid, integrationID)
+		if err != nil {
+			return store.HarnessFullAutoSnapshot{}, err
+		}
+		if previous.Run != nil {
+			if previous.Run.Status == store.FullAutoStatusRunning || previous.Run.Status == store.FullAutoStatusStopping {
+				return store.HarnessFullAutoSnapshot{}, store.ErrFullAutoBusy
+			}
+			retrySources = make(map[domain.SessionID]store.HarnessFullAutoItem)
+			for _, item := range previous.Items {
+				if !item.IsIntegration {
+					retrySources[item.SessionID] = item
+				}
+			}
+		}
+	}
+
 	var regularItems []store.CreateHarnessFullAutoItemInput
 	var integrationItem *store.CreateHarnessFullAutoItemInput
 
 	for _, g := range grants {
+		prior, isRetrySource := retrySources[g.SessionID]
+		if retrySources != nil && !isRetrySource && g.SessionID != integrationID {
+			continue
+		}
 		if err := g.ValidateApprovedForRun(); err != nil {
 			continue
 		}
 		sess, found, sErr := m.Store.GetSession(ctx, g.SessionID)
-		if sErr != nil || !found || sess.ProjectID != pid {
+		if sErr != nil || !found || sess.ProjectID != pid || sess.IsTerminated {
 			continue
 		}
-		wt := strings.TrimSpace(sess.Metadata.WorkspacePath)
-		if wt == "" {
+		wt := filepath.Clean(strings.TrimSpace(sess.Metadata.WorkspacePath))
+		if wt == "" || wt == "." {
 			continue
 		}
 		revSnap, rErr := m.Store.GetHarnessReviewSnapshot(ctx, g.SessionID)
-		if rErr == nil && revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
+		if rErr != nil {
+			return store.HarnessFullAutoSnapshot{}, rErr
+		}
+		passed := revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass
+		reuseReady := passed && integrationID != "" && g.SessionID != integrationID && !IsReadOnlyAuditScope(g.Scope)
+		if passed && !isRetrySource && !reuseReady {
 			continue
 		}
 		item := store.CreateHarnessFullAutoItemInput{
 			SessionID:    g.SessionID,
 			WorktreePath: wt,
 		}
-		if in.IntegrationSessionID != "" && g.SessionID == in.IntegrationSessionID {
+		if g.SessionID == integrationID {
 			item.IsIntegration = true
 			integrationItem = &item
 			continue
 		}
+		if isRetrySource {
+			if passed && revSnap.State.ActiveRunID == "" && prior.Status == store.FullAutoItemDone &&
+				prior.HandoffRevision != "" &&
+				prior.HandoffRevision == revSnap.State.CurrentRevision &&
+				worktreeQueueKey(prior.WorktreePath) == worktreeQueueKey(wt) {
+				if _, err := EnforceTreeDiffScope(ctx, wt, g.BaseRevision, prior.HandoffRevision, g.Scope); err != nil {
+					return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
+				}
+				item.HandoffRevision = prior.HandoffRevision
+			}
+			delete(retrySources, g.SessionID)
+		} else if reuseReady && revSnap.State.ActiveRunID == "" {
+			revision := revSnap.State.CurrentRevision
+			if revision != "" && !strings.HasPrefix(revision, "snap:") {
+				if _, err := EnforceTreeDiffScope(ctx, wt, g.BaseRevision, revision, g.Scope); err != nil {
+					return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
+				}
+				item.HandoffRevision = revision
+			}
+		}
 		regularItems = append(regularItems, item)
+	}
+
+	if integrationID != "" {
+		if integrationItem == nil {
+			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: integration task %s is not eligible", store.ErrFullAutoNoEligibleTasks, integrationID)
+		}
+		if len(retrySources) != 0 {
+			missing := make([]string, 0, len(retrySources))
+			for sid := range retrySources {
+				missing = append(missing, string(sid))
+			}
+			sort.Strings(missing)
+			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: retry sources unavailable or missing an approved Grant: %s", store.ErrFullAutoNoEligibleTasks, strings.Join(missing, ", "))
+		}
+		if len(regularItems) == 0 {
+			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: integration requires at least one source task", store.ErrFullAutoNoEligibleTasks)
+		}
 	}
 
 	sort.Slice(regularItems, func(i, j int) bool {
@@ -138,7 +219,14 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		}
 		return regularItems[i].SessionID < regularItems[j].SessionID
 	})
-	for i := range regularItems {
+	pendingByWorktree := make(map[string]bool)
+	for i, item := range regularItems {
+		wtKey := worktreeQueueKey(item.WorktreePath)
+		if item.HandoffRevision == "" {
+			pendingByWorktree[wtKey] = true
+		} else if pendingByWorktree[wtKey] {
+			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: earlier task on shared worktree must be reconciled before reusing handoff for %s", store.ErrFullAutoNoEligibleTasks, item.SessionID)
+		}
 		regularItems[i].SeqOrder = i + 1
 	}
 	if integrationItem != nil {
@@ -156,7 +244,7 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		Mode:                 mode,
 		DurationHours:        dur,
 		DeadlineAt:           deadlineAt,
-		IntegrationSessionID: in.IntegrationSessionID,
+		IntegrationSessionID: integrationID,
 		RoleSummary:          roleSummary,
 		Items:                regularItems,
 	})
@@ -226,7 +314,23 @@ func (m *FullAutoManager) RecoverOnStartup(ctx context.Context) error {
 			continue
 		}
 
-		// Sync any RUNNING items against the reconciled review state before resuming.
+		// Older versions could persist an integration batch with no source tasks.
+		if len(snap.Items) == 1 && snap.Items[0].IsIntegration {
+			sid := snap.Items[0].SessionID
+			const reason = "integration requires at least one source task"
+			if _, err := m.Store.MarkNeedsYou(ctx, sid, reason, nil); err != nil {
+				return err
+			}
+			if _, err := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, sid, store.FullAutoItemBlocked, reason); err != nil {
+				return err
+			}
+			if _, err := m.Store.FinalizeHarnessFullAutoRun(ctx, snap.Run.ID, store.FullAutoStatusCompleted); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// Sync RUNNING and DONE items against reconciled review state and worktree revisions before resuming.
 		for i, item := range snap.Items {
 			if item.Status != store.FullAutoItemRunning {
 				continue
@@ -235,20 +339,64 @@ func (m *FullAutoManager) RecoverOnStartup(ctx context.Context) error {
 			if rErr != nil {
 				continue
 			}
-			switch revSnap.State.ReviewStatus {
-			case store.HarnessReviewStatusQAPass:
-				if item.HandoffRevision == "" && revSnap.State.CurrentRevision != "" {
-					if hErr := m.Store.SetFullAutoItemHandoffRevision(ctx, snap.Run.ID, item.SessionID, revSnap.State.CurrentRevision); hErr == nil {
-						snap.Items[i].HandoffRevision = revSnap.State.CurrentRevision
+			switch {
+			case revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass:
+				approvedRev := firstNonEmpty(revSnap.State.CurrentRevision, item.HandoffRevision)
+				curRev, hErr := m.verifyAndCheckpointHandoffWithOptions(ctx, snap.Run.ID, item.WorktreePath, item.SessionID, approvedRev, item.HandoffRevision == "")
+				if hErr != nil {
+					if _, cErr := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, item.SessionID, store.FullAutoItemBlocked, hErr.Error()); cErr == nil {
+						snap.Items[i].Status = store.FullAutoItemBlocked
+						snap.Items[i].BlockReason = hErr.Error()
 					}
+					continue
 				}
+				snap.Items[i].HandoffRevision = curRev
 				if _, cErr := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, item.SessionID, store.FullAutoItemDone, ""); cErr == nil {
 					snap.Items[i].Status = store.FullAutoItemDone
 				}
-			case store.HarnessReviewStatusNeedsYou, store.HarnessReviewStatusCTOArbitration, store.HarnessReviewStatusStale:
+			case isBlockedReviewStatus(revSnap.State.ReviewStatus):
 				reason := firstNonEmpty(revSnap.State.NeedsYouReason, revSnap.State.StaleReason, revSnap.State.ReviewStatus)
 				if _, cErr := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, item.SessionID, store.FullAutoItemBlocked, reason); cErr == nil {
 					snap.Items[i].Status = store.FullAutoItemBlocked
+					snap.Items[i].BlockReason = reason
+				}
+			}
+		}
+
+		for i, item := range snap.Items {
+			if item.IsIntegration || item.Status != store.FullAutoItemDone {
+				continue
+			}
+			revSnap, rErr := m.Store.GetHarnessReviewSnapshot(ctx, item.SessionID)
+			if rErr != nil {
+				continue
+			}
+			if isBlockedReviewStatus(revSnap.State.ReviewStatus) {
+				reason := firstNonEmpty(revSnap.State.StaleReason, revSnap.State.NeedsYouReason, revSnap.State.ReviewStatus)
+				if _, cErr := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, item.SessionID, store.FullAutoItemBlocked, reason); cErr == nil {
+					snap.Items[i].Status = store.FullAutoItemBlocked
+					snap.Items[i].BlockReason = reason
+				}
+				continue
+			}
+			if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass && item.HandoffRevision != "" && !m.laterItemTouchedWorktree(ctx, snap.Items[i+1:], item.WorktreePath) {
+				actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, item.WorktreePath, item.HandoffRevision)
+				if revErr != nil {
+					reason := fmt.Sprintf("Cannot verify worktree on startup recovery: %v", revErr)
+					_, _ = m.Store.MarkNeedsYou(ctx, item.SessionID, reason, nil)
+					if _, cErr := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, item.SessionID, store.FullAutoItemBlocked, reason); cErr == nil {
+						snap.Items[i].Status = store.FullAutoItemBlocked
+						snap.Items[i].BlockReason = reason
+					}
+					continue
+				}
+				if drifted {
+					reason := "worktree modified after QA_PASS before startup recovery"
+					_, _ = m.Store.MarkStale(ctx, item.SessionID, actualRev, reason)
+					if _, cErr := m.Store.CompleteFullAutoItem(ctx, snap.Run.ID, item.SessionID, store.FullAutoItemBlocked, reason); cErr == nil {
+						snap.Items[i].Status = store.FullAutoItemBlocked
+						snap.Items[i].BlockReason = reason
+					}
 				}
 			}
 		}
@@ -284,6 +432,7 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 
 		byWorktree := map[string][]store.HarnessFullAutoItem{}
 		lastHandoffByWT := map[string]string{}
+		lastDoneSessionByWT := map[string]domain.SessionID{}
 		blockedWT := map[string]bool{}
 		readyWTSet := map[string]bool{}
 		var worktrees []string
@@ -303,54 +452,77 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 				}
 				continue
 			}
+			wtKey := worktreeQueueKey(item.WorktreePath)
 			switch item.Status {
 			case store.FullAutoItemDone:
 				if item.HandoffRevision != "" {
-					lastHandoffByWT[item.WorktreePath] = item.HandoffRevision
+					lastHandoffByWT[wtKey] = item.HandoffRevision
 				}
-				if !readyWTSet[item.WorktreePath] {
-					readyWTSet[item.WorktreePath] = true
+				lastDoneSessionByWT[wtKey] = item.SessionID
+				if !readyWTSet[wtKey] {
+					readyWTSet[wtKey] = true
 					readyWorktree = append(readyWorktree, item.WorktreePath)
 				}
 				continue
 			case store.FullAutoItemBlocked:
 				anyRegularBlocked.Store(true)
-				blockedWT[item.WorktreePath] = true
+				blockedWT[wtKey] = true
 				continue
 			case store.FullAutoItemSkipped:
 				anyRegularBlocked.Store(true)
 				continue
 			}
-			if blockedWT[item.WorktreePath] {
-				continue
+			if _, exists := byWorktree[wtKey]; !exists {
+				worktrees = append(worktrees, wtKey)
 			}
-			if _, exists := byWorktree[item.WorktreePath]; !exists {
-				worktrees = append(worktrees, item.WorktreePath)
-			}
-			byWorktree[item.WorktreePath] = append(byWorktree[item.WorktreePath], item)
+			byWorktree[wtKey] = append(byWorktree[wtKey], item)
 		}
 
-		for _, wt := range worktrees {
-			items := byWorktree[wt]
-			initialHandoff := lastHandoffByWT[wt]
+		for _, wtKey := range worktrees {
+			if blockedWT[wtKey] {
+				continue
+			}
+			items := byWorktree[wtKey]
+			if len(items) == 0 {
+				continue
+			}
+			initialHandoff := lastHandoffByWT[wtKey]
+			initialPrevSession := lastDoneSessionByWT[wtKey]
 			wtWG.Add(1)
-			go func(worktreePath, startHandoff string, queue []store.HarnessFullAutoItem) {
+			go func(queueKey, startHandoff string, startPrevSession domain.SessionID, queue []store.HarnessFullAutoItem) {
 				defer wtWG.Done()
 				handoffRev := startHandoff
+				prevSessionID := startPrevSession
 				for _, item := range queue {
 					if shouldStop() {
 						return
 					}
+					if prevSessionID != "" || handoffRev != "" {
+						if !m.verifyPredecessorBeforeNextTask(ctx, run.ID, item.WorktreePath, item.SessionID, prevSessionID, handoffRev) {
+							anyRegularBlocked.Store(true)
+							return
+						}
+					}
 					if handoffRev != "" {
-						_ = m.Store.UpdateHarnessGrantBaseRevision(ctx, item.SessionID, handoffRev)
+						if err := m.Store.UpdateHarnessGrantBaseRevision(ctx, item.SessionID, handoffRev); err != nil {
+							anyRegularBlocked.Store(true)
+							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, fmt.Sprintf("update grant base revision failed: %v", err))
+							return
+						}
 					}
 					if _, err := m.Store.MarkFullAutoItemRunning(ctx, run.ID, item.SessionID); err != nil {
 						return
 					}
+					priorReview, priorErr := m.Store.GetHarnessReviewSnapshot(ctx, item.SessionID)
+					if priorErr != nil {
+						anyRegularBlocked.Store(true)
+						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, priorErr.Error())
+						return
+					}
 					resSnap, err := m.Coordinator.TriggerReview(ctx, TriggerReviewInput{
 						SessionID:          item.SessionID,
-						WorktreePath:       worktreePath,
-						RequireInitialExec: true,
+						WorktreePath:       item.WorktreePath,
+						RequireInitialExec: priorReview.State.ReviewStatus != store.HarnessReviewStatusQAPass,
 						ShouldStopFn:       shouldStop,
 					})
 					if errors.Is(err, ErrCutoffReached) {
@@ -359,30 +531,19 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 						return
 					}
 					if err == nil && resSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
-						curRev, rErr := checkpointWorktreeHandoff(ctx, worktreePath, item.SessionID)
-						if rErr != nil {
+						curRev, hErr := m.verifyAndCheckpointHandoff(ctx, run.ID, item.WorktreePath, item.SessionID, resSnap.State.CurrentRevision)
+						if hErr != nil {
 							anyRegularBlocked.Store(true)
-							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, fmt.Sprintf("checkpoint worktree handoff failed: %v", rErr))
+							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, hErr.Error())
 							return
 						}
-						if curRev != "" {
-							if cpErr := m.Store.MarkHarnessCheckpointRevision(ctx, item.SessionID, curRev); cpErr != nil {
-								anyRegularBlocked.Store(true)
-								_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, fmt.Sprintf("record checkpoint revision failed: %v", cpErr))
-								return
-							}
-							if hrErr := m.Store.SetFullAutoItemHandoffRevision(ctx, run.ID, item.SessionID, curRev); hrErr != nil {
-								anyRegularBlocked.Store(true)
-								_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, fmt.Sprintf("persist handoff revision failed: %v", hrErr))
-								return
-							}
-							handoffRev = curRev
-						}
+						handoffRev = curRev
+						prevSessionID = item.SessionID
 						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemDone, "")
 						readyWTMu.Lock()
-						if !readyWTSet[worktreePath] {
-							readyWTSet[worktreePath] = true
-							readyWorktree = append(readyWorktree, worktreePath)
+						if !readyWTSet[queueKey] {
+							readyWTSet[queueKey] = true
+							readyWorktree = append(readyWorktree, item.WorktreePath)
 						}
 						readyWTMu.Unlock()
 						continue
@@ -393,36 +554,54 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 					// Shared worktree rule: if A is blocked, B on the SAME worktree MUST wait until A is resolved.
 					return
 				}
-			}(wt, initialHandoff, items)
+			}(wtKey, initialHandoff, initialPrevSession, items)
 		}
 		wtWG.Wait()
 
 		if integrationItem != nil && !shouldStop() {
-			if anyRegularBlocked.Load() {
-				_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, "prerequisite regular tasks are blocked; skipping final integration")
+			verifiedReadyWorktrees, readyOK := m.verifyReadyItemsBeforeIntegration(ctx, run.ID, run.ProjectID, snap.Items, &anyRegularBlocked)
+			if anyRegularBlocked.Load() || !readyOK {
+				_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, "prerequisite regular tasks are blocked or stale; skipping final integration")
 			} else {
-				mergeFailed := false
+				if len(verifiedReadyWorktrees) > 0 {
+					readyWorktree = verifiedReadyWorktrees
+				}
+				var prepareIntegration func(context.Context, InitialExecRequest) error
 				if m.MergeBranchesFn != nil {
-					if mErr := m.MergeBranchesFn(ctx, run.ProjectID, readyWorktree); mErr != nil {
-						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, fmt.Sprintf("auto-merge before integration test failed: %v", mErr))
-						mergeFailed = true
+					prepareIntegration = func(ctx context.Context, req InitialExecRequest) error {
+						return m.MergeBranchesFn(ctx, run.ProjectID, readyWorktree, req)
 					}
 				}
-				if !mergeFailed {
-					if _, err := m.Store.MarkFullAutoItemRunning(ctx, run.ID, integrationItem.SessionID); err == nil {
-						resSnap, err := m.Coordinator.TriggerReview(ctx, TriggerReviewInput{
-							SessionID:          integrationItem.SessionID,
-							WorktreePath:       integrationItem.WorktreePath,
-							RequireInitialExec: true,
-							ShouldStopFn:       shouldStop,
-						})
-						if errors.Is(err, ErrCutoffReached) {
-							_, _ = m.Store.PauseFullAutoItem(ctx, run.ID, integrationItem.SessionID, resSnap.State.ActiveStage)
-						} else if err == nil && resSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
+				if _, err := m.Store.MarkFullAutoItemRunning(ctx, run.ID, integrationItem.SessionID); err == nil {
+					resSnap, err := m.Coordinator.TriggerReview(ctx, TriggerReviewInput{
+						SessionID:            integrationItem.SessionID,
+						WorktreePath:         integrationItem.WorktreePath,
+						RequireInitialExec:   true,
+						ShouldStopFn:         shouldStop,
+						PrepareIntegrationFn: prepareIntegration,
+					})
+					if errors.Is(err, ErrCutoffReached) {
+						_, _ = m.Store.PauseFullAutoItem(ctx, run.ID, integrationItem.SessionID, resSnap.State.ActiveStage)
+					} else if err == nil && resSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
+						expectedRev := strings.TrimSpace(resSnap.State.CurrentRevision)
+						actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, integrationItem.WorktreePath, expectedRev)
+						switch {
+						case expectedRev == "":
+							_, _ = m.Store.MarkNeedsYou(ctx, integrationItem.SessionID, "integration QA_PASS missing verified currentRevision", nil)
+							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, "integration QA_PASS missing verified currentRevision")
+						case revErr != nil:
+							reason := fmt.Sprintf("cannot verify integration worktree after QA_PASS: %v", revErr)
+							_, _ = m.Store.MarkNeedsYou(ctx, integrationItem.SessionID, reason, nil)
+							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, reason)
+						case drifted:
+							reason := "worktree modified after QA_PASS before integration completion"
+							_, _ = m.Store.MarkStale(ctx, integrationItem.SessionID, actualRev, reason)
+							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, reason)
+						default:
 							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemDone, "")
-						} else {
-							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, classifyBlockReason(resSnap, err))
 						}
+					} else {
+						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, classifyBlockReason(resSnap, err))
 					}
 				}
 			}
@@ -502,23 +681,356 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+func worktreeQueueKey(worktreePath string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(worktreePath))
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+func isBlockedReviewStatus(status string) bool {
+	switch status {
+	case store.HarnessReviewStatusNeedsYou,
+		store.HarnessReviewStatusCTOArbitration,
+		store.HarnessReviewStatusStale,
+		store.HarnessReviewStatusQAFail,
+		store.HarnessRoundStatusLintFail:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *FullAutoManager) laterItemTouchedWorktree(ctx context.Context, rest []store.HarnessFullAutoItem, worktreePath string) bool {
+	targetKey := worktreeQueueKey(worktreePath)
+	for _, it := range rest {
+		if it.IsIntegration || worktreeQueueKey(it.WorktreePath) != targetKey {
+			continue
+		}
+		if it.Status == store.FullAutoItemDone || it.Status == store.FullAutoItemRunning {
+			return true
+		}
+		if snap, err := m.Store.GetHarnessReviewSnapshot(ctx, it.SessionID); err == nil {
+			if snap.State.InitialExecDone || snap.State.ReviewStatus != "" || len(snap.Rounds) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *FullAutoManager) verifyAndCheckpointHandoff(ctx context.Context, batchID, worktreePath string, sessionID domain.SessionID, approvedRev string) (string, error) {
+	return m.verifyAndCheckpointHandoffWithOptions(ctx, batchID, worktreePath, sessionID, approvedRev, true)
+}
+
+func (m *FullAutoManager) verifyAndCheckpointHandoffWithOptions(ctx context.Context, batchID, worktreePath string, sessionID domain.SessionID, approvedRev string, allowCommittedSnapRecovery bool) (string, error) {
+	revSnap, rErr := m.Store.GetHarnessReviewSnapshot(ctx, sessionID)
+	if rErr != nil {
+		return "", fmt.Errorf("read review state before handoff: %w", rErr)
+	}
+	if revSnap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
+		reason := firstNonEmpty(revSnap.State.StaleReason, revSnap.State.NeedsYouReason, revSnap.State.ReviewStatus, "session is not QA_PASS")
+		return "", errors.New(reason)
+	}
+	expectedRev := firstNonEmpty(revSnap.State.CurrentRevision, approvedRev)
+	if expectedRev == "" {
+		reason := "QA_PASS missing verified currentRevision before handoff"
+		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+		return "", errors.New(reason)
+	}
+
+	trimmedPath := strings.TrimSpace(worktreePath)
+	if trimmedPath == "" {
+		reason := fmt.Sprintf("cannot verify worktree before handoff: %v: worktree path is required", ErrWorktreeMissing)
+		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+		return "", errors.New(reason)
+	}
+	info, statErr := os.Stat(trimmedPath)
+	if statErr != nil || !info.IsDir() {
+		reason := fmt.Sprintf("cannot verify worktree before handoff: %v", ErrWorktreeMissing)
+		if statErr != nil {
+			reason = fmt.Sprintf("cannot verify worktree before handoff: %v: %v", ErrWorktreeMissing, statErr)
+		}
+		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+		return "", errors.New(reason)
+	}
+
+	wtSnap, snapErr := captureWorktreeSnapshot(ctx, trimmedPath)
+	if snapErr != nil {
+		reason := fmt.Sprintf("cannot verify worktree before handoff: %v", snapErr)
+		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+		return "", errors.New(reason)
+	}
+
+	recoveredCommit := false
+	if wtSnap.Revision != expectedRev {
+		if allowCommittedSnapRecovery && !wtSnap.Dirty && strings.HasPrefix(expectedRev, "snap:") {
+			matched, recErr := isCommittedHandoffForSnap(ctx, trimmedPath, sessionID, expectedRev, wtSnap)
+			if recErr != nil {
+				reason := fmt.Sprintf("cannot verify committed handoff before recovery: %v", recErr)
+				_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+				return "", errors.New(reason)
+			}
+			if matched {
+				recoveredCommit = true
+			}
+		}
+		if !recoveredCommit {
+			reason := "worktree modified after QA_PASS before handoff"
+			_, _ = m.Store.MarkStale(ctx, sessionID, wtSnap.Revision, reason)
+			return "", errors.New(reason)
+		}
+	}
+
+	if grant, gErr := m.Store.GetHarnessGrant(ctx, sessionID); gErr == nil && strings.TrimSpace(grant.Scope) != "" {
+		diffRes, diffErr := EnforceTreeDiffScope(ctx, trimmedPath, grant.BaseRevision, wtSnap.TreeSHA, grant.Scope)
+		if errors.Is(diffErr, ErrScopeViolation) {
+			_, _ = m.Store.MarkNeedsYou(ctx, sessionID, diffErr.Error(), diffRes.ViolatingFiles)
+			return "", diffErr
+		}
+		if diffErr != nil {
+			reason := fmt.Sprintf("cannot verify grant scope before handoff: %v", diffErr)
+			_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+			return "", errors.New(reason)
+		}
+	}
+
+	curRev := wtSnap.HeadSHA
+	if wtSnap.Dirty {
+		committedRev, hErr := commitVerifiedSnapshotTree(ctx, trimmedPath, sessionID, wtSnap, m.handoffHooks)
+		if hErr != nil {
+			if errors.Is(hErr, errHandoffHeadMoved) {
+				actualRev, _, revErr := ComputeWorktreeRevision(ctx, trimmedPath)
+				if revErr != nil {
+					actualRev = wtSnap.Revision
+				}
+				reason := "worktree HEAD moved after QA_PASS before handoff"
+				_, _ = m.Store.MarkStale(ctx, sessionID, actualRev, reason)
+				return "", errors.New(reason)
+			}
+			return "", fmt.Errorf("checkpoint worktree handoff failed: %w", hErr)
+		}
+		curRev = committedRev
+	} else if recoveredCommit {
+		if _, resetErr := runGitCommand(ctx, trimmedPath, "reset", "--mixed", "--quiet", curRev); resetErr != nil {
+			reason := fmt.Sprintf("sync git index after handoff recovery: %v", resetErr)
+			_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+			return "", errors.New(reason)
+		}
+	}
+	if curRev == "" {
+		return "", errors.New("checkpoint worktree handoff produced empty commit revision")
+	}
+
+	postRev, dirty, postErr := ComputeWorktreeRevision(ctx, trimmedPath)
+	if postErr != nil {
+		reason := fmt.Sprintf("cannot verify worktree after handoff commit: %v", postErr)
+		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
+		return "", errors.New(reason)
+	}
+	if dirty || postRev != curRev {
+		reason := "worktree modified during checkpoint handoff"
+		_, _ = m.Store.MarkStale(ctx, sessionID, postRev, reason)
+		return "", errors.New(reason)
+	}
+
+	if cpErr := m.Store.MarkHarnessCheckpointRevision(ctx, sessionID, curRev); cpErr != nil {
+		return "", fmt.Errorf("record checkpoint revision failed: %w", cpErr)
+	}
+	if hrErr := m.Store.SetFullAutoItemHandoffRevision(ctx, batchID, sessionID, curRev); hrErr != nil {
+		return "", fmt.Errorf("persist handoff revision failed: %w", hrErr)
+	}
+
+	afterSnap, aErr := m.Store.GetHarnessReviewSnapshot(ctx, sessionID)
+	if aErr == nil && afterSnap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
+		return "", errors.New(firstNonEmpty(afterSnap.State.StaleReason, afterSnap.State.NeedsYouReason, afterSnap.State.ReviewStatus))
+	}
+	postRev2, dirty2, postErr2 := ComputeWorktreeRevision(ctx, trimmedPath)
+	if postErr2 != nil || dirty2 || postRev2 != curRev {
+		reason := "worktree modified after checkpoint handoff"
+		_, _ = m.Store.MarkStale(ctx, sessionID, postRev2, reason)
+		return "", errors.New(reason)
+	}
+	return curRev, nil
+}
+
+func isCommittedHandoffForSnap(ctx context.Context, worktreePath string, sessionID domain.SessionID, expectedRev string, wtSnap worktreeSnapshot) (bool, error) {
+	if wtSnap.Dirty || !strings.HasPrefix(expectedRev, "snap:") {
+		return false, nil
+	}
+	msgOut, err := runGitCommand(ctx, worktreePath, "log", "-1", "--format=%B", wtSnap.HeadSHA)
+	if err != nil {
+		return false, fmt.Errorf("read HEAD commit message: %w", err)
+	}
+	if strings.TrimSpace(string(msgOut)) != "harness: handoff "+string(sessionID) {
+		return false, nil
+	}
+	parentsOut, err := runGitCommand(ctx, worktreePath, "rev-list", "--parents", "-n", "1", wtSnap.HeadSHA)
+	if err != nil {
+		return false, fmt.Errorf("read HEAD parents: %w", err)
+	}
+	fields := strings.Fields(string(parentsOut))
+	if len(fields) != 2 || fields[0] != wtSnap.HeadSHA {
+		return false, nil
+	}
+	return computeCanonicalSnapRevision(fields[1], wtSnap.TreeSHA) == expectedRev, nil
+}
+
+func (m *FullAutoManager) verifyPredecessorBeforeNextTask(ctx context.Context, batchID, worktreePath string, nextSessionID, prevSessionID domain.SessionID, handoffRev string) bool {
+	if prevSessionID != "" {
+		prevSnap, err := m.Store.GetHarnessReviewSnapshot(ctx, prevSessionID)
+		if err == nil && isBlockedReviewStatus(prevSnap.State.ReviewStatus) {
+			reason := firstNonEmpty(prevSnap.State.StaleReason, prevSnap.State.NeedsYouReason, prevSnap.State.ReviewStatus)
+			_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, prevSessionID, store.FullAutoItemBlocked, reason)
+			return false
+		}
+	}
+	if handoffRev == "" {
+		return true
+	}
+	// Only enforce handoffRev match if the next task has not started modifying this worktree yet (e.g. fresh queue or pre-start recovery).
+	nextSnap, nErr := m.Store.GetHarnessReviewSnapshot(ctx, nextSessionID)
+	if nErr == nil && (nextSnap.State.InitialExecDone || nextSnap.State.ReviewStatus != "" || len(nextSnap.Rounds) > 0) {
+		return true
+	}
+	actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, worktreePath, handoffRev)
+	if revErr != nil {
+		reason := fmt.Sprintf("cannot verify predecessor worktree before next task: %v", revErr)
+		if prevSessionID != "" {
+			_, _ = m.Store.MarkNeedsYou(ctx, prevSessionID, reason, nil)
+			_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, prevSessionID, store.FullAutoItemBlocked, reason)
+		}
+		return false
+	}
+	if drifted {
+		reason := "worktree modified after QA_PASS before next shared-worktree task"
+		if prevSessionID != "" {
+			_, _ = m.Store.MarkStale(ctx, prevSessionID, actualRev, reason)
+			_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, prevSessionID, store.FullAutoItemBlocked, reason)
+		}
+		return false
+	}
+	return true
+}
+
+func (m *FullAutoManager) verifyReadyItemsBeforeIntegration(ctx context.Context, batchID string, projectID domain.ProjectID, fallbackItems []store.HarnessFullAutoItem, anyRegularBlocked *atomic.Bool) ([]string, bool) {
+	items := fallbackItems
+	if latestSnap, err := m.Store.GetLatestHarnessFullAutoSnapshot(ctx, projectID); err == nil && latestSnap.Run != nil && latestSnap.Run.ID == batchID {
+		items = latestSnap.Items
+	}
+	lastDoneByWT := map[string]store.HarnessFullAutoItem{}
+	var wtOrder []string
+
+	for _, it := range items {
+		if it.IsIntegration {
+			continue
+		}
+		if it.Status != store.FullAutoItemDone {
+			anyRegularBlocked.Store(true)
+			return nil, false
+		}
+		revSnap, rErr := m.Store.GetHarnessReviewSnapshot(ctx, it.SessionID)
+		if rErr == nil {
+			if revSnap.State.ReviewStatus != "" && revSnap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
+				reason := firstNonEmpty(revSnap.State.StaleReason, revSnap.State.NeedsYouReason, revSnap.State.ReviewStatus, "task is no longer QA_PASS")
+				_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, it.SessionID, store.FullAutoItemBlocked, reason)
+				anyRegularBlocked.Store(true)
+				return nil, false
+			}
+			if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass && it.HandoffRevision != "" && revSnap.State.CurrentRevision != "" && revSnap.State.CurrentRevision != it.HandoffRevision {
+				reason := "handoff revision drifted from QA-approved revision"
+				_, _ = m.Store.MarkStale(ctx, it.SessionID, revSnap.State.CurrentRevision, reason)
+				_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, it.SessionID, store.FullAutoItemBlocked, reason)
+				anyRegularBlocked.Store(true)
+				return nil, false
+			}
+		}
+		wtKey := worktreeQueueKey(it.WorktreePath)
+		if _, seen := lastDoneByWT[wtKey]; !seen {
+			wtOrder = append(wtOrder, wtKey)
+		}
+		lastDoneByWT[wtKey] = it
+	}
+
+	readyWorktrees := make([]string, 0, len(wtOrder))
+	for _, wtKey := range wtOrder {
+		lastIt := lastDoneByWT[wtKey]
+		if lastIt.HandoffRevision == "" {
+			if m.MergeBranchesFn != nil {
+				_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, lastIt.SessionID, store.FullAutoItemBlocked, "missing verified handoff revision before integration")
+				anyRegularBlocked.Store(true)
+				return nil, false
+			}
+			readyWorktrees = append(readyWorktrees, lastIt.WorktreePath)
+			continue
+		}
+		actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, lastIt.WorktreePath, lastIt.HandoffRevision)
+		if revErr != nil {
+			reason := fmt.Sprintf("cannot verify worktree before integration: %v", revErr)
+			_, _ = m.Store.MarkNeedsYou(ctx, lastIt.SessionID, reason, nil)
+			_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, lastIt.SessionID, store.FullAutoItemBlocked, reason)
+			anyRegularBlocked.Store(true)
+			return nil, false
+		}
+		if drifted {
+			reason := "worktree modified after QA_PASS before integration"
+			_, _ = m.Store.MarkStale(ctx, lastIt.SessionID, actualRev, reason)
+			_, _ = m.Store.CompleteFullAutoItem(ctx, batchID, lastIt.SessionID, store.FullAutoItemBlocked, reason)
+			anyRegularBlocked.Store(true)
+			return nil, false
+		}
+		readyWorktrees = append(readyWorktrees, lastIt.WorktreePath)
+	}
+	return readyWorktrees, true
+}
 
 func checkpointWorktreeHandoff(ctx context.Context, worktreePath string, sessionID domain.SessionID) (string, error) {
-	statusOut, err := runGitCommand(ctx, worktreePath, "status", "--porcelain")
+	wtSnap, err := captureWorktreeSnapshot(ctx, worktreePath)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(string(statusOut)) != "" {
-		if _, err := runGitCommand(ctx, worktreePath, "add", "-A"); err != nil {
-			return "", err
-		}
-		if _, err := runGitCommand(ctx, worktreePath, "commit", "-m", "harness: handoff "+string(sessionID)); err != nil {
+	return commitVerifiedSnapshotTree(ctx, worktreePath, sessionID, wtSnap, nil)
+}
+
+func commitVerifiedSnapshotTree(ctx context.Context, worktreePath string, sessionID domain.SessionID, wtSnap worktreeSnapshot, hooks *handoffTestHooks) (string, error) {
+	if !wtSnap.Dirty {
+		return wtSnap.HeadSHA, nil
+	}
+	if hooks != nil && hooks.beforeCommitTree != nil {
+		if err := hooks.beforeCommitTree(ctx, worktreePath); err != nil {
 			return "", err
 		}
 	}
-	headOut, err := runGitCommand(ctx, worktreePath, "rev-parse", "HEAD")
+	commitOut, err := runGitCommand(ctx, worktreePath, "commit-tree", wtSnap.TreeSHA, "-p", wtSnap.HeadSHA, "-m", "harness: handoff "+string(sessionID))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("git commit-tree %s: %w", wtSnap.TreeSHA, err)
 	}
-	return strings.TrimSpace(string(headOut)), nil
+	newCommit := strings.TrimSpace(string(commitOut))
+	if newCommit == "" {
+		return "", errors.New("git commit-tree returned empty commit SHA")
+	}
+	if hooks != nil && hooks.beforeUpdateRef != nil {
+		if err := hooks.beforeUpdateRef(ctx, worktreePath, newCommit); err != nil {
+			return "", err
+		}
+	}
+	targetRef := "HEAD"
+	if symOut, symErr := runGitCommand(ctx, worktreePath, "symbolic-ref", "-q", "HEAD"); symErr == nil {
+		if ref := strings.TrimSpace(string(symOut)); ref != "" {
+			targetRef = ref
+		}
+	}
+	if _, err := runGitCommand(ctx, worktreePath, "update-ref", targetRef, newCommit, wtSnap.HeadSHA); err != nil {
+		return "", fmt.Errorf("%w: %v", errHandoffHeadMoved, err)
+	}
+	if hooks != nil && hooks.afterUpdateRef != nil {
+		if err := hooks.afterUpdateRef(ctx, worktreePath, newCommit); err != nil {
+			return "", err
+		}
+	}
+	if _, err := runGitCommand(ctx, worktreePath, "reset", "--mixed", "--quiet", newCommit); err != nil {
+		return "", fmt.Errorf("git reset --mixed %s: %w", newCommit, err)
+	}
+	return newCommit, nil
 }

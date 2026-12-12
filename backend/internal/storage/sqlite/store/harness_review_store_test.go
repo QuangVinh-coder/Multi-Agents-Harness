@@ -335,6 +335,9 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 	if state.LintAttempts != 1 || state.LastLintDigest != "digest-1" {
 		t.Fatalf("expected lint_attempts=1, got %+v", state)
 	}
+	if state.NeedsYouReason != "unused var x" {
+		t.Fatalf("expected failed check in the Board reason, got %q", state.NeedsYouReason)
+	}
 
 	// New commit rev-2 must NOT reset lint_attempts.
 	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
@@ -1297,4 +1300,419 @@ func TestHarnessReviewReconcileDoesNotBlockConcurrentQAPass(t *testing.T) {
 	if len(reconciled) != 1 || reconciled[0] != sidA {
 		t.Fatalf("expected [%s] reconciled, got %v", sidA, reconciled)
 	}
+}
+
+func TestHarnessReviewLintAcquireTransitionReconcileAndLateStaleVerdicts(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	sid := seedHarnessReviewSession(t, s, "proj-lint-reconcile-stale")
+
+	if _, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:    sid,
+		Scope:        "READ_ONLY",
+		Role:         "EXECUTOR",
+		Model:        "gpt-6.2-sol",
+		OwnerOLID:    "OL-REVIEW-LINT-1",
+		Phase:        sqlitestore.HarnessPhase2,
+		BaseRevision: "rev-1",
+	}); err != nil {
+		t.Fatalf("UpsertHarnessGrant: %v", err)
+	}
+	if _, err := s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", "rev-1"); err != nil {
+		t.Fatalf("ApproveHarnessGrantWithBaseRevision: %v", err)
+	}
+	if _, claimed, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-1"); err != nil || !claimed {
+		t.Fatalf("ClaimHarnessGrantQADispatch: claimed=%v err=%v", claimed, err)
+	}
+
+	// Acquire LINT: Grant moves to RUNNING, but qa_dispatch_status must remain WAKING (not REVIEW_STARTED).
+	lintRound, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-lint-1",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  "rev-1",
+		PID:       8181,
+	})
+	if err != nil {
+		t.Fatalf("AcquireHarnessRun(LINT): %v", err)
+	}
+	g, err := s.GetHarnessGrant(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetHarnessGrant: %v", err)
+	}
+	if g.ApprovalStatus != sqlitestore.HarnessGrantRunning || g.QADispatchStatus != sqlitestore.HarnessQADispatchWaking || g.QADispatchOwner != "boot-1" {
+		t.Fatalf("expected RUNNING + WAKING(boot-1) on LINT acquire, got %+v", g)
+	}
+
+	// Duplicate trigger without CoalesceDuplicate returns ErrHarnessRunBusy without corrupting Grant or rounds.
+	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-lint-dup",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  "rev-1",
+	}); !errors.Is(err, sqlitestore.ErrHarnessRunBusy) {
+		t.Fatalf("expected ErrHarnessRunBusy on duplicate acquire, got %v", err)
+	}
+	// Duplicate trigger with CoalesceDuplicate returns existing LINT round.
+	coalesced, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID:         sid,
+		RunID:             "run-lint-coalesce",
+		Stage:             sqlitestore.HarnessStageLint,
+		Revision:          "rev-1",
+		CoalesceDuplicate: true,
+	})
+	if err != nil || coalesced.ID != lintRound.ID {
+		t.Fatalf("expected coalesced round %s, got %+v err=%v", lintRound.ID, coalesced, err)
+	}
+
+	// Reconcile interrupted LINT run on boot-2 clears lock and preserves approved Grant for recovery.
+	candidates, err := s.SnapshotActiveHarnessRuns(ctx)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("SnapshotActiveHarnessRuns: %+v err=%v", candidates, err)
+	}
+	reconciled, err := s.ReconcileHarnessRunsSnapshot(ctx, candidates, func(st sqlitestore.HarnessReviewState) (bool, string) {
+		return st.ActiveRunID == "run-lint-1" && st.ActiveStage == sqlitestore.HarnessStageLint, ""
+	})
+	if err != nil || len(reconciled) != 1 || reconciled[0] != sid {
+		t.Fatalf("ReconcileHarnessRunsSnapshot: %v err=%v", reconciled, err)
+	}
+
+	// Reclaim in boot-2, acquire LINT run-2, then transition to QA -> marks REVIEW_STARTED.
+	if _, ok, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-2"); err != nil || !ok {
+		t.Fatalf("ClaimHarnessGrantQADispatch(boot-2): ok=%v err=%v", ok, err)
+	}
+	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-lint-2",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  "rev-1",
+	}); err != nil {
+		t.Fatalf("AcquireHarnessRun(run-lint-2): %v", err)
+	}
+	qaState, err := s.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+		SessionID:            sid,
+		RunID:                "run-lint-2",
+		NextStage:            sqlitestore.HarnessStageQA,
+		ExpectedRevision:     "rev-1",
+		PreviousRoundStatus:  sqlitestore.HarnessRoundStatusPass,
+		PreviousRoundSummary: "lint ok",
+	})
+	if err != nil || qaState.ActiveQARoundID == "" {
+		t.Fatalf("TransitionHarnessStage(QA): state=%+v err=%v", qaState, err)
+	}
+	g, err = s.GetHarnessGrant(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetHarnessGrant after QA transition: %v", err)
+	}
+	if g.QADispatchStatus != sqlitestore.HarnessQADispatchReviewStarted || g.QADispatchOwner != "" {
+		t.Fatalf("expected REVIEW_STARTED with cleared owner after QA transition, got %+v", g)
+	}
+
+	// Late stale verdicts (wrong runId, wrong qaRoundId, wrong expectedRevision) -> ErrHarnessStaleRun without corrupting state/counters/Grant.
+	for _, tc := range []struct {
+		name string
+		in   sqlitestore.CompleteHarnessRunInput
+	}{
+		{
+			name: "stale_run_id",
+			in: sqlitestore.CompleteHarnessRunInput{
+				SessionID:        sid,
+				RunID:            "run-lint-1",
+				QARoundID:        qaState.ActiveQARoundID,
+				ExpectedRevision: "rev-1",
+				Status:           sqlitestore.HarnessRoundStatusQAFail,
+			},
+		},
+		{
+			name: "stale_qa_round_id",
+			in: sqlitestore.CompleteHarnessRunInput{
+				SessionID:        sid,
+				RunID:            "run-lint-2",
+				QARoundID:        lintRound.ID,
+				ExpectedRevision: "rev-1",
+				Status:           sqlitestore.HarnessRoundStatusQAFail,
+			},
+		},
+		{
+			name: "stale_expected_revision",
+			in: sqlitestore.CompleteHarnessRunInput{
+				SessionID:        sid,
+				RunID:            "run-lint-2",
+				QARoundID:        qaState.ActiveQARoundID,
+				ExpectedRevision: "rev-0",
+				Status:           sqlitestore.HarnessRoundStatusPass,
+			},
+		},
+	} {
+		if _, err := s.CompleteHarnessRun(ctx, tc.in); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+			t.Fatalf("%s: expected ErrHarnessStaleRun, got %v", tc.name, err)
+		}
+	}
+
+	snapAfterStale, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetHarnessReviewSnapshot: %v", err)
+	}
+	if snapAfterStale.State.ActiveRunID != "run-lint-2" ||
+		snapAfterStale.State.ActiveStage != sqlitestore.HarnessStageQA ||
+		snapAfterStale.State.QAFailCount != 0 ||
+		snapAfterStale.State.LintAttempts != 0 {
+		t.Fatalf("late stale verdicts corrupted state/counters: %+v", snapAfterStale.State)
+	}
+
+	// Valid verdict completes cleanly.
+	doneState, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-lint-2",
+		QARoundID:        qaState.ActiveQARoundID,
+		ExpectedRevision: "rev-1",
+		Status:           sqlitestore.HarnessRoundStatusPass,
+		Summary:          "verified",
+	})
+	if err != nil || doneState.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass {
+		t.Fatalf("expected QA_PASS on valid verdict, got %+v err=%v", doneState, err)
+	}
+}
+
+func TestHarnessReviewFencedPostQAChecks(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	t.Run("same revision newer QA_PASS round rejects late Round 1 checks without CDC", func(t *testing.T) {
+		sid := seedHarnessReviewSession(t, s, "proj-fenced-same-rev")
+
+		round1, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-r1",
+			Stage:     sqlitestore.HarnessStageQA,
+			Revision:  "rev-1",
+		})
+		if err != nil {
+			t.Fatalf("acquire round 1: %v", err)
+		}
+		st1, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+			SessionID:        sid,
+			RunID:            "run-r1",
+			QARoundID:        round1.ID,
+			ExpectedRevision: "rev-1",
+			Status:           sqlitestore.HarnessRoundStatusPass,
+			Summary:          "round 1 pass",
+		})
+		if err != nil || st1.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass {
+			t.Fatalf("complete round 1: state=%+v err=%v", st1, err)
+		}
+
+		// Round 2 later runs and reaches QA_PASS on the exact same revision "rev-1".
+		round2, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-r2",
+			Stage:     sqlitestore.HarnessStageQA,
+			Revision:  "rev-1",
+		})
+		if err != nil {
+			t.Fatalf("acquire round 2: %v", err)
+		}
+		st2, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+			SessionID:        sid,
+			RunID:            "run-r2",
+			QARoundID:        round2.ID,
+			ExpectedRevision: "rev-1",
+			Status:           sqlitestore.HarnessRoundStatusPass,
+			Summary:          "round 2 pass",
+		})
+		if err != nil || st2.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass {
+			t.Fatalf("complete round 2: state=%+v err=%v", st2, err)
+		}
+
+		seqBefore, err := s.LatestSeq(ctx)
+		if err != nil {
+			t.Fatalf("latest seq: %v", err)
+		}
+
+		if _, err := s.MarkStaleIfMatches(ctx, sqlitestore.MarkStaleIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-r1",
+			ExpectedQARoundID: round1.ID,
+			ExpectedRevision:  "rev-1",
+			CurrentRevision:   "rev-dirty",
+			Reason:            "late round 1 stale check",
+		}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+			t.Fatalf("expected ErrHarnessStaleRun for late MarkStaleIfMatches, got %v", err)
+		}
+
+		if _, err := s.MarkNeedsYouIfMatches(ctx, sqlitestore.MarkNeedsYouIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-r1",
+			ExpectedQARoundID: round1.ID,
+			ExpectedRevision:  "rev-1",
+			Reason:            "late round 1 needs-you check",
+			ViolatingFiles:    []string{"late.go"},
+		}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+			t.Fatalf("expected ErrHarnessStaleRun for late MarkNeedsYouIfMatches, got %v", err)
+		}
+
+		// Round 2 QA_PASS state must remain intact and zero CDC events emitted.
+		snap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+		if err != nil {
+			t.Fatalf("get snapshot: %v", err)
+		}
+		if snap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass ||
+			snap.State.CurrentRevision != "rev-1" ||
+			snap.State.ActiveRunID != "" ||
+			snap.State.StaleReason != "" ||
+			snap.State.NeedsYouReason != "" {
+			t.Fatalf("late round 1 checks mutated round 2 QA_PASS state: %+v", snap.State)
+		}
+		events, err := s.EventsAfter(ctx, seqBefore, 10)
+		if err != nil {
+			t.Fatalf("events after: %v", err)
+		}
+		if len(events) != 0 {
+			t.Fatalf("expected 0 CDC events on rejected fenced checks, got %d", len(events))
+		}
+
+		// Matching Round 2 IDs must succeed.
+		stale2, err := s.MarkStaleIfMatches(ctx, sqlitestore.MarkStaleIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-r2",
+			ExpectedQARoundID: round2.ID,
+			ExpectedRevision:  "rev-1",
+			CurrentRevision:   "rev-dirty",
+			Reason:            "worktree modified after round 2 QA_PASS",
+		})
+		if err != nil {
+			t.Fatalf("expected MarkStaleIfMatches for round 2 to succeed, got %v", err)
+		}
+		if stale2.ReviewStatus != sqlitestore.HarnessReviewStatusStale || stale2.CurrentRevision != "rev-dirty" {
+			t.Fatalf("unexpected state after round 2 MarkStaleIfMatches: %+v", stale2)
+		}
+	})
+
+	t.Run("active Round 2 rejects late Round 1 MarkStaleIfMatches and MarkNeedsYouIfMatches", func(t *testing.T) {
+		sid := seedHarnessReviewSession(t, s, "proj-fenced-active-r2")
+
+		round1, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-active-1",
+			Stage:     sqlitestore.HarnessStageQA,
+			Revision:  "rev-1",
+		})
+		if err != nil {
+			t.Fatalf("acquire round 1: %v", err)
+		}
+		if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+			SessionID:        sid,
+			RunID:            "run-active-1",
+			QARoundID:        round1.ID,
+			ExpectedRevision: "rev-1",
+			Status:           sqlitestore.HarnessRoundStatusPass,
+			Summary:          "round 1 pass",
+		}); err != nil {
+			t.Fatalf("complete round 1: %v", err)
+		}
+
+		// Round 2 is actively running on rev-1.
+		if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-active-2",
+			Stage:     sqlitestore.HarnessStageQA,
+			Revision:  "rev-1",
+		}); err != nil {
+			t.Fatalf("acquire active round 2: %v", err)
+		}
+
+		seqBefore, err := s.LatestSeq(ctx)
+		if err != nil {
+			t.Fatalf("latest seq: %v", err)
+		}
+
+		if _, err := s.MarkStaleIfMatches(ctx, sqlitestore.MarkStaleIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-active-1",
+			ExpectedQARoundID: round1.ID,
+			ExpectedRevision:  "rev-1",
+			CurrentRevision:   "rev-dirty",
+			Reason:            "late stale",
+		}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+			t.Fatalf("expected ErrHarnessStaleRun while round 2 active, got %v", err)
+		}
+		if _, err := s.MarkNeedsYouIfMatches(ctx, sqlitestore.MarkNeedsYouIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-active-1",
+			ExpectedQARoundID: round1.ID,
+			ExpectedRevision:  "rev-1",
+			Reason:            "late needs you",
+		}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+			t.Fatalf("expected ErrHarnessStaleRun while round 2 active, got %v", err)
+		}
+
+		snap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+		if err != nil {
+			t.Fatalf("get snapshot: %v", err)
+		}
+		if snap.State.ActiveRunID != "run-active-2" || snap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAReview {
+			t.Fatalf("expected active round 2 preserved, got %+v", snap.State)
+		}
+		events, err := s.EventsAfter(ctx, seqBefore, 10)
+		if err != nil {
+			t.Fatalf("events after: %v", err)
+		}
+		if len(events) != 0 {
+			t.Fatalf("expected 0 CDC events while round 2 active, got %d", len(events))
+		}
+	})
+
+	t.Run("matching MarkNeedsYouIfMatches transitions QA_PASS to NEEDS_YOU once", func(t *testing.T) {
+		sid := seedHarnessReviewSession(t, s, "proj-fenced-needs-you")
+
+		round1, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-ny-match",
+			Stage:     sqlitestore.HarnessStageQA,
+			Revision:  "rev-ny",
+		})
+		if err != nil {
+			t.Fatalf("acquire: %v", err)
+		}
+		if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+			SessionID:        sid,
+			RunID:            "run-ny-match",
+			QARoundID:        round1.ID,
+			ExpectedRevision: "rev-ny",
+			Status:           sqlitestore.HarnessRoundStatusPass,
+			Summary:          "pass",
+		}); err != nil {
+			t.Fatalf("complete: %v", err)
+		}
+
+		nyState, err := s.MarkNeedsYouIfMatches(ctx, sqlitestore.MarkNeedsYouIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-ny-match",
+			ExpectedQARoundID: round1.ID,
+			ExpectedRevision:  "rev-ny",
+			Reason:            "worktree unreadable",
+			ViolatingFiles:    []string{"broken.go"},
+		})
+		if err != nil {
+			t.Fatalf("MarkNeedsYouIfMatches: %v", err)
+		}
+		if nyState.ReviewStatus != sqlitestore.HarnessReviewStatusNeedsYou ||
+			nyState.NeedsYouReason != "worktree unreadable" ||
+			len(nyState.ViolatingFiles) != 1 ||
+			nyState.ViolatingFiles[0] != "broken.go" {
+			t.Fatalf("unexpected NEEDS_YOU state: %+v", nyState)
+		}
+
+		// Follow-up MarkStaleIfMatches must fail because status is now NEEDS_YOU, not QA_PASS.
+		if _, err := s.MarkStaleIfMatches(ctx, sqlitestore.MarkStaleIfMatchesInput{
+			SessionID:         sid,
+			ExpectedRunID:     "run-ny-match",
+			ExpectedQARoundID: round1.ID,
+			ExpectedRevision:  "rev-ny",
+			CurrentRevision:   "rev-other",
+			Reason:            "should not overwrite NEEDS_YOU",
+		}); !errors.Is(err, sqlitestore.ErrHarnessStaleRun) {
+			t.Fatalf("expected ErrHarnessStaleRun after NEEDS_YOU, got %v", err)
+		}
+	})
 }

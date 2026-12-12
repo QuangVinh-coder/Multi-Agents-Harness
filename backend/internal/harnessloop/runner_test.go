@@ -76,6 +76,101 @@ func TestComputeWorktreeRevision_CleanAndDirtyStability(t *testing.T) {
 	require.Equal(t, headSHA, revRestored)
 }
 
+func TestComputeWorktreeRevision_TempIndexPreservesRealIndexAndIgnoresGitignored(t *testing.T) {
+	ctx := context.Background()
+	repoDir := t.TempDir()
+
+	runGit(t, repoDir, "init")
+	runGit(t, repoDir, "config", "user.email", "test@example.com")
+	runGit(t, repoDir, "config", "user.name", "Test User")
+
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, ".gitignore"), []byte("*.ignored\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "main.txt"), []byte("base\n"), 0o644))
+	runGit(t, repoDir, "add", ".gitignore", "main.txt")
+	runGit(t, repoDir, "commit", "-m", "init")
+	headSHA := strings.TrimSpace(runGit(t, repoDir, "rev-parse", "HEAD"))
+
+	// Ignored file alone must keep the worktree clean.
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "noise.ignored"), []byte("ignore me\n"), 0o644))
+	revIgnoredOnly, dirty, err := ComputeWorktreeRevision(ctx, repoDir)
+	require.NoError(t, err)
+	require.False(t, dirty)
+	require.Equal(t, headSHA, revIgnoredOnly)
+
+	// Stage a file in the real index, then leave another unstaged file modified.
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "staged.txt"), []byte("staged-v1\n"), 0o644))
+	runGit(t, repoDir, "add", "staged.txt")
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "main.txt"), []byte("unstaged-v1\n"), 0o644))
+
+	cachedBefore := strings.TrimSpace(runGit(t, repoDir, "diff", "--cached", "--name-only"))
+	require.Equal(t, "staged.txt", cachedBefore)
+
+	wtSnap, err := captureWorktreeSnapshot(ctx, repoDir)
+	require.NoError(t, err)
+	require.True(t, wtSnap.Dirty)
+	require.Equal(t, computeCanonicalSnapRevision(wtSnap.HeadSHA, wtSnap.TreeSHA), wtSnap.Revision)
+
+	rev, dirty, err := ComputeWorktreeRevision(ctx, repoDir)
+	require.NoError(t, err)
+	require.True(t, dirty)
+	require.Equal(t, wtSnap.Revision, rev)
+
+	// Real .git/index must remain untouched (main.txt must NOT become staged).
+	cachedAfter := strings.TrimSpace(runGit(t, repoDir, "diff", "--cached", "--name-only"))
+	require.Equal(t, "staged.txt", cachedAfter)
+
+	// Changing ignored file content must not change the canonical snapshot.
+	require.NoError(t, os.WriteFile(filepath.Join(repoDir, "noise.ignored"), []byte("different ignored\n"), 0o644))
+	rev2, dirty, err := ComputeWorktreeRevision(ctx, repoDir)
+	require.NoError(t, err)
+	require.True(t, dirty)
+	require.Equal(t, rev, rev2)
+}
+
+func TestCheckAllowed_EnforceTreeDiffScope(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	runGit(t, dir, "config", "user.email", "diff@example.com")
+	runGit(t, dir, "config", "user.name", "Diff Test")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "allowed"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "forbidden"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "allowed", "a.txt"), []byte("a\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "allowed", "del.txt"), []byte("del\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "forbidden", "old.txt"), []byte("old\n"), 0o644))
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "base")
+	baseSHA := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+
+	// 1. Modify + delete + untracked inside allowed/ -> PASS
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "allowed", "a.txt"), []byte("a-mod\n"), 0o644))
+	require.NoError(t, os.Remove(filepath.Join(dir, "allowed", "del.txt")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "allowed", "new.txt"), []byte("new\n"), 0o644))
+
+	snap1, err := captureWorktreeSnapshot(ctx, dir)
+	require.NoError(t, err)
+	res, err := EnforceTreeDiffScope(ctx, dir, baseSHA, snap1.TreeSHA, "allowed")
+	require.NoError(t, err)
+	require.Empty(t, res.ViolatingFiles)
+	require.ElementsMatch(t, []string{"allowed/a.txt", "allowed/del.txt", "allowed/new.txt"}, res.ChangedFiles)
+
+	// 2. Rename from forbidden/old.txt -> allowed/moved.txt must violate scope on old path.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "allowed", "moved.txt"), []byte("old\n"), 0o644))
+	require.NoError(t, os.Remove(filepath.Join(dir, "forbidden", "old.txt")))
+
+	snap2, err := captureWorktreeSnapshot(ctx, dir)
+	require.NoError(t, err)
+	res, err = EnforceTreeDiffScope(ctx, dir, baseSHA, snap2.TreeSHA, "allowed")
+	require.ErrorIs(t, err, ErrScopeViolation)
+	require.Equal(t, []string{"forbidden/old.txt"}, res.ViolatingFiles)
+
+	// 3. READ_ONLY scope forbids any tree diff.
+	res, err = EnforceTreeDiffScope(ctx, dir, baseSHA, snap1.TreeSHA, "READ_ONLY")
+	require.ErrorIs(t, err, ErrScopeViolation)
+	require.ElementsMatch(t, []string{"allowed/a.txt", "allowed/del.txt", "allowed/new.txt"}, res.ViolatingFiles)
+}
+
 func TestRunLintTest_PassAndFail(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

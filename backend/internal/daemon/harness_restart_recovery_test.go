@@ -1,11 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
@@ -1468,6 +1474,7 @@ type fakeGrantConfigSessionService struct {
 	sendNotRun    bool
 	restoreCalls  []sessionsvc.RestoreSettings
 	resumeCalls   int
+	sentMessages  []string
 	sentWithState []struct {
 		harness domain.AgentHarness
 		model   string
@@ -1508,12 +1515,13 @@ func (f *fakeGrantConfigSessionService) ResumeAgent(_ context.Context, _ domain.
 	return sessionsvc.ResumeAgentOutcome{Session: f.sess}, nil
 }
 
-func (f *fakeGrantConfigSessionService) Send(_ context.Context, _ domain.SessionID, _ string, _ *ports.SpawnAttachment) error {
+func (f *fakeGrantConfigSessionService) Send(_ context.Context, _ domain.SessionID, msg string, _ *ports.SpawnAttachment) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.sendNotRun {
 		return errors.New("session agent is not running")
 	}
+	f.sentMessages = append(f.sentMessages, msg)
 	f.sentWithState = append(f.sentWithState, struct {
 		harness domain.AgentHarness
 		model   string
@@ -1933,4 +1941,332 @@ func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t 
 	if orphanSnap.State.ReviewStatus != sqlitestore.HarnessReviewStatusNeedsYou || orphanSnap.State.NeedsYouReason == "" {
 		t.Fatalf("expected NEEDS_YOU with reason for missing parent link, got %+v", orphanSnap.State)
 	}
+}
+
+func TestHarnessRestartRecovery_AfterLintRecordedBeforeQA_RecoversOnceAndBlocksDuplicates(t *testing.T) {
+	runCase := func(t *testing.T, mode string) {
+		t.Helper()
+		ctx := context.Background()
+		st, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatalf("openStore: %v", err)
+		}
+		t.Cleanup(func() { _ = st.Close() })
+
+		worktree, baseRev := initTestGitWorktree(t)
+		now := time.Now().UTC()
+		if err := st.UpsertProject(ctx, domain.ProjectRecord{ID: "proj-lint-rec", Path: worktree, RegisteredAt: now}); err != nil {
+			t.Fatalf("UpsertProject: %v", err)
+		}
+		if err := st.SetProjectHarnessCommands(ctx, "proj-lint-rec", "echo lint", "echo test"); err != nil {
+			t.Fatalf("SetProjectHarnessCommands: %v", err)
+		}
+		if _, err := st.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+			ScopeType: sqlitestore.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "codex", Model: "gpt-6.2-sol",
+		}); err != nil {
+			t.Fatalf("UpsertRoleConfig EXECUTOR: %v", err)
+		}
+		if _, err := st.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+			ScopeType: sqlitestore.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-6-luna",
+		}); err != nil {
+			t.Fatalf("UpsertRoleConfig TESTER: %v", err)
+		}
+
+		parentRec, err := st.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: "proj-lint-rec",
+			Kind:      domain.KindOrchestrator,
+			Harness:   domain.HarnessAgy,
+			Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+			CreatedAt: now,
+			UpdatedAt: now,
+			Metadata:  domain.SessionMetadata{WorkspacePath: worktree, Model: "gemini-4-hydrogen"},
+		})
+		if err != nil {
+			t.Fatalf("create parent: %v", err)
+		}
+		workerRec, err := st.CreateSession(ctx, domain.SessionRecord{
+			ProjectID:       "proj-lint-rec",
+			ParentSessionID: parentRec.ID,
+			Kind:            domain.KindWorker,
+			Harness:         domain.HarnessCodex,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+			Metadata:        domain.SessionMetadata{WorkspacePath: worktree, Model: "gpt-6.2-sol"},
+		})
+		if err != nil {
+			t.Fatalf("create worker: %v", err)
+		}
+
+		if _, err := st.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+			SessionID:    workerRec.ID,
+			Scope:        "READ_ONLY",
+			Role:         "EXECUTOR",
+			Model:        "gpt-6.2-sol",
+			OwnerOLID:    "OL-2026-12-11-QA1",
+			Phase:        sqlitestore.HarnessPhase2,
+			BaseRevision: baseRev,
+		}); err != nil {
+			t.Fatalf("UpsertHarnessGrant: %v", err)
+		}
+		approved, err := st.ApproveHarnessGrantWithBaseRevision(ctx, workerRec.ID, "approved", baseRev)
+		if err != nil {
+			t.Fatalf("ApproveHarnessGrantWithBaseRevision: %v", err)
+		}
+
+		// Boot 1: claim dispatch and record LINT round before QA opens.
+		svc := &fakeGrantConfigSessionService{
+			sess: domain.Session{
+				SessionRecord: domain.SessionRecord{
+					ID:       parentRec.ID,
+					Harness:  domain.HarnessAgy,
+					Activity: domain.Activity{State: domain.ActivityIdle},
+					Metadata: domain.SessionMetadata{Model: "gemini-4-hydrogen"},
+				},
+			},
+		}
+		dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", slog.New(slog.DiscardHandler))
+
+		const preBootRunID = "run-preboot-lint-1"
+		if _, err := st.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID:        workerRec.ID,
+			RunID:            preBootRunID,
+			Stage:            sqlitestore.HarnessStageLint,
+			Revision:         baseRev,
+			PID:              91919,
+			LintCmd:          "echo lint",
+			TestCmd:          "echo test",
+			ExecutorProvider: "codex",
+			ExecutorModel:    "gpt-6.2-sol",
+			ReviewerProvider: "codex",
+			ReviewerModel:    "gpt-6-luna",
+		}); err != nil {
+			t.Fatalf("AcquireHarnessRun(LINT): %v", err)
+		}
+		if mode == "lint_pass" {
+			if _, err := st.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+				SessionID:        workerRec.ID,
+				RunID:            preBootRunID,
+				ExpectedRevision: baseRev,
+				Status:           sqlitestore.HarnessRoundStatusPass,
+				Summary:          "lint passed before restart",
+			}); err != nil {
+				t.Fatalf("CompleteHarnessRun(LINT PASS): %v", err)
+			}
+		}
+
+		// Simulate daemon restart into Boot 2 with exited parent chat.
+		svc.mu.Lock()
+		svc.sess.Activity.State = domain.ActivityExited
+		svc.sendNotRun = true
+		svc.mu.Unlock()
+
+		var (
+			qaMu        sync.Mutex
+			qaRequests  []harnessloop.QARequest
+			qaStartedCh = make(chan harnessloop.QARequest, 2)
+			releaseQA   = make(chan struct{})
+		)
+		coord := &harnessloop.Coordinator{
+			Store: st,
+			ConfirmRunStoppedFn: func(_ context.Context, _ sqlitestore.HarnessReviewState) (bool, string) {
+				return true, ""
+			},
+			RunLintFn: func(_ context.Context, _, _, _ string, _ time.Duration, _ func(int)) (harnessloop.LintTestResult, error) {
+				return harnessloop.LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+			DefaultAutoQAFn: func(_ context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
+				qaMu.Lock()
+				qaRequests = append(qaRequests, req)
+				qaMu.Unlock()
+				qaStartedCh <- req
+				<-releaseQA
+				return harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass, Summary: "qa passed once"}, nil
+			},
+		}
+
+		preBoot, err := coord.CaptureStartupRuns(ctx)
+		if err != nil {
+			t.Fatalf("CaptureStartupRuns: %v", err)
+		}
+		if _, err := coord.ReconcileCapturedRuns(ctx, preBoot); err != nil {
+			t.Fatalf("ReconcileCapturedRuns: %v", err)
+		}
+
+		// Grant must be preserved with no re-approval required.
+		grantBoot2, err := st.GetHarnessGrant(ctx, workerRec.ID)
+		if err != nil {
+			t.Fatalf("GetHarnessGrant boot-2: %v", err)
+		}
+		if grantBoot2.ApprovalStatus != sqlitestore.HarnessGrantRunning ||
+			grantBoot2.OwnerOLID != approved.OwnerOLID ||
+			grantBoot2.BaseRevision != baseRev ||
+			grantBoot2.QADispatchToken != approved.QADispatchToken {
+			t.Fatalf("grant was not preserved across restart: got=%+v wantToken=%q", grantBoot2, approved.QADispatchToken)
+		}
+
+		recoverPendingGrantQAs(ctx, st, svc, "boot-2", slog.New(slog.DiscardHandler))
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			svc.mu.Lock()
+			got := len(svc.sentMessages)
+			svc.mu.Unlock()
+			if got >= 2 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+
+		// Duplicate recovery/dispatch in boot-2 must not send another wake.
+		dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-2", slog.New(slog.DiscardHandler))
+		recoverPendingGrantQAs(ctx, st, svc, "boot-2", slog.New(slog.DiscardHandler))
+		time.Sleep(40 * time.Millisecond)
+
+		svc.mu.Lock()
+		msgs := append([]string(nil), svc.sentMessages...)
+		svc.mu.Unlock()
+		if len(msgs) != 2 {
+			t.Fatalf("expected exactly 1 boot-1 wake and 1 boot-2 recovery wake, got %d (%v)", len(msgs), msgs)
+		}
+		if !strings.Contains(msgs[1], string(workerRec.ID)) || !strings.Contains(msgs[1], baseRev) {
+			t.Fatalf("expected recovery wake to include exact sessionId %s and revision %s, got %q", workerRec.ID, baseRev, msgs[1])
+		}
+
+		// Mount HarnessReviewController to test `ao harness-review run`, 409 HARNESS_RUN_BUSY, and late stale verdicts.
+		r := chi.NewRouter()
+		r.Use(caller.Middleware)
+		ctrl := &controllers.HarnessReviewController{Store: st, Coordinator: coord}
+		ctrl.Register(r)
+
+		postRun := func(fromAgent bool) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodPost, "/sessions/"+string(workerRec.ID)+"/harness-review/run", bytes.NewReader([]byte(`{}`)))
+			req.Header.Set("Content-Type", "application/json")
+			if fromAgent {
+				req.Header.Set(caller.Header, string(parentRec.ID))
+			}
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			return rec
+		}
+
+		type runResp struct {
+			code int
+			body string
+		}
+		runDone := make(chan runResp, 1)
+		go func() {
+			rec := postRun(true)
+			runDone <- runResp{code: rec.Code, body: rec.Body.String()}
+		}()
+
+		var activeReq harnessloop.QARequest
+		select {
+		case activeReq = <-qaStartedCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for QA to start after boot-2 recovery")
+		}
+		if activeReq.SessionID != workerRec.ID || activeReq.Revision != baseRev || activeReq.QARoundID == "" {
+			close(releaseQA)
+			t.Fatalf("unexpected QA request identity: %+v (want session=%s rev=%s)", activeReq, workerRec.ID, baseRev)
+		}
+
+		// Duplicate non-agent trigger while QA is active must return 409 HARNESS_RUN_BUSY.
+		busyRec := postRun(false)
+		if busyRec.Code != http.StatusConflict || !strings.Contains(busyRec.Body.String(), "HARNESS_RUN_BUSY") {
+			close(releaseQA)
+			t.Fatalf("expected 409 HARNESS_RUN_BUSY while QA active, got %d %s", busyRec.Code, busyRec.Body.String())
+		}
+		// Duplicate agent trigger (`ao harness-review run`) while QA is active must coalesce without starting another QA.
+		coalesceRec := postRun(true)
+		if coalesceRec.Code != http.StatusOK {
+			close(releaseQA)
+			t.Fatalf("expected 200 coalesce while QA active, got %d %s", coalesceRec.Code, coalesceRec.Body.String())
+		}
+
+		// Late stale verdicts (stale runId, stale qaRoundId, stale expectedRevision) must return 409 HARNESS_STALE_RUN.
+		postQA := func(runID, qaRoundID, expectedRev, status string) *httptest.ResponseRecorder {
+			payload, _ := json.Marshal(map[string]any{
+				"runId":            runID,
+				"qaRoundId":        qaRoundID,
+				"expectedRevision": expectedRev,
+				"status":           status,
+				"summary":          "stale fail",
+			})
+			req := httptest.NewRequest(http.MethodPost, "/sessions/"+string(workerRec.ID)+"/harness-review/qa-submit", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			return rec
+		}
+		for _, staleCase := range []struct {
+			name, runID, qaRoundID, rev string
+		}{
+			{"stale_run_id", preBootRunID, activeReq.QARoundID, baseRev},
+			{"stale_qa_round_id", activeReq.RunID, string(workerRec.ID) + ":LINT:" + baseRev + ":1", baseRev},
+			{"stale_expected_revision", activeReq.RunID, activeReq.QARoundID, "deadbeef0000"},
+		} {
+			sRec := postQA(staleCase.runID, staleCase.qaRoundID, staleCase.rev, "QA_FAIL")
+			if sRec.Code != http.StatusConflict || !strings.Contains(sRec.Body.String(), "HARNESS_STALE_RUN") {
+				close(releaseQA)
+				t.Fatalf("%s: expected 409 HARNESS_STALE_RUN, got %d %s", staleCase.name, sRec.Code, sRec.Body.String())
+			}
+		}
+
+		close(releaseQA)
+		select {
+		case res := <-runDone:
+			if res.code != http.StatusOK {
+				t.Fatalf("expected 200 from recovered run, got %d %s", res.code, res.body)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for recovered TriggerReview completion")
+		}
+
+		// Duplicate `ao harness-review run` after QA_PASS must return existing snapshot without re-running QA.
+		dupAfterPass := postRun(true)
+		if dupAfterPass.Code != http.StatusOK {
+			t.Fatalf("expected 200 idempotent snapshot after QA_PASS, got %d %s", dupAfterPass.Code, dupAfterPass.Body.String())
+		}
+		// Subsequent boot recovery must not wake again.
+		recoverPendingGrantQAs(ctx, st, svc, "boot-3", slog.New(slog.DiscardHandler))
+		time.Sleep(40 * time.Millisecond)
+
+		qaMu.Lock()
+		gotQACalls := len(qaRequests)
+		qaMu.Unlock()
+		if gotQACalls != 1 {
+			t.Fatalf("expected QA to run ONCE across restart recovery and duplicates, got %d", gotQACalls)
+		}
+
+		finalSnap, err := st.GetHarnessReviewSnapshot(ctx, workerRec.ID)
+		if err != nil {
+			t.Fatalf("GetHarnessReviewSnapshot: %v", err)
+		}
+		if finalSnap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass ||
+			finalSnap.State.QAFailCount != 0 ||
+			finalSnap.State.LintAttempts != 0 {
+			t.Fatalf("unexpected final review state/counters: %+v", finalSnap.State)
+		}
+		finalGrant, err := st.GetHarnessGrant(ctx, workerRec.ID)
+		if err != nil {
+			t.Fatalf("GetHarnessGrant final: %v", err)
+		}
+		if finalGrant.QADispatchStatus != sqlitestore.HarnessQADispatchReviewStarted ||
+			finalGrant.ApprovalStatus != sqlitestore.HarnessGrantRunning ||
+			finalGrant.OwnerOLID != approved.OwnerOLID {
+			t.Fatalf("unexpected final grant state: %+v", finalGrant)
+		}
+		svc.mu.Lock()
+		finalWakeCount := len(svc.sentMessages)
+		svc.mu.Unlock()
+		if finalWakeCount != 2 {
+			t.Fatalf("expected no wake after QA_PASS, got %d wakes", finalWakeCount)
+		}
+	}
+
+	t.Run("restart_after_LINT_PASS_before_QA_opened", func(t *testing.T) {
+		runCase(t, "lint_pass")
+	})
+	t.Run("restart_after_LINT_interrupted_before_QA_opened", func(t *testing.T) {
+		runCase(t, "lint_interrupted")
+	})
 }

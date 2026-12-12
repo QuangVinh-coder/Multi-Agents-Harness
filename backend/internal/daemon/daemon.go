@@ -1392,9 +1392,11 @@ func Run(buildVersion string) (retErr error) {
 		DefaultVerifyQARealAppFn: buildHarnessVerifyQARealAppFn(store),
 	}
 	fullAutoMgr := &harnessloop.FullAutoManager{
-		Store:           store,
-		Coordinator:     harnessCoord,
-		MergeBranchesFn: buildHarnessMergeBranchesFn(store, log),
+		Store:       store,
+		Coordinator: harnessCoord,
+		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req harnessloop.InitialExecRequest) error {
+			return buildHarnessMergeBranchesFn(store, log, harnessMergeResolution{request: req, runExecutor: harnessCoord.DefaultInitialExecFn})(ctx, projectID, readyWorktrees)
+		},
 	}
 	preBootHarnessRuns, harnessSnapErr := harnessCoord.CaptureStartupRuns(ctx)
 	if harnessSnapErr != nil {
@@ -1656,14 +1658,14 @@ func Run(buildVersion string) (retErr error) {
 		Devices:                  deviceSvc,
 		SessionCapabilities:      browserAuthority,
 		ShellPreviewCapabilities: shellTermSvc,
-		HarnessGrants: store,
+		HarnessGrants:            store,
 		OnHarnessGrantApproved: func(ctx context.Context, sid string) {
 			dispatchPendingGrantQA(ctx, store, sessionSvc, domain.SessionID(sid), harnessGrantBootID(cfg.AppRunID), log)
 		},
-		HarnessReviewStore:       store,
-		HarnessReview:            harnessCoord,
-		HarnessFullAuto:          fullAutoMgr,
-		HarnessEvents:            cdcPipe.Broadcaster,
+		HarnessReviewStore: store,
+		HarnessReview:      harnessCoord,
+		HarnessFullAuto:    fullAutoMgr,
+		HarnessEvents:      cdcPipe.Broadcaster,
 	})
 	if err != nil {
 		stop()
@@ -2633,7 +2635,10 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 			}
 		}
 		var b strings.Builder
-		if readOnlyAudit {
+		if len(req.MergeConflictFiles) > 0 {
+			fmt.Fprintf(&b, "Resolve the current Git merge in this integration worktree. Edit only these existing conflicted files: %q.\n", req.MergeConflictFiles)
+			b.WriteString("Preserve the intended behavior of both branches. Leave any conflict you cannot resolve confidently in place. Do not stage, commit, abort, change branches, or edit other files. Stop when done so Harness can check the result. The task description below is context for resolving the conflicts.\n")
+		} else if readOnlyAudit {
 			b.WriteString("Run this task in READ-ONLY audit mode (scope: READ_ONLY, adapter-enforced read-only sandbox).\n")
 			b.WriteString("The adapter sandbox blocks all workspace file writes. Follow the task instructions literally and report the actual command/tool results.\n")
 		} else {
@@ -2651,7 +2656,9 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 		if taskPrompt != "" {
 			fmt.Fprintf(&b, "Task instructions:\n%s\n", taskPrompt)
 		}
-		if readOnlyAudit {
+		if len(req.MergeConflictFiles) > 0 {
+			b.WriteString("Stop after resolving the listed conflicts. Harness runs lint, tests and independent QA.")
+		} else if readOnlyAudit {
 			b.WriteString("Complete the read-only inspection/verification, report findings via `ao report --done --note \"<summary>\"` (or `ao report --needs-input --note \"<reason>\"` if blocked), and stop.")
 		} else {
 			b.WriteString("Verify required connectors are available in this session before editing; if any required connector is missing or unauthenticated, report it via `ao report --needs-input --note \"<reason>\"` and stop.\n")
@@ -2753,7 +2760,7 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 	}
 }
 
-func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger) func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string) error {
+func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger, resolution ...harnessMergeResolution) func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string) error {
 	return func(ctx context.Context, projectID domain.ProjectID, _ []string) error {
 		if store == nil {
 			return nil
@@ -2762,23 +2769,72 @@ func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger) func(ctx
 		if err != nil || snap.Run == nil {
 			return err
 		}
-		targetWT := ""
+		var targetWT string
+		var integrationSessionID domain.SessionID
+		locked := len(resolution) > 0
 		for _, it := range snap.Items {
-			if it.IsIntegration && strings.TrimSpace(it.WorktreePath) != "" {
-				targetWT = filepath.Clean(strings.TrimSpace(it.WorktreePath))
+			if it.IsIntegration {
+				integrationSessionID = it.SessionID
+				if strings.TrimSpace(it.WorktreePath) != "" {
+					targetWT = filepath.Clean(strings.TrimSpace(it.WorktreePath))
+				}
 				break
 			}
 		}
+		if locked && (integrationSessionID != resolution[0].request.SessionID || targetWT != filepath.Clean(resolution[0].request.WorktreePath)) {
+			return errors.New("integration target changed after acquiring the worktree lock")
+		}
+		if locked && harnessloop.IsReadOnlyAuditScope(resolution[0].request.Scope) {
+			return errors.New("integration merge requires a writable Grant")
+		}
 		if targetWT == "" {
-			if proj, ok, pErr := store.GetProject(ctx, string(projectID)); pErr == nil && ok && strings.TrimSpace(proj.Path) != "" {
-				targetWT = filepath.Clean(strings.TrimSpace(proj.Path))
+			reason := fmt.Sprintf("integration target worktree not found for project %s", projectID)
+			if !locked && integrationSessionID != "" {
+				_, _ = store.MarkNeedsYou(ctx, integrationSessionID, reason, nil)
 			}
+			return fmt.Errorf("%s", reason)
 		}
-		if targetWT == "" {
-			return fmt.Errorf("integration target worktree not found for project %s", projectID)
+		statusCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "status", "--porcelain")
+		statusOut, sErr := statusCmd.CombinedOutput()
+		if sErr != nil {
+			reason := fmt.Sprintf("cannot inspect integration worktree %s before merge: %v (%s)", targetWT, sErr, strings.TrimSpace(string(statusOut)))
+			if !locked && integrationSessionID != "" {
+				_, _ = store.MarkNeedsYou(ctx, integrationSessionID, reason, nil)
+			}
+			return fmt.Errorf("%s", reason)
 		}
+		if strings.TrimSpace(string(statusOut)) != "" {
+			reason := fmt.Sprintf("integration worktree %s has uncommitted changes; clean or commit before merging completed branches", targetWT)
+			if !locked && integrationSessionID != "" {
+				_, _ = store.MarkNeedsYou(ctx, integrationSessionID, reason, nil)
+			}
+			return fmt.Errorf("%s", reason)
+		}
+		headCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "rev-parse", "HEAD")
+		headOut, hErr := headCmd.CombinedOutput()
+		if hErr != nil {
+			reason := fmt.Sprintf("cannot resolve integration worktree HEAD %s: %v (%s)", targetWT, hErr, strings.TrimSpace(string(headOut)))
+			if !locked && integrationSessionID != "" {
+				_, _ = store.MarkNeedsYou(ctx, integrationSessionID, reason, nil)
+			}
+			return fmt.Errorf("%s", reason)
+		}
+		preMergeHEAD := strings.TrimSpace(string(headOut))
+		rollbackToPreMergeHEAD := func() error {
+			resetCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "reset", "--keep", preMergeHEAD)
+			if resetOut, rErr := resetCmd.CombinedOutput(); rErr != nil {
+				return fmt.Errorf("reset %s to pre-merge HEAD %s failed: %v (%s)", targetWT, preMergeHEAD, rErr, strings.TrimSpace(string(resetOut)))
+			}
+			return nil
+		}
+
 		seenCommits := map[string]struct{}{}
+		mergedAny := false
+		attemptsRemaining := 2
 		for _, it := range snap.Items {
+			if locked && resolution[0].request.ShouldStop != nil && resolution[0].request.ShouldStop() {
+				return harnessloop.ErrCutoffReached
+			}
 			if it.IsIntegration || it.Status != sqlitestore.FullAutoItemDone {
 				continue
 			}
@@ -2792,10 +2848,16 @@ func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger) func(ctx
 			}
 			commitSHA := strings.TrimSpace(it.HandoffRevision)
 			if commitSHA == "" {
+				if mergedAny {
+					_ = rollbackToPreMergeHEAD()
+				}
 				return fmt.Errorf("handoff revision is empty for completed item %s (%s)", it.SessionID, wt)
 			}
 			catCmd := exec.CommandContext(ctx, "git", "-C", wt, "cat-file", "-e", commitSHA+"^{commit}")
 			if out, cErr := catCmd.CombinedOutput(); cErr != nil {
+				if mergedAny {
+					_ = rollbackToPreMergeHEAD()
+				}
 				return fmt.Errorf("invalid handoff revision %q for item %s (%s): %v (%s)", commitSHA, it.SessionID, wt, cErr, strings.TrimSpace(string(out)))
 			}
 			if _, ok := seenCommits[commitSHA]; ok {
@@ -2805,20 +2867,150 @@ func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger) func(ctx
 			if targetCatErr := exec.CommandContext(ctx, "git", "-C", targetWT, "cat-file", "-e", commitSHA+"^{commit}").Run(); targetCatErr != nil {
 				fetchCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "fetch", wt, commitSHA)
 				if out, fErr := fetchCmd.CombinedOutput(); fErr != nil {
+					if mergedAny {
+						_ = rollbackToPreMergeHEAD()
+					}
 					return fmt.Errorf("fetch %s (%s) into %s failed: %v (%s)", wt, commitSHA, targetWT, fErr, strings.TrimSpace(string(out)))
 				}
 			}
+			branchName := resolveMergeSourceBranch(ctx, store, it.SessionID, wt)
 			mergeCmd := exec.CommandContext(ctx, "git", "-C", targetWT, "merge", "--no-edit", commitSHA)
 			if out, mErr := mergeCmd.CombinedOutput(); mErr != nil {
+				conflictedFiles := listConflictedFiles(ctx, targetWT)
+				reason := formatMergeConflictReason(branchName, it.SessionID, commitSHA, conflictedFiles, string(out), mErr)
+				var resolveErr error
+				if locked && resolution[0].runExecutor != nil && len(conflictedFiles) > 0 {
+					var abortSafe bool
+					abortSafe, resolveErr = resolveHarnessMergeConflict(ctx, resolution[0], commitSHA, &attemptsRemaining)
+					if resolveErr == nil {
+						mergedAny = true
+						continue
+					}
+					if !abortSafe {
+						return fmt.Errorf("%s; preserving integration changes for inspection: %w", reason, resolveErr)
+					}
+					reason = fmt.Sprintf("%s; %v", reason, resolveErr)
+				}
 				_ = exec.CommandContext(ctx, "git", "-C", targetWT, "merge", "--abort").Run()
-				return fmt.Errorf("merge %s (%s) into %s failed: %v (%s)", wt, commitSHA, targetWT, mErr, strings.TrimSpace(string(out)))
+				if rErr := rollbackToPreMergeHEAD(); rErr != nil {
+					reason = fmt.Sprintf("%s; rollback error: %v", reason, rErr)
+				} else if errors.Is(resolveErr, harnessloop.ErrCutoffReached) {
+					return resolveErr
+				}
+				if !locked && integrationSessionID != "" {
+					_, _ = store.MarkNeedsYou(ctx, integrationSessionID, reason, conflictedFiles)
+				}
+				return fmt.Errorf("%s", reason)
 			}
+			mergedAny = true
 			if log != nil {
-				log.Info("harness full auto merged handoff revision", "projectId", projectID, "sessionId", it.SessionID, "source", wt, "commit", commitSHA, "target", targetWT)
+				log.Info("harness full auto merged handoff revision", "projectId", projectID, "sessionId", it.SessionID, "branch", branchName, "source", wt, "commit", commitSHA, "target", targetWT)
 			}
 		}
 		return nil
 	}
+}
+
+func resolveMergeSourceBranch(ctx context.Context, store *sqlite.Store, sessionID domain.SessionID, wt string) string {
+	if store != nil {
+		if sess, found, err := store.GetSession(ctx, sessionID); err == nil && found {
+			if branch := strings.TrimSpace(sess.Metadata.Branch); branch != "" {
+				return branch
+			}
+		}
+	}
+	cmd := exec.CommandContext(ctx, "git", "-C", wt, "rev-parse", "--abbrev-ref", "HEAD")
+	if out, err := cmd.CombinedOutput(); err == nil {
+		branch := strings.TrimSpace(string(out))
+		if branch != "" && branch != "HEAD" {
+			return branch
+		}
+	}
+	return ""
+}
+
+func listConflictedFiles(ctx context.Context, worktreePath string) []string {
+	diffCmd := exec.CommandContext(ctx, "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U")
+	if out, err := diffCmd.CombinedOutput(); err == nil {
+		if files := splitNonEmptyUniqueLines(string(out)); len(files) > 0 {
+			return files
+		}
+	}
+	statusCmd := exec.CommandContext(ctx, "git", "-C", worktreePath, "status", "--porcelain")
+	out, err := statusCmd.CombinedOutput()
+	if err != nil {
+		return nil
+	}
+	return parsePorcelainConflictedPaths(string(out))
+}
+
+func splitNonEmptyUniqueLines(raw string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		clean := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
+func parsePorcelainConflictedPaths(raw string) []string {
+	var unmerged []string
+	var fallback []string
+	seenUnmerged := map[string]struct{}{}
+	seenFallback := map[string]struct{}{}
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if len(line) < 4 || strings.TrimSpace(line) == "" {
+			continue
+		}
+		code := line[:2]
+		path := strings.TrimSpace(line[3:])
+		if idx := strings.Index(path, " -> "); idx >= 0 {
+			path = strings.TrimSpace(path[idx+4:])
+		}
+		path = strings.Trim(path, "\"")
+		if path == "" {
+			continue
+		}
+		if _, ok := seenFallback[path]; !ok {
+			seenFallback[path] = struct{}{}
+			fallback = append(fallback, path)
+		}
+		switch code {
+		case "DD", "AU", "UD", "UA", "DU", "AA", "UU":
+			if _, ok := seenUnmerged[path]; !ok {
+				seenUnmerged[path] = struct{}{}
+				unmerged = append(unmerged, path)
+			}
+		}
+	}
+	if len(unmerged) > 0 {
+		return unmerged
+	}
+	return fallback
+}
+
+func formatMergeConflictReason(branchName string, sessionID domain.SessionID, commitSHA string, conflictedFiles []string, mergeOut string, mergeErr error) string {
+	targetDesc := fmt.Sprintf("session %s", sessionID)
+	if branchName != "" {
+		targetDesc = fmt.Sprintf("branch %s (session %s)", branchName, sessionID)
+	}
+	if len(conflictedFiles) > 0 {
+		return fmt.Sprintf("merge conflict merging %s commit %s into integration worktree; conflicting files: %s", targetDesc, commitSHA, strings.Join(conflictedFiles, ", "))
+	}
+	detail := strings.TrimSpace(mergeOut)
+	if detail == "" && mergeErr != nil {
+		detail = mergeErr.Error()
+	}
+	return fmt.Sprintf("merge conflict merging %s commit %s into integration worktree: %s", targetDesc, commitSHA, detail)
 }
 
 func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionService, log *slog.Logger) func(ctx context.Context, req harnessloop.FixRequest) error {
@@ -3166,7 +3358,15 @@ func dispatchPendingGrantQA(ctx context.Context, store *sqlite.Store, sessionSvc
 		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
 		return
 	}
-	if wakeErr := wakeParentChatForApprovedGrant(ctx, sessionSvc, orchID, sid, grant.BaseRevision, log); wakeErr != nil {
+	baseRev := strings.TrimSpace(grant.BaseRevision)
+	currentRev := ""
+	if snap, snapErr := store.GetHarnessReviewSnapshot(ctx, sid); snapErr == nil {
+		currentRev = strings.TrimSpace(snap.State.CurrentRevision)
+	}
+	if wakeErr := wakeParentChatForApprovedGrant(ctx, sessionSvc, orchID, sid, baseRev, currentRev, log); wakeErr != nil {
+		if ctx.Err() != nil {
+			return
+		}
 		if log != nil {
 			log.Warn("notify orchestrator after grant approval failed", "sessionId", sid, "orchestratorId", orchID, "err", wakeErr)
 		}
@@ -3175,10 +3375,16 @@ func dispatchPendingGrantQA(ctx context.Context, store *sqlite.Store, sessionSvc
 	}
 }
 
-func wakeParentChatForApprovedGrant(ctx context.Context, sessionSvc controllers.SessionService, orchID, sid domain.SessionID, baseRevision string, log *slog.Logger) error {
+func wakeParentChatForApprovedGrant(ctx context.Context, sessionSvc controllers.SessionService, orchID, sid domain.SessionID, baseRevision, currentRevision string, log *slog.Logger) error {
 	baseRev := strings.TrimSpace(baseRevision)
+	curRev := strings.TrimSpace(currentRevision)
+	if baseRev == "" {
+		baseRev = curRev
+	}
 	msg := fmt.Sprintf("Harness Grant approved for %s. Run `ao harness-review run %s` once to start independent read-only QA on the original card.", sid, sid)
-	if baseRev != "" {
+	if baseRev != "" && curRev != "" && curRev != baseRev {
+		msg = fmt.Sprintf("Harness Grant approved for %s (baseRevision: %s, revision: %s). Run `ao harness-review run %s` once to start independent read-only QA on the original card.", sid, baseRev, curRev, sid)
+	} else if baseRev != "" {
 		msg = fmt.Sprintf("Harness Grant approved for %s (baseRevision: %s). Run `ao harness-review run %s` once to start independent read-only QA on the original card.", sid, baseRev, sid)
 	}
 	liveOrch, getErr := sessionSvc.Get(ctx, orchID)

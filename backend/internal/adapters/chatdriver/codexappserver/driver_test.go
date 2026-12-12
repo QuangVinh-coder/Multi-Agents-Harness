@@ -1011,6 +1011,26 @@ func TestInstalledCodexVersionAugmentsNodePATHForNPMLauncher(t *testing.T) {
 }
 
 // Run under the production executable name so os.Executable identifies the AO pin.
+func TestCodexProcessEnvDoesNotInheritDesktopRuntimeWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows desktop routing")
+	}
+	for _, key := range []string{"CODEX_APP_RUNTIME_CLI_PATH", "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_WINDOWS_REGISTERED_CORE", "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY"} {
+		t.Setenv(key, "parent-desktop-only")
+	}
+	got := codexProcessEnv(context.Background(), "codex.exe", map[string]string{
+		"CODEX_HOME": "test-codex-home", "CODEX_PERMISSION_PROFILE": "read-only", "codex_app_tools_pipe_path": "overlay-desktop-only",
+	})
+	for _, entry := range got {
+		if strings.Contains(entry, "desktop-only") {
+			t.Fatalf("unexpected desktop routing in provider environment: %s", entry)
+		}
+	}
+	if envValue(got, "CODEX_HOME") != "test-codex-home" || envValue(got, "CODEX_PERMISSION_PROFILE") != "read-only" {
+		t.Fatal("provider home or permissions were removed")
+	}
+}
+
 func TestCodexProcessEnvPreservesDaemonPATH(t *testing.T) {
 	if os.Getenv("AO_TEST_CODEX_PATH_PIN") == "1" {
 		exe, err := os.Executable()

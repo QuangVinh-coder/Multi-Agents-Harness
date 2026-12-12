@@ -22,6 +22,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/sessionimport"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systemcheck"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
@@ -6223,4 +6224,168 @@ func (n *AttentionNotifications) UnmarshalJSON(data []byte) error {
 	n.enabledPresent = wire.Enabled != nil
 	n.MutedKinds = wire.MutedKinds
 	return nil
+}
+
+/* ---- harness grants, role configs & review loop ------------------------ */
+
+// ProjectHarnessCommandsPayload is the Owner-configured lint, test, and real-app
+// test command set for a project.
+type ProjectHarnessCommandsPayload struct {
+	LintCmd        string  `json:"lintCmd"`
+	TestCmd        string  `json:"testCmd"`
+	RealAppTestCmd *string `json:"realAppTestCmd,omitempty"`
+}
+
+// ListHarnessGrantsResponse is returned by GET /api/v1/harness/grants.
+type ListHarnessGrantsResponse struct {
+	Grants []store.HarnessGrant `json:"grants"`
+}
+
+// HarnessGrantUpsertRequest is the body of PUT /api/v1/sessions/{sessionId}/harness-grant.
+type HarnessGrantUpsertRequest struct {
+	Scope     string `json:"scope"`
+	Role      string `json:"role"`
+	Model     string `json:"model"`
+	OwnerOLID string `json:"ownerOlId"`
+	Phase     string `json:"phase"`
+}
+
+// HarnessGrantDecisionRequest is the optional body of POST
+// /api/v1/sessions/{sessionId}/harness-grant/approve and /reject.
+type HarnessGrantDecisionRequest struct {
+	Note string `json:"note,omitempty"`
+}
+
+// ListHarnessRoleConfigsQuery filters GET /api/v1/harness/role-configs.
+type ListHarnessRoleConfigsQuery struct {
+	ScopeType string `query:"scopeType,omitempty" description:"Optional scope type filter (e.g. APP, PROJECT, SESSION)."`
+	ScopeID   string `query:"scopeId,omitempty" description:"Optional scope identifier filter."`
+}
+
+// HarnessRoleFallbackDTO represents one fallback provider/model/effort entry in a role config.
+type HarnessRoleFallbackDTO struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Effort   string `json:"effort,omitempty"`
+}
+
+// HarnessRoleConfigDTO represents a persisted Harness role routing configuration.
+type HarnessRoleConfigDTO struct {
+	ScopeType string                   `json:"scopeType"`
+	ScopeID   string                   `json:"scopeId"`
+	Role      string                   `json:"role"`
+	Provider  string                   `json:"provider"`
+	Model     string                   `json:"model"`
+	Effort    string                   `json:"effort"`
+	Fallbacks []HarnessRoleFallbackDTO `json:"fallbacks"`
+	UpdatedAt time.Time                `json:"updatedAt"`
+}
+
+// ListHarnessRoleConfigsResponse is returned by GET /api/v1/harness/role-configs.
+type ListHarnessRoleConfigsResponse struct {
+	Configs []HarnessRoleConfigDTO `json:"configs"`
+}
+
+// UpsertHarnessRoleConfigRequest is the body of PUT /api/v1/harness/role-configs.
+type UpsertHarnessRoleConfigRequest struct {
+	ScopeType string                   `json:"scopeType"`
+	ScopeID   string                   `json:"scopeId"`
+	Role      string                   `json:"role"`
+	Provider  string                   `json:"provider"`
+	Model     string                   `json:"model"`
+	Effort    string                   `json:"effort,omitempty"`
+	Fallbacks []HarnessRoleFallbackDTO `json:"fallbacks,omitempty"`
+}
+
+// RunHarnessReviewRequest is the optional body of POST /api/v1/sessions/{sessionId}/harness-review/run.
+type RunHarnessReviewRequest struct {
+	ExecutorProvider string `json:"executorProvider,omitempty"`
+	ExecutorModel    string `json:"executorModel,omitempty"`
+	ReviewerProvider string `json:"reviewerProvider,omitempty"`
+	ReviewerModel    string `json:"reviewerModel,omitempty"`
+	Scope            string `json:"scope,omitempty"`
+	OwnerOLID        string `json:"ownerOlId,omitempty"`
+	ReadOnly         bool   `json:"readOnly,omitempty"`
+}
+
+// HarnessReviewFindingDTO represents one QA finding in a review submission or round.
+type HarnessReviewFindingDTO struct {
+	ACID        string `json:"acId"`
+	Evidence    string `json:"evidence"`
+	Scope       string `json:"scope"`
+	Severity    string `json:"severity,omitempty"`
+	Message     string `json:"message,omitempty"`
+	ID          string `json:"id,omitempty"`
+	Tier        string `json:"tier,omitempty"`
+	File        string `json:"file,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// SubmitHarnessQARequest is the body of POST /api/v1/sessions/{sessionId}/harness-review/qa-submit.
+type SubmitHarnessQARequest struct {
+	RunID            string                    `json:"runId,omitempty"`
+	QARoundID        string                    `json:"qaRoundId,omitempty"`
+	ExpectedRevision string                    `json:"expectedRevision,omitempty"`
+	Status           string                    `json:"status"`
+	Summary          string                    `json:"summary"`
+	Findings         []HarnessReviewFindingDTO `json:"findings,omitempty"`
+}
+
+// HarnessReviewStateDTO represents the current Harness review loop state for a session.
+type HarnessReviewStateDTO struct {
+	SessionID          domain.SessionID `json:"sessionId"`
+	ActiveRunID        string           `json:"activeRunId"`
+	ActiveQARoundID    string           `json:"activeQaRoundId,omitempty"`
+	ActivePID          int              `json:"activePid"`
+	ActivePIDStartedAt *time.Time       `json:"activePidStartedAt,omitempty"`
+	ActiveStage        string           `json:"activeStage"`
+	ReviewStatus       string           `json:"reviewStatus,omitempty"`
+	LintAttempts       int              `json:"lintAttempts"`
+	QAFailCount        int              `json:"qaFailCount"`
+	CurrentRevision    string           `json:"currentRevision"`
+	LastLintDigest     string           `json:"lastLintDigest"`
+	LintCmd            string           `json:"lintCmd"`
+	TestCmd            string           `json:"testCmd"`
+	EscalationLocked   bool             `json:"escalationLocked"`
+	StaleReason        string           `json:"staleReason,omitempty"`
+	StaleAt            *time.Time       `json:"staleAt,omitempty"`
+	NeedsYouReason     string           `json:"needsYouReason,omitempty"`
+	ViolatingFiles     []string         `json:"violatingFiles,omitempty"`
+	UpdatedAt          time.Time        `json:"updatedAt"`
+	ExecutorProvider   string           `json:"executorProvider,omitempty"`
+	ExecutorModel      string           `json:"executorModel,omitempty"`
+	ReviewerProvider   string           `json:"reviewerProvider,omitempty"`
+	ReviewerModel      string           `json:"reviewerModel,omitempty"`
+}
+
+// HarnessReviewRoundDTO represents one round of the Harness review loop.
+type HarnessReviewRoundDTO struct {
+	ID               string                    `json:"id"`
+	SessionID        domain.SessionID          `json:"sessionId"`
+	RunID            string                    `json:"runId"`
+	Stage            string                    `json:"stage"`
+	RoundNo          int                       `json:"roundNo"`
+	Revision         string                    `json:"revision"`
+	Status           string                    `json:"status"`
+	ExecutorProvider string                    `json:"executorProvider"`
+	ExecutorModel    string                    `json:"executorModel"`
+	ReviewerProvider string                    `json:"reviewerProvider"`
+	ReviewerModel    string                    `json:"reviewerModel"`
+	Summary          string                    `json:"summary"`
+	Findings         []HarnessReviewFindingDTO `json:"findings"`
+	LintOutput       string                    `json:"lintOutput,omitempty"`
+	StartedAt        time.Time                 `json:"startedAt"`
+	FinishedAt       *time.Time                `json:"finishedAt,omitempty"`
+}
+
+// HarnessReviewSnapshotDTO bundles the Harness review state and round history for a session.
+type HarnessReviewSnapshotDTO struct {
+	State  HarnessReviewStateDTO   `json:"state"`
+	Rounds []HarnessReviewRoundDTO `json:"rounds"`
+}
+
+// ListHarnessReviewsResponse is returned by GET /api/v1/harness/reviews.
+type ListHarnessReviewsResponse struct {
+	Reviews []HarnessReviewSnapshotDTO `json:"reviews"`
 }

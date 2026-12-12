@@ -577,14 +577,31 @@ type harnessGrantScanner interface {
 	Scan(dest ...any) error
 }
 
-func hasActiveOrPostGrantRoundTx(ctx context.Context, tx *sql.Tx, sessionID string, g HarnessGrant) (bool, error) {
-	var activeRunID string
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(active_run_id, '') FROM harness_review_states WHERE session_id = ?`, sessionID).Scan(&activeRunID)
+type postGrantReviewState struct {
+	hasActiveRun      bool
+	hasQAStartedOrRan bool
+}
+
+func inspectPostGrantReviewStateTx(ctx context.Context, tx *sql.Tx, sessionID string, g HarnessGrant) (postGrantReviewState, error) {
+	var (
+		activeRunID string
+		activeStage string
+	)
+	err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(active_run_id, ''), COALESCE(active_stage, '')
+		FROM harness_review_states
+		WHERE session_id = ?
+	`, sessionID).Scan(&activeRunID, &activeStage)
 	if err != nil && !stderrors.Is(err, sql.ErrNoRows) {
-		return false, errors.Errorf("check active review state for %s: %w", sessionID, err)
+		return postGrantReviewState{}, errors.Errorf("check active review state for %s: %w", sessionID, err)
 	}
+	var res postGrantReviewState
 	if strings.TrimSpace(activeRunID) != "" {
-		return true, nil
+		res.hasActiveRun = true
+		if isQAReviewStage(activeStage) {
+			res.hasQAStartedOrRan = true
+			return res, nil
+		}
 	}
 	since := g.UpdatedAt
 	if g.DecidedAt != nil && !g.DecidedAt.IsZero() {
@@ -594,11 +611,22 @@ func hasActiveOrPostGrantRoundTx(ctx context.Context, tx *sql.Tx, sessionID stri
 	if err := tx.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM harness_review_rounds
-		WHERE session_id = ? AND started_at >= ?
-	`, sessionID, since.UTC()).Scan(&count); err != nil {
-		return false, errors.Errorf("count post-grant review rounds for %s: %w", sessionID, err)
+		WHERE session_id = ? AND UPPER(stage) IN (?, ?) AND started_at >= ?
+	`, sessionID, HarnessStageQA, HarnessStageReview, since.UTC()).Scan(&count); err != nil {
+		return postGrantReviewState{}, errors.Errorf("count post-grant qa rounds for %s: %w", sessionID, err)
 	}
-	return count > 0, nil
+	if count > 0 {
+		res.hasQAStartedOrRan = true
+	}
+	return res, nil
+}
+
+func hasActiveOrPostGrantRoundTx(ctx context.Context, tx *sql.Tx, sessionID string, g HarnessGrant) (bool, error) {
+	ps, err := inspectPostGrantReviewStateTx(ctx, tx, sessionID, g)
+	if err != nil {
+		return false, err
+	}
+	return ps.hasActiveRun || ps.hasQAStartedOrRan, nil
 }
 
 // ClaimHarnessGrantQADispatch atomically claims a pending approved Grant's single QA wake for ownerBootID.
@@ -632,11 +660,11 @@ func (s *Store) ClaimHarnessGrantQADispatch(ctx context.Context, sessionID domai
 	if g.QADispatchStatus == HarnessQADispatchReviewStarted {
 		return g, false, nil
 	}
-	hasRound, err := hasActiveOrPostGrantRoundTx(ctx, tx, sid, g)
+	ps, err := inspectPostGrantReviewStateTx(ctx, tx, sid, g)
 	if err != nil {
 		return HarnessGrant{}, false, err
 	}
-	if hasRound {
+	if ps.hasQAStartedOrRan {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE harness_session_grants
 			SET qa_dispatch_status = ?, qa_dispatch_owner = '', updated_at = ?
@@ -652,6 +680,9 @@ func (s *Store) ClaimHarnessGrantQADispatch(ctx context.Context, sessionID domai
 			return HarnessGrant{}, false, err
 		}
 		return updated, false, nil
+	}
+	if ps.hasActiveRun {
+		return g, false, nil
 	}
 	if g.QADispatchStatus == HarnessQADispatchWaking && bootID != "" && g.QADispatchOwner == bootID {
 		return g, false, nil
@@ -759,8 +790,8 @@ func (s *Store) HasPostApprovalRoundOnRevision(ctx context.Context, sessionID do
 	if err := s.readDB.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		FROM harness_review_rounds
-		WHERE session_id = ? AND revision = ? AND started_at >= ?
-	`, sid, rev, since.UTC()).Scan(&count); err != nil {
+		WHERE session_id = ? AND revision = ? AND UPPER(stage) IN (?, ?) AND started_at >= ?
+	`, sid, rev, HarnessStageQA, HarnessStageReview, since.UTC()).Scan(&count); err != nil {
 		return false, errors.Errorf("check post-approval round for %s at %s: %w", sid, rev, err)
 	}
 	return count > 0, nil

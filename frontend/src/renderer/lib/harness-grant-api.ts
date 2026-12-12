@@ -120,7 +120,7 @@ export function effectiveReviewStage(state?: HarnessReviewState): HarnessReviewS
 	const status = (state.reviewStatus ?? "").trim();
 	const stage = (state.activeStage ?? "").trim();
 	if (status === "STALE" || stage === "STALE") return "STALE";
-	if (status === "NEEDS_YOU" || stage === "NEEDS_YOU") return "NEEDS_YOU";
+	if (status === "NEEDS_YOU" || stage === "NEEDS_YOU" || status === "LINT_FAIL" || stage === "LINT_FAIL") return "NEEDS_YOU";
 	return (stage || status || "IDLE") as HarnessReviewStage;
 }
 

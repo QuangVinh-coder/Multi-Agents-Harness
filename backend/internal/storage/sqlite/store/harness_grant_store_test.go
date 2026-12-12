@@ -139,21 +139,193 @@ func TestHarnessGrantQADispatchSingleRunAndRestartIdempotency(t *testing.T) {
 		t.Fatalf("expected boot-2 startup recovery claim, reclaimed=%v err=%v g=%+v", reclaimed, err, reclaimedGrant)
 	}
 
-	// Acquiring the review run marks Grant RUNNING + REVIEW_STARTED atomically.
+	// Acquiring LINT moves Grant to RUNNING without marking REVIEW_STARTED; duplicate wake is still blocked while active.
 	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
 		SessionID: sid,
 		RunID:     "run-1",
 		Stage:     sqlitestore.HarnessStageLint,
 		Revision:  "rev-1",
 	}); err != nil {
-		t.Fatalf("AcquireHarnessRun: %v", err)
+		t.Fatalf("AcquireHarnessRun(LINT): %v", err)
+	}
+	if whileLint, cLint, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-3"); err != nil || cLint || whileLint.QADispatchStatus != sqlitestore.HarnessQADispatchWaking {
+		t.Fatalf("expected active LINT run to block claim without setting REVIEW_STARTED, c=%v err=%v g=%+v", cLint, err, whileLint)
+	}
+	if hasRound, err := s.HasPostApprovalRoundOnRevision(ctx, sid, "rev-1"); err != nil || hasRound {
+		t.Fatalf("expected HasPostApprovalRoundOnRevision=false when only LINT started, got %v err=%v", hasRound, err)
+	}
+
+	// Transitioning to QA marks REVIEW_STARTED and clears qa_dispatch_owner atomically.
+	if _, err := s.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+		SessionID:            sid,
+		RunID:                "run-1",
+		NextStage:            sqlitestore.HarnessStageQA,
+		ExpectedRevision:     "rev-1",
+		PreviousRoundStatus:  sqlitestore.HarnessRoundStatusPass,
+		PreviousRoundSummary: "lint passed",
+	}); err != nil {
+		t.Fatalf("TransitionHarnessStage(QA): %v", err)
 	}
 
 	// Subsequent claims (even after boot-3 restart) and HasPostApprovalRoundOnRevision confirm QA already started.
 	if afterStart, c3, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-3"); err != nil || c3 || afterStart.QADispatchStatus != sqlitestore.HarnessQADispatchReviewStarted {
-		t.Fatalf("expected claim after run started to be blocked, c3=%v err=%v g=%+v", c3, err, afterStart)
+		t.Fatalf("expected claim after QA started to be blocked, c3=%v err=%v g=%+v", c3, err, afterStart)
 	}
 	if hasRound, err := s.HasPostApprovalRoundOnRevision(ctx, sid, "rev-1"); err != nil || !hasRound {
 		t.Fatalf("expected HasPostApprovalRoundOnRevision=true, got %v err=%v", hasRound, err)
 	}
+}
+
+func TestHarnessGrantQADispatch_LINTBeforeQAEdges(t *testing.T) {
+	ctx := context.Background()
+
+	seedApproved := func(t *testing.T, s *sqlitestore.Store, olID, rev string) sqlitestore.HarnessGrant {
+		t.Helper()
+		seedProject(t, s, "proj-lint-qa")
+		rec := sampleRecord("proj-lint-qa")
+		created, err := s.CreateSession(ctx, rec)
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		if _, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+			SessionID:    created.ID,
+			Scope:        "READ_ONLY",
+			Role:         "EXECUTOR",
+			Model:        "gpt-6.2-sol",
+			OwnerOLID:    olID,
+			Phase:        sqlitestore.HarnessPhase2,
+			BaseRevision: rev,
+		}); err != nil {
+			t.Fatalf("upsert grant: %v", err)
+		}
+		approved, err := s.ApproveHarnessGrantWithBaseRevision(ctx, created.ID, "ok", rev)
+		if err != nil {
+			t.Fatalf("approve grant: %v", err)
+		}
+		return approved
+	}
+
+	t.Run("interrupted_LINT_run_cleared_on_boot_reclaims_without_reapproval", func(t *testing.T) {
+		s := newTestStore(t)
+		approved := seedApproved(t, s, "OL-LINT-INT-1", "rev-lint-int")
+		sid := approved.SessionID
+
+		if _, claimed, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-1"); err != nil || !claimed {
+			t.Fatalf("claim boot-1: claimed=%v err=%v", claimed, err)
+		}
+		if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-lint-int",
+			Stage:     sqlitestore.HarnessStageLint,
+			Revision:  "rev-lint-int",
+			PID:       4242,
+		}); err != nil {
+			t.Fatalf("AcquireHarnessRun(LINT): %v", err)
+		}
+
+		// Reconcile clears interrupted LINT run on boot-2.
+		reconciled, err := s.ReconcileInterruptedHarnessRuns(ctx, func(pid int) bool { return pid == 4242 })
+		if err != nil || len(reconciled) != 1 || reconciled[0] != sid {
+			t.Fatalf("expected [%s] reconciled, got %v err=%v", sid, reconciled, err)
+		}
+
+		gAfterRec, err := s.GetHarnessGrant(ctx, sid)
+		if err != nil {
+			t.Fatalf("GetHarnessGrant: %v", err)
+		}
+		if gAfterRec.ApprovalStatus != sqlitestore.HarnessGrantRunning ||
+			gAfterRec.QADispatchStatus != sqlitestore.HarnessQADispatchWaking ||
+			gAfterRec.OwnerOLID != "OL-LINT-INT-1" ||
+			gAfterRec.BaseRevision != "rev-lint-int" {
+			t.Fatalf("expected preserved approved grant in WAKING after LINT interrupt, got %+v", gAfterRec)
+		}
+		if hasRound, err := s.HasPostApprovalRoundOnRevision(ctx, sid, "rev-lint-int"); err != nil || hasRound {
+			t.Fatalf("expected HasPostApprovalRoundOnRevision=false after interrupted LINT, got %v err=%v", hasRound, err)
+		}
+
+		reclaimed, ok, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-2")
+		if err != nil || !ok || reclaimed.QADispatchOwner != "boot-2" {
+			t.Fatalf("expected boot-2 reclaim after interrupted LINT, ok=%v err=%v g=%+v", ok, err, reclaimed)
+		}
+	})
+
+	t.Run("LINT_PASS_recorded_before_QA_opened_does_not_block_recovery", func(t *testing.T) {
+		s := newTestStore(t)
+		approved := seedApproved(t, s, "OL-LINT-PASS-1", "rev-lint-pass")
+		sid := approved.SessionID
+
+		if _, claimed, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-1"); err != nil || !claimed {
+			t.Fatalf("claim boot-1: claimed=%v err=%v", claimed, err)
+		}
+		if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-lint-pass",
+			Stage:     sqlitestore.HarnessStageLint,
+			Revision:  "rev-lint-pass",
+		}); err != nil {
+			t.Fatalf("AcquireHarnessRun(LINT): %v", err)
+		}
+		if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+			SessionID:        sid,
+			RunID:            "run-lint-pass",
+			ExpectedRevision: "rev-lint-pass",
+			Status:           sqlitestore.HarnessRoundStatusPass,
+			Summary:          "lint passed before QA opened",
+		}); err != nil {
+			t.Fatalf("CompleteHarnessRun(LINT PASS): %v", err)
+		}
+
+		pending, err := s.ListPendingGrantQADispatches(ctx)
+		if err != nil || len(pending) != 1 || pending[0].SessionID != sid {
+			t.Fatalf("expected Grant still pending QA dispatch after LINT PASS, got %+v err=%v", pending, err)
+		}
+		if hasRound, err := s.HasPostApprovalRoundOnRevision(ctx, sid, "rev-lint-pass"); err != nil || hasRound {
+			t.Fatalf("expected HasPostApprovalRoundOnRevision=false after LINT PASS before QA, got %v err=%v", hasRound, err)
+		}
+
+		reclaimed, ok, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-2")
+		if err != nil || !ok || reclaimed.QADispatchOwner != "boot-2" {
+			t.Fatalf("expected boot-2 claim after LINT PASS before QA, ok=%v err=%v g=%+v", ok, err, reclaimed)
+		}
+		if _, dup, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-2"); err != nil || dup {
+			t.Fatalf("expected duplicate claim in boot-2 blocked, dup=%v err=%v", dup, err)
+		}
+	})
+
+	t.Run("active_QA_round_still_alive_blocks_claim_and_marks_review_started", func(t *testing.T) {
+		s := newTestStore(t)
+		approved := seedApproved(t, s, "OL-QA-ALIVE-1", "rev-qa-alive")
+		sid := approved.SessionID
+
+		if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID: sid,
+			RunID:     "run-qa-alive",
+			Stage:     sqlitestore.HarnessStageLint,
+			Revision:  "rev-qa-alive",
+		}); err != nil {
+			t.Fatalf("AcquireHarnessRun(LINT): %v", err)
+		}
+		if _, err := s.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+			SessionID:            sid,
+			RunID:                "run-qa-alive",
+			NextStage:            sqlitestore.HarnessStageQA,
+			ExpectedRevision:     "rev-qa-alive",
+			PreviousRoundStatus:  sqlitestore.HarnessRoundStatusPass,
+			PreviousRoundSummary: "lint ok",
+		}); err != nil {
+			t.Fatalf("TransitionHarnessStage(QA): %v", err)
+		}
+
+		pending, err := s.ListPendingGrantQADispatches(ctx)
+		if err != nil || len(pending) != 0 {
+			t.Fatalf("expected no pending grant QA dispatch once QA opened, got %+v err=%v", pending, err)
+		}
+		afterQA, ok, err := s.ClaimHarnessGrantQADispatch(ctx, sid, "boot-2")
+		if err != nil || ok || afterQA.QADispatchStatus != sqlitestore.HarnessQADispatchReviewStarted {
+			t.Fatalf("expected claim blocked with REVIEW_STARTED while QA alive, ok=%v err=%v g=%+v", ok, err, afterQA)
+		}
+		if hasRound, err := s.HasPostApprovalRoundOnRevision(ctx, sid, "rev-qa-alive"); err != nil || !hasRound {
+			t.Fatalf("expected HasPostApprovalRoundOnRevision=true while QA alive, got %v err=%v", hasRound, err)
+		}
+	})
 }

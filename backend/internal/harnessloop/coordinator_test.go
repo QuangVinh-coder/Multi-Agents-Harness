@@ -1792,3 +1792,228 @@ func TestCoordinator_ReadOnlyGrant_SubmitQAFailDoesNotEnterExecutorFix(t *testin
 	require.Equal(t, store.HarnessReviewStatusQAFail, snap.State.ReviewStatus)
 	require.Empty(t, snap.State.ActiveRunID)
 }
+
+func TestCoordinator_OutOfTurnEditDuringLintToQAGap_MarksStaleAndSkipsQA(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+
+	var qaCalls atomic.Int32
+	coord := &Coordinator{
+		Store: s,
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			// Simulate an out-of-turn edit during lint before QA acquires its round.
+			if err := os.WriteFile(filepath.Join(worktreePath, "app.txt"), []byte("edited-during-lint-gap\n"), 0o644); err != nil {
+				return LintTestResult{}, err
+			}
+			return LintTestResult{Passed: true, Output: "ok"}, nil
+		},
+	}
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		WorktreePath:     wt,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			qaCalls.Add(1)
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "should not run"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, int32(0), qaCalls.Load(), "QA must NOT run when worktree drifts during lint->QA gap")
+	require.Equal(t, store.HarnessReviewStatusStale, snap.State.ReviewStatus)
+	require.Contains(t, snap.State.StaleReason, "between lint and QA")
+	require.Empty(t, snap.State.ActiveRunID)
+	require.Equal(t, 0, snap.State.QAFailCount)
+}
+
+func TestCoordinator_OutOfTurnEditAfterExternalSubmitQAPass_MarksStaleBeforeReturning(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+
+	coord := &Coordinator{
+		Store:         s,
+		WatchDebounce: 5 * time.Second, // Ensure post-QA_PASS guard catches fast drift even before watcher ticks.
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true, Output: "ok"}, nil
+		},
+	}
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		WorktreePath:     wt,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			_, subErr := coord.SubmitQA(ctx, SubmitQAInput{
+				SessionID:        sid,
+				RunID:            req.RunID,
+				QARoundID:        req.QARoundID,
+				ExpectedRevision: req.Revision,
+				Status:           store.HarnessRoundStatusPass,
+				Summary:          "qa pass before out-of-turn edit",
+			})
+			require.NoError(t, subErr)
+			// Out-of-turn edit right after external SubmitQA(QA_PASS) before AutoQAFn returns.
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "app.txt"), []byte("post-submit-qa-pass-drift\n"), 0o644))
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa pass"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusStale, snap.State.ReviewStatus)
+	require.Contains(t, snap.State.StaleReason, "after QA_PASS")
+	require.Empty(t, snap.State.ActiveRunID)
+}
+
+func TestCoordinator_OutOfTurnEditDuringVerifyQARealApp_MarksStaleAndRejectsReady(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+
+	rev, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+	acq, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-verify-drift", Stage: store.HarnessStageQA, Revision: rev,
+		LintCmd: "echo ok", TestCmd: "echo ok",
+		ExecutorProvider: "openai", ExecutorModel: "gpt-5.4",
+		ReviewerProvider: "anthropic", ReviewerModel: "claude-sonnet-4-5",
+	})
+	require.NoError(t, err)
+
+	coord := &Coordinator{
+		Store: s,
+		DefaultVerifyQARealAppFn: func(ctx context.Context, req QARequest, res QAResult) error {
+			return os.WriteFile(filepath.Join(wt, "app.txt"), []byte("edited-during-real-app-verify\n"), 0o644)
+		},
+	}
+
+	_, subErr := coord.SubmitQA(ctx, SubmitQAInput{
+		SessionID: sid, RunID: "run-verify-drift", QARoundID: acq.ID, ExpectedRevision: rev,
+		Status: store.HarnessRoundStatusPass, Summary: "qa pass",
+	})
+	require.ErrorIs(t, subErr, store.ErrHarnessStaleRun)
+
+	snap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusStale, snap.State.ReviewStatus)
+	require.Empty(t, snap.State.ActiveRunID)
+}
+
+func TestVerifyPostQAPassWorktree_RejectsStaleRoundEvenOnSameRevision(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+
+	rev1, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+
+	// Round 1 reaches QA_PASS on rev1.
+	round1, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-postqa-1", Stage: store.HarnessStageQA, Revision: rev1,
+		LintCmd: "echo ok", TestCmd: "echo ok",
+	})
+	require.NoError(t, err)
+	_, err = s.CompleteHarnessRun(ctx, store.CompleteHarnessRunInput{
+		SessionID: sid, RunID: "run-postqa-1", QARoundID: round1.ID, ExpectedRevision: rev1,
+		Status: store.HarnessRoundStatusPass, Summary: "round 1 pass",
+	})
+	require.NoError(t, err)
+	snap1, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+
+	// Round 2 later runs and reaches QA_PASS on the exact same revision rev1.
+	round2, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-postqa-2", Stage: store.HarnessStageQA, Revision: rev1,
+		LintCmd: "echo ok", TestCmd: "echo ok",
+	})
+	require.NoError(t, err)
+	_, err = s.CompleteHarnessRun(ctx, store.CompleteHarnessRunInput{
+		SessionID: sid, RunID: "run-postqa-2", QARoundID: round2.ID, ExpectedRevision: rev1,
+		Status: store.HarnessRoundStatusPass, Summary: "round 2 pass",
+	})
+	require.NoError(t, err)
+
+	seqBefore, err := s.LatestSeq(ctx)
+	require.NoError(t, err)
+
+	// Modify worktree so VerifyWorktreeRevision sees drift relative to rev1.
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "app.txt"), []byte("late-drift\n"), 0o644))
+
+	coord := &Coordinator{Store: s}
+	got := coord.verifyPostQAPassWorktree(ctx, sid, wt, "run-postqa-1", round1.ID, rev1, snap1)
+	require.Equal(t, store.HarnessReviewStatusQAPass, got.State.ReviewStatus)
+	require.Equal(t, rev1, got.State.CurrentRevision)
+	require.Empty(t, got.State.StaleReason)
+	require.Empty(t, got.State.NeedsYouReason)
+
+	// Also simulate unreadable/missing worktree -> MarkNeedsYouIfMatches must return ErrHarnessStaleRun and keep Round 2 QA_PASS intact.
+	require.NoError(t, os.RemoveAll(wt))
+	gotAfterMissing := coord.verifyPostQAPassWorktree(ctx, sid, wt, "run-postqa-1", round1.ID, rev1, snap1)
+	require.Equal(t, store.HarnessReviewStatusQAPass, gotAfterMissing.State.ReviewStatus)
+	require.Equal(t, rev1, gotAfterMissing.State.CurrentRevision)
+	require.Empty(t, gotAfterMissing.State.NeedsYouReason)
+
+	persisted, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, persisted.State.ReviewStatus)
+	require.Equal(t, rev1, persisted.State.CurrentRevision)
+
+	events, err := s.EventsAfter(ctx, seqBefore, 20)
+	require.NoError(t, err)
+	require.Empty(t, events, "stale post-QA checks from Round 1 must not emit CDC")
+}
+
+func TestVerifyPostQAPassWorktree_RejectsLateCheckWhileRound2Active(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+
+	rev1, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+
+	round1, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-active-post-1", Stage: store.HarnessStageQA, Revision: rev1,
+		LintCmd: "echo ok", TestCmd: "echo ok",
+	})
+	require.NoError(t, err)
+	_, err = s.CompleteHarnessRun(ctx, store.CompleteHarnessRunInput{
+		SessionID: sid, RunID: "run-active-post-1", QARoundID: round1.ID, ExpectedRevision: rev1,
+		Status: store.HarnessRoundStatusPass, Summary: "round 1 pass",
+	})
+	require.NoError(t, err)
+	snap1, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+
+	// Round 2 is actively running on rev1.
+	_, err = s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sid, RunID: "run-active-post-2", Stage: store.HarnessStageQA, Revision: rev1,
+		LintCmd: "echo ok", TestCmd: "echo ok",
+	})
+	require.NoError(t, err)
+
+	seqBefore, err := s.LatestSeq(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "app.txt"), []byte("drift-during-active-r2\n"), 0o644))
+
+	coord := &Coordinator{Store: s}
+	got := coord.verifyPostQAPassWorktree(ctx, sid, wt, "run-active-post-1", round1.ID, rev1, snap1)
+	require.Equal(t, "run-active-post-2", got.State.ActiveRunID)
+	require.Equal(t, store.HarnessReviewStatusQAReview, got.State.ReviewStatus)
+	require.Empty(t, got.State.StaleReason)
+
+	events, err := s.EventsAfter(ctx, seqBefore, 20)
+	require.NoError(t, err)
+	require.Empty(t, events, "late Round 1 check while Round 2 is active must not emit CDC")
+}

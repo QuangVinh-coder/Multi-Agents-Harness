@@ -7,8 +7,16 @@ import type { WorkspaceSession } from "../types/workspace";
 
 vi.mock("../lib/api-client", () => ({
 	getApiBaseUrl: () => "http://127.0.0.1:3001",
+	hasTrustedApiBaseUrl: () => true,
 	eventStreamBaseUrl: (base: string) => base,
 	subscribeApiBaseUrl: () => () => {},
+	apiClient: {
+		GET: async (path: string) => {
+			const res = await globalThis.fetch(`http://127.0.0.1:3001${path}`);
+			const payload = await res.json().catch(() => undefined);
+			return res.ok ? { data: payload, response: res } : { error: payload, response: res };
+		},
+	},
 }));
 
 class MockEventSource {
@@ -77,6 +85,10 @@ describe("HarnessFullAutoButton", () => {
 
 	let currentSnapshot: HarnessFullAutoSnapshot;
 	let roleConfigs: HarnessRoleConfig[];
+	let mockProjects: Array<Record<string, unknown>>;
+	let mockSessions: Array<Record<string, unknown>>;
+	let mockGrants: Array<Record<string, unknown>>;
+	let mockReviews: Record<string, HarnessReviewSnapshot>;
 	let fetchSpy: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
@@ -84,6 +96,185 @@ describe("HarnessFullAutoButton", () => {
 		globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 
 		currentSnapshot = { run: null, items: [] };
+		mockProjects = [
+			{ id: "proj-1", name: "Project 1", kind: "single_repo", path: "/tmp/proj-1" },
+			{ id: "proj-2", name: "Project 2", kind: "single_repo", path: "/tmp/proj-2" },
+		];
+		const nowIso = "2026-12-09T12:00:00Z";
+		mockSessions = [
+			{
+				id: "sess-orch",
+				projectId: "proj-1",
+				kind: "orchestrator",
+				harness: "claude",
+				displayName: "Orchestrator",
+				status: "working",
+				activity: { state: "active", lastActivityAt: nowIso },
+				prs: [],
+				updatedAt: nowIso,
+			},
+			{
+				id: "sess-pending",
+				projectId: "proj-1",
+				kind: "worker",
+				harness: "codex",
+				displayName: "Pending Task",
+				status: "idle",
+				activity: { state: "idle", lastActivityAt: nowIso },
+				prs: [],
+				updatedAt: nowIso,
+			},
+			{
+				id: "sess-qa-pass",
+				projectId: "proj-1",
+				kind: "worker",
+				harness: "codex",
+				displayName: "Already Ready",
+				status: "idle",
+				activity: { state: "idle", lastActivityAt: nowIso },
+				prs: [],
+				updatedAt: nowIso,
+			},
+			{
+				id: "sess-other-proj",
+				projectId: "proj-2",
+				kind: "worker",
+				harness: "codex",
+				displayName: "Other Project Worker",
+				status: "idle",
+				activity: { state: "idle", lastActivityAt: nowIso },
+				prs: [],
+				updatedAt: nowIso,
+			},
+			{
+				id: "sess-w1",
+				projectId: "proj-1",
+				kind: "worker",
+				harness: "codex",
+				displayName: "Feature A",
+				status: "idle",
+				activity: { state: "idle", lastActivityAt: nowIso },
+				prs: [],
+				updatedAt: nowIso,
+			},
+			{
+				id: "sess-int",
+				projectId: "proj-1",
+				kind: "worker",
+				harness: "codex",
+				displayName: "Final Integration",
+				status: "idle",
+				activity: { state: "idle", lastActivityAt: nowIso },
+				prs: [],
+				updatedAt: nowIso,
+			},
+		];
+		mockGrants = [
+			{
+				sessionId: "sess-orch",
+				scope: ".",
+				role: "ORCHESTRATOR",
+				model: "claude-opus-4",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "RUNNING",
+				decisionNote: "",
+				updatedAt: nowIso,
+			},
+			{
+				sessionId: "sess-pending",
+				scope: "a.ts",
+				role: "EXECUTOR",
+				model: "gpt-6.2-sol",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "PENDING_APPROVAL",
+				decisionNote: "",
+				updatedAt: nowIso,
+			},
+			{
+				sessionId: "sess-qa-pass",
+				scope: "b.ts",
+				role: "EXECUTOR",
+				model: "gpt-6.2-sol",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "APPROVED_WAITING_RUN",
+				decisionNote: "",
+				updatedAt: nowIso,
+			},
+			{
+				sessionId: "sess-other-proj",
+				scope: "c.ts",
+				role: "EXECUTOR",
+				model: "gpt-6.2-sol",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "APPROVED_WAITING_RUN",
+				decisionNote: "",
+				updatedAt: nowIso,
+			},
+			{
+				sessionId: "sess-w1",
+				scope: "d.ts",
+				role: "EXECUTOR",
+				model: "gpt-6.2-sol",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "APPROVED_WAITING_RUN",
+				decisionNote: "",
+				updatedAt: nowIso,
+			},
+			{
+				sessionId: "sess-int",
+				scope: ".",
+				role: "EXECUTOR",
+				model: "gpt-6.2-sol",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "RUNNING",
+				decisionNote: "",
+				updatedAt: nowIso,
+			},
+		];
+		mockReviews = {
+			"sess-qa-pass": {
+				state: {
+					sessionId: "sess-qa-pass",
+					activeRunId: "",
+					activePid: 0,
+					activeStage: "QA_PASS",
+					reviewStatus: "QA_PASS",
+					lintAttempts: 0,
+					qaFailCount: 0,
+					currentRevision: "rev-pass",
+					lastLintDigest: "",
+					lintCmd: "",
+					testCmd: "",
+					escalationLocked: false,
+					updatedAt: nowIso,
+				},
+				rounds: [],
+			},
+			"sess-int": {
+				state: {
+					sessionId: "sess-int",
+					activeRunId: "",
+					activePid: 0,
+					activeStage: "IDLE",
+					reviewStatus: "IDLE",
+					lintAttempts: 0,
+					qaFailCount: 0,
+					currentRevision: "",
+					lastLintDigest: "",
+					lintCmd: "",
+					testCmd: "",
+					escalationLocked: false,
+					updatedAt: nowIso,
+				},
+				rounds: [],
+			},
+		};
 		roleConfigs = [
 			{
 				scopeType: "PROJECT",
@@ -129,10 +320,36 @@ describe("HarnessFullAutoButton", () => {
 			if (url.endsWith("/api/v1/harness/role-configs") && method === "GET") {
 				return createJsonResponse({ roleConfigs });
 			}
+			if (url.endsWith("/api/v1/projects") && method === "GET") {
+				return createJsonResponse({ projects: mockProjects });
+			}
+			if (url.endsWith("/api/v1/sessions") && method === "GET") {
+				return createJsonResponse({ sessions: mockSessions });
+			}
+			if (url.endsWith("/api/v1/settings") && method === "GET") {
+				return createJsonResponse({
+					localEnabled: true,
+					cloudEnabled: false,
+					cloudControlPlaneUrl: "",
+					client: "",
+					defaultSessionMode: "chat",
+					chatHarnesses: [],
+					trackerIntakeEnabled: false,
+				});
+			}
+			if (url.endsWith("/api/v1/harness/grants") && method === "GET") {
+				return createJsonResponse({ grants: mockGrants });
+			}
+			const reviewMatch = url.match(/\/api\/v1\/sessions\/([^/]+)\/harness-review$/);
+			if (reviewMatch && method === "GET") {
+				const review = mockReviews[decodeURIComponent(reviewMatch[1] ?? "")];
+				return review ? createJsonResponse(review) : createJsonResponse({ error: "not found" }, 404);
+			}
 			if (url.endsWith("/api/v1/projects/proj-1/harness-full-auto/start") && method === "POST") {
 				const body = JSON.parse(String(init?.body ?? "{}")) as {
 					mode: "until_done" | "timed";
 					durationHours?: number;
+					integrationSessionId?: string;
 				};
 				currentSnapshot = {
 					run: {
@@ -149,6 +366,7 @@ describe("HarnessFullAutoButton", () => {
 						totalCount: 4,
 						doneCount: 1,
 						blockedCount: 0,
+						...(body.integrationSessionId ? { integrationSessionId: body.integrationSessionId } : {}),
 						updatedAt: new Date().toISOString(),
 					},
 					items: [],
@@ -321,6 +539,61 @@ describe("HarnessFullAutoButton", () => {
 		});
 
 		expect(await screen.findByTestId("harness-full-auto-progress")).toHaveTextContent("1/3");
+	});
+
+	it("filters integration task options and sends integrationSessionId in both until_done and timed modes", async () => {
+		renderWithQueryClient();
+
+		fireEvent.click(await screen.findByTestId("harness-full-auto-trigger"));
+		const select = (await screen.findByTestId("harness-full-auto-integration-select")) as HTMLSelectElement;
+		expect(select.value).toBe("");
+
+		await waitFor(() => {
+			const optionValues = Array.from(select.options).map((opt) => opt.value);
+			expect(optionValues).toEqual(["", "sess-w1", "sess-int"]);
+		});
+		const optionLabels = Array.from(select.options).map((opt) => opt.textContent);
+		expect(optionLabels).toEqual(["Không chọn", "Feature A", "Final Integration"]);
+
+		fireEvent.change(select, { target: { value: "sess-int" } });
+		expect(select.value).toBe("sess-int");
+
+		fireEvent.click(screen.getByTestId("harness-full-auto-until-done"));
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/start",
+				expect.objectContaining({
+					method: "POST",
+					body: JSON.stringify({ mode: "until_done", integrationSessionId: "sess-int" }),
+				}),
+			);
+		});
+		expect(await screen.findByTestId("harness-full-auto-integration-summary")).toHaveTextContent("Final Integration");
+
+		// Reset to idle for timed mode verification.
+		cleanup();
+		currentSnapshot = { run: null, items: [] };
+		renderWithQueryClient();
+
+		fireEvent.click(await screen.findByTestId("harness-full-auto-trigger"));
+		const timedSelect = (await screen.findByTestId("harness-full-auto-integration-select")) as HTMLSelectElement;
+		await waitFor(() => {
+			expect(Array.from(timedSelect.options).map((opt) => opt.value)).toContain("sess-int");
+		});
+		fireEvent.change(timedSelect, { target: { value: "sess-int" } });
+		fireEvent.change(screen.getByTestId("harness-full-auto-hours-input"), { target: { value: "4" } });
+		fireEvent.click(screen.getByTestId("harness-full-auto-timed-start"));
+
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/start",
+				expect.objectContaining({
+					method: "POST",
+					body: JSON.stringify({ mode: "timed", durationHours: 4, integrationSessionId: "sess-int" }),
+				}),
+			);
+		});
+		expect(await screen.findByTestId("harness-full-auto-integration-summary")).toHaveTextContent("Final Integration");
 	});
 });
 

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,70 +31,91 @@ type LintTestResult struct {
 	Killed   bool   `json:"killed"`
 }
 
-// ComputeWorktreeRevision returns the git HEAD SHA when the worktree is clean,
-// or a deterministic "snap:<hex16>" content hash when dirty.
-func ComputeWorktreeRevision(ctx context.Context, worktreePath string) (rev string, dirty bool, err error) {
+type worktreeSnapshot struct {
+	HeadSHA     string
+	HeadTreeSHA string
+	TreeSHA     string
+	Revision    string
+	Dirty       bool
+}
+
+func computeCanonicalSnapRevision(headSHA, treeSHA string) string {
+	h := sha256.New()
+	h.Write([]byte(strings.TrimSpace(headSHA)))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(treeSHA)))
+	sum := hex.EncodeToString(h.Sum(nil))
+	return "snap:" + sum[:16]
+}
+
+// captureWorktreeSnapshot computes the canonical snapshot of worktreePath using an isolated
+// temporary GIT_INDEX_FILE (read-tree HEAD + add -A + write-tree) without mutating .git/index.
+func captureWorktreeSnapshot(ctx context.Context, worktreePath string) (worktreeSnapshot, error) {
 	worktreePath = strings.TrimSpace(worktreePath)
 	if worktreePath == "" {
-		return "", false, errors.New("worktree path is required")
+		return worktreeSnapshot{}, errors.New("worktree path is required")
 	}
 
 	headOut, err := runGitCommand(ctx, worktreePath, "rev-parse", "HEAD")
 	if err != nil {
-		return "", false, fmt.Errorf("git rev-parse HEAD: %w", err)
+		return worktreeSnapshot{}, fmt.Errorf("git rev-parse HEAD: %w", err)
 	}
 	headSHA := strings.TrimSpace(string(headOut))
 
-	statusOut, err := runGitCommand(ctx, worktreePath, "status", "--porcelain")
+	headTreeOut, err := runGitCommand(ctx, worktreePath, "rev-parse", headSHA+"^{tree}")
 	if err != nil {
-		return "", false, fmt.Errorf("git status --porcelain: %w", err)
+		return worktreeSnapshot{}, fmt.Errorf("git rev-parse %s^{tree}: %w", headSHA, err)
 	}
-	if len(bytes.TrimSpace(statusOut)) == 0 {
-		return headSHA, false, nil
-	}
+	headTreeSHA := strings.TrimSpace(string(headTreeOut))
 
-	diffOut, err := runGitCommand(ctx, worktreePath, "diff", "HEAD")
+	tmpDir, err := os.MkdirTemp("", "harness-git-index-*")
 	if err != nil {
-		return "", false, fmt.Errorf("git diff HEAD: %w", err)
+		return worktreeSnapshot{}, fmt.Errorf("create temp git index dir: %w", err)
 	}
+	defer os.RemoveAll(tmpDir)
 
-	untrackedOut, err := runGitCommand(ctx, worktreePath, "ls-files", "--others", "--exclude-standard", "-z")
+	tempIndexPath := filepath.Join(tmpDir, "index")
+	env := []string{"GIT_INDEX_FILE=" + tempIndexPath}
+
+	if _, err := runGitCommandWithEnv(ctx, worktreePath, env, "read-tree", headSHA); err != nil {
+		return worktreeSnapshot{}, fmt.Errorf("git read-tree %s: %w", headSHA, err)
+	}
+	if _, err := runGitCommandWithEnv(ctx, worktreePath, env, "add", "-A"); err != nil {
+		return worktreeSnapshot{}, fmt.Errorf("git add -A: %w", err)
+	}
+	treeOut, err := runGitCommandWithEnv(ctx, worktreePath, env, "write-tree")
 	if err != nil {
-		return "", false, fmt.Errorf("git ls-files untracked: %w", err)
+		return worktreeSnapshot{}, fmt.Errorf("git write-tree: %w", err)
+	}
+	treeSHA := strings.TrimSpace(string(treeOut))
+
+	if treeSHA == headTreeSHA {
+		return worktreeSnapshot{
+			HeadSHA:     headSHA,
+			HeadTreeSHA: headTreeSHA,
+			TreeSHA:     treeSHA,
+			Revision:    headSHA,
+			Dirty:       false,
+		}, nil
 	}
 
-	var untracked []string
-	for _, raw := range bytes.Split(untrackedOut, []byte{0}) {
-		if len(raw) > 0 {
-			untracked = append(untracked, string(raw))
-		}
+	return worktreeSnapshot{
+		HeadSHA:     headSHA,
+		HeadTreeSHA: headTreeSHA,
+		TreeSHA:     treeSHA,
+		Revision:    computeCanonicalSnapRevision(headSHA, treeSHA),
+		Dirty:       true,
+	}, nil
+}
+
+// ComputeWorktreeRevision returns the git HEAD SHA when the worktree is clean,
+// or a deterministic "snap:<hex16>" content hash when dirty.
+func ComputeWorktreeRevision(ctx context.Context, worktreePath string) (rev string, dirty bool, err error) {
+	snap, err := captureWorktreeSnapshot(ctx, worktreePath)
+	if err != nil {
+		return "", false, err
 	}
-	sort.Strings(untracked)
-
-	h := sha256.New()
-	h.Write([]byte(headSHA))
-	h.Write([]byte{0})
-	h.Write(diffOut)
-	h.Write([]byte{0})
-
-	for _, relPath := range untracked {
-		h.Write([]byte(relPath))
-		h.Write([]byte{0})
-		fullPath := filepath.Join(worktreePath, filepath.FromSlash(relPath))
-		data, readErr := os.ReadFile(fullPath)
-		if readErr != nil {
-			h.Write([]byte("err:" + readErr.Error()))
-			h.Write([]byte{0})
-			continue
-		}
-		h.Write([]byte(strconv.Itoa(len(data))))
-		h.Write([]byte{0})
-		h.Write(data)
-		h.Write([]byte{0})
-	}
-
-	sum := hex.EncodeToString(h.Sum(nil))
-	return "snap:" + sum[:16], true, nil
+	return snap.Revision, snap.Dirty, nil
 }
 
 // RunLintTest executes lintCmd (if non-empty) then testCmd (if non-empty) inside worktreePath.
@@ -289,8 +309,15 @@ func waitUntilDead(pid int, maxWait time.Duration) {
 }
 
 func runGitCommand(ctx context.Context, worktreePath string, args ...string) ([]byte, error) {
+	return runGitCommandWithEnv(ctx, worktreePath, nil, args...)
+}
+
+func runGitCommandWithEnv(ctx context.Context, worktreePath string, envOverrides []string, args ...string) ([]byte, error) {
 	fullArgs := append([]string{"-C", worktreePath}, args...)
 	cmd := aoprocess.CommandContext(ctx, "git", fullArgs...)
+	if len(envOverrides) > 0 {
+		cmd.Env = mergeEnvOverrides(os.Environ(), envOverrides)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

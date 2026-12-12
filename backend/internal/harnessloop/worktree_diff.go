@@ -133,6 +133,47 @@ func EnforceWorktreeDiffScope(ctx context.Context, worktreePath, baseRevision, s
 	if err != nil {
 		return DiffScopeResult{BaseRevision: base}, err
 	}
+	return evaluateDiffScope(base, changed, scope)
+}
+
+// EnforceTreeDiffScope compares treeSHA against baseRevision using git diff-tree
+// and enforces AllowedFiles before commit creation.
+func EnforceTreeDiffScope(ctx context.Context, worktreePath, baseRevision, treeSHA, scope string) (DiffScopeResult, error) {
+	worktreePath = strings.TrimSpace(worktreePath)
+	if worktreePath == "" {
+		return DiffScopeResult{}, errors.New("worktree path is required")
+	}
+	base := strings.TrimSpace(baseRevision)
+	if base == "" {
+		base = "HEAD"
+	}
+	tree := strings.TrimSpace(treeSHA)
+	if tree == "" {
+		return DiffScopeResult{BaseRevision: base}, errors.New("tree SHA is required")
+	}
+
+	diffOut, err := runGitCommand(ctx, worktreePath, "diff-tree", "-r", "-M", "--name-status", "-z", base, tree)
+	if err != nil {
+		return DiffScopeResult{BaseRevision: base}, fmt.Errorf("git diff-tree %s %s: %w", base, tree, err)
+	}
+
+	seen := make(map[string]struct{})
+	for _, p := range parseNameStatusZ(diffOut) {
+		norm := normalizeRepoPath(p)
+		if norm != "" {
+			seen[norm] = struct{}{}
+		}
+	}
+	changed := make([]string, 0, len(seen))
+	for p := range seen {
+		changed = append(changed, p)
+	}
+	sort.Strings(changed)
+
+	return evaluateDiffScope(base, changed, scope)
+}
+
+func evaluateDiffScope(base string, changed []string, scope string) (DiffScopeResult, error) {
 	if IsReadOnlyAuditScope(scope) {
 		res := DiffScopeResult{
 			BaseRevision:   base,

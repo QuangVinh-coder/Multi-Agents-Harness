@@ -29,6 +29,7 @@ import (
 	importsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/importer"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/systeminstall"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 // Build reflects the Go contract types and the operation registry below into
@@ -111,6 +112,8 @@ func Build() ([]byte, error) {
 			"Server-side unfurl of external links for the CSP-locked renderer"),
 		*(&openapi31.Tag{Name: "github"}).WithDescription(
 			"Local GitHub personal access token storage and repository listing"),
+		*(&openapi31.Tag{Name: "harness"}).WithDescription(
+			"Harness role routing, assignment grants, and QA review loops"),
 	}
 
 	for _, op := range operations() {
@@ -233,6 +236,27 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersFullAutoItemDTO":                           "FullAutoItemDTO",
 	"ControllersFullAutoSnapshotDTO":                       "FullAutoSnapshotDTO",
 	"StoreHarnessRoleConfig":                               "HarnessRoleConfig",
+	"StoreHarnessGrant":                                    "HarnessGrant",
+	"StoreHarnessApprovalStatus":                           "HarnessApprovalStatus",
+	"StoreHarnessQADispatchStatus":                         "HarnessQADispatchStatus",
+	"StoreLockedHarnessRoleConfig":                         "LockedHarnessRoleConfig",
+	"ControllersProjectHarnessCommandsPayload":             "ProjectHarnessCommandsPayload",
+	"ControllersListHarnessGrantsResponse":                 "ListHarnessGrantsResponse",
+	"ControllersHarnessGrantUpsertRequest":                 "HarnessGrantUpsertRequest",
+	"ControllersHarnessGrantDecisionRequest":               "HarnessGrantDecisionRequest",
+	"ControllersListHarnessRoleConfigsQuery":               "ListHarnessRoleConfigsQuery",
+	"ControllersHarnessRoleFallbackDTO":                    "HarnessRoleFallbackDTO",
+	"ControllersHarnessRoleConfigDTO":                      "HarnessRoleConfigDTO",
+	"ControllersListHarnessRoleConfigsResponse":            "ListHarnessRoleConfigsResponse",
+	"ControllersUpsertHarnessRoleConfigRequest":            "UpsertHarnessRoleConfigRequest",
+	"ControllersRunHarnessReviewRequest":                   "RunHarnessReviewRequest",
+	"ControllersHarnessReviewFindingDTO":                   "HarnessReviewFindingDTO",
+	"ControllersSubmitHarnessQARequest":                    "SubmitHarnessQARequest",
+	"ControllersHarnessReviewStateDTO":                     "HarnessReviewStateDTO",
+	"ControllersHarnessReviewRoundDTO":                     "HarnessReviewRoundDTO",
+	"ControllersHarnessReviewSnapshotDTO":                  "HarnessReviewSnapshotDTO",
+	"ControllersListHarnessReviewsResponse":                "ListHarnessReviewsResponse",
+	"ControllersUpdateDefaultPermissionModeRequest":        "UpdateDefaultPermissionModeRequest",
 	"ControllersSettingsResponse":                          "SettingsResponse",
 	"ControllersDesktopWorkspaceLocationResponse":          "DesktopWorkspaceLocationResponse",
 	"ControllersDesktopArtifactLocationResponse":           "DesktopArtifactLocationResponse",
@@ -1115,6 +1139,7 @@ func operations() []operation {
 	ops = append(ops, prPreviewOperations()...)
 	ops = append(ops, sessionSearchOperations()...)
 	ops = append(ops, accessOperations()...)
+	ops = append(ops, harnessOperations()...)
 	return ops
 }
 
@@ -2112,6 +2137,17 @@ func shellTerminalOperations() []operation {
 			method: http.MethodPatch, path: "/api/v1/settings/session-interface", id: "updateSessionInterface", tag: "settings",
 			summary: "Choose the default interface for new sessions",
 			reqBody: controllers.UpdateSessionInterfaceRequest{},
+			resps: []respUnit{
+				{http.StatusOK, controllers.SettingsResponse{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
+		{
+			method: http.MethodPatch, path: "/api/v1/settings/default-permission-mode", id: "updateDefaultPermissionMode", tag: "settings",
+			summary: "Choose the default permission mode for new sessions",
+			reqBody: controllers.UpdateDefaultPermissionModeRequest{},
 			resps: []respUnit{
 				{http.StatusOK, controllers.SettingsResponse{}},
 				{http.StatusBadRequest, envelope.APIError{}},
@@ -4439,6 +4475,31 @@ func projectOperations() []operation {
 			},
 		},
 		{
+			method: http.MethodGet, path: "/api/v1/projects/{id}/harness-commands", id: "getProjectHarnessCommands", tag: "projects",
+			summary:    "Read Owner-configured lint, test, and real-app test commands for a project",
+			pathParams: []any{controllers.ProjectIDParam{}},
+			resps: []respUnit{
+				{http.StatusOK, controllers.ProjectHarnessCommandsPayload{}},
+				{http.StatusNotFound, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
+		{
+			method: http.MethodPut, path: "/api/v1/projects/{id}/harness-commands", id: "setProjectHarnessCommands", tag: "projects",
+			summary:    "Set Owner-configured lint, test, and real-app test commands for a project",
+			pathParams: []any{controllers.ProjectIDParam{}},
+			reqBody:    controllers.ProjectHarnessCommandsPayload{},
+			resps: []respUnit{
+				{http.StatusOK, controllers.ProjectHarnessCommandsPayload{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusForbidden, envelope.APIError{}},
+				{http.StatusNotFound, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
+		{
 			method: http.MethodPatch, path: "/api/v1/projects/{id}/permissions", id: "setProjectPermissions", tag: "projects",
 			summary:    "Remember project permissions for future sessions",
 			pathParams: []any{controllers.ProjectIDParam{}},
@@ -5992,6 +6053,109 @@ func botOperations() []operation {
 			reqBody:    controllers.SetBotObjectiveRequest{},
 			resps: append([]respUnit{{http.StatusOK, controllers.BotEnvelope{}}},
 				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusRequestEntityTooLarge, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+	}
+}
+
+func harnessOperations() []operation {
+	sid := []any{controllers.SessionIDParam{}}
+	errs := func(statuses ...int) []respUnit {
+		out := make([]respUnit, 0, len(statuses))
+		for _, status := range statuses {
+			out = append(out, respUnit{status, envelope.APIError{}})
+		}
+		return out
+	}
+	return []operation{
+		{
+			method: http.MethodGet, path: "/api/v1/harness/grants", id: "listHarnessGrants", tag: "harness",
+			summary: "List Harness Assignment Grants across sessions",
+			resps: append([]respUnit{{http.StatusOK, controllers.ListHarnessGrantsResponse{}}},
+				errs(http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodGet, path: "/api/v1/sessions/{sessionId}/harness-grant", id: "getSessionHarnessGrant", tag: "harness",
+			summary:    "Get the Harness Assignment Grant for a session",
+			pathParams: sid,
+			resps: append([]respUnit{{http.StatusOK, store.HarnessGrant{}}},
+				errs(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPut, path: "/api/v1/sessions/{sessionId}/harness-grant", id: "upsertSessionHarnessGrant", tag: "harness",
+			summary:    "Create or update the Harness Assignment Grant for a session",
+			pathParams: sid,
+			reqBody:    controllers.HarnessGrantUpsertRequest{},
+			resps: append([]respUnit{{http.StatusOK, store.HarnessGrant{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-grant/approve", id: "approveSessionHarnessGrant", tag: "harness",
+			summary:         "Approve the Harness Assignment Grant for a session",
+			pathParams:      sid,
+			reqBody:         controllers.HarnessGrantDecisionRequest{},
+			optionalReqBody: true,
+			resps: append([]respUnit{{http.StatusOK, store.HarnessGrant{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-grant/reject", id: "rejectSessionHarnessGrant", tag: "harness",
+			summary:         "Reject the Harness Assignment Grant for a session",
+			pathParams:      sid,
+			reqBody:         controllers.HarnessGrantDecisionRequest{},
+			optionalReqBody: true,
+			resps: append([]respUnit{{http.StatusOK, store.HarnessGrant{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-grant/mark-running", id: "markSessionHarnessGrantRunning", tag: "harness",
+			summary:    "Mark an approved Harness Assignment Grant as running",
+			pathParams: sid,
+			resps: append([]respUnit{{http.StatusOK, store.HarnessGrant{}}},
+				errs(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodGet, path: "/api/v1/harness/role-configs", id: "listHarnessRoleConfigs", tag: "harness",
+			summary:    "List Harness role routing configurations",
+			pathParams: []any{controllers.ListHarnessRoleConfigsQuery{}},
+			resps: append([]respUnit{{http.StatusOK, controllers.ListHarnessRoleConfigsResponse{}}},
+				errs(http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPut, path: "/api/v1/harness/role-configs", id: "upsertHarnessRoleConfig", tag: "harness",
+			summary: "Create or update a Harness role routing configuration",
+			reqBody: controllers.UpsertHarnessRoleConfigRequest{},
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessRoleConfigDTO{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodGet, path: "/api/v1/harness/reviews", id: "listHarnessReviews", tag: "harness",
+			summary: "List Harness review loop snapshots across sessions",
+			resps: append([]respUnit{{http.StatusOK, controllers.ListHarnessReviewsResponse{}}},
+				errs(http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodGet, path: "/api/v1/sessions/{sessionId}/harness-review", id: "getSessionHarnessReview", tag: "harness",
+			summary:    "Get the Harness review loop snapshot for a session",
+			pathParams: sid,
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessReviewSnapshotDTO{}}},
+				errs(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-review/run", id: "runSessionHarnessReview", tag: "harness",
+			summary:         "Start a Harness lint/test and QA review run for a session",
+			pathParams:      sid,
+			reqBody:         controllers.RunHarnessReviewRequest{},
+			optionalReqBody: true,
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessReviewSnapshotDTO{}}},
+				errs(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-review/qa-submit", id: "submitSessionHarnessQA", tag: "harness",
+			summary:    "Submit an independent QA verdict for an active Harness review run",
+			pathParams: sid,
+			reqBody:    controllers.SubmitHarnessQARequest{},
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessReviewSnapshotDTO{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusPreconditionFailed, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
 	}
 }

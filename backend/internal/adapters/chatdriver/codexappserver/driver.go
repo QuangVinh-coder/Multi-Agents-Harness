@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -726,7 +727,7 @@ func (d *Driver) connectSession(
 		ReconnectOnly: reconnectOnly,
 		DataDir:       dataDir,
 		Workdir:       workdir,
-		Env:           envSlice(env),
+		Env:           codexProcessEnv(ctx, bin, env),
 		Argv:          append([]string{bin}, appServerArgs(env)...),
 	}
 	if prepareEnv != nil {
@@ -736,7 +737,7 @@ func (d *Driver) connectSession(
 				return persistenthost.PreparedProvider{}, prepareErr
 			}
 			return persistenthost.PreparedProvider{
-				Env: envSlice(preparedEnv), Argv: append([]string{bin}, appServerArgs(preparedEnv)...),
+				Env: codexProcessEnv(prepareCtx, bin, preparedEnv), Argv: append([]string{bin}, appServerArgs(preparedEnv)...),
 			}, nil
 		}
 	}
@@ -986,7 +987,20 @@ func codexProcessEnv(ctx context.Context, bin string, env map[string]string) []s
 		overlay["PATH"] = os.Getenv("PATH")
 	}
 	agentlaunch.AugmentRuntimePATHForLaunchBinary(ctx, overlay, []string{bin}, exec.LookPath, agentlaunch.PinnedDir(agentlaunch.Executable, overlay["AO_DATA_DIR"]))
-	return envSlice(overlay)
+	merged := envSlice(overlay)
+	if runtime.GOOS != "windows" {
+		return merged
+	}
+	// The standalone CLI must not borrow the parent desktop app's IPC or
+	// registered-core routing. Keep the configured CLI sandbox and approvals.
+	return slices.DeleteFunc(merged, func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
+		case "CODEX_APP_RUNTIME_CLI_PATH", "CODEX_APP_TOOLS_PIPE_PATH", "CODEX_WINDOWS_REGISTERED_CORE", "CODEX_WINDOWS_SANDBOX_PACKAGE_FAMILY":
+			return true
+		}
+		return false
+	})
 }
 
 // ForkIntoHost starts an inclusive native fork in an independent provider host.

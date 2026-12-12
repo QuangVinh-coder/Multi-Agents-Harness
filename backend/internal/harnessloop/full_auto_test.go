@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,6 +51,140 @@ func seedFullAutoSession(t *testing.T, s *store.Store, projectID, sessionID, wor
 	_, err = s.ApproveHarnessGrant(ctx, created.ID, "OL-2026-12-09-FA01")
 	require.NoError(t, err)
 	return created.ID
+}
+
+func TestFullAuto_IntegrationRetryKeepsQAApprovedSources(t *testing.T) {
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	projectID := domain.ProjectID("proj-fa-integration-retry")
+	sourceA, sourceB, target := initTestWorktree(t), initTestWorktree(t), initTestWorktree(t)
+	seed := func(name, path string) domain.SessionID {
+		base, _, err := ComputeWorktreeRevision(ctx, path)
+		require.NoError(t, err)
+		return seedFullAutoSession(t, st, string(projectID), name, path, "app.txt", base)
+	}
+	a := seed("retry-a", sourceA)
+	var integration domain.SessionID
+
+	var sourceExecs atomic.Int32
+	var integrationExecs atomic.Int32
+	var mergeInputs []store.HarnessFullAutoItem
+	merges := 0
+	coord := &Coordinator{
+		Store: st,
+		DefaultInitialExecFn: func(_ context.Context, req InitialExecRequest) error {
+			if req.SessionID == integration {
+				integrationExecs.Add(1)
+				return nil
+			}
+			sourceExecs.Add(1)
+			return os.WriteFile(filepath.Join(req.WorktreePath, "app.txt"), []byte(req.SessionID), 0o644)
+		},
+		RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass}, nil
+		},
+	}
+	mgr := &FullAutoManager{Store: st, Coordinator: coord}
+	_, err := mgr.Start(ctx, StartFullAutoInput{ProjectID: projectID})
+	require.NoError(t, err)
+	mgr.Wait()
+	baseline, err := mgr.GetLatest(ctx, projectID)
+	require.NoError(t, err)
+	require.Len(t, baseline.Items, 1)
+	require.Equal(t, a, baseline.Items[0].SessionID)
+	require.Equal(t, store.FullAutoItemDone, baseline.Items[0].Status)
+	require.NotEmpty(t, baseline.Items[0].HandoffRevision)
+
+	b := seed("retry-b", sourceB)
+	integration = seed("retry-integration", target)
+	mgr.MergeBranchesFn = func(ctx context.Context, projectID domain.ProjectID, _ []string, _ InitialExecRequest) error {
+		merges++
+		snap, err := st.GetLatestHarnessFullAutoSnapshot(ctx, projectID)
+		if err != nil {
+			return err
+		}
+		mergeInputs = snap.Items
+		if merges < 3 {
+			return errors.New("merge conflict")
+		}
+		return nil
+	}
+	run := func() store.HarnessFullAutoSnapshot {
+		_, err := mgr.Start(ctx, StartFullAutoInput{ProjectID: projectID, IntegrationSessionID: integration})
+		require.NoError(t, err)
+		mgr.Wait()
+		snap, err := mgr.GetLatest(ctx, projectID)
+		require.NoError(t, err)
+		return snap
+	}
+	handoffs := func(items []store.HarnessFullAutoItem) map[domain.SessionID]string {
+		out := make(map[domain.SessionID]string)
+		for _, item := range items {
+			if !item.IsIntegration {
+				require.Equal(t, store.FullAutoItemDone, item.Status)
+				require.NotEmpty(t, item.HandoffRevision)
+				out[item.SessionID] = item.HandoffRevision
+			}
+		}
+		return out
+	}
+
+	require.Equal(t, 1, run().Run.BlockedCount)
+	first := handoffs(mergeInputs)
+	require.Equal(t, baseline.Items[0].HandoffRevision, first[a], "new integration must include previously Ready A")
+	require.Contains(t, first, b)
+	require.Equal(t, 1, run().Run.BlockedCount)
+	require.Equal(t, first, handoffs(mergeInputs), "retry must merge the original QA-approved sources")
+	require.Zero(t, integrationExecs.Load())
+
+	_, err = st.RejectHarnessGrant(ctx, b, "source approval removed")
+	require.NoError(t, err)
+	_, err = mgr.Start(ctx, StartFullAutoInput{ProjectID: projectID, IntegrationSessionID: integration})
+	require.ErrorIs(t, err, store.ErrFullAutoNoEligibleTasks)
+	require.ErrorContains(t, err, string(b))
+	require.Equal(t, 2, merges, "a missing source must prevent integration")
+	_, err = st.ApproveHarnessGrant(ctx, b, "source approval restored")
+	require.NoError(t, err)
+
+	require.Equal(t, 3, run().Run.DoneCount)
+	require.Equal(t, first, handoffs(mergeInputs))
+	require.EqualValues(t, 2, sourceExecs.Load(), "unchanged sources must not run again")
+	require.EqualValues(t, 1, integrationExecs.Load())
+}
+
+func TestFullAuto_IntegrationWithoutSourcesDoesNotRun(t *testing.T) {
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	wt := initTestWorktree(t)
+	base, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+	projectID := domain.ProjectID("proj-fa-integration-no-sources")
+	sid := seedFullAutoSession(t, st, string(projectID), "integration-only", wt, "app.txt", base)
+	mgr := &FullAutoManager{Store: st, Coordinator: &Coordinator{Store: st}}
+
+	_, err = mgr.Start(ctx, StartFullAutoInput{ProjectID: projectID, IntegrationSessionID: sid})
+	require.ErrorIs(t, err, store.ErrFullAutoNoEligibleTasks)
+
+	// Older builds could persist exactly this batch before a restart.
+	_, err = st.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+		ID: "legacy-integration-only", ProjectID: projectID, IntegrationSessionID: sid,
+		Items: []store.CreateHarnessFullAutoItemInput{{SessionID: sid, WorktreePath: wt, IsIntegration: true}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, mgr.RecoverOnStartup(ctx))
+	mgr.Wait()
+
+	batch, err := mgr.GetLatest(ctx, projectID)
+	require.NoError(t, err)
+	require.Equal(t, store.FullAutoStatusCompleted, batch.Run.Status)
+	require.Equal(t, store.FullAutoItemBlocked, batch.Items[0].Status)
+	review, err := st.GetHarnessReviewSnapshot(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusNeedsYou, review.State.ReviewStatus)
+	require.Empty(t, review.Rounds)
 }
 
 func TestFullAuto_InitialExecutorAndSharedWorktreeHandoffBaseRevision(t *testing.T) {
@@ -277,7 +412,6 @@ func TestFullAuto_DeadlineCutoffAtTurnBoundaryAndResumeFromLint(t *testing.T) {
 	require.Equal(t, int32(1), qaCount.Load())
 }
 
-
 type fakeReadOnlyChecker struct {
 	nonReadOnlyProvider string
 }
@@ -368,7 +502,7 @@ func TestFullAuto_ReadOnlyQAGuard_DaemonRealAppEvidence_AndFinalIntegrationMerge
 	mgr = &FullAutoManager{
 		Store:       s,
 		Coordinator: coord,
-		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string) error {
+		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ InitialExecRequest) error {
 			mergeCalled.Store(true)
 			return nil
 		},
@@ -391,10 +525,8 @@ func TestFullAuto_ReadOnlyQAGuard_DaemonRealAppEvidence_AndFinalIntegrationMerge
 
 	// Clear blocker: now real-app verification succeeds -> auto-merge and final integration run cleanly!
 	verifyReject.Store(false)
-	// Reset s1Safe grant back to pending so the batch runs s1Pass + sInt.
-	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
-		SessionID: s1Safe, Scope: "ui.tsx", Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-2026-12-09-FA01", Phase: store.HarnessPhase2, BaseRevision: base1Safe,
-	})
+	// Reset s1Safe grant out of approved/running state so the batch runs s1Pass + sIntSafe.
+	_, err = s.RejectHarnessGrant(ctx, s1Safe, "reset for next batch")
 	require.NoError(t, err)
 	wt1Pass := initTestWorktree(t)
 	base1Pass, _, err := ComputeWorktreeRevision(ctx, wt1Pass)
@@ -404,10 +536,8 @@ func TestFullAuto_ReadOnlyQAGuard_DaemonRealAppEvidence_AndFinalIntegrationMerge
 	baseIntSafe, _, err := ComputeWorktreeRevision(ctx, wtIntSafe)
 	require.NoError(t, err)
 	sIntSafe := seedFullAutoSession(t, s, pid, "sess-int-safe", wtIntSafe, "e2e.txt", baseIntSafe)
-	// Also reset old sInt grant back to pending so it's not picked up.
-	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
-		SessionID: sInt, Scope: "e2e.txt", Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-2026-12-09-FA01", Phase: store.HarnessPhase2, BaseRevision: baseInt,
-	})
+	// Also reset old sInt grant out of approved/running state so it's not picked up.
+	_, err = s.RejectHarnessGrant(ctx, sInt, "reset for next batch")
 	require.NoError(t, err)
 	_ = s1Pass
 
@@ -426,7 +556,6 @@ func TestFullAuto_ReadOnlyQAGuard_DaemonRealAppEvidence_AndFinalIntegrationMerge
 	require.Equal(t, 2, finalSnap.Run.DoneCount, "items=%+v", finalSnap.Items)
 	_ = review.ErrReviewerReadOnlyUnsupported
 }
-
 
 func TestFullAuto_ConcurrentInitialExecOnSameWorktree_BlockedByAtomicLock(t *testing.T) {
 	ctx := context.Background()
@@ -598,7 +727,7 @@ func TestFullAuto_RecoverOnStartup_PreBlockedTaskBlocksIntegrationAndRestoresHan
 	mgr := &FullAutoManager{
 		Store:       s,
 		Coordinator: coord,
-		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string) error {
+		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ InitialExecRequest) error {
 			mergeCalled.Store(true)
 			return nil
 		},
@@ -622,7 +751,6 @@ func TestFullAuto_RecoverOnStartup_PreBlockedTaskBlocksIntegrationAndRestoresHan
 	require.Equal(t, store.FullAutoItemDone, itemBySID[sNext].Status)
 	require.Equal(t, store.FullAutoItemBlocked, itemBySID[sInt].Status)
 }
-
 
 func TestFullAuto_NeedsYouDuringInitialExecStopsTurnAndAllowsIndependentWorktree(t *testing.T) {
 	ctx := context.Background()
@@ -692,4 +820,962 @@ func TestFullAuto_NeedsYouDuringInitialExecStopsTurnAndAllowsIndependentWorktree
 	freeState, err := s.GetHarnessReviewSnapshot(ctx, sFree)
 	require.NoError(t, err)
 	require.Equal(t, store.HarnessReviewStatusQAPass, freeState.State.ReviewStatus)
+}
+
+func TestFullAuto_QAFailToExecutorAutoFixLintAndQAPassOnNewRevision_HandoffAndIntegration(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4", Effort: "high",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex", Effort: "medium",
+	})
+	require.NoError(t, err)
+
+	wt1 := initTestWorktree(t)
+	wt2 := initTestWorktree(t)
+	wtInt := initTestWorktree(t)
+	base1, _, err := ComputeWorktreeRevision(ctx, wt1)
+	require.NoError(t, err)
+	base2, _, err := ComputeWorktreeRevision(ctx, wt2)
+	require.NoError(t, err)
+	baseInt, _, err := ComputeWorktreeRevision(ctx, wtInt)
+	require.NoError(t, err)
+
+	pid := "proj-fa-fixloop"
+	s1 := seedFullAutoSession(t, s, pid, "sess-fix-1", wt1, "a.txt,a_helper.txt", base1)
+	s2 := seedFullAutoSession(t, s, pid, "sess-fix-2", wt1, "b.txt", base1)
+	s3 := seedFullAutoSession(t, s, pid, "sess-fix-3", wt2, "c.txt", base2)
+	sInt := seedFullAutoSession(t, s, pid, "sess-fix-int", wtInt, "e2e.txt", baseInt)
+
+	var s1QARevs []string
+	var s1LintRevs []string
+	var s1QAAttempts atomic.Int32
+	var s1FixCalls atomic.Int32
+	var mergedWorktrees []string
+
+	coord := &Coordinator{
+		Store: s,
+		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			switch req.SessionID {
+			case s1:
+				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("draft-v1\n"), 0o644)
+			case s2:
+				// Verify s1's handoff commit is already present and clean before s2 edits.
+				_, dirty, rErr := ComputeWorktreeRevision(ctx, req.WorktreePath)
+				require.NoError(t, rErr)
+				require.False(t, dirty, "shared worktree must be clean at s1 handoff commit before s2 starts")
+				data, readErr := os.ReadFile(filepath.Join(req.WorktreePath, "a.txt"))
+				require.NoError(t, readErr)
+				require.Equal(t, "fixed-v2\n", string(data))
+				return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-ok\n"), 0o644)
+			case s3:
+				return os.WriteFile(filepath.Join(req.WorktreePath, "c.txt"), []byte("c-ok\n"), 0o644)
+			case sInt:
+				return os.WriteFile(filepath.Join(req.WorktreePath, "e2e.txt"), []byte("e2e-ok\n"), 0o644)
+			}
+			return nil
+		},
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			rev, _, rErr := ComputeWorktreeRevision(ctx, worktreePath)
+			require.NoError(t, rErr)
+			if worktreePath == wt1 && s1FixCalls.Load() >= 0 && s1QAAttempts.Load() <= 2 {
+				s1LintRevs = append(s1LintRevs, rev)
+			}
+			return LintTestResult{Passed: true, Output: "lint ok"}, nil
+		},
+		DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			if req.SessionID == s1 {
+				n := s1QAAttempts.Add(1)
+				s1QARevs = append(s1QARevs, req.Revision)
+				if n == 1 {
+					return QAResult{
+						Status:  store.HarnessRoundStatusQAFail,
+						Summary: "missing helper and v2 fix",
+						Findings: []store.HarnessReviewFinding{{
+							ID: "AC-FIX-1", Severity: "major", Tier: "TIER_B", File: "a.txt", Title: "Fix draft-v1",
+						}},
+					}, nil
+				}
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "verified v2 + untracked helper"}, nil
+			}
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+		},
+		DefaultAutoFixFn: func(ctx context.Context, req FixRequest) error {
+			require.Equal(t, s1, req.SessionID)
+			s1FixCalls.Add(1)
+			require.NoError(t, os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("fixed-v2\n"), 0o644))
+			// Also create an untracked file in scope to verify snap:<hash> captures untracked files cleanly.
+			return os.WriteFile(filepath.Join(req.WorktreePath, "a_helper.txt"), []byte("helper-v2\n"), 0o644)
+		},
+	}
+
+	mgr := &FullAutoManager{
+		Store:       s,
+		Coordinator: coord,
+		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ InitialExecRequest) error {
+			mergedWorktrees = append([]string(nil), readyWorktrees...)
+			return nil
+		},
+	}
+
+	_, err = mgr.Start(ctx, StartFullAutoInput{
+		ProjectID:            domain.ProjectID(pid),
+		Mode:                 store.FullAutoModeUntilDone,
+		IntegrationSessionID: sInt,
+	})
+	require.NoError(t, err)
+	mgr.Wait()
+
+	finalSnap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+	require.NoError(t, err)
+	require.Equal(t, store.FullAutoStatusCompleted, finalSnap.Run.Status)
+	require.Equal(t, 4, finalSnap.Run.DoneCount)
+	require.Equal(t, 0, finalSnap.Run.BlockedCount)
+	require.Equal(t, int32(1), s1FixCalls.Load())
+	require.Len(t, s1QARevs, 2)
+	require.NotEqual(t, s1QARevs[0], s1QARevs[1], "QA_PASS must verify a new revision after auto-fix")
+	require.GreaterOrEqual(t, len(s1LintRevs), 2)
+	require.Equal(t, s1QARevs[1], s1LintRevs[1], "post-fix lint and QA_PASS must match exact new revision")
+
+	itemBySID := map[domain.SessionID]store.HarnessFullAutoItem{}
+	for _, it := range finalSnap.Items {
+		itemBySID[it.SessionID] = it
+	}
+	require.NotEmpty(t, itemBySID[s1].HandoffRevision)
+	require.NotEqual(t, base1, itemBySID[s1].HandoffRevision)
+	g2, err := s.GetHarnessGrant(ctx, s2)
+	require.NoError(t, err)
+	require.Equal(t, itemBySID[s1].HandoffRevision, g2.BaseRevision)
+	require.ElementsMatch(t, []string{wt1, wt2}, mergedWorktrees)
+}
+
+func TestFullAuto_OutOfTurnEditAfterQAPass_BlocksHandoffAndIntegrationAsStale(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("direct pre-checkpoint out-of-turn edit after QA_PASS marks STALE and never commits", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt := initTestWorktree(t)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+		sid := seedFullAutoSession(t, s, "proj-preckpt", "sess-preckpt", wt, "a.txt", baseRev)
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("qa-approved-dirty\n"), 0o644)
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID: sid, WorktreePath: wt, RequireInitialExec: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, resSnap.State.ReviewStatus)
+
+		// Out-of-turn edit right after QA_PASS before checkpoint handoff runs.
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "rogue.txt"), []byte("unverified\n"), 0o644))
+
+		mgr := &FullAutoManager{Store: s, Coordinator: coord}
+		_, hErr := mgr.verifyAndCheckpointHandoff(ctx, "batch-preckpt", wt, sid, resSnap.State.CurrentRevision)
+		require.Error(t, hErr)
+		require.Contains(t, hErr.Error(), "after QA_PASS")
+
+		afterSnap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, afterSnap.State.ReviewStatus)
+
+		// Must NOT have committed the rogue edit into git HEAD.
+		curHead, err := runGitCommand(ctx, wt, "rev-parse", "HEAD")
+		require.NoError(t, err)
+		require.Equal(t, baseRev, string(curHead[:40]))
+	})
+
+	t.Run("out-of-turn edit on completed worktree before MergeBranchesFn blocks integration as STALE", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt1 := initTestWorktree(t)
+		wt2 := initTestWorktree(t)
+		wtInt := initTestWorktree(t)
+		base1, _, err := ComputeWorktreeRevision(ctx, wt1)
+		require.NoError(t, err)
+		base2, _, err := ComputeWorktreeRevision(ctx, wt2)
+		require.NoError(t, err)
+		baseInt, _, err := ComputeWorktreeRevision(ctx, wtInt)
+		require.NoError(t, err)
+
+		pid := "proj-stale-merge"
+		s1 := seedFullAutoSession(t, s, pid, "sess-sm-1", wt1, "a.txt", base1)
+		s2 := seedFullAutoSession(t, s, pid, "sess-sm-2", wt2, "b.txt", base2)
+		sInt := seedFullAutoSession(t, s, pid, "sess-sm-int", wtInt, "e2e.txt", baseInt)
+
+		s1Finished := make(chan struct{})
+		releaseS2 := make(chan struct{})
+		var s1DoneOnce sync.Once
+		var mergeCalled, intCalled atomic.Bool
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				switch req.SessionID {
+				case s1:
+					return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("a-ok\n"), 0o644)
+				case s2:
+					return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-ok\n"), 0o644)
+				case sInt:
+					intCalled.Store(true)
+				}
+				return nil
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				if req.SessionID == s2 {
+					<-releaseS2
+				}
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		// Signal when s1 reaches DONE, then inject out-of-turn edit on wt1 before s2 finishes.
+		mgr := &FullAutoManager{
+			Store:       s,
+			Coordinator: coord,
+			MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ InitialExecRequest) error {
+				mergeCalled.Store(true)
+				return nil
+			},
+		}
+
+		_, err = mgr.Start(ctx, StartFullAutoInput{
+			ProjectID:            domain.ProjectID(pid),
+			Mode:                 store.FullAutoModeUntilDone,
+			IntegrationSessionID: sInt,
+		})
+		require.NoError(t, err)
+
+		require.Eventually(t, func() bool {
+			snap, gErr := mgr.GetLatest(ctx, domain.ProjectID(pid))
+			if gErr != nil {
+				return false
+			}
+			for _, it := range snap.Items {
+				if it.SessionID == s1 && it.Status == store.FullAutoItemDone {
+					s1DoneOnce.Do(func() { close(s1Finished) })
+					return true
+				}
+			}
+			return false
+		}, 10*time.Second, 20*time.Millisecond)
+
+		<-s1Finished
+		// Out-of-turn edit on wt1 after s1 was marked DONE and before MergeBranchesFn runs.
+		require.NoError(t, os.WriteFile(filepath.Join(wt1, "a.txt"), []byte("out-of-turn-edit\n"), 0o644))
+		close(releaseS2)
+		mgr.Wait()
+
+		require.False(t, mergeCalled.Load(), "MergeBranchesFn must NOT run when a completed worktree became STALE")
+		require.False(t, intCalled.Load(), "integration task must NOT run when a completed worktree became STALE")
+
+		s1Rev, err := s.GetHarnessReviewSnapshot(ctx, s1)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, s1Rev.State.ReviewStatus)
+
+		finalSnap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		itemBySID := map[domain.SessionID]store.HarnessFullAutoItem{}
+		for _, it := range finalSnap.Items {
+			itemBySID[it.SessionID] = it
+		}
+		require.Equal(t, store.FullAutoItemBlocked, itemBySID[s1].Status)
+		require.Equal(t, store.FullAutoItemDone, itemBySID[s2].Status)
+		require.Equal(t, store.FullAutoItemBlocked, itemBySID[sInt].Status)
+	})
+
+	t.Run("RecoverOnStartup catches out-of-turn edit on DONE shared worktree and stops next task & integration", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt1 := initTestWorktree(t)
+		wt2 := initTestWorktree(t)
+		wtInt := initTestWorktree(t)
+		base1, _, err := ComputeWorktreeRevision(ctx, wt1)
+		require.NoError(t, err)
+		base2, _, err := ComputeWorktreeRevision(ctx, wt2)
+		require.NoError(t, err)
+		baseInt, _, err := ComputeWorktreeRevision(ctx, wtInt)
+		require.NoError(t, err)
+
+		pid := "proj-rec-stale"
+		sDone := seedFullAutoSession(t, s, pid, "sess-rs-done", wt1, "a.txt", base1)
+		sNext := seedFullAutoSession(t, s, pid, "sess-rs-next", wt1, "b.txt", base1)
+		sOther := seedFullAutoSession(t, s, pid, "sess-rs-other", wt2, "c.txt", base2)
+		sInt := seedFullAutoSession(t, s, pid, "sess-rs-int", wtInt, "e2e.txt", baseInt)
+
+		// Put sDone through QA_PASS and commit handoffA.
+		require.NoError(t, os.WriteFile(filepath.Join(wt1, "a.txt"), []byte("done-a\n"), 0o644))
+		handoffA, err := checkpointWorktreeHandoff(ctx, wt1, sDone)
+		require.NoError(t, err)
+		acq, err := s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+			SessionID: sDone, RunID: "run-rs-done", Stage: store.HarnessStageQA, Revision: handoffA,
+			LintCmd: "echo ok", TestCmd: "echo ok",
+			ExecutorProvider: "openai", ExecutorModel: "gpt-5.4",
+			ReviewerProvider: "codex", ReviewerModel: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+		_, err = s.CompleteHarnessRun(ctx, store.CompleteHarnessRunInput{
+			SessionID: sDone, RunID: "run-rs-done", QARoundID: acq.ID, ExpectedRevision: handoffA,
+			Status: store.HarnessRoundStatusPass, Summary: "ok",
+		})
+		require.NoError(t, err)
+
+		batch, err := s.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+			ID: "batch-rec-stale", ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone, IntegrationSessionID: sInt,
+			Items: []store.CreateHarnessFullAutoItemInput{
+				{SessionID: sDone, WorktreePath: wt1, SeqOrder: 1},
+				{SessionID: sNext, WorktreePath: wt1, SeqOrder: 2},
+				{SessionID: sOther, WorktreePath: wt2, SeqOrder: 3},
+				{SessionID: sInt, WorktreePath: wtInt, SeqOrder: 4, IsIntegration: true},
+			},
+		})
+		require.NoError(t, err)
+		require.NoError(t, s.SetFullAutoItemHandoffRevision(ctx, batch.Run.ID, sDone, handoffA))
+		_, err = s.CompleteFullAutoItem(ctx, batch.Run.ID, sDone, store.FullAutoItemDone, "")
+		require.NoError(t, err)
+
+		// Out-of-turn edit happens on wt1 before daemon restarts.
+		require.NoError(t, os.WriteFile(filepath.Join(wt1, "a.txt"), []byte("tampered-while-down\n"), 0o644))
+
+		var nextRan, mergeCalled, intCalled atomic.Bool
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				switch req.SessionID {
+				case sNext:
+					nextRan.Store(true)
+				case sInt:
+					intCalled.Store(true)
+				case sOther:
+					return os.WriteFile(filepath.Join(req.WorktreePath, "c.txt"), []byte("c-ok\n"), 0o644)
+				}
+				return nil
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		mgr := &FullAutoManager{
+			Store:       s,
+			Coordinator: coord,
+			MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ InitialExecRequest) error {
+				mergeCalled.Store(true)
+				return nil
+			},
+		}
+		require.NoError(t, mgr.RecoverOnStartup(ctx))
+		mgr.Wait()
+
+		require.False(t, nextRan.Load(), "sNext on stale shared worktree must NOT run")
+		require.False(t, mergeCalled.Load(), "MergeBranchesFn must NOT run")
+		require.False(t, intCalled.Load(), "integration task must NOT run")
+
+		sDoneSnap, err := s.GetHarnessReviewSnapshot(ctx, sDone)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, sDoneSnap.State.ReviewStatus)
+
+		finalSnap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		itemBySID := map[domain.SessionID]store.HarnessFullAutoItem{}
+		for _, it := range finalSnap.Items {
+			itemBySID[it.SessionID] = it
+		}
+		require.Equal(t, store.FullAutoItemBlocked, itemBySID[sDone].Status)
+		require.Equal(t, store.FullAutoItemDone, itemBySID[sOther].Status)
+		require.Equal(t, store.FullAutoItemBlocked, itemBySID[sInt].Status)
+	})
+}
+
+func TestFullAuto_SharedWorktreeSequentialAndStaleBlocksQueue_ParallelWorktreeRuns(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+	})
+	require.NoError(t, err)
+
+	t.Run("same worktree runs strictly sequentially while distinct worktree runs in parallel", func(t *testing.T) {
+		wt1 := initTestWorktree(t)
+		wt2 := initTestWorktree(t)
+		base1, _, err := ComputeWorktreeRevision(ctx, wt1)
+		require.NoError(t, err)
+		base2, _, err := ComputeWorktreeRevision(ctx, wt2)
+		require.NoError(t, err)
+
+		pid := "proj-seq-par"
+		s1 := seedFullAutoSession(t, s, pid, "sess-sp-1", wt1, "a.txt", base1)
+		s2 := seedFullAutoSession(t, s, pid, "sess-sp-2", wt1, "b.txt", base1)
+		s3 := seedFullAutoSession(t, s, pid, "sess-sp-3", wt2, "c.txt", base2)
+
+		var activeOnWT1 atomic.Int32
+		var overlapOnWT1 atomic.Bool
+		var wt1Entered = make(chan struct{})
+		var wt2EnteredWhileWT1Running atomic.Bool
+		var releaseWT1 = make(chan struct{})
+		var wt1Once sync.Once
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				switch req.SessionID {
+				case s1:
+					if activeOnWT1.Add(1) > 1 {
+						overlapOnWT1.Store(true)
+					}
+					wt1Once.Do(func() { close(wt1Entered) })
+					<-releaseWT1
+					return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("a\n"), 0o644)
+				case s2:
+					if activeOnWT1.Add(1) > 1 {
+						overlapOnWT1.Store(true)
+					}
+					return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b\n"), 0o644)
+				case s3:
+					<-wt1Entered
+					if activeOnWT1.Load() == 1 {
+						wt2EnteredWhileWT1Running.Store(true)
+					}
+					close(releaseWT1)
+					return os.WriteFile(filepath.Join(req.WorktreePath, "c.txt"), []byte("c\n"), 0o644)
+				}
+				return nil
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				if req.SessionID == s1 || req.SessionID == s2 {
+					activeOnWT1.Add(-1)
+				}
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		mgr := &FullAutoManager{Store: s, Coordinator: coord}
+		_, err = mgr.Start(ctx, StartFullAutoInput{ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone})
+		require.NoError(t, err)
+		mgr.Wait()
+
+		require.False(t, overlapOnWT1.Load(), "tasks sharing wt1 must never overlap")
+		require.True(t, wt2EnteredWhileWT1Running.Load(), "wt2 must execute in parallel while wt1 is active")
+
+		snap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		require.Equal(t, 3, snap.Run.DoneCount)
+	})
+
+	t.Run("STALE predecessor stops shared-worktree queue while parallel worktree completes", func(t *testing.T) {
+		wt1 := initTestWorktree(t)
+		wt2 := initTestWorktree(t)
+		base1, _, err := ComputeWorktreeRevision(ctx, wt1)
+		require.NoError(t, err)
+		base2, _, err := ComputeWorktreeRevision(ctx, wt2)
+		require.NoError(t, err)
+
+		pid := "proj-stale-queue"
+		sA := seedFullAutoSession(t, s, pid, "sess-sq-a", wt1, "a.txt", base1)
+		sB := seedFullAutoSession(t, s, pid, "sess-sq-b", wt1, "b.txt", base1)
+		sC := seedFullAutoSession(t, s, pid, "sess-sq-c", wt2, "c.txt", base2)
+
+		var sBRan atomic.Bool
+		coord := &Coordinator{
+			Store:         s,
+			WatchDebounce: 25 * time.Millisecond,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				switch req.SessionID {
+				case sA:
+					return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("a\n"), 0o644)
+				case sB:
+					sBRan.Store(true)
+					return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b\n"), 0o644)
+				case sC:
+					return os.WriteFile(filepath.Join(req.WorktreePath, "c.txt"), []byte("c\n"), 0o644)
+				}
+				return nil
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(qaCtx context.Context, req QARequest) (QAResult, error) {
+				if req.SessionID == sA {
+					// Out-of-turn edit during QA marks sA STALE.
+					require.NoError(t, os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("dirty-during-qa\n"), 0o644))
+					<-qaCtx.Done()
+					return QAResult{}, qaCtx.Err()
+				}
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		mgr := &FullAutoManager{Store: s, Coordinator: coord}
+		_, err = mgr.Start(ctx, StartFullAutoInput{ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone})
+		require.NoError(t, err)
+		mgr.Wait()
+
+		require.False(t, sBRan.Load(), "sB on same worktree must NOT run when sA becomes STALE")
+
+		snapA, err := s.GetHarnessReviewSnapshot(ctx, sA)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, snapA.State.ReviewStatus)
+
+		snapC, err := s.GetHarnessReviewSnapshot(ctx, sC)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snapC.State.ReviewStatus)
+
+		_, singleErr := coord.TriggerReview(ctx, TriggerReviewInput{SessionID: sB})
+		require.ErrorIs(t, singleErr, store.ErrWorktreeBlockedOrBusy)
+
+		finalSnap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		require.Equal(t, 1, finalSnap.Run.DoneCount)
+		require.Equal(t, 1, finalSnap.Run.BlockedCount)
+	})
+}
+
+func TestVerifyAndCheckpoint_ConcurrentEditAndHeadMoveAndCrashRecovery(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("concurrent edit before commit-tree marks STALE, never commits rogue edit, and preserves disk edits", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt := initTestWorktree(t)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+		pid := "proj-race-edit"
+		sid := seedFullAutoSession(t, s, pid, "sess-race-edit", wt, "a.txt", baseRev)
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("qa-approved-v1\n"), 0o644)
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID: sid, WorktreePath: wt, RequireInitialExec: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, resSnap.State.ReviewStatus)
+
+		batch, err := s.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+			ID: "batch-race-edit", ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone,
+			Items: []store.CreateHarnessFullAutoItemInput{{SessionID: sid, WorktreePath: wt, SeqOrder: 1}},
+		})
+		require.NoError(t, err)
+
+		mgr := &FullAutoManager{
+			Store:       s,
+			Coordinator: coord,
+			handoffHooks: &handoffTestHooks{
+				beforeCommitTree: func(ctx context.Context, worktreePath string) error {
+					// Simulate concurrent user edit after snapshot verification and before commit-tree.
+					if wErr := os.WriteFile(filepath.Join(worktreePath, "a.txt"), []byte("user-concurrent-edit\n"), 0o644); wErr != nil {
+						return wErr
+					}
+					return os.WriteFile(filepath.Join(worktreePath, "concurrent.txt"), []byte("keep-me\n"), 0o644)
+				},
+			},
+		}
+
+		_, hErr := mgr.verifyAndCheckpointHandoff(ctx, batch.Run.ID, wt, sid, resSnap.State.CurrentRevision)
+		require.Error(t, hErr)
+
+		afterSnap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, afterSnap.State.ReviewStatus)
+
+		// Handoff revision must NOT be recorded on the batch item.
+		latestBatch, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		require.Empty(t, latestBatch.Items[0].HandoffRevision)
+		require.NotEqual(t, store.FullAutoItemDone, latestBatch.Items[0].Status)
+
+		// If a commit object was written from verified treeSHA, it must NEVER include concurrent edits.
+		committedA := runGit(t, wt, "show", "HEAD:a.txt")
+		require.Equal(t, "qa-approved-v1\n", committedA)
+		lsTree := runGit(t, wt, "ls-tree", "--name-only", "HEAD")
+		require.NotContains(t, lsTree, "concurrent.txt")
+
+		// Concurrent edits on disk MUST be preserved untouched!
+		diskA, err := os.ReadFile(filepath.Join(wt, "a.txt"))
+		require.NoError(t, err)
+		require.Equal(t, "user-concurrent-edit\n", string(diskA))
+		diskConcurrent, err := os.ReadFile(filepath.Join(wt, "concurrent.txt"))
+		require.NoError(t, err)
+		require.Equal(t, "keep-me\n", string(diskConcurrent))
+	})
+
+	t.Run("scope violation before commit marks NEEDS_YOU, creates no commit, and preserves edits", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt := initTestWorktree(t)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+		pid := "proj-scope-precommit"
+		sid := seedFullAutoSession(t, s, pid, "sess-scope-precommit", wt, "a.txt,outside.txt", baseRev)
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				if wErr := os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("ok\n"), 0o644); wErr != nil {
+					return wErr
+				}
+				return os.WriteFile(filepath.Join(req.WorktreePath, "outside.txt"), []byte("outside-edit\n"), 0o644)
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID: sid, WorktreePath: wt, RequireInitialExec: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, resSnap.State.ReviewStatus)
+
+		// Narrow Grant scope after QA_PASS to exercise pre-commit EnforceTreeDiffScope fence.
+		_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+			SessionID: sid, Scope: "a.txt", Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-2026-12-09-FA01", Phase: store.HarnessPhase2, BaseRevision: baseRev,
+		})
+		require.NoError(t, err)
+		_, err = s.ApproveHarnessGrant(ctx, sid, "OL-2026-12-09-FA01")
+		require.NoError(t, err)
+
+		mgr := &FullAutoManager{Store: s, Coordinator: coord}
+		_, hErr := mgr.verifyAndCheckpointHandoff(ctx, "batch-scope", wt, sid, resSnap.State.CurrentRevision)
+		require.ErrorIs(t, hErr, ErrScopeViolation)
+
+		afterSnap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, afterSnap.State.ReviewStatus)
+		require.Equal(t, []string{"outside.txt"}, afterSnap.State.ViolatingFiles)
+
+		// Must NOT have moved HEAD.
+		curHead := runGit(t, wt, "rev-parse", "HEAD")
+		require.Equal(t, baseRev, curHead[:40])
+
+		// User edits on disk must be preserved.
+		diskOut, err := os.ReadFile(filepath.Join(wt, "outside.txt"))
+		require.NoError(t, err)
+		require.Equal(t, "outside-edit\n", string(diskOut))
+	})
+
+	t.Run("concurrent HEAD move before update-ref aborts ref update, marks STALE, and preserves edits", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt := initTestWorktree(t)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+		pid := "proj-head-move"
+		sid := seedFullAutoSession(t, s, pid, "sess-head-move", wt, "a.txt", baseRev)
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("qa-approved-dirty\n"), 0o644)
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID: sid, WorktreePath: wt, RequireInitialExec: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, resSnap.State.ReviewStatus)
+
+		batch, err := s.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+			ID: "batch-head-move", ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone,
+			Items: []store.CreateHarnessFullAutoItemInput{{SessionID: sid, WorktreePath: wt, SeqOrder: 1}},
+		})
+		require.NoError(t, err)
+
+		var concurrentHead string
+		var candidateCommit string
+		mgr := &FullAutoManager{
+			Store:       s,
+			Coordinator: coord,
+			handoffHooks: &handoffTestHooks{
+				beforeUpdateRef: func(ctx context.Context, worktreePath, newCommit string) error {
+					candidateCommit = newCommit
+					// Advance HEAD concurrently without touching working tree edits on a.txt.
+					runGit(t, worktreePath, "commit", "--allow-empty", "-m", "concurrent external commit")
+					concurrentHead = runGit(t, worktreePath, "rev-parse", "HEAD")[:40]
+					return nil
+				},
+			},
+		}
+
+		_, hErr := mgr.verifyAndCheckpointHandoff(ctx, batch.Run.ID, wt, sid, resSnap.State.CurrentRevision)
+		require.Error(t, hErr)
+		require.NotEmpty(t, concurrentHead)
+		require.NotEqual(t, candidateCommit, concurrentHead)
+
+		// Branch HEAD must stay at concurrentHead, NOT overwritten by candidateCommit.
+		curHead := runGit(t, wt, "rev-parse", "HEAD")[:40]
+		require.Equal(t, concurrentHead, curHead)
+
+		afterSnap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, afterSnap.State.ReviewStatus)
+
+		latestBatch, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		require.Empty(t, latestBatch.Items[0].HandoffRevision)
+
+		// Dirty a.txt edit on disk must still be intact.
+		diskA, err := os.ReadFile(filepath.Join(wt, "a.txt"))
+		require.NoError(t, err)
+		require.Equal(t, "qa-approved-dirty\n", string(diskA))
+	})
+
+	t.Run("crash between update-ref and saving handoff_revision recovers to DONE on startup without marking STALE", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt := initTestWorktree(t)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+		pid := "proj-crash-recover"
+		s1 := seedFullAutoSession(t, s, pid, "sess-crash-1", wt, "a.txt", baseRev)
+		s2 := seedFullAutoSession(t, s, pid, "sess-crash-2", wt, "b.txt", baseRev)
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				if req.SessionID == s1 {
+					return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("qa-approved-a\n"), 0o644)
+				}
+				return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-after-recovery\n"), 0o644)
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID: s1, WorktreePath: wt, RequireInitialExec: true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, resSnap.State.ReviewStatus)
+		require.Contains(t, resSnap.State.CurrentRevision, "snap:")
+
+		batch, err := s.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+			ID: "batch-crash-recover", ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone,
+			Items: []store.CreateHarnessFullAutoItemInput{
+				{SessionID: s1, WorktreePath: wt, SeqOrder: 1},
+				{SessionID: s2, WorktreePath: wt, SeqOrder: 2},
+			},
+		})
+		require.NoError(t, err)
+		_, err = s.MarkFullAutoItemRunning(ctx, batch.Run.ID, s1)
+		require.NoError(t, err)
+
+		simulatedCrashErr := errors.New("simulated daemon crash after update-ref")
+		var createdCommit string
+		crashingMgr := &FullAutoManager{
+			Store:       s,
+			Coordinator: coord,
+			handoffHooks: &handoffTestHooks{
+				afterUpdateRef: func(ctx context.Context, worktreePath, newCommit string) error {
+					createdCommit = newCommit
+					return simulatedCrashErr
+				},
+			},
+		}
+
+		_, hErr := crashingMgr.verifyAndCheckpointHandoff(ctx, batch.Run.ID, wt, s1, resSnap.State.CurrentRevision)
+		require.ErrorIs(t, hErr, simulatedCrashErr)
+		require.NotEmpty(t, createdCommit)
+
+		// Verify SQLite still has pre-save state: s1 RUNNING, HandoffRevision="", ReviewStatus=QA_PASS with snap:...
+		preRecoverSnap, err := s.GetHarnessReviewSnapshot(ctx, s1)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, preRecoverSnap.State.ReviewStatus)
+		require.Equal(t, resSnap.State.CurrentRevision, preRecoverSnap.State.CurrentRevision)
+
+		// Restarted daemon calls RecoverOnStartup -> must finalize s1 as DONE with createdCommit and continue s2!
+		restartedMgr := &FullAutoManager{Store: s, Coordinator: coord}
+		require.NoError(t, restartedMgr.RecoverOnStartup(ctx))
+		restartedMgr.Wait()
+
+		s1After, err := s.GetHarnessReviewSnapshot(ctx, s1)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusQAPass, s1After.State.ReviewStatus)
+		require.Equal(t, createdCommit, s1After.State.CurrentRevision)
+
+		finalBatch, err := restartedMgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		require.Equal(t, store.FullAutoStatusCompleted, finalBatch.Run.Status)
+
+		itemBySID := map[domain.SessionID]store.HarnessFullAutoItem{}
+		for _, it := range finalBatch.Items {
+			itemBySID[it.SessionID] = it
+		}
+		require.Equal(t, store.FullAutoItemDone, itemBySID[s1].Status)
+		require.Equal(t, createdCommit, itemBySID[s1].HandoffRevision)
+		require.Equal(t, store.FullAutoItemDone, itemBySID[s2].Status)
+
+		g2, err := s.GetHarnessGrant(ctx, s2)
+		require.NoError(t, err)
+		require.Equal(t, createdCommit, g2.BaseRevision)
+	})
+
+	t.Run("crash recovery rejects commit with wrong message and marks STALE", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+		})
+		require.NoError(t, err)
+		_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+			ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+		})
+		require.NoError(t, err)
+
+		wt := initTestWorktree(t)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+		pid := "proj-crash-wrong-msg"
+		s1 := seedFullAutoSession(t, s, pid, "sess-wrong-msg", wt, "a.txt", baseRev)
+
+		coord := &Coordinator{
+			Store: s,
+			DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("qa-approved-a\n"), 0o644)
+			},
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+			},
+		}
+
+		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID: s1, WorktreePath: wt, RequireInitialExec: true,
+		})
+		require.NoError(t, err)
+		require.Contains(t, resSnap.State.CurrentRevision, "snap:")
+
+		// User manually commits the exact same content with a non-harness commit message.
+		runGit(t, wt, "add", "a.txt")
+		runGit(t, wt, "commit", "-m", "manual user commit")
+
+		batch, err := s.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+			ID: "batch-wrong-msg", ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone,
+			Items: []store.CreateHarnessFullAutoItemInput{{SessionID: s1, WorktreePath: wt, SeqOrder: 1}},
+		})
+		require.NoError(t, err)
+		_, err = s.MarkFullAutoItemRunning(ctx, batch.Run.ID, s1)
+		require.NoError(t, err)
+
+		restartedMgr := &FullAutoManager{Store: s, Coordinator: coord}
+		require.NoError(t, restartedMgr.RecoverOnStartup(ctx))
+		restartedMgr.Wait()
+
+		s1After, err := s.GetHarnessReviewSnapshot(ctx, s1)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusStale, s1After.State.ReviewStatus)
+
+		finalBatch, err := restartedMgr.GetLatest(ctx, domain.ProjectID(pid))
+		require.NoError(t, err)
+		require.Equal(t, store.FullAutoItemBlocked, finalBatch.Items[0].Status)
+		require.Empty(t, finalBatch.Items[0].HandoffRevision)
+	})
 }

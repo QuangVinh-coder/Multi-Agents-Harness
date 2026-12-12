@@ -94,7 +94,7 @@ type HarnessReviewFinding struct {
 
 // HarnessReviewState holds the persistent M2 review loop lock and counters for one session.
 type HarnessReviewState struct {
-	SessionID          domain.SessionID `json:"sessionId"`
+	SessionID             domain.SessionID `json:"sessionId"`
 	ActiveRunID           string           `json:"activeRunId"`
 	ActivePID             int              `json:"activePid"`
 	ActivePIDStartedAt    *time.Time       `json:"activePidStartedAt,omitempty"`
@@ -103,41 +103,41 @@ type HarnessReviewState struct {
 	ActiveReviewSessionID string           `json:"activeReviewSessionId,omitempty"`
 	ActiveQARoundID       string           `json:"activeQaRoundId,omitempty"`
 	ActiveStage           string           `json:"activeStage"`
-	ReviewStatus       string           `json:"reviewStatus"`
-	LintAttempts       int              `json:"lintAttempts"`
-	QAFailCount        int              `json:"qaFailCount"`
-	CurrentRevision    string           `json:"currentRevision"`
-	LastLintDigest     string           `json:"lastLintDigest"`
-	LintCmd            string           `json:"lintCmd"`
-	TestCmd            string           `json:"testCmd"`
-	EscalationLocked   bool             `json:"escalationLocked"`
-	StaleReason        string           `json:"staleReason,omitempty"`
-	StaleAt            *time.Time       `json:"staleAt,omitempty"`
-	NeedsYouReason     string           `json:"needsYouReason,omitempty"`
-	ViolatingFiles     []string         `json:"violatingFiles,omitempty"`
-	InitialExecDone    bool             `json:"initialExecDone,omitempty"`
-	UpdatedAt          time.Time        `json:"updatedAt"`
+	ReviewStatus          string           `json:"reviewStatus"`
+	LintAttempts          int              `json:"lintAttempts"`
+	QAFailCount           int              `json:"qaFailCount"`
+	CurrentRevision       string           `json:"currentRevision"`
+	LastLintDigest        string           `json:"lastLintDigest"`
+	LintCmd               string           `json:"lintCmd"`
+	TestCmd               string           `json:"testCmd"`
+	EscalationLocked      bool             `json:"escalationLocked"`
+	StaleReason           string           `json:"staleReason,omitempty"`
+	StaleAt               *time.Time       `json:"staleAt,omitempty"`
+	NeedsYouReason        string           `json:"needsYouReason,omitempty"`
+	ViolatingFiles        []string         `json:"violatingFiles,omitempty"`
+	InitialExecDone       bool             `json:"initialExecDone,omitempty"`
+	UpdatedAt             time.Time        `json:"updatedAt"`
 }
 
 // HarnessReviewRound records one execution/review/QA round for a session and revision.
 type HarnessReviewRound struct {
-	ID               string                 `json:"id"`
-	SessionID        domain.SessionID       `json:"sessionId"`
-	RunID            string                 `json:"runId"`
-	Stage            string                 `json:"stage"`
-	RoundNo          int                    `json:"roundNo"`
-	Revision         string                 `json:"revision"`
-	Status           string                 `json:"status"`
-	ExecutorProvider string                 `json:"executorProvider"`
-	ExecutorModel    string                 `json:"executorModel"`
-	ReviewerProvider string                 `json:"reviewerProvider"`
-	ReviewerModel    string                 `json:"reviewerModel"`
-	Summary          string                 `json:"summary"`
-	Findings         []HarnessReviewFinding `json:"findings"`
+	ID                      string                 `json:"id"`
+	SessionID               domain.SessionID       `json:"sessionId"`
+	RunID                   string                 `json:"runId"`
+	Stage                   string                 `json:"stage"`
+	RoundNo                 int                    `json:"roundNo"`
+	Revision                string                 `json:"revision"`
+	Status                  string                 `json:"status"`
+	ExecutorProvider        string                 `json:"executorProvider"`
+	ExecutorModel           string                 `json:"executorModel"`
+	ReviewerProvider        string                 `json:"reviewerProvider"`
+	ReviewerModel           string                 `json:"reviewerModel"`
+	Summary                 string                 `json:"summary"`
+	Findings                []HarnessReviewFinding `json:"findings"`
 	LintOutput              string                 `json:"lintOutput"`
 	RealAppVerifiedRevision string                 `json:"realAppVerifiedRevision,omitempty"`
 	StartedAt               time.Time              `json:"startedAt"`
-	FinishedAt       *time.Time             `json:"finishedAt,omitempty"`
+	FinishedAt              *time.Time             `json:"finishedAt,omitempty"`
 }
 
 // HarnessReviewSnapshot bundles the current review state and round history for a session.
@@ -191,6 +191,26 @@ type CompleteHarnessRunInput struct {
 	Findings         []HarnessReviewFinding
 	LintOutput       string
 	LintDigest       string
+}
+
+// MarkStaleIfMatchesInput specifies the fenced preconditions and stale update payload for MarkStaleIfMatches.
+type MarkStaleIfMatchesInput struct {
+	SessionID         domain.SessionID
+	ExpectedRunID     string
+	ExpectedQARoundID string
+	ExpectedRevision  string
+	CurrentRevision   string
+	Reason            string
+}
+
+// MarkNeedsYouIfMatchesInput specifies the fenced preconditions and needs-you update payload for MarkNeedsYouIfMatches.
+type MarkNeedsYouIfMatchesInput struct {
+	SessionID         domain.SessionID
+	ExpectedRunID     string
+	ExpectedQARoundID string
+	ExpectedRevision  string
+	Reason            string
+	ViolatingFiles    []string
 }
 
 // CheckRoleIndependence enforces TW-02/TW-11 role independence by rejecting identical provider and model pairs.
@@ -534,32 +554,16 @@ func (s *Store) AcquireHarnessRun(ctx context.Context, in AcquireHarnessRunInput
 		return HarnessReviewRound{}, errors.Errorf("insert harness review round %s: %w", roundID, err)
 	}
 
+	if err := syncGrantOnStageTx(ctx, tx, sessionID, stage, now); err != nil {
+		return HarnessReviewRound{}, err
+	}
+
 	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sessionID)
 	if err != nil {
 		return HarnessReviewRound{}, err
 	}
 	if _, err := insertHarnessChangeLogTx(ctx, tx, sessionID, ChangeLogEventHarnessReviewUpdated, reviewChangeLogPayload(updatedState), now); err != nil {
 		return HarnessReviewRound{}, err
-	}
-	if grantRow, gErr := loadHarnessGrantTx(ctx, tx, sessionID); gErr == nil {
-		grantChanged := grantRow.ApprovalStatus == HarnessGrantApproved
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE harness_session_grants
-			SET approval_status = CASE WHEN approval_status = ? THEN ? ELSE approval_status END,
-			    qa_dispatch_status = ?,
-			    qa_dispatch_owner = '',
-			    updated_at = ?
-			WHERE session_id = ?
-		`, string(HarnessGrantApproved), string(HarnessGrantRunning), string(HarnessQADispatchReviewStarted), now, sessionID); err != nil {
-			return HarnessReviewRound{}, errors.Errorf("mark harness grant qa started for %s: %w", sessionID, err)
-		}
-		if grantChanged {
-			if updatedGrant, uErr := loadHarnessGrantTx(ctx, tx, sessionID); uErr == nil {
-				if _, err := insertHarnessChangeLogTx(ctx, tx, sessionID, ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updatedGrant), now); err != nil {
-					return HarnessReviewRound{}, err
-				}
-			}
-		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -832,6 +836,10 @@ func (s *Store) TransitionHarnessStage(ctx context.Context, in TransitionHarness
 		}
 	}
 
+	if err := syncGrantOnStageTx(ctx, tx, sid, nextStage, now); err != nil {
+		return HarnessReviewState{}, err
+	}
+
 	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
 	if err != nil {
 		return HarnessReviewState{}, err
@@ -956,6 +964,16 @@ func (s *Store) CompleteHarnessRun(ctx context.Context, in CompleteHarnessRunInp
 	if state.ReviewStatus == HarnessReviewStatusQAFail || state.ReviewStatus == HarnessReviewStatusCTOArbitration {
 		if summary := strings.TrimSpace(in.Summary); summary != "" {
 			state.NeedsYouReason = summary
+		}
+	} else if state.ReviewStatus == HarnessRoundStatusLintFail {
+		state.NeedsYouReason = strings.TrimSpace(in.Summary)
+		line, _, _ := strings.Cut(strings.TrimSpace(in.LintOutput), "\n")
+		if line = strings.TrimSpace(line); line != "" {
+			const maxReasonRunes = 160
+			if chars := []rune(line); len(chars) > maxReasonRunes {
+				line = string(chars[:maxReasonRunes]) + "…"
+			}
+			state.NeedsYouReason = line
 		}
 	} else if state.ReviewStatus == HarnessReviewStatusQAPass {
 		state.NeedsYouReason = ""
@@ -1114,6 +1132,168 @@ func (s *Store) MarkNeedsYou(ctx context.Context, sessionID domain.SessionID, re
 		return HarnessReviewState{}, errors.Errorf("commit mark needs you %s: %w", sid, err)
 	}
 	return updatedState, nil
+}
+
+// MarkStaleIfMatches marks a session STALE only when no new run is active, review_status is QA_PASS,
+// current_revision matches ExpectedRevision, and (when provided) the latest finished QA/REVIEW round matches.
+func (s *Store) MarkStaleIfMatches(ctx context.Context, in MarkStaleIfMatchesInput) (HarnessReviewState, error) {
+	sid := strings.TrimSpace(string(in.SessionID))
+	if sid == "" {
+		return HarnessReviewState{}, errors.New("sessionId is required")
+	}
+	expRunID := strings.TrimSpace(in.ExpectedRunID)
+	expRoundID := strings.TrimSpace(in.ExpectedQARoundID)
+	expRev := strings.TrimSpace(in.ExpectedRevision)
+	rev := strings.TrimSpace(in.CurrentRevision)
+	cleanReason := strings.TrimSpace(in.Reason)
+	if cleanReason == "" {
+		cleanReason = "workspace changed after review"
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("begin mark stale if matches tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := verifyPostQAPassFenceTx(ctx, tx, sid, expRunID, expRoundID, expRev); err != nil {
+		return HarnessReviewState{}, err
+	}
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE harness_review_states
+		SET review_status = ?,
+			current_revision = CASE
+				WHEN ? != '' THEN ?
+				ELSE current_revision
+			END,
+			stale_reason = ?,
+			stale_at = ?,
+			updated_at = ?
+		WHERE session_id = ? AND active_run_id = '' AND review_status = ? AND current_revision = ?
+	`, HarnessReviewStatusStale, rev, rev, cleanReason, now, now, sid, HarnessReviewStatusQAPass, expRev)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("mark harness review stale if matches %s: %w", sid, err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return HarnessReviewState{}, ErrHarnessStaleRun
+	}
+
+	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessReviewState{}, err
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, sid, ChangeLogEventHarnessReviewUpdated, reviewChangeLogPayload(updatedState), now); err != nil {
+		return HarnessReviewState{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessReviewState{}, errors.Errorf("commit mark stale if matches %s: %w", sid, err)
+	}
+	return updatedState, nil
+}
+
+// MarkNeedsYouIfMatches transitions a session to NEEDS_YOU only when no new run is active, review_status is QA_PASS,
+// current_revision matches ExpectedRevision, and (when provided) the latest finished QA/REVIEW round matches.
+func (s *Store) MarkNeedsYouIfMatches(ctx context.Context, in MarkNeedsYouIfMatchesInput) (HarnessReviewState, error) {
+	sid := strings.TrimSpace(string(in.SessionID))
+	if sid == "" {
+		return HarnessReviewState{}, errors.New("sessionId is required")
+	}
+	expRunID := strings.TrimSpace(in.ExpectedRunID)
+	expRoundID := strings.TrimSpace(in.ExpectedQARoundID)
+	expRev := strings.TrimSpace(in.ExpectedRevision)
+	cleanReason := strings.TrimSpace(in.Reason)
+	files := normalizeStringSlice(in.ViolatingFiles)
+	filesBytes, err := json.Marshal(files)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("marshal violating files: %w", err)
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("begin mark needs you if matches tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := verifyPostQAPassFenceTx(ctx, tx, sid, expRunID, expRoundID, expRev); err != nil {
+		return HarnessReviewState{}, err
+	}
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE harness_review_states
+		SET active_stage = ?,
+			review_status = ?,
+			needs_you_reason = ?,
+			violating_files_json = ?,
+			updated_at = ?
+		WHERE session_id = ? AND active_run_id = '' AND review_status = ? AND current_revision = ?
+	`, HarnessStageIdle, HarnessReviewStatusNeedsYou, cleanReason, string(filesBytes), now, sid, HarnessReviewStatusQAPass, expRev)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("mark harness review needs you if matches %s: %w", sid, err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return HarnessReviewState{}, ErrHarnessStaleRun
+	}
+
+	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessReviewState{}, err
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, sid, ChangeLogEventHarnessReviewUpdated, reviewChangeLogPayload(updatedState), now); err != nil {
+		return HarnessReviewState{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessReviewState{}, errors.Errorf("commit mark needs you if matches %s: %w", sid, err)
+	}
+	return updatedState, nil
+}
+
+func verifyPostQAPassFenceTx(ctx context.Context, tx *sql.Tx, sid, expRunID, expRoundID, expRev string) error {
+	state, found, err := loadReviewStateTx(ctx, tx, sid)
+	if err != nil {
+		return errors.Errorf("load harness review state %s: %w", sid, err)
+	}
+	if !found {
+		return ErrHarnessStaleRun
+	}
+	if state.ActiveRunID != "" ||
+		state.ReviewStatus != HarnessReviewStatusQAPass ||
+		state.CurrentRevision != expRev {
+		return ErrHarnessStaleRun
+	}
+	if expRoundID != "" || expRunID != "" {
+		var latestRoundID, latestRunID string
+		qErr := tx.QueryRowContext(ctx, `
+			SELECT id, run_id
+			FROM harness_review_rounds
+			WHERE session_id = ? AND UPPER(stage) IN (?, ?) AND finished_at IS NOT NULL
+			ORDER BY finished_at DESC, rowid DESC
+			LIMIT 1
+		`, sid, HarnessStageQA, HarnessStageReview).Scan(&latestRoundID, &latestRunID)
+		if qErr != nil {
+			if stderrors.Is(qErr, sql.ErrNoRows) {
+				return ErrHarnessStaleRun
+			}
+			return errors.Errorf("load latest finished qa round %s: %w", sid, qErr)
+		}
+		if expRoundID != "" && latestRoundID != expRoundID {
+			return ErrHarnessStaleRun
+		}
+		if expRunID != "" && latestRunID != expRunID {
+			return ErrHarnessStaleRun
+		}
+	}
+	return nil
 }
 
 // ReleaseStaleHarnessRun clears active_run_id once a stale run's worker/QA process has exited,
@@ -1532,6 +1712,31 @@ func (s *Store) applyReconcileCandidate(ctx context.Context, c HarnessReviewStat
 		return false, errors.Errorf("mark interrupted harness round %s: %w", c.ActiveRunID, err)
 	}
 
+	if !isQAReviewStage(c.ActiveStage) {
+		if grantRow, gErr := loadHarnessGrantTx(ctx, tx, sid); gErr == nil &&
+			grantRow.QADispatchStatus == HarnessQADispatchReviewStarted &&
+			(grantRow.ApprovalStatus == HarnessGrantApproved || grantRow.ApprovalStatus == HarnessGrantRunning) {
+			ps, psErr := inspectPostGrantReviewStateTx(ctx, tx, sid, grantRow)
+			if psErr != nil {
+				return false, psErr
+			}
+			if !ps.hasQAStartedOrRan {
+				if _, err := tx.ExecContext(ctx, `
+					UPDATE harness_session_grants
+					SET qa_dispatch_status = ?, qa_dispatch_owner = '', updated_at = ?
+					WHERE session_id = ? AND qa_dispatch_status = ?
+				`, string(HarnessQADispatchPending), now, sid, string(HarnessQADispatchReviewStarted)); err != nil {
+					return false, errors.Errorf("restore pending qa dispatch for interrupted %s %s: %w", c.ActiveStage, sid, err)
+				}
+				if updatedGrant, uErr := loadHarnessGrantTx(ctx, tx, sid); uErr == nil {
+					if _, err := insertHarnessChangeLogTx(ctx, tx, sid, ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updatedGrant), now); err != nil {
+						return false, err
+					}
+				}
+			}
+		}
+	}
+
 	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
 	if err != nil {
 		return false, err
@@ -1795,6 +2000,9 @@ func checkQARoundVerdictTx(
 	if !strings.EqualFold(round.Stage, HarnessStageQA) && !strings.EqualFold(round.Stage, HarnessStageReview) {
 		return HarnessReviewState{}, false, ErrHarnessStaleRun
 	}
+	if expectedRev != "" && round.Revision != expectedRev {
+		return HarnessReviewState{}, false, ErrHarnessStaleRun
+	}
 	if round.Status != HarnessRoundStatusRunning {
 		if round.Status == HarnessRoundStatusInterrupted ||
 			state.ReviewStatus == HarnessReviewStatusStale ||
@@ -1846,6 +2054,54 @@ func loadLatestRoundForRunTx(ctx context.Context, tx *sql.Tx, sessionID, runID s
 		LIMIT 1
 	`, sessionID, runID)
 	return scanReviewRound(row)
+}
+
+func isQAReviewStage(stage string) bool {
+	norm := strings.ToUpper(strings.TrimSpace(stage))
+	return norm == HarnessStageQA || norm == HarnessStageReview
+}
+
+func syncGrantOnStageTx(ctx context.Context, tx *sql.Tx, sessionID, stage string, now time.Time) error {
+	grantRow, gErr := loadHarnessGrantTx(ctx, tx, sessionID)
+	if gErr != nil {
+		if stderrors.Is(gErr, sql.ErrNoRows) {
+			return nil
+		}
+		return errors.Errorf("load harness grant %s: %w", sessionID, gErr)
+	}
+	qaOpens := isQAReviewStage(stage)
+	statusChanged := grantRow.ApprovalStatus == HarnessGrantApproved
+	dispatchChanged := qaOpens && (grantRow.QADispatchStatus != HarnessQADispatchReviewStarted || grantRow.QADispatchOwner != "")
+	if !statusChanged && !dispatchChanged {
+		return nil
+	}
+	if qaOpens {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE harness_session_grants
+			SET approval_status = CASE WHEN approval_status = ? THEN ? ELSE approval_status END,
+			    qa_dispatch_status = ?,
+			    qa_dispatch_owner = '',
+			    updated_at = ?
+			WHERE session_id = ?
+		`, string(HarnessGrantApproved), string(HarnessGrantRunning), string(HarnessQADispatchReviewStarted), now, sessionID); err != nil {
+			return errors.Errorf("mark harness grant qa started for %s: %w", sessionID, err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE harness_session_grants
+			SET approval_status = ?,
+			    updated_at = ?
+			WHERE session_id = ? AND approval_status = ?
+		`, string(HarnessGrantRunning), now, sessionID, string(HarnessGrantApproved)); err != nil {
+			return errors.Errorf("mark harness grant running for %s: %w", sessionID, err)
+		}
+	}
+	if updatedGrant, uErr := loadHarnessGrantTx(ctx, tx, sessionID); uErr == nil {
+		if _, err := insertHarnessChangeLogTx(ctx, tx, sessionID, ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updatedGrant), now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func reviewStatusForStage(stage string) string {

@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { ChevronDown, Clock, Loader2, Play, Square, Zap } from "@/components/app-icons";
+import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
+	effectiveReviewStage,
 	useHarnessFullAuto,
 	useHarnessFullAutoMutations,
+	useHarnessGrants,
+	useHarnessReviews,
 	useHarnessRoleConfigs,
 	type HarnessFullAutoRun,
 	type HarnessRoleConfig,
 } from "../lib/harness-grant-api";
+import { isOrchestratorSession, sessionIsActive } from "../types/workspace";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
@@ -79,16 +84,76 @@ function isBatchActive(run?: HarnessFullAutoRun | null): run is HarnessFullAutoR
 export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 	const [open, setOpen] = useState(false);
 	const [hoursInput, setHoursInput] = useState(String(DEFAULT_TIMED_HOURS));
+	const [integrationSessionId, setIntegrationSessionId] = useState("");
 	const [nowMs, setNowMs] = useState(() => Date.now());
+	const integrationSelectId = useId();
 
 	const fullAutoQuery = useHarnessFullAuto(projectId);
 	const { start, stop } = useHarnessFullAutoMutations(projectId);
 	const roleConfigsQuery = useHarnessRoleConfigs({ enabled: Boolean(projectId) });
+	const workspaceQuery = useWorkspaceQuery({ includeCloud: false, enabled: Boolean(projectId) });
+	const grantsQuery = useHarnessGrants(Boolean(projectId));
+
+	const projectSessions = useMemo(() => {
+		const project = (workspaceQuery.data ?? []).find((ws) => ws.id === projectId);
+		return project?.sessions ?? [];
+	}, [workspaceQuery.data, projectId]);
+
+	const grantApprovedWorkers = useMemo(() => {
+		const grants = grantsQuery.data;
+		if (!grants) return [];
+		return projectSessions.filter((session) => {
+			if (isOrchestratorSession(session) || !sessionIsActive(session) || session.kanbanColumn === "archive") {
+				return false;
+			}
+			const grant = grants.get(session.id);
+			if (!grant) return false;
+			return grant.approvalStatus === "APPROVED_WAITING_RUN" || grant.approvalStatus === "RUNNING";
+		});
+	}, [projectSessions, grantsQuery.data]);
+
+	const grantApprovedWorkerIds = useMemo(
+		() => grantApprovedWorkers.map((session) => session.id),
+		[grantApprovedWorkers],
+	);
+	const harnessReviews = useHarnessReviews(
+		grantApprovedWorkerIds,
+		Boolean(projectId) && grantApprovedWorkerIds.length > 0,
+	);
+
+	const eligibleIntegrationSessions = useMemo(
+		() =>
+			grantApprovedWorkers.filter((session) => {
+				const review = harnessReviews.get(session.id);
+				const stage = effectiveReviewStage(review?.state);
+				return stage !== "QA_PASS" && review?.state?.reviewStatus !== "QA_PASS";
+			}),
+		[grantApprovedWorkers, harnessReviews],
+	);
+
+	useEffect(() => {
+		setIntegrationSessionId("");
+	}, [projectId]);
+
+	const selectedIntegrationId = useMemo(
+		() =>
+			eligibleIntegrationSessions.some((session) => session.id === integrationSessionId)
+				? integrationSessionId
+				: "",
+		[eligibleIntegrationSessions, integrationSessionId],
+	);
 
 	const run = fullAutoQuery.data?.run ?? null;
 	const active = isBatchActive(run);
 	const stopping = run?.status === "STOPPING" || stop.isPending;
 	const hasDeadline = Boolean(active && run?.mode === "timed" && run?.deadlineAt);
+
+	const runIntegrationLabel = useMemo(() => {
+		const id = run?.integrationSessionId?.trim();
+		if (!id) return null;
+		const matched = projectSessions.find((session) => session.id === id);
+		return matched?.title?.trim() || id;
+	}, [run?.integrationSessionId, projectSessions]);
 
 	useEffect(() => {
 		if (!hasDeadline) return;
@@ -114,7 +179,9 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 
 	const handleStartUntilDone = () => {
 		start.mutate(
-			{ mode: "until_done" },
+			selectedIntegrationId
+				? { mode: "until_done", integrationSessionId: selectedIntegrationId }
+				: { mode: "until_done" },
 			{
 				onSuccess: () => setOpen(false),
 			},
@@ -124,7 +191,9 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 	const handleStartTimed = () => {
 		if (!validHours) return;
 		start.mutate(
-			{ mode: "timed", durationHours: parsedHours },
+			selectedIntegrationId
+				? { mode: "timed", durationHours: parsedHours, integrationSessionId: selectedIntegrationId }
+				: { mode: "timed", durationHours: parsedHours },
 			{
 				onSuccess: () => setOpen(false),
 			},
@@ -148,6 +217,15 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 					>
 						<Clock className="size-3 shrink-0" aria-hidden="true" />
 						{remainingText}
+					</span>
+				) : null}
+				{runIntegrationLabel ? (
+					<span
+						className="max-w-36 truncate text-muted-foreground"
+						title={`Task tích hợp cuối: ${runIntegrationLabel}`}
+						data-testid="harness-full-auto-integration-summary"
+					>
+						· Tích hợp: {runIntegrationLabel}
 					</span>
 				) : null}
 				<Button
@@ -184,6 +262,30 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 			<PopoverContent align="end" className="w-80 p-3" data-testid="harness-full-auto-popover">
 				<div className="flex flex-col gap-2.5">
 					<div className="text-xs font-medium text-foreground">Chế độ Full Auto</div>
+
+					<div className="flex flex-col gap-1">
+						<label
+							htmlFor={integrationSelectId}
+							className="text-xs font-medium text-muted-foreground"
+						>
+							Task tích hợp cuối
+						</label>
+						<select
+							id={integrationSelectId}
+							value={selectedIntegrationId}
+							onChange={(event) => setIntegrationSessionId(event.target.value)}
+							disabled={start.isPending}
+							data-testid="harness-full-auto-integration-select"
+							className="h-7 w-full rounded-(--radius-control) border border-border bg-background px-2 text-xs text-foreground"
+						>
+							<option value="">Không chọn</option>
+							{eligibleIntegrationSessions.map((session) => (
+								<option key={session.id} value={session.id}>
+									{session.title?.trim() || session.id}
+								</option>
+							))}
+						</select>
+					</div>
 
 					<Button
 						type="button"
