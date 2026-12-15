@@ -43,6 +43,7 @@ const (
 	HarnessRoundStatusFail        = "FAIL"
 	HarnessRoundStatusLintFail    = "LINT_FAIL"
 	HarnessRoundStatusQAFail      = "QA_FAIL"
+	HarnessRoundStatusQABlocked   = "QA_BLOCKED"
 	HarnessRoundStatusInterrupted = "INTERRUPTED"
 
 	HarnessMaxLintAttempts = 2
@@ -450,22 +451,11 @@ func (s *Store) AcquireHarnessRun(ctx context.Context, in AcquireHarnessRunInput
 	}
 	// Atomically enforce shared worktree lock/blocker inside the same write tx so concurrent Executors cannot race.
 	var wtPath string
-	if wtErr := tx.QueryRowContext(ctx, `SELECT workspace_path FROM sessions WHERE id = ?`, sessionID).Scan(&wtPath); wtErr == nil && strings.TrimSpace(wtPath) != "" {
-		var blockingSID, blockingRunID, blockingStatus string
-		bErr := tx.QueryRowContext(ctx, `
-			SELECT s.id, COALESCE(r.active_run_id, ''), COALESCE(r.review_status, '')
-			FROM sessions s
-			JOIN harness_review_states r ON r.session_id = s.id
-			WHERE s.workspace_path = ? AND s.id != ?
-			  AND (COALESCE(r.active_run_id, '') != '' OR COALESCE(r.review_status, '') IN (?, ?, ?))
-			LIMIT 1
-		`, strings.TrimSpace(wtPath), sessionID, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale).Scan(&blockingSID, &blockingRunID, &blockingStatus)
-		if bErr == nil {
-			if blockingRunID != "" {
-				return HarnessReviewRound{}, fmt.Errorf("%w: shared worktree busy with session %s", ErrWorktreeBlockedOrBusy, blockingSID)
-			}
-			return HarnessReviewRound{}, fmt.Errorf("%w: shared worktree blocked by session %s (%s)", ErrWorktreeBlockedOrBusy, blockingSID, blockingStatus)
-		}
+	if wtErr := tx.QueryRowContext(ctx, `SELECT workspace_path FROM sessions WHERE id = ?`, sessionID).Scan(&wtPath); wtErr != nil && !stderrors.Is(wtErr, sql.ErrNoRows) {
+		return HarnessReviewRound{}, errors.Errorf("read shared worktree path: %w", wtErr)
+	}
+	if wtErr := checkHarnessWorktreeAvailable(ctx, tx, wtPath, domain.SessionID(sessionID)); wtErr != nil {
+		return HarnessReviewRound{}, wtErr
 	}
 	if found && state.ActiveRunID != "" {
 		if in.CoalesceDuplicate {
@@ -927,6 +917,9 @@ func (s *Store) CompleteHarnessRun(ctx context.Context, in CompleteHarnessRunInp
 	}
 
 	switch {
+	case status == HarnessRoundStatusQABlocked:
+		state.ReviewStatus = HarnessReviewStatusNeedsYou
+		state.NeedsYouReason = strings.TrimSpace(in.Summary)
 	case strings.EqualFold(activeStage, HarnessStageLint) || status == HarnessRoundStatusLintFail:
 		if isHarnessFailureStatus(status) && state.LintAttempts < HarnessMaxLintAttempts {
 			state.LintAttempts++
@@ -1078,6 +1071,19 @@ func (s *Store) MarkStale(ctx context.Context, sessionID domain.SessionID, curre
 
 // MarkNeedsYou transitions a session to NEEDS_YOU with reason and optional violatingFiles without incrementing qa_fail_count.
 func (s *Store) MarkNeedsYou(ctx context.Context, sessionID domain.SessionID, reason string, violatingFiles []string) (HarnessReviewState, error) {
+	return s.markNeedsYou(ctx, sessionID, reason, violatingFiles, "")
+}
+
+// MarkGrantQADispatchBlocked records an early QA failure only while the same
+// dispatch still owns the approval, before any review has picked it up.
+func (s *Store) MarkGrantQADispatchBlocked(ctx context.Context, sessionID domain.SessionID, token, reason string) (HarnessReviewState, error) {
+	if token == "" {
+		return HarnessReviewState{}, ErrHarnessStaleRun
+	}
+	return s.markNeedsYou(ctx, sessionID, reason, nil, token)
+}
+
+func (s *Store) markNeedsYou(ctx context.Context, sessionID domain.SessionID, reason string, violatingFiles []string, dispatchToken string) (HarnessReviewState, error) {
 	sid := strings.TrimSpace(string(sessionID))
 	if sid == "" {
 		return HarnessReviewState{}, errors.New("sessionId is required")
@@ -1098,6 +1104,28 @@ func (s *Store) MarkNeedsYou(ctx context.Context, sessionID domain.SessionID, re
 		return HarnessReviewState{}, errors.Errorf("begin mark needs you tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	if dispatchToken != "" {
+		grant, err := loadHarnessGrantTx(ctx, tx, sid)
+		if err != nil {
+			return HarnessReviewState{}, err
+		}
+		if grant.QADispatchToken != dispatchToken || grant.QADispatchStatus != HarnessQADispatchWaking {
+			return HarnessReviewState{}, ErrHarnessStaleRun
+		}
+		state, err := inspectPostGrantReviewStateTx(ctx, tx, sid, grant)
+		if err != nil {
+			return HarnessReviewState{}, err
+		}
+		if state.hasActiveRun || state.hasQAStartedOrRan {
+			return HarnessReviewState{}, ErrHarnessStaleRun
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE harness_session_grants
+			SET qa_dispatch_status = ?, qa_dispatch_owner = '', updated_at = ? WHERE session_id = ?`,
+			string(HarnessQADispatchFailed), now, sid); err != nil {
+			return HarnessReviewState{}, err
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO harness_review_states (

@@ -72,7 +72,8 @@ func TestHarnessFullAutoStoreLifecycleAndCDC(t *testing.T) {
 		t.Fatalf("expected STOPPING, got %s", snap.Run.Status)
 	}
 
-	snap, err = st.FinalizeHarnessFullAutoRun(ctx, "batch-1", sqlitestore.FullAutoStatusStopped)
+	// A persisted stop takes precedence if a worker reaches completion before it sees the stop signal.
+	snap, err = st.FinalizeHarnessFullAutoRun(ctx, "batch-1", sqlitestore.FullAutoStatusCompleted)
 	if err != nil {
 		t.Fatalf("finalize: %v", err)
 	}

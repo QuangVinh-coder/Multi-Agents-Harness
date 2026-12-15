@@ -63,7 +63,7 @@ type ReviewStore interface {
 	GetProjectHarnessCommands(ctx context.Context, projectID domain.ProjectID) (string, string, error)
 	GetHarnessReviewSnapshot(ctx context.Context, sessionID domain.SessionID) (store.HarnessReviewSnapshot, error)
 	MarkHarnessInitialExecDone(ctx context.Context, sessionID domain.SessionID, revision string) error
-	HasActiveOrBlockedWorktreeRun(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID) (bool, string, error)
+	CheckHarnessWorktreeAvailable(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID) error
 	UpdateHarnessGrantBaseRevision(ctx context.Context, sessionID domain.SessionID, baseRevision string) error
 }
 
@@ -256,6 +256,47 @@ func (c *Coordinator) confirmExecutorStopped(ctx context.Context, state store.Ha
 	return true
 }
 
+// WaitForWorkerTurn leaves a task queued during another turn or interactive prompt.
+// It returns a real blocker immediately and never answers the prompt itself.
+func (c *Coordinator) WaitForWorkerTurn(ctx context.Context, sid domain.SessionID, stop <-chan struct{}, shouldStop func() bool) (store.HarnessReviewSnapshot, error) {
+	if c == nil || c.Store == nil {
+		return store.HarnessReviewSnapshot{}, errors.New("review store is required")
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		snap, err := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+		if err != nil {
+			return snap, err
+		}
+		if shouldStop != nil && shouldStop() {
+			return snap, ErrCutoffReached
+		}
+		session, found, err := c.Store.GetSession(ctx, sid)
+		if err != nil {
+			return snap, err
+		}
+		if !found || session.IsTerminated {
+			return snap, ErrSessionNotFound
+		}
+		if session.ProvisionState == domain.SessionProvisionFailed {
+			return snap, errors.New(firstNonEmpty(session.ProvisionError, "Không thể khởi tạo Executor"))
+		}
+		if !session.ProvisionState.IsProvisioning() && snap.State.ActiveRunID == "" && session.Activity.State != domain.ActivityActive && !session.Activity.State.NeedsInput() {
+			if err := c.Store.CheckHarnessWorktreeAvailable(ctx, session.Metadata.WorkspacePath, sid); !errors.Is(err, store.ErrWorktreeBusy) {
+				return snap, err
+			}
+		}
+		select {
+		case <-stop:
+			return snap, ErrCutoffReached
+		case <-ctx.Done():
+			return snap, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 // TriggerReview runs the fenced lint/test -> QA review loop on the session's worktree.
 func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) (store.HarnessReviewSnapshot, error) {
 	if c == nil || c.Store == nil {
@@ -283,10 +324,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	if worktreePath == "" {
 		return store.HarnessReviewSnapshot{}, ErrWorktreeMissing
 	}
-	if busy, reason, wtErr := c.Store.HasActiveOrBlockedWorktreeRun(ctx, worktreePath, sid); wtErr != nil {
+	if wtErr := c.Store.CheckHarnessWorktreeAvailable(ctx, worktreePath, sid); wtErr != nil {
 		return store.HarnessReviewSnapshot{}, wtErr
-	} else if busy {
-		return store.HarnessReviewSnapshot{}, fmt.Errorf("%w: %s", store.ErrWorktreeBlockedOrBusy, reason)
 	}
 
 	var grant store.HarnessGrant
@@ -820,28 +859,28 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 		}
 
-		if qaErr != nil {
-			if errors.Is(qaErr, review.ErrReviewerReadOnlyUnsupported) {
-				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, qaErr.Error(), nil)
-				if cleanupErr := cleanupAndRelease(context.WithoutCancel(ctx), c.Store, cleanupReviewerFn, sid, runID, qaReq); cleanupErr != nil {
-					return store.HarnessReviewSnapshot{}, cleanupErr
-				}
-				return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-			}
+		if qaErr != nil || normalizeQAStatus(qaRes.Status) == store.HarnessRoundStatusQABlocked {
+			cleanupCtx := context.WithoutCancel(ctx)
 			if cleanupReviewerFn != nil {
-				if cleanupErr := cleanupReviewerFn(context.WithoutCancel(ctx), qaReq); cleanupErr != nil {
-					return store.HarnessReviewSnapshot{}, fmt.Errorf("%w (reviewer cleanup failed: %v)", qaErr, cleanupErr)
+				if cleanupErr := cleanupReviewerFn(cleanupCtx, qaReq); cleanupErr != nil {
+					return store.HarnessReviewSnapshot{}, errors.Join(qaErr, fmt.Errorf("reviewer cleanup failed: %w", cleanupErr))
 				}
 			}
-			_, _ = c.Store.CompleteHarnessRun(context.WithoutCancel(ctx), store.CompleteHarnessRunInput{
+			reason := strings.TrimSpace(qaRes.Summary)
+			if qaErr != nil {
+				reason = fmt.Sprintf("QA reviewer could not complete: %v", qaErr)
+			}
+			if _, completeErr := c.Store.CompleteHarnessRun(cleanupCtx, store.CompleteHarnessRunInput{
 				SessionID:        sid,
 				RunID:            runID,
 				QARoundID:        qaRoundID,
 				ExpectedRevision: qaRev,
-				Status:           store.HarnessRoundStatusFail,
-				Summary:          qaErr.Error(),
-			})
-			return store.HarnessReviewSnapshot{}, qaErr
+				Status:           store.HarnessRoundStatusQABlocked,
+				Summary:          reason,
+			}); completeErr != nil {
+				return store.HarnessReviewSnapshot{}, errors.Join(qaErr, completeErr)
+			}
+			return c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
 		}
 
 		fixSummary := qaRes.Summary
@@ -1026,6 +1065,9 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 	}
 
 	status := normalizeQAStatus(in.Status)
+	if status == store.HarnessRoundStatusQABlocked {
+		return store.HarnessReviewSnapshot{}, errors.New("QA_BLOCKED must be recorded by the coordinator after reviewer cleanup")
+	}
 	sess, found, sessErr := c.Store.GetSession(ctx, sid)
 	cleanupReq := QARequest{
 		SessionID: sid,

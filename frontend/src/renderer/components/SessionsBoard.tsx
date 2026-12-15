@@ -218,6 +218,10 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const activeSessionIds = useMemo(() => activeSessions.map((session) => session.id), [activeSessions]);
 	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
 	const fullAutoQuery = useHarnessFullAuto(projectId ?? "", !hostId && Boolean(projectId));
+	const fullAutoItemsBySession = useMemo(
+		() => new Map(fullAutoQuery.data?.items.map((item) => [item.sessionId, item])),
+		[fullAutoQuery.data],
+	);
 	const waitingOnBySession = useMemo(() => {
 		const map = new Map<string, string>();
 		const items = fullAutoQuery.data?.items ?? [];
@@ -251,7 +255,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			session.status === "no_signal" || session.displayStatus === "No signal"
 				? { ...session, kanbanColumn: "building" as const }
 				: session;
-		return applyHarnessGrantToSession(baseSession, harnessGrants?.get(session.id), harnessReviews.get(session.id), waitingOnBySession.get(session.id));
+		return applyHarnessGrantToSession(baseSession, harnessGrants?.get(session.id), harnessReviews.get(session.id), waitingOnBySession.get(session.id), fullAutoItemsBySession.get(session.id));
 	});
 	// Search narrows the cards already loaded for this board; lanes and their
 	// order are the grid's, so a match stays where it was. Each board scope

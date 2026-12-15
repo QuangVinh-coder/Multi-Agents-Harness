@@ -1398,6 +1398,17 @@ func Run(buildVersion string) (retErr error) {
 			return buildHarnessMergeBranchesFn(store, log, harnessMergeResolution{request: req, runExecutor: harnessCoord.DefaultInitialExecFn})(ctx, projectID, readyWorktrees)
 		},
 	}
+	runApprovedQA := func(ctx context.Context, sid domain.SessionID) error {
+		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if snap, err := harnessCoord.WaitForWorkerTurn(waitCtx, sid, nil, nil); err != nil {
+			return fmt.Errorf("chờ Executor dừng lượt trước khi mở QA: %w", err)
+		} else if snap.State.ReviewStatus == sqlitestore.HarnessReviewStatusQAPass {
+			return nil
+		}
+		_, err := harnessCoord.TriggerReview(ctx, harnessloop.TriggerReviewInput{SessionID: sid, CoalesceDuplicate: true})
+		return err
+	}
 	preBootHarnessRuns, harnessSnapErr := harnessCoord.CaptureStartupRuns(ctx)
 	if harnessSnapErr != nil {
 		log.Warn("capture pre-boot harness runs failed", "err", harnessSnapErr)
@@ -1660,7 +1671,7 @@ func Run(buildVersion string) (retErr error) {
 		ShellPreviewCapabilities: shellTermSvc,
 		HarnessGrants:            store,
 		OnHarnessGrantApproved: func(ctx context.Context, sid string) {
-			dispatchPendingGrantQA(ctx, store, sessionSvc, domain.SessionID(sid), harnessGrantBootID(cfg.AppRunID), log)
+			dispatchPendingGrantQA(ctx, store, sessionSvc, domain.SessionID(sid), harnessGrantBootID(cfg.AppRunID), runApprovedQA, log)
 		},
 		HarnessReviewStore: store,
 		HarnessReview:      harnessCoord,
@@ -1837,7 +1848,7 @@ func Run(buildVersion string) (retErr error) {
 			if faRecErr := fullAutoMgr.RecoverOnStartup(ctx); faRecErr != nil {
 				log.Warn("recover active full auto batches", "err", faRecErr)
 			}
-			recoverPendingGrantQAs(ctx, store, sessionSvc, harnessGrantBootID(cfg.AppRunID), log)
+			recoverPendingGrantQAs(ctx, store, sessionSvc, harnessGrantBootID(cfg.AppRunID), runApprovedQA, log)
 			// A restore cut short by shutdown is not a startup measurement.
 			if ctx.Err() == nil {
 				emitStartupSteps(telemetrySink, daemonStartupReconciledEvent, restore, daemonReconcileTotal)
@@ -3299,7 +3310,7 @@ func harnessGrantBootID(appRunID string) string {
 	return daemonBootIDVal
 }
 
-func recoverPendingGrantQAs(ctx context.Context, store *sqlite.Store, sessionSvc controllers.SessionService, bootID string, log *slog.Logger) {
+func recoverPendingGrantQAs(ctx context.Context, store *sqlite.Store, sessionSvc controllers.SessionService, bootID string, runQA func(context.Context, domain.SessionID) error, log *slog.Logger) {
 	if store == nil || sessionSvc == nil || ctx.Err() != nil {
 		return
 	}
@@ -3317,14 +3328,30 @@ func recoverPendingGrantQAs(ctx context.Context, store *sqlite.Store, sessionSvc
 		sid := g.SessionID
 		go func() {
 			defer sentryobs.RecoverBackground()
-			dispatchPendingGrantQA(ctx, store, sessionSvc, sid, bootID, log)
+			dispatchPendingGrantQA(ctx, store, sessionSvc, sid, bootID, runQA, log)
 		}()
 	}
 }
 
-func dispatchPendingGrantQA(ctx context.Context, store *sqlite.Store, sessionSvc controllers.SessionService, sid domain.SessionID, bootID string, log *slog.Logger) {
+func dispatchPendingGrantQA(ctx context.Context, store *sqlite.Store, sessionSvc controllers.SessionService, sid domain.SessionID, bootID string, runQA func(context.Context, domain.SessionID) error, log *slog.Logger) {
 	if store == nil || sessionSvc == nil {
 		return
+	}
+	sess, found, err := store.GetSession(ctx, sid)
+	if err != nil || !found || sess.IsTerminated {
+		return
+	}
+	if batch, err := store.GetLatestHarnessFullAutoSnapshot(ctx, sess.ProjectID); err != nil {
+		return
+	} else if batch.Run != nil && batch.Run.Status == sqlitestore.FullAutoStatusRunning {
+		if len(batch.Items) == 0 {
+			return // The waiting batch will collect the newly approved task.
+		}
+		for _, item := range batch.Items {
+			if item.SessionID == sid && (item.Status == sqlitestore.FullAutoItemPending || item.Status == sqlitestore.FullAutoItemRunning) {
+				return
+			}
+		}
 	}
 	grant, claimed, err := store.ClaimHarnessGrantQADispatch(ctx, sid, bootID)
 	if err != nil {
@@ -3336,42 +3363,33 @@ func dispatchPendingGrantQA(ctx context.Context, store *sqlite.Store, sessionSvc
 	if !claimed {
 		return
 	}
-	sess, found, err := store.GetSession(ctx, sid)
-	if err != nil || !found {
-		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
-		return
-	}
 	orchID := domain.SessionID(strings.TrimSpace(string(sess.ParentSessionID)))
-	if orchID == "" {
-		_, _ = store.MarkNeedsYou(ctx, sess.ID, "Thiếu liên kết chat giao task (parentSessionId) để đánh thức sau khi duyệt Grant.", nil)
-		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
-		return
-	}
-	orchSess, orchFound, orchErr := store.GetSession(ctx, orchID)
-	if orchErr != nil || !orchFound {
-		_, _ = store.MarkNeedsYou(ctx, sess.ID, fmt.Sprintf("Không tìm thấy chat giao task %s để tiếp tục QA sau khi duyệt Grant.", orchID), nil)
-		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
-		return
-	}
-	if orchSess.IsTerminated {
-		_, _ = store.MarkNeedsYou(ctx, sess.ID, fmt.Sprintf("Chat giao task %s đã kết thúc nên không thể mở lại để tiếp tục QA sau khi duyệt Grant.", orchID), nil)
-		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
-		return
-	}
-	baseRev := strings.TrimSpace(grant.BaseRevision)
-	currentRev := ""
-	if snap, snapErr := store.GetHarnessReviewSnapshot(ctx, sid); snapErr == nil {
-		currentRev = strings.TrimSpace(snap.State.CurrentRevision)
-	}
-	if wakeErr := wakeParentChatForApprovedGrant(ctx, sessionSvc, orchID, sid, baseRev, currentRev, log); wakeErr != nil {
-		if ctx.Err() != nil {
-			return
+	var wakeErr error
+	if orchID != "" {
+		orchSess, orchFound, orchErr := store.GetSession(ctx, orchID)
+		if orchErr == nil && orchFound && !orchSess.IsTerminated {
+			var currentRev string
+			if snap, err := store.GetHarnessReviewSnapshot(ctx, sid); err == nil {
+				currentRev = snap.State.CurrentRevision
+			}
+			wakeErr = wakeParentChatForApprovedGrant(ctx, sessionSvc, orchID, sid, grant.BaseRevision, currentRev, log)
+			if wakeErr == nil {
+				return
+			}
 		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	if runQA != nil {
+		// A missing or stopped parent does not invalidate an approved worker.
+		if err := runQA(ctx, sid); err != nil && ctx.Err() == nil {
+			_, _ = store.MarkGrantQADispatchBlocked(ctx, sid, grant.QADispatchToken, fmt.Sprintf("Không thể mở QA tự động: %v", err))
+		}
+	} else if wakeErr != nil {
 		if log != nil {
 			log.Warn("notify orchestrator after grant approval failed", "sessionId", sid, "orchestratorId", orchID, "err", wakeErr)
 		}
-		_, _ = store.MarkNeedsYou(ctx, sess.ID, fmt.Sprintf("Không thể đánh thức chat giao task %s sau khi duyệt Grant: %v", orchID, wakeErr), nil)
-		_ = store.MarkHarnessGrantQADispatchFailed(ctx, sid, grant.QADispatchToken)
 	}
 }
 
@@ -3388,6 +3406,9 @@ func wakeParentChatForApprovedGrant(ctx context.Context, sessionSvc controllers.
 		msg = fmt.Sprintf("Harness Grant approved for %s (baseRevision: %s). Run `ao harness-review run %s` once to start independent read-only QA on the original card.", sid, baseRev, sid)
 	}
 	liveOrch, getErr := sessionSvc.Get(ctx, orchID)
+	if getErr == nil && liveOrch.Activity.State.NeedsInput() {
+		return errors.New("chat giao task đang chờ người dùng duyệt thao tác")
+	}
 	if getErr == nil && liveOrch.Activity.State != domain.ActivityExited {
 		err := sessionSvc.Send(ctx, orchID, msg, nil)
 		if err == nil {
@@ -3586,7 +3607,7 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 						if parseErr != nil {
 							return harnessloop.QAResult{}, parseErr
 						}
-						if daemonURL != "" && req.AccessToken != "" {
+						if verdict.Status != sqlitestore.HarnessRoundStatusQABlocked && daemonURL != "" && req.AccessToken != "" {
 							if subErr := submitHarnessQAVerdictHTTP(qaCtx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
 								return harnessloop.QAResult{}, subErr
 							}
@@ -3661,7 +3682,14 @@ func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
 			continue
 		}
 		status := strings.ToUpper(strings.TrimSpace(parsed.Status))
-		if status != "QA_PASS" && status != "QA_FAIL" && status != "PASS" && status != "FAIL" {
+		summary := strings.TrimSpace(parsed.Summary)
+		switch status {
+		case sqlitestore.HarnessRoundStatusQABlocked:
+			if summary == "" || len(parsed.Findings) != 0 {
+				continue
+			}
+		case "QA_PASS", "QA_FAIL", "PASS", "FAIL":
+		default:
 			continue
 		}
 		findings := make([]sqlitestore.HarnessReviewFinding, 0, len(parsed.Findings))
@@ -3677,11 +3705,11 @@ func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
 		}
 		return harnessloop.QAResult{
 			Status:   status,
-			Summary:  strings.TrimSpace(parsed.Summary),
+			Summary:  summary,
 			Findings: findings,
 		}, nil
 	}
-	return harnessloop.QAResult{}, errors.Errorf("QA reviewer response did not contain a valid JSON verdict: %s", trimmed)
+	return harnessloop.QAResult{}, errors.New("QA reviewer response did not contain a valid JSON verdict")
 }
 
 func extractJSONBlocks(text string) []string {

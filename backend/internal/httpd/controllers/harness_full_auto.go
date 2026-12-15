@@ -31,7 +31,8 @@ type HarnessFullAutoController struct {
 // Register mounts the Full Auto routes under /api/v1.
 func (c *HarnessFullAutoController) Register(r chi.Router) {
 	r.Get("/projects/{projectId}/harness-full-auto", c.getFullAuto)
-	r.Post("/projects/{projectId}/harness-full-auto/start", c.startFullAuto)
+	r.Post("/projects/{projectId}/harness-full-auto/start", func(w http.ResponseWriter, r *http.Request) { c.startFullAuto(w, r, false) })
+	r.Post("/projects/{projectId}/harness-full-auto/start-selected", func(w http.ResponseWriter, r *http.Request) { c.startFullAuto(w, r, true) })
 	r.Post("/projects/{projectId}/harness-full-auto/stop", c.stopFullAuto)
 }
 
@@ -42,27 +43,28 @@ type ProjectPathParam struct {
 
 // StartFullAutoRequest configures a new project-wide Full Auto batch.
 type StartFullAutoRequest struct {
-	Mode                 string           `json:"mode"`
-	DurationHours        float64          `json:"durationHours,omitempty"`
-	IntegrationSessionID domain.SessionID `json:"integrationSessionId,omitempty"`
+	Mode                 string             `json:"mode"`
+	DurationHours        float64            `json:"durationHours,omitempty"`
+	SessionIDs           []domain.SessionID `json:"sessionIds,omitempty" description:"Limit this batch to these approved source sessions. Omit to use all eligible sessions in the project."`
+	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty"`
 }
 
 // FullAutoRunDTO represents the project-level Full Auto batch state.
 type FullAutoRunDTO struct {
-	ID                   string                           `json:"id"`
-	ProjectID            domain.ProjectID                 `json:"projectId"`
-	Mode                 string                           `json:"mode"`
-	DurationHours        float64                          `json:"durationHours"`
-	Status               string                           `json:"status"`
-	StartedAt            time.Time                        `json:"startedAt"`
-	DeadlineAt           *time.Time                       `json:"deadlineAt,omitempty"`
-	StoppedAt            *time.Time                       `json:"stoppedAt,omitempty"`
-	TotalCount           int                              `json:"totalCount"`
-	DoneCount            int                              `json:"doneCount"`
-	BlockedCount         int                              `json:"blockedCount"`
-	IntegrationSessionID domain.SessionID                 `json:"integrationSessionId,omitempty"`
+	ID                   string                             `json:"id"`
+	ProjectID            domain.ProjectID                   `json:"projectId"`
+	Mode                 string                             `json:"mode"`
+	DurationHours        float64                            `json:"durationHours"`
+	Status               string                             `json:"status"`
+	StartedAt            time.Time                          `json:"startedAt"`
+	DeadlineAt           *time.Time                         `json:"deadlineAt,omitempty"`
+	StoppedAt            *time.Time                         `json:"stoppedAt,omitempty"`
+	TotalCount           int                                `json:"totalCount"`
+	DoneCount            int                                `json:"doneCount"`
+	BlockedCount         int                                `json:"blockedCount"`
+	IntegrationSessionID domain.SessionID                   `json:"integrationSessionId,omitempty"`
 	RoleSummary          map[string]store.HarnessRoleConfig `json:"roleSummary,omitempty"`
-	UpdatedAt            time.Time                        `json:"updatedAt"`
+	UpdatedAt            time.Time                          `json:"updatedAt"`
 }
 
 // FullAutoItemDTO represents one task queued inside a Full Auto batch.
@@ -79,7 +81,7 @@ type FullAutoItemDTO struct {
 
 // FullAutoSnapshotDTO bundles the latest Full Auto batch run and its items.
 type FullAutoSnapshotDTO struct {
-	Run   *FullAutoRunDTO  `json:"run"`
+	Run   *FullAutoRunDTO   `json:"run"`
 	Items []FullAutoItemDTO `json:"items"`
 }
 
@@ -101,9 +103,13 @@ func (c *HarnessFullAutoController) getFullAuto(w http.ResponseWriter, r *http.R
 	envelope.WriteJSON(w, http.StatusOK, toFullAutoSnapshotDTO(snap))
 }
 
-func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http.Request) {
+func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http.Request, selected bool) {
 	if c == nil || c.Service == nil {
-		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/projects/{projectId}/harness-full-auto/start")
+		path := "/api/v1/projects/{projectId}/harness-full-auto/start"
+		if selected {
+			path += "-selected"
+		}
+		apispec.NotImplemented(w, r, http.MethodPost, path)
 		return
 	}
 	pid := domain.ProjectID(strings.TrimSpace(chi.URLParam(r, "projectId")))
@@ -117,6 +123,10 @@ func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 			return
 		}
+	}
+	if (selected && len(req.SessionIDs) == 0) || (!selected && req.SessionIDs != nil) {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_FULL_AUTO_SELECTION", "Use start-selected with at least one task ID for a scoped Full Auto run", nil)
+		return
 	}
 	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
@@ -134,6 +144,7 @@ func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http
 		ProjectID:            pid,
 		Mode:                 mode,
 		DurationHours:        req.DurationHours,
+		SessionIDs:           req.SessionIDs,
 		IntegrationSessionID: req.IntegrationSessionID,
 	})
 	if err != nil {

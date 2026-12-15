@@ -1763,7 +1763,7 @@ func TestCoordinator_ReadOnlyGrant_SubmitQAFailDoesNotEnterExecutorFix(t *testin
 
 	var submitErr error
 	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
-		SessionID: sid,
+		SessionID:    sid,
 		WorktreePath: wt,
 		AutoQAFn: func(qaCtx context.Context, req QARequest) (QAResult, error) {
 			_, submitErr = coord.SubmitQA(qaCtx, SubmitQAInput{
@@ -1791,6 +1791,61 @@ func TestCoordinator_ReadOnlyGrant_SubmitQAFailDoesNotEnterExecutorFix(t *testin
 	require.False(t, autoFixCalled, "AutoFixFn must remain disabled for READ_ONLY audit")
 	require.Equal(t, store.HarnessReviewStatusQAFail, snap.State.ReviewStatus)
 	require.Empty(t, snap.State.ActiveRunID)
+}
+
+func TestCoordinator_BlockedQAAndReviewerErrorPreserveRetryBudget(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+	coord := &Coordinator{
+		Store: s,
+		RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+	}
+	input := TriggerReviewInput{
+		SessionID: sid, WorktreePath: wt,
+		ExecutorProvider: "codex", ExecutorModel: "executor",
+		ReviewerProvider: "codex", ReviewerModel: "reviewer",
+		AutoFixFn: func(context.Context, FixRequest) error {
+			t.Error("blocked QA must not open an Executor fix turn")
+			return nil
+		},
+		CleanupReviewerFn: func(ctx context.Context, req QARequest) error {
+			snap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+			require.NoError(t, err)
+			require.Equal(t, req.RunID, snap.State.ActiveRunID)
+			return nil
+		},
+	}
+	for _, tc := range []struct {
+		result QAResult
+		err    error
+		reason string
+	}{
+		{result: QAResult{Status: "QA_BLOCKED", Summary: "Owner must supply a staging test account"}, reason: "Owner must supply a staging test account"},
+		{err: errors.New("reviewer process exited"), reason: "QA reviewer could not complete: reviewer process exited"},
+	} {
+		input.AutoQAFn = func(context.Context, QARequest) (QAResult, error) {
+			return tc.result, tc.err
+		}
+		snap, err := coord.TriggerReview(ctx, input)
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+		require.Equal(t, tc.reason, snap.State.NeedsYouReason)
+		require.Zero(t, snap.State.QAFailCount)
+		require.False(t, snap.State.EscalationLocked)
+		require.Empty(t, snap.State.ActiveRunID)
+		require.Equal(t, store.HarnessRoundStatusQABlocked, snap.Rounds[len(snap.Rounds)-1].Status)
+	}
+	input.AutoQAFn = func(context.Context, QARequest) (QAResult, error) {
+		return QAResult{Status: "QA_PASS", Summary: "Verified after the prerequisite was supplied"}, nil
+	}
+	snap, err := coord.TriggerReview(ctx, input)
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	require.Empty(t, snap.State.NeedsYouReason)
 }
 
 func TestCoordinator_OutOfTurnEditDuringLintToQAGap_MarksStaleAndSkipsQA(t *testing.T) {

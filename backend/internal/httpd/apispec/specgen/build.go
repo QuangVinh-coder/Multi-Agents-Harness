@@ -4431,6 +4431,18 @@ func projectOperations() []operation {
 				{http.StatusNotImplemented, envelope.APIError{}},
 			},
 		}, {
+			method: http.MethodPost, path: "/api/v1/projects/{projectId}/harness-full-auto/start-selected", id: "startSelectedHarnessFullAuto", tag: "projects",
+			summary:    "Start Full Auto for the selected Grant-approved tasks",
+			pathParams: []any{controllers.ProjectPathParam{}},
+			reqBody:    controllers.StartFullAutoRequest{},
+			resps: []respUnit{
+				{http.StatusOK, controllers.FullAutoSnapshotDTO{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusConflict, envelope.APIError{}},
+				{http.StatusPreconditionFailed, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		}, {
 			method: http.MethodPost, path: "/api/v1/projects/{projectId}/harness-full-auto/stop", id: "stopHarnessFullAuto", tag: "projects",
 			summary:    "Gracefully stop an active project-wide Full Auto batch at the next turn boundary",
 			pathParams: []any{controllers.ProjectPathParam{}},

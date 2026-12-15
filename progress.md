@@ -408,3 +408,17 @@
 - Trước push, `npm run typecheck` và `npm test -- src/renderer/components/HarnessFullAutoButton.test.tsx` đều đạt (exit 0, 7/7 ca Board). Lượt quét đúng 27 tệp staged bằng `scan_secrets.mjs` trả 0 phát hiện, exit 0.
 - Kiểm tra Go với `-count=1 -p 1` và bộ lọc Harness/FullAuto/Coordinator đạt ở `storage/sqlite/store` (3.721s) và `harnessloop` (229.818s).
 - Còn lại kiểm thử chạy qua đêm. Xoay tài khoản thuộc M2-Slice-2.
+
+### Full Auto chọn task trên Board (15/12/2026)
+
+- Board cho chọn các task nguồn của lượt Full Auto. SQLite lưu đúng danh sách đã chọn. Lượt theo dự án bỏ qua task khóa CTO. Lượt có task tích hợp vẫn giữ danh sách nguồn đã pin và kiểm mọi điều kiện tích hợp.
+- Lượt có lựa chọn dùng đường `/start-selected`. Daemon cũ trả 404 cho đường này nên giao diện mới không vô tình kích hoạt toàn dự án. Đã cập nhật OpenAPI và kiểu TypeScript.
+- Đã chạy ca Board trên daemon riêng với hai Grant đã duyệt. Chọn A, Codex CLI chạy Executor và QA độc lập, A lên Ready qua SSE, B không có vòng Harness. Test Go kiểm phạm vi được chọn, khóa CTO, lượt chờ duyệt và retry tích hợp. Frontend kiểm payload chọn task và tiến độ.
+- Hồ sơ preflight KeyForce nằm ở artifact `keywebsite-p3-a-preflight-automation-2026-12-15.md` trên thẻ A. Deployment staging vẫn phục vụ version `b896e11c`. Chưa chạy các luồng xác thực và chưa mở lại app chính bằng bản sửa này.
+
+### Bàn giao Full Auto và Firebase MCP (15/12/2026)
+
+- Đã mở lại app Electron bằng `./scripts/dev-harness.ps1` với dữ liệu dev hiện có. Full Auto của KeyWebsite tự tiếp tục bốn thẻ có Grant `READ_ONLY`. Các thẻ dừng trước QA vì thiếu đầu vào nghiệm thu và bộ đếm QA giữ nguyên. Thẻ D tiếp tục chờ CTO xử lý kết quả cũ.
+- Kết quả `QA_BLOCKED` và lỗi khởi chạy reviewer không tiêu hao lượt QA. Board hiện lý do và Inspector hiện bước gần nhất. Hồi quy xác nhận hai lượt bị chặn giữ bộ đếm ở 0 và lượt kế tiếp có thể lên `Ready` khi đã đủ điều kiện.
+- Connector Firebase là cấu hình cục bộ trong app. Trên máy tiếp quản, thêm Firebase MCP tại **Settings → Connectors**, chọn riêng dự án và dùng Firebase CLI đã đăng nhập bằng tài khoản được cấp quyền. Bản đã kiểm dùng `firebase-tools@15.40.0` với đúng thư mục cấu hình dự án và `--tools firebase_get_environment,firebase_get_project,firebase_list_apps,auth_get_users`. Phiên agent mới hoặc khởi chạy lại sẽ nhận connector.
+- Orchestrator đã đọc được metadata Firebase qua MCP và đối chiếu deployment Cloudflare hiện tại. Thẻ A vẫn chờ xác minh bản cần nghiệm thu, quyền smoke staging và dữ liệu thử. B chờ số đo trên bản đó, C chờ bộ portable đã ký, QA chờ bằng chứng từ A/B/C.

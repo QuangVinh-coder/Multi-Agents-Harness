@@ -22,8 +22,10 @@ import (
 // FullAutoStore is the subset of sqlite store.Store methods required by FullAutoManager.
 type FullAutoStore interface {
 	ReviewStore
-	ListHarnessGrants(ctx context.Context) ([]store.HarnessGrant, error)
+	GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
+	ListApprovedHarnessGrantsForProject(ctx context.Context, projectID domain.ProjectID) ([]store.HarnessGrant, error)
 	CreateHarnessFullAutoRun(ctx context.Context, in store.CreateHarnessFullAutoRunInput) (store.HarnessFullAutoSnapshot, error)
+	PopulateWaitingHarnessFullAutoRun(ctx context.Context, batchID string, items []store.CreateHarnessFullAutoItemInput) (store.HarnessFullAutoSnapshot, error)
 	GetLatestHarnessFullAutoSnapshot(ctx context.Context, projectID domain.ProjectID) (store.HarnessFullAutoSnapshot, error)
 	GetLatestFullAutoSnapshotForIntegration(ctx context.Context, projectID domain.ProjectID, integrationID domain.SessionID) (store.HarnessFullAutoSnapshot, error)
 	ListActiveHarnessFullAutoSnapshots(ctx context.Context) ([]store.HarnessFullAutoSnapshot, error)
@@ -42,6 +44,7 @@ type StartFullAutoInput struct {
 	ProjectID            domain.ProjectID
 	Mode                 string
 	DurationHours        float64
+	SessionIDs           []domain.SessionID
 	IntegrationSessionID domain.SessionID
 }
 
@@ -85,6 +88,11 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 	if pid == "" {
 		return store.HarnessFullAutoSnapshot{}, errors.New("projectId is required")
 	}
+	if _, found, err := m.Store.GetProject(ctx, string(pid)); err != nil {
+		return store.HarnessFullAutoSnapshot{}, err
+	} else if !found {
+		return store.HarnessFullAutoSnapshot{}, store.ErrFullAutoNotFound
+	}
 
 	mode := strings.TrimSpace(in.Mode)
 	if mode == "" {
@@ -104,11 +112,6 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		deadlineAt = &d
 	}
 
-	grants, err := m.Store.ListHarnessGrants(ctx)
-	if err != nil {
-		return store.HarnessFullAutoSnapshot{}, err
-	}
-
 	roleSummary := m.resolveRoleSummary(ctx, string(pid))
 	if qaCfg, ok := roleSummary["QA"]; ok && m.Coordinator.ReadOnlyChecker != nil && qaCfg.Provider != "" {
 		if roErr := m.Coordinator.ReadOnlyChecker.CheckReadOnly(domain.ReviewerHarness(qaCfg.Provider)); roErr != nil {
@@ -117,19 +120,59 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 	}
 
 	integrationID := domain.SessionID(strings.TrimSpace(string(in.IntegrationSessionID)))
+	if in.SessionIDs != nil && len(in.SessionIDs) == 0 {
+		return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: select at least one source task", store.ErrFullAutoNoEligibleTasks)
+	}
+	selected := make(map[domain.SessionID]struct{}, len(in.SessionIDs))
+	for _, id := range in.SessionIDs {
+		sid := domain.SessionID(strings.TrimSpace(string(id)))
+		if sid == "" || sid == integrationID {
+			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: select valid source tasks distinct from the integration task", store.ErrFullAutoNoEligibleTasks)
+		}
+		selected[sid] = struct{}{}
+	}
+	items, err := m.selectBatchItems(ctx, pid, integrationID, selected)
+	if err != nil {
+		return store.HarnessFullAutoSnapshot{}, err
+	}
+	snap, err := m.Store.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
+		ID:                   uuid.NewString(),
+		ProjectID:            pid,
+		Mode:                 mode,
+		DurationHours:        dur,
+		DeadlineAt:           deadlineAt,
+		IntegrationSessionID: integrationID,
+		RoleSummary:          roleSummary,
+		Items:                items,
+	})
+	if err != nil {
+		return store.HarnessFullAutoSnapshot{}, err
+	}
+	m.launchBatch(context.Background(), snap)
+	return snap, nil
+}
+
+func (m *FullAutoManager) selectBatchItems(ctx context.Context, pid domain.ProjectID, integrationID domain.SessionID, selected map[domain.SessionID]struct{}) ([]store.CreateHarnessFullAutoItemInput, error) {
+	grants, err := m.Store.ListApprovedHarnessGrantsForProject(ctx, pid)
+	if err != nil {
+		return nil, err
+	}
 	var retrySources map[domain.SessionID]store.HarnessFullAutoItem
 	if integrationID != "" {
 		previous, err := m.Store.GetLatestFullAutoSnapshotForIntegration(ctx, pid, integrationID)
 		if err != nil {
-			return store.HarnessFullAutoSnapshot{}, err
+			return nil, err
 		}
 		if previous.Run != nil {
 			if previous.Run.Status == store.FullAutoStatusRunning || previous.Run.Status == store.FullAutoStatusStopping {
-				return store.HarnessFullAutoSnapshot{}, store.ErrFullAutoBusy
+				return nil, store.ErrFullAutoBusy
 			}
 			retrySources = make(map[domain.SessionID]store.HarnessFullAutoItem)
 			for _, item := range previous.Items {
 				if !item.IsIntegration {
+					if _, included := selected[item.SessionID]; len(selected) > 0 && !included {
+						return nil, fmt.Errorf("%w: integration retry requires its original source tasks", store.ErrFullAutoNoEligibleTasks)
+					}
 					retrySources[item.SessionID] = item
 				}
 			}
@@ -138,8 +181,12 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 
 	var regularItems []store.CreateHarnessFullAutoItemInput
 	var integrationItem *store.CreateHarnessFullAutoItemInput
+	queued := make(map[domain.SessionID]struct{}, len(selected))
 
 	for _, g := range grants {
+		if _, included := selected[g.SessionID]; len(selected) > 0 && !included && g.SessionID != integrationID {
+			continue
+		}
 		prior, isRetrySource := retrySources[g.SessionID]
 		if retrySources != nil && !isRetrySource && g.SessionID != integrationID {
 			continue
@@ -157,7 +204,10 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		}
 		revSnap, rErr := m.Store.GetHarnessReviewSnapshot(ctx, g.SessionID)
 		if rErr != nil {
-			return store.HarnessFullAutoSnapshot{}, rErr
+			return nil, rErr
+		}
+		if revSnap.State.EscalationLocked && (integrationID == "" || g.SessionID == integrationID) {
+			continue
 		}
 		passed := revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass
 		reuseReady := passed && integrationID != "" && g.SessionID != integrationID && !IsReadOnlyAuditScope(g.Scope)
@@ -179,7 +229,7 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 				prior.HandoffRevision == revSnap.State.CurrentRevision &&
 				worktreeQueueKey(prior.WorktreePath) == worktreeQueueKey(wt) {
 				if _, err := EnforceTreeDiffScope(ctx, wt, g.BaseRevision, prior.HandoffRevision, g.Scope); err != nil {
-					return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
+					return nil, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
 				}
 				item.HandoffRevision = prior.HandoffRevision
 			}
@@ -188,17 +238,28 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 			revision := revSnap.State.CurrentRevision
 			if revision != "" && !strings.HasPrefix(revision, "snap:") {
 				if _, err := EnforceTreeDiffScope(ctx, wt, g.BaseRevision, revision, g.Scope); err != nil {
-					return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
+					return nil, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
 				}
 				item.HandoffRevision = revision
 			}
 		}
 		regularItems = append(regularItems, item)
+		queued[g.SessionID] = struct{}{}
+	}
+	if len(selected) > 0 && len(queued) != len(selected) {
+		missing := make([]string, 0, len(selected)-len(queued))
+		for sid := range selected {
+			if _, included := queued[sid]; !included {
+				missing = append(missing, string(sid))
+			}
+		}
+		sort.Strings(missing)
+		return nil, fmt.Errorf("%w: selected tasks unavailable, already Ready, locked, or missing an approved Grant: %s", store.ErrFullAutoNoEligibleTasks, strings.Join(missing, ", "))
 	}
 
 	if integrationID != "" {
 		if integrationItem == nil {
-			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: integration task %s is not eligible", store.ErrFullAutoNoEligibleTasks, integrationID)
+			return nil, fmt.Errorf("%w: integration task %s is not eligible", store.ErrFullAutoNoEligibleTasks, integrationID)
 		}
 		if len(retrySources) != 0 {
 			missing := make([]string, 0, len(retrySources))
@@ -206,16 +267,17 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 				missing = append(missing, string(sid))
 			}
 			sort.Strings(missing)
-			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: retry sources unavailable or missing an approved Grant: %s", store.ErrFullAutoNoEligibleTasks, strings.Join(missing, ", "))
+			return nil, fmt.Errorf("%w: retry sources unavailable or missing an approved Grant: %s", store.ErrFullAutoNoEligibleTasks, strings.Join(missing, ", "))
 		}
 		if len(regularItems) == 0 {
-			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: integration requires at least one source task", store.ErrFullAutoNoEligibleTasks)
+			return nil, fmt.Errorf("%w: integration requires at least one source task", store.ErrFullAutoNoEligibleTasks)
 		}
 	}
 
 	sort.Slice(regularItems, func(i, j int) bool {
-		if regularItems[i].WorktreePath != regularItems[j].WorktreePath {
-			return regularItems[i].WorktreePath < regularItems[j].WorktreePath
+		left, right := worktreeQueueKey(regularItems[i].WorktreePath), worktreeQueueKey(regularItems[j].WorktreePath)
+		if left != right {
+			return left < right
 		}
 		return regularItems[i].SessionID < regularItems[j].SessionID
 	})
@@ -225,7 +287,7 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		if item.HandoffRevision == "" {
 			pendingByWorktree[wtKey] = true
 		} else if pendingByWorktree[wtKey] {
-			return store.HarnessFullAutoSnapshot{}, fmt.Errorf("%w: earlier task on shared worktree must be reconciled before reusing handoff for %s", store.ErrFullAutoNoEligibleTasks, item.SessionID)
+			return nil, fmt.Errorf("%w: earlier task on shared worktree must be reconciled before reusing handoff for %s", store.ErrFullAutoNoEligibleTasks, item.SessionID)
 		}
 		regularItems[i].SeqOrder = i + 1
 	}
@@ -234,26 +296,7 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 		regularItems = append(regularItems, *integrationItem)
 	}
 
-	if len(regularItems) == 0 {
-		return store.HarnessFullAutoSnapshot{}, store.ErrFullAutoNoEligibleTasks
-	}
-
-	snap, err := m.Store.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{
-		ID:                   uuid.NewString(),
-		ProjectID:            pid,
-		Mode:                 mode,
-		DurationHours:        dur,
-		DeadlineAt:           deadlineAt,
-		IntegrationSessionID: integrationID,
-		RoleSummary:          roleSummary,
-		Items:                regularItems,
-	})
-	if err != nil {
-		return store.HarnessFullAutoSnapshot{}, err
-	}
-
-	m.launchBatch(context.Background(), snap)
-	return snap, nil
+	return regularItems, nil
 }
 
 // Stop marks the project's active Full Auto batch as STOPPING and signals workers to stop
@@ -299,6 +342,12 @@ func (m *FullAutoManager) RecoverOnStartup(ctx context.Context) error {
 	}
 	for _, snap := range batches {
 		if snap.Run == nil {
+			continue
+		}
+		m.mu.Lock()
+		alreadyRunning := m.activeStops[snap.Run.ID] != nil
+		m.mu.Unlock()
+		if alreadyRunning {
 			continue
 		}
 		if snap.Run.Status == store.FullAutoStatusStopping {
@@ -412,6 +461,9 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 	}
 	run := *snap.Run
 	stopCh := m.registerStop(run.ID)
+	if stopCh == nil {
+		return
+	}
 
 	shouldStop := func() bool {
 		select {
@@ -429,6 +481,47 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 	go func() {
 		defer m.wg.Done()
 		defer m.unregisterStop(run.ID)
+		defer func() {
+			finalStatus := store.FullAutoStatusCompleted
+			select {
+			case <-stopCh:
+				finalStatus = store.FullAutoStatusStopped
+			default:
+				if shouldStop() {
+					finalStatus = store.FullAutoStatusTimedOut
+				}
+			}
+			_, _ = m.Store.FinalizeHarnessFullAutoRun(ctx, run.ID, finalStatus)
+		}()
+		if latest, err := m.Store.GetLatestHarnessFullAutoSnapshot(ctx, run.ProjectID); err == nil && latest.Run != nil && latest.Run.ID == run.ID && latest.Run.Status == store.FullAutoStatusStopping {
+			m.signalStop(run.ID)
+		}
+		if len(snap.Items) == 0 {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for !shouldStop() {
+				items, err := m.selectBatchItems(ctx, run.ProjectID, "", nil)
+				if err == nil && len(items) > 0 {
+					populated, err := m.Store.PopulateWaitingHarnessFullAutoRun(ctx, run.ID, items)
+					if err == nil && populated.Run != nil {
+						if populated.Run.Status != store.FullAutoStatusRunning {
+							m.signalStop(run.ID)
+							return
+						}
+						snap = populated
+						break
+					}
+				}
+				select {
+				case <-stopCh:
+					return
+				case <-ticker.C:
+				}
+			}
+		}
+		if shouldStop() {
+			return
+		}
 
 		byWorktree := map[string][]store.HarnessFullAutoItem{}
 		lastHandoffByWT := map[string]string{}
@@ -510,19 +603,10 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 							return
 						}
 					}
-					if _, err := m.Store.MarkFullAutoItemRunning(ctx, run.ID, item.SessionID); err != nil {
-						return
-					}
-					priorReview, priorErr := m.Store.GetHarnessReviewSnapshot(ctx, item.SessionID)
-					if priorErr != nil {
-						anyRegularBlocked.Store(true)
-						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, priorErr.Error())
-						return
-					}
-					resSnap, err := m.Coordinator.TriggerReview(ctx, TriggerReviewInput{
+					resSnap, err := m.runScheduledReview(ctx, run.ID, stopCh, false, TriggerReviewInput{
 						SessionID:          item.SessionID,
 						WorktreePath:       item.WorktreePath,
-						RequireInitialExec: priorReview.State.ReviewStatus != store.HarnessReviewStatusQAPass,
+						RequireInitialExec: true,
 						ShouldStopFn:       shouldStop,
 					})
 					if errors.Is(err, ErrCutoffReached) {
@@ -572,52 +656,68 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 						return m.MergeBranchesFn(ctx, run.ProjectID, readyWorktree, req)
 					}
 				}
-				if _, err := m.Store.MarkFullAutoItemRunning(ctx, run.ID, integrationItem.SessionID); err == nil {
-					resSnap, err := m.Coordinator.TriggerReview(ctx, TriggerReviewInput{
-						SessionID:            integrationItem.SessionID,
-						WorktreePath:         integrationItem.WorktreePath,
-						RequireInitialExec:   true,
-						ShouldStopFn:         shouldStop,
-						PrepareIntegrationFn: prepareIntegration,
-					})
-					if errors.Is(err, ErrCutoffReached) {
-						_, _ = m.Store.PauseFullAutoItem(ctx, run.ID, integrationItem.SessionID, resSnap.State.ActiveStage)
-					} else if err == nil && resSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
-						expectedRev := strings.TrimSpace(resSnap.State.CurrentRevision)
-						actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, integrationItem.WorktreePath, expectedRev)
-						switch {
-						case expectedRev == "":
-							_, _ = m.Store.MarkNeedsYou(ctx, integrationItem.SessionID, "integration QA_PASS missing verified currentRevision", nil)
-							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, "integration QA_PASS missing verified currentRevision")
-						case revErr != nil:
-							reason := fmt.Sprintf("cannot verify integration worktree after QA_PASS: %v", revErr)
-							_, _ = m.Store.MarkNeedsYou(ctx, integrationItem.SessionID, reason, nil)
-							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, reason)
-						case drifted:
-							reason := "worktree modified after QA_PASS before integration completion"
-							_, _ = m.Store.MarkStale(ctx, integrationItem.SessionID, actualRev, reason)
-							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, reason)
-						default:
-							_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemDone, "")
-						}
-					} else {
-						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, classifyBlockReason(resSnap, err))
+				resSnap, err := m.runScheduledReview(ctx, run.ID, stopCh, true, TriggerReviewInput{
+					SessionID:            integrationItem.SessionID,
+					WorktreePath:         integrationItem.WorktreePath,
+					RequireInitialExec:   true,
+					ShouldStopFn:         shouldStop,
+					PrepareIntegrationFn: prepareIntegration,
+				})
+				if errors.Is(err, ErrCutoffReached) {
+					_, _ = m.Store.PauseFullAutoItem(ctx, run.ID, integrationItem.SessionID, resSnap.State.ActiveStage)
+				} else if err == nil && resSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
+					expectedRev := strings.TrimSpace(resSnap.State.CurrentRevision)
+					actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, integrationItem.WorktreePath, expectedRev)
+					switch {
+					case expectedRev == "":
+						_, _ = m.Store.MarkNeedsYou(ctx, integrationItem.SessionID, "integration QA_PASS missing verified currentRevision", nil)
+						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, "integration QA_PASS missing verified currentRevision")
+					case revErr != nil:
+						reason := fmt.Sprintf("cannot verify integration worktree after QA_PASS: %v", revErr)
+						_, _ = m.Store.MarkNeedsYou(ctx, integrationItem.SessionID, reason, nil)
+						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, reason)
+					case drifted:
+						reason := "worktree modified after QA_PASS before integration completion"
+						_, _ = m.Store.MarkStale(ctx, integrationItem.SessionID, actualRev, reason)
+						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, reason)
+					default:
+						_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemDone, "")
 					}
+				} else {
+					_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, integrationItem.SessionID, store.FullAutoItemBlocked, classifyBlockReason(resSnap, err))
 				}
 			}
 		}
 
-		finalStatus := store.FullAutoStatusCompleted
-		select {
-		case <-stopCh:
-			finalStatus = store.FullAutoStatusStopped
-		default:
-			if run.Mode == store.FullAutoModeTimed && run.DeadlineAt != nil && !m.now().Before(*run.DeadlineAt) {
-				finalStatus = store.FullAutoStatusTimedOut
-			}
-		}
-		_, _ = m.Store.FinalizeHarnessFullAutoRun(ctx, run.ID, finalStatus)
 	}()
+}
+
+func (m *FullAutoManager) runScheduledReview(ctx context.Context, batchID string, stop <-chan struct{}, integration bool, in TriggerReviewInput) (store.HarnessReviewSnapshot, error) {
+	retry := time.NewTicker(time.Second)
+	defer retry.Stop()
+	for {
+		snap, err := m.Coordinator.WaitForWorkerTurn(ctx, in.SessionID, stop, in.ShouldStopFn)
+		if err != nil || (!integration && snap.State.ReviewStatus == store.HarnessReviewStatusQAPass) {
+			return snap, err
+		}
+		if _, err := m.Store.MarkFullAutoItemRunning(ctx, batchID, in.SessionID); err != nil {
+			return snap, err
+		}
+		snap, err = m.Coordinator.TriggerReview(ctx, in)
+		if !errors.Is(err, store.ErrWorktreeBusy) && !errors.Is(err, store.ErrHarnessRunBusy) {
+			return snap, err
+		}
+		if _, err := m.Store.PauseFullAutoItem(ctx, batchID, in.SessionID, "waiting for worktree"); err != nil {
+			return snap, err
+		}
+		select {
+		case <-stop:
+			return snap, ErrCutoffReached
+		case <-ctx.Done():
+			return snap, ctx.Err()
+		case <-retry.C:
+		}
+	}
 }
 
 func (m *FullAutoManager) resolveRoleSummary(ctx context.Context, projectID string) map[string]store.HarnessRoleConfig {
@@ -641,6 +741,9 @@ func (m *FullAutoManager) registerStop(batchID string) chan struct{} {
 	if m.activeStops == nil {
 		m.activeStops = map[string]chan struct{}{}
 	}
+	if m.activeStops[batchID] != nil {
+		return nil
+	}
 	ch := make(chan struct{})
 	m.activeStops[batchID] = ch
 	return ch
@@ -648,8 +751,8 @@ func (m *FullAutoManager) registerStop(batchID string) chan struct{} {
 
 func (m *FullAutoManager) signalStop(batchID string) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	ch := m.activeStops[batchID]
-	m.mu.Unlock()
 	if ch != nil {
 		select {
 		case <-ch:

@@ -22,12 +22,14 @@ type fakeFullAutoService struct {
 	startErr error
 	stopErr  error
 	snap     store.HarnessFullAutoSnapshot
+	input    harnessloop.StartFullAutoInput
 }
 
 func (f *fakeFullAutoService) Start(_ context.Context, in harnessloop.StartFullAutoInput) (store.HarnessFullAutoSnapshot, error) {
 	if f.startErr != nil {
 		return store.HarnessFullAutoSnapshot{}, f.startErr
 	}
+	f.input = in
 	now := time.Now().UTC()
 	f.snap = store.HarnessFullAutoSnapshot{
 		Run: &store.HarnessFullAutoRun{
@@ -66,8 +68,8 @@ func TestHarnessFullAutoController_Endpoints(t *testing.T) {
 	ctrl.Register(r)
 
 	// Start with timed mode
-	body := bytes.NewBufferString(`{"mode":"timed","durationHours":8}`)
-	req := httptest.NewRequest(http.MethodPost, "/projects/proj-1/harness-full-auto/start", body)
+	body := bytes.NewBufferString(`{"mode":"timed","durationHours":8,"sessionIds":["task-a"]}`)
+	req := httptest.NewRequest(http.MethodPost, "/projects/proj-1/harness-full-auto/start-selected", body)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -77,6 +79,16 @@ func TestHarnessFullAutoController_Endpoints(t *testing.T) {
 	require.NotNil(t, resp.Run)
 	require.Equal(t, store.FullAutoStatusRunning, resp.Run.Status)
 	require.Equal(t, "timed", resp.Run.Mode)
+	require.Equal(t, []domain.SessionID{"task-a"}, svc.input.SessionIDs)
+	for _, invalid := range []struct{ route, payload string }{
+		{"start", `{"mode":"until_done","sessionIds":["task-a"]}`},
+		{"start-selected", `{"mode":"until_done","sessionIds":[]}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/projects/proj-1/harness-full-auto/"+invalid.route, bytes.NewBufferString(invalid.payload))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	}
 
 	// GET latest
 	reqGet := httptest.NewRequest(http.MethodGet, "/projects/proj-1/harness-full-auto", nil)

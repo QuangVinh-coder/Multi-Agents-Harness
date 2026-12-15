@@ -53,6 +53,41 @@ func seedFullAutoSession(t *testing.T, s *store.Store, projectID, sessionID, wor
 	return created.ID
 }
 
+func TestFullAuto_SelectedTasksStayScopedAndCTOLockedTasksStayOut(t *testing.T) {
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	pid := domain.ProjectID("project-selected")
+	wt := initTestWorktree(t)
+	a := seedFullAutoSession(t, st, string(pid), "task-a", wt, "a.txt", "rev")
+	b := seedFullAutoSession(t, st, string(pid), "task-b", wt, "b.txt", "rev")
+	d := seedFullAutoSession(t, st, string(pid), "task-cto", wt, "d.txt", "rev")
+	for _, runID := range []string{"qa-first", "qa-second"} {
+		_, err := st.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+			SessionID: d, RunID: runID, Stage: store.HarnessStageQA, Revision: "rev",
+		})
+		require.NoError(t, err)
+		_, err = st.CompleteHarnessRun(ctx, store.CompleteHarnessRunInput{
+			SessionID: d, RunID: runID, ExpectedRevision: "rev", Status: store.HarnessRoundStatusQAFail,
+		})
+		require.NoError(t, err)
+	}
+	mgr := &FullAutoManager{Store: st, Coordinator: &Coordinator{Store: st}}
+	items, err := mgr.selectBatchItems(ctx, pid, "", nil)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+	require.Equal(t, a, items[0].SessionID)
+	require.Equal(t, b, items[1].SessionID)
+	items, err = mgr.selectBatchItems(ctx, pid, "", map[domain.SessionID]struct{}{a: {}})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, a, items[0].SessionID)
+	_, err = mgr.Start(ctx, StartFullAutoInput{ProjectID: pid, SessionIDs: []domain.SessionID{a, d}})
+	require.ErrorIs(t, err, store.ErrFullAutoNoEligibleTasks)
+	require.ErrorContains(t, err, string(d))
+	_, err = mgr.Start(ctx, StartFullAutoInput{ProjectID: pid, SessionIDs: []domain.SessionID{}})
+	require.ErrorIs(t, err, store.ErrFullAutoNoEligibleTasks)
+}
+
 func TestFullAuto_IntegrationRetryKeepsQAApprovedSources(t *testing.T) {
 	ctx := context.Background()
 	st := sqlitetest.MustOpen(t)
@@ -153,6 +188,72 @@ func TestFullAuto_IntegrationRetryKeepsQAApprovedSources(t *testing.T) {
 	require.Equal(t, first, handoffs(mergeInputs))
 	require.EqualValues(t, 2, sourceExecs.Load(), "unchanged sources must not run again")
 	require.EqualValues(t, 1, integrationExecs.Load())
+}
+
+func TestFullAuto_WaitsForApprovalAndKeepsSameBatchAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	wt := initTestWorktree(t)
+	base, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+	pid := domain.ProjectID("proj-fa-waiting")
+	sid := seedFullAutoSession(t, st, string(pid), "waiting-worker", wt, "app.txt", base)
+	_, err = st.RejectHarnessGrant(ctx, sid, "test: task is not approved yet")
+	require.NoError(t, err)
+	var turns atomic.Int32
+	coord := &Coordinator{
+		Store: st,
+		DefaultInitialExecFn: func(_ context.Context, req InitialExecRequest) error {
+			turns.Add(1)
+			return os.WriteFile(filepath.Join(req.WorktreePath, "app.txt"), []byte("approved\n"), 0o644)
+		},
+		RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass}, nil
+		},
+	}
+	mgr := &FullAutoManager{Store: st, Coordinator: coord}
+	waiting, err := mgr.Start(ctx, StartFullAutoInput{ProjectID: pid})
+	require.NoError(t, err)
+	require.Empty(t, waiting.Items)
+	require.Equal(t, store.FullAutoStatusRunning, waiting.Run.Status)
+	_, err = mgr.Stop(ctx, pid)
+	require.NoError(t, err)
+	mgr.Wait()
+	stopped, err := mgr.GetLatest(ctx, pid)
+	require.NoError(t, err)
+	require.Equal(t, store.FullAutoStatusStopped, stopped.Run.Status)
+	require.Zero(t, turns.Load())
+
+	// An empty run persisted before daemon startup still accepts a later approval.
+	restarted, err := st.CreateHarnessFullAutoRun(ctx, store.CreateHarnessFullAutoRunInput{ID: "waiting-after-restart", ProjectID: pid})
+	require.NoError(t, err)
+	require.NoError(t, mgr.RecoverOnStartup(ctx))
+	t.Cleanup(func() { _, _ = mgr.Stop(ctx, pid); mgr.Wait() })
+	worker, found, err := st.GetSession(ctx, sid)
+	require.NoError(t, err)
+	require.True(t, found)
+	worker.Activity.State = domain.ActivityWaitingInput
+	require.NoError(t, st.UpdateSession(ctx, worker))
+	_, err = st.ApproveHarnessGrant(ctx, sid, "approved after daemon restart")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		current, err := mgr.GetLatest(ctx, pid)
+		return err == nil && len(current.Items) == 1 && current.Items[0].Status == store.FullAutoItemPending
+	}, 12*time.Second, 100*time.Millisecond)
+	require.Never(t, func() bool { return turns.Load() != 0 }, time.Second, 100*time.Millisecond,
+		"Full Auto must wait without sending through a permission prompt")
+	worker, _, err = st.GetSession(ctx, sid)
+	require.NoError(t, err)
+	worker.Activity.State = domain.ActivityIdle
+	require.NoError(t, st.UpdateSession(ctx, worker))
+	require.Eventually(t, func() bool {
+		current, err := mgr.GetLatest(ctx, pid)
+		return err == nil && current.Run != nil && current.Run.ID == restarted.Run.ID && current.Run.Status == store.FullAutoStatusCompleted && current.Run.DoneCount == 1
+	}, 20*time.Second, 100*time.Millisecond)
+	require.EqualValues(t, 1, turns.Load())
 }
 
 func TestFullAuto_IntegrationWithoutSourcesDoesNotRun(t *testing.T) {
@@ -331,6 +432,19 @@ func TestFullAuto_SharedWorktreeStopsQueueWhenBlocked_SingleTaskAlsoBlocked(t *t
 	// Single-task run on sB must also be blocked while sA is NEEDS_YOU on wt1.
 	_, singleErr := coord.TriggerReview(ctx, TriggerReviewInput{SessionID: sB})
 	require.ErrorIs(t, singleErr, store.ErrWorktreeBlockedOrBusy)
+
+	// A failed later task must not also prevent recovery of its predecessor.
+	_, err = s.MarkNeedsYou(ctx, sB, "older blocked result", nil)
+	require.NoError(t, err)
+	require.NoError(t, s.CheckHarnessWorktreeAvailable(ctx, wt1, sA))
+	_, err = s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sA, RunID: "retry-predecessor", Stage: store.HarnessStageLint, Revision: base1,
+	})
+	require.NoError(t, err)
+	_, err = s.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: sB, RunID: "later-task", Stage: store.HarnessStageLint, Revision: base1,
+	})
+	require.ErrorIs(t, err, store.ErrWorktreeBusy)
 }
 
 func TestFullAuto_DeadlineCutoffAtTurnBoundaryAndResumeFromLint(t *testing.T) {

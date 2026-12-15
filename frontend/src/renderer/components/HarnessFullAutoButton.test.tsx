@@ -345,7 +345,7 @@ describe("HarnessFullAutoButton", () => {
 				const review = mockReviews[decodeURIComponent(reviewMatch[1] ?? "")];
 				return review ? createJsonResponse(review) : createJsonResponse({ error: "not found" }, 404);
 			}
-			if (url.endsWith("/api/v1/projects/proj-1/harness-full-auto/start") && method === "POST") {
+			if (/\/api\/v1\/projects\/proj-1\/harness-full-auto\/start(?:-selected)?$/.test(url) && method === "POST") {
 				const body = JSON.parse(String(init?.body ?? "{}")) as {
 					mode: "until_done" | "timed";
 					durationHours?: number;
@@ -454,6 +454,17 @@ describe("HarnessFullAutoButton", () => {
 				}),
 			);
 		});
+	});
+
+	it("starts Full Auto for the selected task only", async () => {
+		renderWithQueryClient();
+		fireEvent.click(await screen.findByTestId("harness-full-auto-trigger"));
+		fireEvent.click(await screen.findByRole("checkbox", { name: "Feature A" }));
+		fireEvent.click(screen.getByTestId("harness-full-auto-until-done"));
+		await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
+			"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/start-selected",
+			expect.objectContaining({ method: "POST", body: JSON.stringify({ mode: "until_done", sessionIds: ["sess-w1"] }) }),
+		));
 	});
 
 	it("renders running done/total, live countdown, and disables stop while STOPPING", async () => {
@@ -638,6 +649,32 @@ describe("applyHarnessGrantToSession blocker and waiting projection", () => {
 		expect(projected.kanbanColumn).toBe("needs_review");
 		expect(projected.status).toBe("needs_input");
 		expect(projected.displayStatus).toBe("Needs you · missing connector github-pat");
+
+		const qaReason = "Owner cần cấp tài khoản staging";
+		review.state.needsYouReason = qaReason;
+		review.rounds.push({
+			id: "qa-2",
+			sessionId: baseSession.id,
+			runId: "run-2",
+			stage: "QA_REVIEW",
+			roundNo: 1,
+			revision: "abc",
+			status: "QA_BLOCKED",
+			executorProvider: "codex",
+			executorModel: "executor",
+			reviewerProvider: "codex",
+			reviewerModel: "reviewer",
+			summary: qaReason,
+			findings: [],
+			startedAt: "2026-12-09T12:00:00Z",
+		});
+		const blockedQA = applyHarnessGrantToSession(baseSession, undefined, review);
+		expect(blockedQA.kanbanColumn).toBe("needs_review");
+		expect(blockedQA.displayStatus).toBe(`Needs you · QA chưa kiểm xong · ${qaReason}`);
+
+		review.state.needsYouReason = "Lỗi kiểm tra mới";
+		const nextBlocker = applyHarnessGrantToSession(baseSession, undefined, review);
+		expect(nextBlocker.displayStatus).toBe("Needs you · Lỗi kiểm tra mới");
 	});
 
 	it("projects dependency label when waiting on another task", () => {
@@ -653,7 +690,22 @@ describe("applyHarnessGrantToSession blocker and waiting projection", () => {
 			updatedAt: "2026-12-09T12:00:00Z",
 		};
 		const projected = applyHarnessGrantToSession(baseSession, grant, undefined, "Task A");
-		expect(projected.kanbanColumn).toBe("needs_review");
+		expect(projected.kanbanColumn).toBe("building");
 		expect(projected.displayStatus).toBe("Chờ Task A");
+	});
+
+	it("shows a batch startup blocker even before the task has a review", () => {
+		const projected = applyHarnessGrantToSession(baseSession, undefined, undefined, undefined, {
+			batchId: "batch-1",
+			sessionId: baseSession.id,
+			worktreePath: "worktree",
+			seqOrder: 1,
+			isIntegration: false,
+			status: "BLOCKED",
+			blockReason: "Reviewer model matches the author model",
+			updatedAt: "2026-12-09T12:00:00Z",
+		});
+		expect(projected.kanbanColumn).toBe("needs_review");
+		expect(projected.displayStatus).toContain("Reviewer model matches the author model");
 	});
 });

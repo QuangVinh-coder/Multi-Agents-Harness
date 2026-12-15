@@ -155,6 +155,12 @@ export interface HarnessReviewSnapshot {
 	rounds: HarnessReviewRound[];
 }
 
+export function isHarnessQABlocked(review?: HarnessReviewSnapshot | null): boolean {
+	const latest = review?.rounds.at(-1);
+	return review?.state?.reviewStatus === "NEEDS_YOU" && latest?.status === "QA_BLOCKED" &&
+		latest.summary === review?.state.needsYouReason?.trim();
+}
+
 export interface RunHarnessReviewPayload {
 	lintCmd?: string;
 	testCmd?: string;
@@ -227,6 +233,7 @@ export interface HarnessFullAutoSnapshot {
 export interface StartHarnessFullAutoPayload {
 	mode: "until_done" | "timed";
 	durationHours?: number;
+	sessionIds?: string[];
 	integrationSessionId?: string;
 }
 
@@ -962,8 +969,10 @@ export async function startHarnessFullAuto(
 	projectId: string,
 	payload: StartHarnessFullAutoPayload,
 ): Promise<HarnessFullAutoSnapshot> {
+	// A daemon from before task selection must fail rather than start the entire project.
+	const endpoint = payload.sessionIds === undefined ? "start" : "start-selected";
 	return harnessFetch<HarnessFullAutoSnapshot>(
-		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-full-auto/start`,
+		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-full-auto/${endpoint}`,
 		{
 			method: "POST",
 			body: JSON.stringify(payload),
@@ -1039,8 +1048,13 @@ export function formatNeedsYouDisplayStatus(reason?: string): string {
 	return `Needs you · ${concise}`;
 }
 
+export function formatHarnessReviewBlocker(review?: HarnessReviewSnapshot): string {
+	const reason = review?.state.needsYouReason;
+	return formatNeedsYouDisplayStatus(isHarnessQABlocked(review) ? `QA chưa kiểm xong · ${reason}` : reason);
+}
+
 function hasPendingAccept(session: WorkspaceSession): boolean {
-	return session.activity?.state === "waiting_input";
+	return session.activity?.state === "waiting_input" || session.activity?.state === "blocked";
 }
 
 function qaFailReason(review: HarnessReviewSnapshot | undefined, stage: string): string {
@@ -1084,7 +1098,7 @@ function applyReviewStageToSession(
 				...session,
 				kanbanColumn: "needs_review",
 				status: "needs_input",
-				displayStatus: formatNeedsYouDisplayStatus(review?.state?.needsYouReason),
+				displayStatus: formatHarnessReviewBlocker(review),
 			};
 		case "STALE":
 			return {
@@ -1112,7 +1126,7 @@ function applyReviewStageToSession(
 			if (waitingOn?.trim()) {
 				return {
 					...session,
-					kanbanColumn: "needs_review",
+					kanbanColumn: "building",
 					status: "idle",
 					displayStatus: `Chờ ${waitingOn.trim()}`,
 				};
@@ -1120,7 +1134,7 @@ function applyReviewStageToSession(
 			if (approvalStatus === "APPROVED_WAITING_RUN") {
 				return {
 					...session,
-					kanbanColumn: "needs_review",
+					kanbanColumn: "building",
 					status: "idle",
 					displayStatus: "Đã duyệt · Chờ chạy",
 				};
@@ -1134,6 +1148,7 @@ export function applyHarnessGrantToSession(
 	grant?: HarnessGrant,
 	review?: HarnessReviewSnapshot,
 	waitingOn?: string,
+	batchItem?: HarnessFullAutoItem,
 ): WorkspaceSession {
 	if (session.isTerminated) {
 		return session;
@@ -1144,7 +1159,20 @@ export function applyHarnessGrantToSession(
 			...session,
 			kanbanColumn: "needs_review",
 			status: "needs_input",
-			displayStatus: session.activity?.state === "waiting_input" ? "Chờ duyệt (Accept)" : (session.displayStatus || "Needs you"),
+			displayStatus: "Chờ thao tác trong chat",
+		};
+	}
+	if (batchItem?.status === "BLOCKED" && batchItem.blockReason?.trim() &&
+		!review?.state?.activeRunId && grant?.approvalStatus !== "PENDING_APPROVAL" &&
+		grant?.approvalStatus !== "REJECTED" &&
+		(!review?.state?.updatedAt || Date.parse(batchItem.updatedAt) >= Date.parse(review.state.updatedAt))) {
+		return {
+			...session,
+			kanbanColumn: "needs_review",
+			status: "needs_input",
+			displayStatus: isHarnessQABlocked(review)
+				? formatHarnessReviewBlocker(review)
+				: formatNeedsYouDisplayStatus(batchItem.blockReason),
 		};
 	}
 	if (!grant) {
@@ -1158,7 +1186,7 @@ export function applyHarnessGrantToSession(
 					...session,
 					kanbanColumn: "needs_review",
 					status: "needs_input",
-					displayStatus: formatNeedsYouDisplayStatus(review?.state?.needsYouReason),
+					displayStatus: formatHarnessReviewBlocker(review),
 				};
 			}
 			if (session.activity?.state === "active" || session.status === "working") {

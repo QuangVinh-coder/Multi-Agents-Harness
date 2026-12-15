@@ -3,6 +3,7 @@ import { Check, TriangleAlert, X } from "@/components/app-icons";
 import {
 	effectiveReviewStage,
 	harnessStatusLabel,
+	isHarnessQABlocked,
 	isHarnessReviewLoopActive,
 	missingPhase2Fields,
 	useHarnessGrant,
@@ -61,6 +62,21 @@ function reviewStageBadgeClasses(stage: HarnessReviewStage): string {
 
 function reviewStageLabel(stage: HarnessReviewStage): string {
 	switch (stage) {
+		case "INIT":
+		case "INITIAL_EXEC":
+			return "Executor làm task";
+		case "LINT":
+		case "LINT_TEST":
+			return "Lint / test";
+		case "QA":
+		case "REVIEW":
+		case "QA_REVIEW":
+			return "QA độc lập";
+		case "FIX":
+		case "EXECUTOR_FIX":
+			return "Executor sửa lỗi";
+		case "CTO_ARBITRATION":
+			return "Chờ CTO phân xử";
 		case "QA_PASS":
 			return "Ready";
 		case "STALE":
@@ -204,7 +220,7 @@ export function HarnessGrantPanel({
 
 	const reviewState = review?.state;
 	const sortedRounds = useMemo(
-		() => [...(review?.rounds ?? [])].sort((a, b) => b.roundNo - a.roundNo),
+		() => [...(review?.rounds ?? [])].reverse(),
 		[review?.rounds],
 	);
 	const latestRound = sortedRounds[0];
@@ -244,6 +260,8 @@ export function HarnessGrantPanel({
 		violatingFiles.length > 0;
 	const showStale =
 		activeStage === "STALE" || Boolean(reviewState?.staleReason?.trim());
+	const qaBlocked = isHarnessQABlocked(review);
+	const lastCheck = latestRound ? reviewStageLabel(latestRound.stage) : "Chưa ghi nhận lượt kiểm";
 
 	if (isLoading) {
 		return null;
@@ -519,11 +537,17 @@ export function HarnessGrantPanel({
 						>
 							<div className="flex items-center gap-1.5 font-semibold text-rose-100">
 								<TriangleAlert className="size-3.5 shrink-0 text-rose-400" aria-hidden="true" />
-								<span>Needs you</span>
+								<span>{qaBlocked ? "QA chưa kiểm xong" : "Needs you"}</span>
 							</div>
+							<p className="text-muted-foreground">
+								{qaBlocked ? "Bước đang vướng" : "Bước gần nhất"} · {lastCheck}
+							</p>
 							<p className="break-words text-foreground">
 								{reviewState?.needsYouReason?.trim() || "Cần can thiệp thủ công trước khi tiếp tục."}
 							</p>
+							{reviewState?.escalationLocked ? (
+								<p>CTO cần xem kết quả các lượt QA và chốt cách xử lý trước khi chạy tiếp.</p>
+							) : null}
 							{violatingFiles.length > 0 ? (
 								<div>
 									<p className="text-[10px] font-medium text-rose-200">Tệp vi phạm AllowedFiles:</p>

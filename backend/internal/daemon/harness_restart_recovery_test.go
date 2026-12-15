@@ -213,10 +213,10 @@ func TestHarnessRestartRecovery_ChecksPersistedReviewerHandleAndBlocksUntilStopp
 	sessionID := seedDaemonHarnessSession(t, store, worktree, baseRev)
 
 	const (
-		oldRunID           = "run-old-restart-1"
-		exactReviewSessID  = "harness-qa-" + "custom-round-tag"
-		exactHandle        = "review-chat:" + exactReviewSessID
-		exactLaunchID      = "launch-exact-98765"
+		oldRunID          = "run-old-restart-1"
+		exactReviewSessID = "harness-qa-" + "custom-round-tag"
+		exactHandle       = "review-chat:" + exactReviewSessID
+		exactLaunchID     = "launch-exact-98765"
 	)
 
 	// Simulate an interrupted QA run with exact persisted reviewer handles.
@@ -605,7 +605,6 @@ func TestHarnessRestartRecovery_RealQACLIProcessBlocksUntilStopped(t *testing.T)
 	}
 }
 
-
 func TestHarnessFullAuto_RestartRecovery_ResumesAfterOldRunStopped(t *testing.T) {
 	ctx := context.Background()
 	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
@@ -783,8 +782,8 @@ func TestHarnessStaleWatcher_SharedWorktreeABC_SkipsSiblingActivityAndCatchesOut
 	if snapA.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass {
 		t.Fatalf("expected A to remain QA_PASS after B handoff, got %s", snapA.State.ReviewStatus)
 	}
-	if blocked, reason, bErr := store.HasActiveOrBlockedWorktreeRun(ctx, worktree, sC); bErr != nil || blocked {
-		t.Fatalf("expected C not to be blocked after B handoff, got blocked=%v reason=%q err=%v", blocked, reason, bErr)
+	if bErr := store.CheckHarnessWorktreeAvailable(ctx, worktree, sC); bErr != nil {
+		t.Fatalf("expected C not to be blocked after B handoff, got %v", bErr)
 	}
 
 	// Outside modification when no sibling is active MUST still be caught and marked STALE.
@@ -1717,7 +1716,6 @@ func TestHarnessExecutorConfig_ReconcilesAndFailsClosedAcrossInitialFixAndResume
 	})
 }
 
-
 func TestHarnessBlockerFromReport_PersistsSurvivesCheckpointAndDeduplicates(t *testing.T) {
 	ctx := context.Background()
 	st, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
@@ -1786,7 +1784,7 @@ func TestHarnessBlockerFromReport_PersistsSurvivesCheckpointAndDeduplicates(t *t
 	}
 }
 
-func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t *testing.T) {
+func TestDispatchPendingGrantQA_ResumesExitedParentAndRunsOrphanDirectly(t *testing.T) {
 	ctx := context.Background()
 	st, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -1852,9 +1850,9 @@ func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t 
 	}
 
 	// First dispatch on boot-1 automatically resumes exited ParentSessionID and wakes it once.
-	dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", slog.New(slog.DiscardHandler))
+	dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", nil, slog.New(slog.DiscardHandler))
 	// Duplicate call in the same boot must be ignored cleanly.
-	dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", slog.New(slog.DiscardHandler))
+	dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", nil, slog.New(slog.DiscardHandler))
 
 	svc.mu.Lock()
 	resumesAfterBoot1 := svc.resumeCalls
@@ -1870,7 +1868,7 @@ func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t 
 	svc.sendNotRun = true
 	svc.mu.Unlock()
 
-	recoverPendingGrantQAs(ctx, st, svc, "boot-2", slog.New(slog.DiscardHandler))
+	recoverPendingGrantQAs(ctx, st, svc, "boot-2", nil, slog.New(slog.DiscardHandler))
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		svc.mu.Lock()
@@ -1898,7 +1896,7 @@ func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t 
 	}); err != nil {
 		t.Fatalf("AcquireHarnessRun: %v", err)
 	}
-	recoverPendingGrantQAs(ctx, st, svc, "boot-3", slog.New(slog.DiscardHandler))
+	recoverPendingGrantQAs(ctx, st, svc, "boot-3", nil, slog.New(slog.DiscardHandler))
 	time.Sleep(50 * time.Millisecond)
 	svc.mu.Lock()
 	finalSends := len(svc.sentWithState)
@@ -1907,7 +1905,7 @@ func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t 
 		t.Fatalf("expected no duplicate wake once round exists, got send=%d", finalSends)
 	}
 
-	// Missing ParentSessionID link marks worker NEEDS_YOU with a clear reason.
+	// Without a parent, the daemon can dispatch the approved task directly.
 	orphanRec, err := st.CreateSession(ctx, domain.SessionRecord{
 		ProjectID: "proj-qa-resume",
 		Kind:      domain.KindWorker,
@@ -1933,13 +1931,22 @@ func TestDispatchPendingGrantQA_ResumesExitedParentOnceAndSurfacesMissingLink(t 
 	if _, err := st.ApproveHarnessGrantWithBaseRevision(ctx, orphanRec.ID, "ok", baseRev); err != nil {
 		t.Fatalf("ApproveHarnessGrant orphan: %v", err)
 	}
-	dispatchPendingGrantQA(ctx, st, svc, orphanRec.ID, "boot-3", slog.New(slog.DiscardHandler))
+	runs := 0
+	runQA := func(_ context.Context, sid domain.SessionID) error {
+		runs++
+		if sid != orphanRec.ID {
+			t.Fatalf("wrong worker: got %s, want %s", sid, orphanRec.ID)
+		}
+		return nil
+	}
+	dispatchPendingGrantQA(ctx, st, svc, orphanRec.ID, "boot-3", runQA, slog.New(slog.DiscardHandler))
+	dispatchPendingGrantQA(ctx, st, svc, orphanRec.ID, "boot-3", runQA, slog.New(slog.DiscardHandler))
 	orphanSnap, err := st.GetHarnessReviewSnapshot(ctx, orphanRec.ID)
 	if err != nil {
 		t.Fatalf("GetHarnessReviewSnapshot orphan: %v", err)
 	}
-	if orphanSnap.State.ReviewStatus != sqlitestore.HarnessReviewStatusNeedsYou || orphanSnap.State.NeedsYouReason == "" {
-		t.Fatalf("expected NEEDS_YOU with reason for missing parent link, got %+v", orphanSnap.State)
+	if runs != 1 || orphanSnap.State.ReviewStatus == sqlitestore.HarnessReviewStatusNeedsYou {
+		t.Fatalf("expected one direct dispatch with no missing-link blocker: runs=%d state=%+v", runs, orphanSnap.State)
 	}
 }
 
@@ -2024,7 +2031,7 @@ func TestHarnessRestartRecovery_AfterLintRecordedBeforeQA_RecoversOnceAndBlocksD
 				},
 			},
 		}
-		dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", slog.New(slog.DiscardHandler))
+		dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-1", nil, slog.New(slog.DiscardHandler))
 
 		const preBootRunID = "run-preboot-lint-1"
 		if _, err := st.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
@@ -2104,7 +2111,7 @@ func TestHarnessRestartRecovery_AfterLintRecordedBeforeQA_RecoversOnceAndBlocksD
 			t.Fatalf("grant was not preserved across restart: got=%+v wantToken=%q", grantBoot2, approved.QADispatchToken)
 		}
 
-		recoverPendingGrantQAs(ctx, st, svc, "boot-2", slog.New(slog.DiscardHandler))
+		recoverPendingGrantQAs(ctx, st, svc, "boot-2", nil, slog.New(slog.DiscardHandler))
 		deadline := time.Now().Add(3 * time.Second)
 		for time.Now().Before(deadline) {
 			svc.mu.Lock()
@@ -2117,8 +2124,8 @@ func TestHarnessRestartRecovery_AfterLintRecordedBeforeQA_RecoversOnceAndBlocksD
 		}
 
 		// Duplicate recovery/dispatch in boot-2 must not send another wake.
-		dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-2", slog.New(slog.DiscardHandler))
-		recoverPendingGrantQAs(ctx, st, svc, "boot-2", slog.New(slog.DiscardHandler))
+		dispatchPendingGrantQA(ctx, st, svc, workerRec.ID, "boot-2", nil, slog.New(slog.DiscardHandler))
+		recoverPendingGrantQAs(ctx, st, svc, "boot-2", nil, slog.New(slog.DiscardHandler))
 		time.Sleep(40 * time.Millisecond)
 
 		svc.mu.Lock()
@@ -2227,7 +2234,7 @@ func TestHarnessRestartRecovery_AfterLintRecordedBeforeQA_RecoversOnceAndBlocksD
 			t.Fatalf("expected 200 idempotent snapshot after QA_PASS, got %d %s", dupAfterPass.Code, dupAfterPass.Body.String())
 		}
 		// Subsequent boot recovery must not wake again.
-		recoverPendingGrantQAs(ctx, st, svc, "boot-3", slog.New(slog.DiscardHandler))
+		recoverPendingGrantQAs(ctx, st, svc, "boot-3", nil, slog.New(slog.DiscardHandler))
 		time.Sleep(40 * time.Millisecond)
 
 		qaMu.Lock()

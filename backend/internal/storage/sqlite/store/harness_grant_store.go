@@ -168,11 +168,25 @@ func (s *Store) GetHarnessGrant(ctx context.Context, sessionID domain.SessionID)
 
 // ListHarnessGrants returns all stored Harness Assignment Grants keyed by session ID.
 func (s *Store) ListHarnessGrants(ctx context.Context) ([]HarnessGrant, error) {
-	rows, err := s.readDB.QueryContext(ctx, `
+	return s.listHarnessGrants(ctx, `
 		SELECT `+harnessGrantColumns+`
 		FROM harness_session_grants
 		ORDER BY updated_at DESC
 	`)
+}
+
+// ListApprovedHarnessGrantsForProject is used by Full Auto while waiting for work.
+func (s *Store) ListApprovedHarnessGrantsForProject(ctx context.Context, projectID domain.ProjectID) ([]HarnessGrant, error) {
+	return s.listHarnessGrants(ctx, `
+		SELECT `+harnessGrantColumns+`
+		FROM harness_session_grants
+		WHERE approval_status IN (?, ?) AND session_id IN (SELECT id FROM sessions WHERE project_id = ? AND is_terminated = 0)
+		ORDER BY updated_at DESC
+	`, string(HarnessGrantApproved), string(HarnessGrantRunning), projectID)
+}
+
+func (s *Store) listHarnessGrants(ctx context.Context, query string, args ...any) ([]HarnessGrant, error) {
+	rows, err := s.readDB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, errors.Errorf("list harness grants: %w", err)
 	}

@@ -9366,6 +9366,55 @@ paths:
       summary: Start a project-wide Full Auto batch for Grant-approved tasks
       tags:
       - projects
+  /api/v1/projects/{projectId}/harness-full-auto/start-selected:
+    post:
+      operationId: startSelectedHarnessFullAuto
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartFullAutoRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FullAutoSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Start Full Auto for the selected Grant-approved tasks
+      tags:
+      - projects
   /api/v1/projects/{projectId}/harness-full-auto/stop:
     post:
       operationId: stopHarnessFullAuto
@@ -37325,6 +37374,12 @@ components:
           type: string
         mode:
           type: string
+        sessionIds:
+          description: Limit this batch to these approved source sessions. Omit to
+            use all eligible sessions in the project.
+          items:
+            type: string
+          type: array
       required:
       - mode
       type: object

@@ -66,7 +66,7 @@ import { MovedHereNote } from "./MovedHereNote";
 import { MovedToCloudNote } from "./MovedToCloudNote";
 import { useSessionContentExpired } from "../stores/content-expired-sessions-store";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
-import { effectiveReviewStage, formatNeedsYouDisplayStatus, type HarnessGrant, type HarnessReviewSnapshot } from "../lib/harness-grant-api";
+import { effectiveReviewStage, formatHarnessReviewBlocker, type HarnessGrant, type HarnessReviewSnapshot } from "../lib/harness-grant-api";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
 
 function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessReviewSnapshot, displayStatus?: string, activityState?: string) {
@@ -100,7 +100,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				return {
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
-					label: formatNeedsYouDisplayStatus(review?.state?.needsYouReason),
+					label: formatHarnessReviewBlocker(review),
 					tone: "var(--color-status-in-review)",
 				};
 			case "STALE":

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -37,6 +38,7 @@ var (
 	ErrFullAutoNotFound        = stderrors.New("harness full auto batch not found")
 	ErrFullAutoNoEligibleTasks = stderrors.New("no eligible grant-approved tasks for full auto")
 	ErrWorktreeBlockedOrBusy   = stderrors.New("shared worktree has an active or blocked task")
+	ErrWorktreeBusy            = fmt.Errorf("%w: a sibling is still running", ErrWorktreeBlockedOrBusy)
 )
 
 // HarnessFullAutoRun stores project-level Full Auto batch execution metadata and counters.
@@ -103,7 +105,7 @@ func (s *Store) CreateHarnessFullAutoRun(ctx context.Context, in CreateHarnessFu
 	if pid == "" {
 		return HarnessFullAutoSnapshot{}, errors.New("project_id is required")
 	}
-	if len(in.Items) == 0 {
+	if len(in.Items) == 0 && in.IntegrationSessionID != "" {
 		return HarnessFullAutoSnapshot{}, ErrFullAutoNoEligibleTasks
 	}
 	mode := strings.TrimSpace(in.Mode)
@@ -166,23 +168,8 @@ func (s *Store) CreateHarnessFullAutoRun(ctx context.Context, in CreateHarnessFu
 		return HarnessFullAutoSnapshot{}, errors.Errorf("insert full auto run: %w", err)
 	}
 
-	for _, item := range in.Items {
-		intFlag := 0
-		status := FullAutoItemPending
-		if item.IsIntegration {
-			intFlag = 1
-		} else if item.HandoffRevision != "" {
-			status = FullAutoItemDone
-		}
-		_, err = tx.ExecContext(ctx, `
-			INSERT INTO harness_full_auto_items (
-				batch_id, session_id, worktree_path, seq_order, is_integration, status, block_reason, handoff_revision, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)
-		`, in.ID, strings.TrimSpace(string(item.SessionID)), strings.TrimSpace(item.WorktreePath),
-			item.SeqOrder, intFlag, status, item.HandoffRevision, now)
-		if err != nil {
-			return HarnessFullAutoSnapshot{}, errors.Errorf("insert full auto item %s: %w", item.SessionID, err)
-		}
+	if err := insertFullAutoItems(ctx, tx, in.ID, in.Items, now); err != nil {
+		return HarnessFullAutoSnapshot{}, err
 	}
 
 	snap, err := loadFullAutoSnapshotByIDTx(ctx, tx, in.ID)
@@ -196,6 +183,60 @@ func (s *Store) CreateHarnessFullAutoRun(ctx context.Context, in CreateHarnessFu
 		return HarnessFullAutoSnapshot{}, errors.Errorf("commit create full auto run: %w", err)
 	}
 	return snap, nil
+}
+
+func insertFullAutoItems(ctx context.Context, tx *sql.Tx, batchID string, items []CreateHarnessFullAutoItemInput, now time.Time) error {
+	for _, item := range items {
+		status := FullAutoItemPending
+		if !item.IsIntegration && item.HandoffRevision != "" {
+			status = FullAutoItemDone
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO harness_full_auto_items (
+				batch_id, session_id, worktree_path, seq_order, is_integration, status, block_reason, handoff_revision, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)
+		`, batchID, strings.TrimSpace(string(item.SessionID)), strings.TrimSpace(item.WorktreePath),
+			item.SeqOrder, item.IsIntegration, status, item.HandoffRevision, now); err != nil {
+			return errors.Errorf("insert full auto item %s: %w", item.SessionID, err)
+		}
+	}
+	return nil
+}
+
+// PopulateWaitingHarnessFullAutoRun takes the first approved queue without replacing
+// the waiting batch or its deadline. Stop and startup recovery use the same batch.
+func (s *Store) PopulateWaitingHarnessFullAutoRun(ctx context.Context, batchID string, items []CreateHarnessFullAutoItemInput) (HarnessFullAutoSnapshot, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessFullAutoSnapshot{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE harness_full_auto_runs SET total_count = ?, updated_at = ?
+		WHERE id = ? AND status = ? AND total_count = 0
+	`, len(items), now, batchID, FullAutoStatusRunning)
+	if err != nil {
+		return HarnessFullAutoSnapshot{}, err
+	}
+	if affected, err := res.RowsAffected(); err != nil {
+		return HarnessFullAutoSnapshot{}, err
+	} else if affected == 0 {
+		return loadFullAutoSnapshotByIDTx(ctx, tx, batchID)
+	}
+	if err := insertFullAutoItems(ctx, tx, batchID, items, now); err != nil {
+		return HarnessFullAutoSnapshot{}, err
+	}
+	snap, err := loadFullAutoSnapshotByIDTx(ctx, tx, batchID)
+	if err != nil {
+		return HarnessFullAutoSnapshot{}, err
+	}
+	if _, err := insertProjectHarnessChangeLogTx(ctx, tx, string(snap.Run.ProjectID), ChangeLogEventHarnessFullAutoUpdated, snap, now); err != nil {
+		return HarnessFullAutoSnapshot{}, err
+	}
+	return snap, tx.Commit()
 }
 
 // GetLatestHarnessFullAutoSnapshot returns the most recent Full Auto batch snapshot for a project.
@@ -410,12 +451,13 @@ func (s *Store) FinalizeHarnessFullAutoRun(ctx context.Context, batchID, finalSt
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_full_auto_runs
-		SET status = ?, stopped_at = ?,
+		SET status = CASE WHEN status = ? THEN ? ELSE ? END, stopped_at = ?,
 		    done_count = (SELECT COUNT(*) FROM harness_full_auto_items WHERE batch_id = ? AND status = ?),
 		    blocked_count = (SELECT COUNT(*) FROM harness_full_auto_items WHERE batch_id = ? AND status = ?),
 		    updated_at = ?
-		WHERE id = ?
-	`, finalStatus, now, batchID, FullAutoItemDone, batchID, FullAutoItemBlocked, now, batchID); err != nil {
+		WHERE id = ? AND status IN (?, ?)
+	`, FullAutoStatusStopping, FullAutoStatusStopped, finalStatus, now, batchID, FullAutoItemDone, batchID, FullAutoItemBlocked, now,
+		batchID, FullAutoStatusRunning, FullAutoStatusStopping); err != nil {
 		return HarnessFullAutoSnapshot{}, errors.Errorf("finalize full auto run: %w", err)
 	}
 
@@ -489,32 +531,39 @@ func (s *Store) UpdateHarnessGrantBaseRevision(ctx context.Context, sessionID do
 	return nil
 }
 
-// HasActiveOrBlockedWorktreeRun reports whether another session on the same worktree is active or blocked.
-func (s *Store) HasActiveOrBlockedWorktreeRun(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID) (bool, string, error) {
+// CheckHarnessWorktreeAvailable distinguishes live ownership from a prerequisite failure.
+func (s *Store) CheckHarnessWorktreeAvailable(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID) error {
+	return checkHarnessWorktreeAvailable(ctx, s.readDB, worktreePath, excludeSessionID)
+}
+
+func checkHarnessWorktreeAvailable(ctx context.Context, qr fullAutoQueryer, worktreePath string, excludeSessionID domain.SessionID) error {
 	wt := strings.TrimSpace(worktreePath)
 	if wt == "" {
-		return false, "", nil
+		return nil
 	}
 	ex := strings.TrimSpace(string(excludeSessionID))
 	var blockingSessionID, activeRunID, reviewStatus string
-	err := s.readDB.QueryRowContext(ctx, `
+	// Full Auto orders siblings by session ID. An inactive failure only blocks
+	// successors; an active run always owns the worktree regardless of order.
+	err := qr.QueryRowContext(ctx, `
 		SELECT s.id, COALESCE(r.active_run_id, ''), COALESCE(r.review_status, '')
 		FROM sessions s
 		JOIN harness_review_states r ON r.session_id = s.id
 		WHERE s.workspace_path = ? AND s.id != ?
-		  AND (COALESCE(r.active_run_id, '') != '' OR COALESCE(r.review_status, '') IN (?, ?, ?, ?, ?))
+		  AND (r.active_run_id != '' OR (s.is_terminated = 0 AND s.id < ? AND r.review_status IN (?, ?, ?, ?, ?)))
+		ORDER BY (r.active_run_id != '') DESC, s.id
 		LIMIT 1
-	`, wt, ex, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale, HarnessReviewStatusQAFail, HarnessRoundStatusLintFail).Scan(&blockingSessionID, &activeRunID, &reviewStatus)
+	`, wt, ex, ex, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale, HarnessReviewStatusQAFail, HarnessRoundStatusLintFail).Scan(&blockingSessionID, &activeRunID, &reviewStatus)
 	if err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
-			return false, "", nil
+			return nil
 		}
-		return false, "", errors.Errorf("check shared worktree state: %w", err)
+		return errors.Errorf("check shared worktree state: %w", err)
 	}
 	if activeRunID != "" {
-		return true, "shared worktree is currently running session " + blockingSessionID, nil
+		return fmt.Errorf("%w: session %s", ErrWorktreeBusy, blockingSessionID)
 	}
-	return true, "shared worktree is blocked by session " + blockingSessionID + " (" + reviewStatus + ")", nil
+	return fmt.Errorf("%w: session %s (%s)", ErrWorktreeBlockedOrBusy, blockingSessionID, reviewStatus)
 }
 
 type fullAutoQueryer interface {
