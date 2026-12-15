@@ -13,7 +13,6 @@ const {
 	setApiBaseUrlMock,
 	setApiDaemonStatusMock,
 	ensureAgentReadinessMock,
-	cacheAgentReadinessMock,
 } = vi.hoisted(() => ({
 	getStatusMock: vi.fn(),
 	onStatusMock: vi.fn(),
@@ -23,7 +22,6 @@ const {
 	setApiBaseUrlMock: vi.fn(),
 	setApiDaemonStatusMock: vi.fn(),
 	ensureAgentReadinessMock: vi.fn(),
-	cacheAgentReadinessMock: vi.fn(),
 }));
 
 vi.mock("../lib/bridge", () => ({
@@ -42,7 +40,6 @@ vi.mock("../lib/api-client", () => ({
 vi.mock("./useAgentReadinessQuery", () => ({
 	agentReadinessQueryKey: ["agent-readiness"],
 	ensureAgentReadiness: ensureAgentReadinessMock,
-	cacheAgentReadiness: cacheAgentReadinessMock,
 }));
 
 import { setEventsConnectionState } from "../lib/events-connection";
@@ -63,7 +60,6 @@ beforeEach(() => {
 	setApiBaseUrlMock.mockReset();
 	setApiDaemonStatusMock.mockReset();
 	ensureAgentReadinessMock.mockReset().mockResolvedValue({ agents: [] });
-	cacheAgentReadinessMock.mockReset();
 });
 
 afterEach(() => {
@@ -152,7 +148,7 @@ describe("useDaemonStatus", () => {
 		expect(queryClient.removeQueries).toHaveBeenCalledTimes(6);
 	});
 
-	it("ensures display readiness when the window regains focus", async () => {
+	it("refreshes only cached readiness when the window regains focus", async () => {
 		getStatusMock.mockResolvedValue({ state: "ready", port: 4555, pid: 101 });
 		const queryClient = fakeQueryClient();
 		renderHook(() => useDaemonStatus(queryClient));
@@ -160,8 +156,10 @@ describe("useDaemonStatus", () => {
 
 		act(() => window.dispatchEvent(new Event("focus")));
 
-		await waitFor(() => expect(ensureAgentReadinessMock).toHaveBeenCalledWith([], "display"));
-		expect(cacheAgentReadinessMock).toHaveBeenCalledWith(queryClient, { agents: [] });
+		await waitFor(() => expect(queryClient.invalidateQueries).toHaveBeenCalledExactlyOnceWith({
+			queryKey: ["agent-readiness"], exact: true,
+		}));
+		expect(ensureAgentReadinessMock).not.toHaveBeenCalled();
 	});
 
 	it("refreshes non-ready status until the daemon is ready", async () => {

@@ -5,11 +5,7 @@ import { applyDaemonStatus, readDaemonStatus, type DaemonStatus } from "../lib/d
 import { queryClient as defaultQueryClient } from "../lib/query-client";
 import { createEventTransport } from "../lib/event-transport";
 import { getEventsConnectionState, subscribeEventsConnection } from "../lib/events-connection";
-import {
-	agentReadinessQueryKey,
-	cacheAgentReadiness,
-	ensureAgentReadiness,
-} from "./useAgentReadinessQuery";
+import { agentReadinessQueryKey } from "./useAgentReadinessQuery";
 import { systemRequirementsQueryKey } from "./useSystemRequirementsGate";
 
 const STATUS_REFRESH_MS = 2_000;
@@ -102,9 +98,8 @@ export function useDaemonStatus(queryClient: QueryClient = defaultQueryClient) {
 		const refreshOnFocus = () => {
 			void refreshStatus().then((nextStatus) => {
 				if (nextStatus?.state !== "ready") return;
-				void ensureAgentReadiness([], "display")
-					.then((next) => cacheAgentReadiness(queryClient, next))
-					.catch(() => undefined);
+				// Use the daemon's cached snapshot so switching windows doesn't start CLI probes.
+				void queryClient.invalidateQueries({ queryKey: agentReadinessQueryKey, exact: true });
 			});
 		};
 		const refreshOnVisibility = () => {
