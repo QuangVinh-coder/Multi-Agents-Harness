@@ -3481,12 +3481,6 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 		return nil
 	}
 	return func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
-		harness := domain.ReviewerHarness(req.ReviewerProvider)
-		if roChecker != nil {
-			if err := roChecker.CheckReadOnly(harness); err != nil {
-				return harnessloop.QAResult{}, err
-			}
-		}
 		sess, found, err := store.GetSession(ctx, req.SessionID)
 		if err != nil {
 			return harnessloop.QAResult{}, err
@@ -3501,41 +3495,10 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 		if err := grant.ValidateApprovedForRun(); err != nil {
 			return harnessloop.QAResult{}, err
 		}
-		baseRev := grant.BaseRevision
-		allowedFiles := grant.Scope
-		model := req.ReviewerModel
-		effort := ""
-		if locked, ok := grant.LockedRoleConfig("TESTER"); ok {
-			if strings.TrimSpace(locked.Provider) != "" {
-				harness = domain.ReviewerHarness(locked.Provider)
-				if roChecker != nil {
-					if err := roChecker.CheckReadOnly(harness); err != nil {
-						return harnessloop.QAResult{}, err
-					}
-				}
-			}
-			if strings.TrimSpace(locked.Model) != "" {
-				model = locked.Model
-			}
-			effort = strings.TrimSpace(locked.Effort)
+		candidates, candErr := buildHarnessQACandidates(req, grant, roChecker)
+		if candErr != nil {
+			return harnessloop.QAResult{}, candErr
 		}
-		launchID := uuid.NewString()
-		roundTag := launchID[:8]
-		reviewSessionID := "harness-qa-" + string(req.SessionID) + "-" + roundTag
-		reviewHarnessKey := domain.ReviewerHarness(string(harness) + "-qa-" + roundTag)
-		now := time.Now().UTC()
-		if err := store.UpsertReview(ctx, domain.Review{
-			ID:        reviewSessionID,
-			SessionID: req.SessionID,
-			ProjectID: sess.ProjectID,
-			Harness:   reviewHarnessKey,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}); err != nil {
-			return harnessloop.QAResult{}, errors.Errorf("create harness QA review record: %w", err)
-		}
-		qaCtx, cancelQA := context.WithTimeout(ctx, 4*time.Minute)
-		defer cancelQA()
 
 		var daemonURL string
 		if baseURLFn != nil {
@@ -3557,103 +3520,273 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 		if len(projEnv) == 0 {
 			projEnv = nil
 		}
-		diffSummary := buildHarnessQADiffSummary(qaCtx, req.WorktreePath, baseRev)
+		diffSummary := buildHarnessQADiffSummary(ctx, req.WorktreePath, grant.BaseRevision)
 		reportSummary := ""
-		if reports, rErr := store.ListReportsBySession(qaCtx, req.SessionID); rErr == nil && len(reports) > 0 {
+		if reports, rErr := store.ListReportsBySession(ctx, req.SessionID); rErr == nil && len(reports) > 0 {
 			latest := reports[len(reports)-1]
 			reportSummary = strings.TrimSpace(latest.Note)
 			if reportSummary == "" {
 				reportSummary = strings.TrimSpace(latest.Message)
 			}
 		}
-		spec := reviewcore.LaunchSpec{
-			RunID:           req.RunID,
-			BatchID:         req.RunID + "-" + roundTag,
-			ReviewSessionID: reviewSessionID,
-			LaunchID:        launchID,
-			WorkerID:        req.SessionID,
-			ProjectID:       sess.ProjectID,
-			Harness:         harness,
-			AgentConfig:     domain.AgentConfig{Model: model, Effort: effort},
-			WorkspacePath:   req.WorktreePath,
-			TargetSHA:       req.Revision,
-			ProjectEnv:      projEnv,
-			HarnessQA: &reviewcore.HarnessQASpec{
-				SessionID:        req.SessionID,
-				RunID:            req.RunID,
-				ExpectedRevision: req.Revision,
-				BaseRevision:     baseRev,
-				AllowedFiles:     allowedFiles,
-				DiffSummary:      diffSummary,
-				TaskSummary:      strings.TrimSpace(sess.DisplayName),
-				ReportSummary:    reportSummary,
-				DaemonURL:        daemonURL,
-				AccessToken:      req.AccessToken,
-			},
-		}
-		res, err := launcher.Spawn(qaCtx, spec)
-		if err != nil {
-			return harnessloop.QAResult{}, err
-		}
-		defer func() {
-			_ = launcher.Destroy(context.Background(), res.HandleID)
-		}()
-		if err := store.UpdateActiveHarnessRuntime(qaCtx, req.SessionID, req.RunID, res.HandleID, res.LaunchID, reviewSessionID); err != nil {
-			return harnessloop.QAResult{}, errors.Errorf("persist active harness reviewer runtime: %w", err)
-		}
 
-		ticker := time.NewTicker(500 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-qaCtx.Done():
-				return harnessloop.QAResult{}, errors.Errorf("QA reviewer timed out or cancelled: %w", qaCtx.Err())
-			case <-ticker.C:
-				snap, snapErr := store.GetHarnessReviewSnapshot(qaCtx, req.SessionID)
-				if snapErr == nil && snap.State.ActiveRunID != req.RunID {
-					for i := len(snap.Rounds) - 1; i >= 0; i-- {
-						if snap.Rounds[i].RunID == req.RunID {
-							return harnessloop.QAResult{
-								Status:   snap.Rounds[i].Status,
-								Summary:  snap.Rounds[i].Summary,
-								Findings: snap.Rounds[i].Findings,
-							}, nil
+		var lastErr error
+		for idx, cand := range candidates {
+			res, runErr := runHarnessQACandidate(ctx, store, launcher, sess, req, grant, cand, daemonURL, projEnv, diffSummary, reportSummary)
+			if runErr == nil {
+				return res, nil
+			}
+			lastErr = runErr
+			if ctx.Err() != nil {
+				return harnessloop.QAResult{}, runErr
+			}
+			if idx+1 < len(candidates) {
+				next := candidates[idx+1]
+				slog.Warn("harness QA candidate failed; trying fallback",
+					"sessionId", req.SessionID,
+					"runId", req.RunID,
+					"failedProvider", cand.harness,
+					"failedModel", cand.model,
+					"nextProvider", next.harness,
+					"nextModel", next.model,
+					"error", runErr,
+				)
+			}
+		}
+		return harnessloop.QAResult{}, lastErr
+	}
+}
+
+type harnessQACandidate struct {
+	harness domain.ReviewerHarness
+	model   string
+	effort  string
+}
+
+func buildHarnessQACandidates(
+	req harnessloop.QARequest,
+	grant sqlitestore.HarnessGrant,
+	roChecker reviewcore.ReadOnlyChecker,
+) ([]harnessQACandidate, error) {
+	primaryHarness := domain.ReviewerHarness(strings.TrimSpace(req.ReviewerProvider))
+	primaryModel := strings.TrimSpace(req.ReviewerModel)
+	primaryEffort := ""
+	var rawFallbacks []string
+	if locked, ok := grant.LockedRoleConfig("TESTER"); ok {
+		if p := strings.TrimSpace(locked.Provider); p != "" {
+			primaryHarness = domain.ReviewerHarness(p)
+		}
+		if m := strings.TrimSpace(locked.Model); m != "" {
+			primaryModel = m
+		}
+		primaryEffort = strings.TrimSpace(locked.Effort)
+		rawFallbacks = locked.Fallbacks
+	}
+
+	candidates := make([]harnessQACandidate, 0, 1+len(rawFallbacks))
+	seen := make(map[string]struct{}, 1+len(rawFallbacks))
+	var firstErr error
+	addCandidate := func(c harnessQACandidate, checkIndependence bool) {
+		c.harness = domain.ReviewerHarness(strings.TrimSpace(string(c.harness)))
+		c.model = strings.TrimSpace(c.model)
+		c.effort = strings.TrimSpace(c.effort)
+		if c.harness == "" {
+			return
+		}
+		if roChecker != nil {
+			if err := roChecker.CheckReadOnly(c.harness); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return
+			}
+		}
+		if checkIndependence {
+			if err := sqlitestore.CheckRoleIndependence(req.ExecutorProvider, req.ExecutorModel, string(c.harness), c.model); err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
+				return
+			}
+		}
+		key := strings.ToLower(string(c.harness)) + "\x00" + strings.ToLower(c.model) + "\x00" + strings.ToLower(c.effort)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, c)
+	}
+
+	addCandidate(harnessQACandidate{
+		harness: primaryHarness,
+		model:   primaryModel,
+		effort:  primaryEffort,
+	}, false)
+
+	for _, raw := range rawFallbacks {
+		fb, ok := parseHarnessQAFallback(raw, primaryHarness)
+		if !ok {
+			continue
+		}
+		addCandidate(fb, true)
+	}
+
+	if len(candidates) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errors.New("no valid QA candidate available")
+	}
+	return candidates, nil
+}
+
+func parseHarnessQAFallback(raw string, defaultHarness domain.ReviewerHarness) (harnessQACandidate, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return harnessQACandidate{}, false
+	}
+	parts := strings.SplitN(raw, ":", 2)
+	effort := ""
+	if len(parts) == 2 {
+		effort = strings.TrimSpace(parts[1])
+	}
+	pm := strings.SplitN(strings.TrimSpace(parts[0]), "/", 2)
+	var provider, model string
+	if len(pm) == 2 {
+		provider = strings.TrimSpace(pm[0])
+		model = strings.TrimSpace(pm[1])
+	} else {
+		provider = string(defaultHarness)
+		model = strings.TrimSpace(pm[0])
+	}
+	if provider == "" || model == "" {
+		return harnessQACandidate{}, false
+	}
+	return harnessQACandidate{
+		harness: domain.ReviewerHarness(provider),
+		model:   model,
+		effort:  effort,
+	}, true
+}
+
+func runHarnessQACandidate(
+	ctx context.Context,
+	store *sqlite.Store,
+	launcher reviewcore.Launcher,
+	sess domain.SessionRecord,
+	req harnessloop.QARequest,
+	grant sqlitestore.HarnessGrant,
+	cand harnessQACandidate,
+	daemonURL string,
+	projEnv map[string]string,
+	diffSummary string,
+	reportSummary string,
+) (harnessloop.QAResult, error) {
+	launchID := uuid.NewString()
+	roundTag := launchID[:8]
+	reviewSessionID := "harness-qa-" + string(req.SessionID) + "-" + roundTag
+	reviewHarnessKey := domain.ReviewerHarness(string(cand.harness) + "-qa-" + roundTag)
+	now := time.Now().UTC()
+	if err := store.UpsertReview(ctx, domain.Review{
+		ID:        reviewSessionID,
+		SessionID: req.SessionID,
+		ProjectID: sess.ProjectID,
+		Harness:   reviewHarnessKey,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		return harnessloop.QAResult{}, errors.Errorf("create harness QA review record: %w", err)
+	}
+	qaCtx, cancelQA := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancelQA()
+
+	spec := reviewcore.LaunchSpec{
+		RunID:           req.RunID,
+		BatchID:         req.RunID + "-" + roundTag,
+		ReviewSessionID: reviewSessionID,
+		LaunchID:        launchID,
+		WorkerID:        req.SessionID,
+		ProjectID:       sess.ProjectID,
+		Harness:         cand.harness,
+		AgentConfig:     domain.AgentConfig{Model: cand.model, Effort: cand.effort},
+		WorkspacePath:   req.WorktreePath,
+		TargetSHA:       req.Revision,
+		ProjectEnv:      projEnv,
+		HarnessQA: &reviewcore.HarnessQASpec{
+			SessionID:        req.SessionID,
+			RunID:            req.RunID,
+			ExpectedRevision: req.Revision,
+			BaseRevision:     grant.BaseRevision,
+			AllowedFiles:     grant.Scope,
+			DiffSummary:      diffSummary,
+			TaskSummary:      strings.TrimSpace(sess.DisplayName),
+			ReportSummary:    reportSummary,
+			DaemonURL:        daemonURL,
+			AccessToken:      req.AccessToken,
+		},
+	}
+	res, err := launcher.Spawn(qaCtx, spec)
+	if err != nil {
+		return harnessloop.QAResult{}, err
+	}
+	defer func() {
+		_ = launcher.Destroy(context.Background(), res.HandleID)
+	}()
+	if err := store.UpdateActiveHarnessRuntime(qaCtx, req.SessionID, req.RunID, res.HandleID, res.LaunchID, reviewSessionID); err != nil {
+		return harnessloop.QAResult{}, errors.Errorf("persist active harness reviewer runtime: %w", err)
+	}
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-qaCtx.Done():
+			return harnessloop.QAResult{}, errors.Errorf("QA reviewer timed out or cancelled: %w", qaCtx.Err())
+		case <-ticker.C:
+			snap, snapErr := store.GetHarnessReviewSnapshot(qaCtx, req.SessionID)
+			if snapErr == nil && snap.State.ActiveRunID != req.RunID {
+				for i := len(snap.Rounds) - 1; i >= 0; i-- {
+					if snap.Rounds[i].RunID == req.RunID {
+						return harnessloop.QAResult{
+							Status:   snap.Rounds[i].Status,
+							Summary:  snap.Rounds[i].Summary,
+							Findings: snap.Rounds[i].Findings,
+						}, nil
+					}
+				}
+				return harnessloop.QAResult{}, errors.New("QA run finished without round record")
+			}
+			if conv, convErr := store.ConversationForReview(qaCtx, reviewSessionID); convErr == nil {
+				if turn, turnErr := store.LatestConversationTurn(qaCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
+					if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+						return harnessloop.QAResult{}, errors.Errorf("QA reviewer turn ended in state %s", turn.State)
+					}
+					convSnap, loadErr := store.LoadConversationSnapshot(qaCtx, conv.ID)
+					if loadErr != nil {
+						return harnessloop.QAResult{}, loadErr
+					}
+					var assistantText string
+					for i := len(convSnap.Messages) - 1; i >= 0; i-- {
+						if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
+							assistantText = convSnap.Messages[i].Text
+							break
 						}
 					}
-					return harnessloop.QAResult{}, errors.New("QA run finished without round record")
-				}
-				if conv, convErr := store.ConversationForReview(qaCtx, reviewSessionID); convErr == nil {
-					if turn, turnErr := store.LatestConversationTurn(qaCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
-						if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
-							return harnessloop.QAResult{}, errors.Errorf("QA reviewer turn ended in state %s", turn.State)
-						}
-						convSnap, loadErr := store.LoadConversationSnapshot(qaCtx, conv.ID)
-						if loadErr != nil {
-							return harnessloop.QAResult{}, loadErr
-						}
-						var assistantText string
-						for i := len(convSnap.Messages) - 1; i >= 0; i-- {
-							if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
-								assistantText = convSnap.Messages[i].Text
-								break
-							}
-						}
-						verdict, parseErr := parseHarnessQAVerdict(assistantText)
-						if parseErr != nil {
-							return harnessloop.QAResult{}, parseErr
-						}
-						if verdict.Status != sqlitestore.HarnessRoundStatusQABlocked && daemonURL != "" && req.AccessToken != "" {
-							if subErr := submitHarnessQAVerdictHTTP(qaCtx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
-								return harnessloop.QAResult{}, subErr
-							}
-						}
-						return verdict, nil
+					verdict, parseErr := parseHarnessQAVerdict(assistantText)
+					if parseErr != nil {
+						return harnessloop.QAResult{}, parseErr
 					}
+					if verdict.Status != sqlitestore.HarnessRoundStatusQABlocked && daemonURL != "" && req.AccessToken != "" {
+						if subErr := submitHarnessQAVerdictHTTP(qaCtx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
+							return harnessloop.QAResult{}, subErr
+						}
+					}
+					return verdict, nil
 				}
-				alive, aliveErr := launcher.Alive(qaCtx, res.HandleID, res.LaunchID)
-				if aliveErr == nil && !alive {
-					return harnessloop.QAResult{}, errors.New("QA reviewer exited before submitting verdict")
-				}
+			}
+			alive, aliveErr := launcher.Alive(qaCtx, res.HandleID, res.LaunchID)
+			if aliveErr == nil && !alive {
+				return harnessloop.QAResult{}, errors.New("QA reviewer exited before submitting verdict")
 			}
 		}
 	}

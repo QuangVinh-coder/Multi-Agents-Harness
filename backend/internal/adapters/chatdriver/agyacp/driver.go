@@ -296,10 +296,25 @@ func isReadOnlyReviewerCommand(command string) bool {
 	if command == "" {
 		return false
 	}
-	// Reject shell metacharacters, chaining, redirection, subshells, and newlines.
-	if strings.ContainsAny(command, ";&|><`\n\r") || strings.Contains(command, "$(") {
+	// Reject shell metacharacters, redirection, subshells, and newlines; allow ';' only when every non-empty segment is an allowed read-only command.
+	if strings.ContainsAny(command, "&|><`\n\r") || strings.Contains(command, "$(") {
 		return false
 	}
+	hasSegment := false
+	for _, rawSeg := range strings.Split(command, ";") {
+		seg := strings.TrimSpace(rawSeg)
+		if seg == "" {
+			continue
+		}
+		hasSegment = true
+		if !isReadOnlySingleReviewerCommand(seg) {
+			return false
+		}
+	}
+	return hasSegment
+}
+
+func isReadOnlySingleReviewerCommand(command string) bool {
 	fields := strings.Fields(command)
 	if len(fields) == 0 {
 		return false

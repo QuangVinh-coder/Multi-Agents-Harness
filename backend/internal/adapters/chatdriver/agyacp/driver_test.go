@@ -729,6 +729,7 @@ func TestAgyReadOnlySessionPinsDefaultAndEnforcesPermissionPolicy(t *testing.T) 
 	execKind := acpsdk.ToolKindExecute
 	allowedCmds := []map[string]any{
 		{"CommandLine": "git status"},
+		{"command": "git status --short; git diff --stat HEAD"},
 		{"command": "git diff HEAD"},
 		{"command": "git log -n 5"},
 		{"command": "go test ./internal/adapters/reviewer/agy/..."},
@@ -745,6 +746,9 @@ func TestAgyReadOnlySessionPinsDefaultAndEnforcesPermissionPolicy(t *testing.T) 
 		{"command": "git commit -m nope"},
 		{"command": "git diff --output=leak.patch"},
 		{"command": "git status && touch evil"},
+		{"command": "git status; rm -rf ."},
+		{"command": "git status; echo x > a"},
+		{"command": ";"},
 		{"command": "echo hi > evil.txt"},
 		{"command": "ao review submit --session other --run r1 --verdict approved --body - <<'AO_REVIEW_EOF'\nok\nAO_REVIEW_EOF"},
 		{"command": ""},

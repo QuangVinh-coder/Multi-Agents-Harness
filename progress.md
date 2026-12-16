@@ -441,3 +441,27 @@
   - Session `repo-d-2` đang chạy `LINT_TEST` (`runId=1fdd79bc-9a8c-4e69-9f83-431e8f377282`, `activePid=38432`, `startTime=2026-12-16T21:44:51.6251247+07:00`). Đã kill `ao-spike.exe` cũ (`pid=36716`) và khởi chạy daemon mới (`pid=42308`) khi tiến trình `38432` còn sống; ngay sau `/healthz`, `38432` vẫn sống và `harness_review_state` còn giữ khóa `1fdd79bc-9a8c-4e69-9f83-431e8f377282`.
   - Theo thiết kế `ReconcileCapturedRuns` (`coordinator.go:227`), daemon mới gọi `KillProcessTree(38432)`, đánh dấu `LINT_TEST #1` là `INTERRUPTED`, nhả khóa và chạy lại một lượt sạch `LINT_TEST #2` (`dbee7b9b-8d62-4674-a000-d5055731f613`, `PASS`) không bị chạy đúp. Gửi trigger trùng trong lúc `repo-d-2` đang chạy trả HTTP `409` (`HARNESS_RUN_BUSY`, `daemon.log` lúc `21:49:03.210+07:00`).
 - **Log & Cleanup:** Log tại `%TEMP%\ao-overnight-verify\data\daemon.log` và `%TEMP%\ao-overnight-verify\logs\daemon_restarts.log`. Đã dừng toàn bộ tiến trình daemon/Vite cô lập (cổng 3168, 5198 đã giải phóng).
+
+## Bàn giao cuối ngày 16/12/2026 (00:22 17/12/2026) — Trạng thái & lỗi QA `agy` còn lại
+
+### 1. Đã hoàn thành và kiểm chứng
+- **Full Auto qua đêm & Agy Hydrogen Medium (`3693df4`):**
+  - Retry có giới hạn (tối đa 2 lần) cho lỗi tạm thời, chuẩn hóa thông báo chặn `[Bước] Lý do; Điều kiện · Xử lý: <Owner/Executor>`, cô lập worktree bị chặn, kiểm chứng REAL_RUNTIME qua Board (`Scenario A` Agy -> Codex QA -> Ready 49s, `Scenario B` batch `c9124caf` 247s, `Scenario C` restart giữ khóa khi CLI còn sống).
+  - Vá 5 nguyên nhân treo UI (Not Responding): `editor-handoff.ts` async + cache TTL 60s, `tray.ts` diff trước khi dựng lại Win32 menu, dùng chung SSE `/api/v1/events`, gộp `useHarnessReviews` thành batch `GET /api/v1/harness/reviews`, giảm polling `checking` từ `300ms` xuống `2000ms`.
+  - Chuyển nút `Full Auto` trên Board thành switch ON/OFF 1 chạm (`HarnessFullAutoButton.tsx`), tự sinh `OL-AUTO-...` và tự duyệt Grant khi Full Auto ON, đồng bộ model `EXECUTOR` trong Settings cho Grant chưa duyệt (`HarnessGrantPanel.tsx`, `harness_grant_store.go`, `full_auto.go`).
+  - Bổ sung chế độ QA chỉ đọc cho `agy` (`agy acp --sandbox`, `--mode plan`, `reviewerPermissionPolicy`, `GuaranteesReadOnly() = true`, `ReviewChatHarness() = agy`).
+- **Vá bổ sung sau `3693df4` (đã test Go + build `ao-spike.exe`):**
+  - `backend/internal/adapters/chatdriver/agyacp/driver.go`: giữ chặn `&|><\n\r` và `$(`, đồng thời cho phép lệnh đọc nối `;` (như `git status --short; git diff --stat HEAD`) khi **từng vế** đều qua `isReadOnlySingleReviewerCommand`.
+  - `backend/internal/review/prompt.go`: nhắc QA chạy từng lệnh đọc riêng lẻ và đọc thẳng file/diff nếu bị từ chối lệnh.
+  - `backend/internal/daemon/daemon.go` + `harness_qa_fallback_test.go`: nối `locked.Fallbacks` vào `buildHarnessAutoQAFn` (lọc qua `CheckReadOnly` và `CheckRoleIndependence`).
+
+### 2. Lỗi còn lại cần sửa tiếp ngày mai
+- **Triệu chứng (`keywebsite-8`, round `keywebsite-8:QA:snap:63371b40695c6ab9:3`, `agy / gemini-4-neon-medium`):**
+  - QA dừng sau ~2.7 giây với `QA reviewer could not complete: QA reviewer turn ended in state failed`.
+  - Bằng chứng `ao.db` (`conversation_id = 6d116c99-9c92-48bf-a859-804025b5e483`, `review_id = harness-qa-keywebsite-8-c12c0364`):
+    - `conversation_turns.state = 'failed'`, `error_message = 'controller ended before the turn completed'`, `started_at = 17:01:33.157Z`, `completed_at = 17:01:35.865Z`.
+    - `conversation_provider_events`: `17:01:33.167Z turn.started` -> `17:01:35.077Z thread.renamed` -> `17:01:36.171Z turn.completed (turnState=interrupted)` -> `17:01:36.177Z controller.state=ready` -> `17:01:36.190Z controller.state=stopped`.
+  - Bằng chứng `acp-server-20261217_000128-26844.log`: `agy` đã gửi `streamGenerateContent` (`00:01:34.406`), không tự crash; tới `00:01:36.175` nhận `ACP Request received: session/close`, `session/cancel`, `$/cancel_request` từ `ao.exe`.
+- **Điểm nghi vấn cần rà đầu tiên:**
+  - Truy nguồn đã gọi dừng/đóng controller của `review-harness-qa-*` ngay sau `session/prompt` (đặc biệt khi `keywebsite-8` hoặc `keywebsite-1` vừa `session_load` cùng lúc): kiểm tra `backend/internal/daemon/lifecycle_wiring.go` (`StartReviewChat`), `backend/internal/service/chat/service.go` (`StopForOwner`, `StartChat`), `backend/internal/service/chat/controller.go` (`CleanupOwnedReviewControllerWork`), và `backend/internal/daemon/daemon.go` (`runHarnessQACandidate`).
+  - Lưu ý phụ: `TESTER` trong `ao.db` đang đặt `agy / gemini-4-neon-medium` với `fallbacks: []` nên khi gặp lỗi trên chưa có fallback dự phòng.

@@ -156,6 +156,7 @@ You are an independent, strictly read-only Harness QA reviewer.
 
 Steps:
 1. Inspect the worktree diff against base revision `+"`%[4]s`"+` using `+"`git status`"+` and `+"`git diff %[4]s`"+`, and read the relevant files in full context. (If `+"`git`"+` is unavailable inside the read-only sandbox, rely on the precomputed diff summary below and read the workspace files directly; do not fail QA solely because `+"`git`"+` cannot run.)
+   Run read-only commands individually (never chain with `+"`&&`"+`); if any command is denied, rely on the precomputed diff summary and read files directly instead of stopping without a JSON verdict.
 %[5]s%[6]s%[7]s%[8]s2. Evaluate the assigned task's acceptance/business criteria and runtime verification evidence on `+"`%[3]s`"+`. Check for correctness defects, UX/error-handling bugs, missing edge cases, regressions, or safety bugs. Do NOT modify any workspace files.
 3. Even if the worktree is clean (no git diff or untracked changes, such as a read-only audit), you MUST return `+"`QA_FAIL`"+` with structured findings if a defect or unmet requirement is reproduced or evidenced (for example, invalid input silently succeeding or displaying a misleading completion message instead of an error).
 4. If a prerequisite outside the task's approved scope prevents a verdict for a required check, and no defect was evidenced, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}. An evidenced defect still requires QA_FAIL.
