@@ -220,4 +220,33 @@ describe("createTrayController", () => {
 			"21 сессия требует внимания",
 		]);
 	});
+
+	it("skips native tray updates when consecutive setState calls produce identical output", () => {
+		const { controller, tray, openSession } = setup();
+		const setImage = vi.spyOn(tray, "setImage");
+		const setTitle = vi.spyOn(tray, "setTitle");
+		const setToolTip = vi.spyOn(tray, "setToolTip");
+		const setContextMenu = vi.spyOn(tray, "setContextMenu");
+
+		const sessions = [entry({ sessionId: "s1", title: "one" })];
+		controller.setState({ sessions });
+		expect(setImage).not.toHaveBeenCalled();
+		expect(setTitle).toHaveBeenCalledTimes(1);
+		expect(setToolTip).toHaveBeenCalledTimes(1);
+		expect(setContextMenu).toHaveBeenCalledTimes(1);
+
+		controller.setState({ sessions: [entry({ sessionId: "s1", title: "one" })] });
+		expect(setImage).not.toHaveBeenCalled();
+		expect(setTitle).toHaveBeenCalledTimes(1);
+		expect(setToolTip).toHaveBeenCalledTimes(1);
+		expect(setContextMenu).toHaveBeenCalledTimes(1);
+
+		// Different sessionId with identical label still rebuilds the menu so click handlers stay current.
+		controller.setState({ sessions: [entry({ sessionId: "s2", title: "one" })] });
+		expect(setTitle).toHaveBeenCalledTimes(1);
+		expect(setToolTip).toHaveBeenCalledTimes(1);
+		expect(setContextMenu).toHaveBeenCalledTimes(2);
+		sessionItems(tray)[0].click?.();
+		expect(openSession).toHaveBeenCalledWith({ projectId: "proj-1", sessionId: "s2" });
+	});
 });

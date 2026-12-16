@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -412,8 +414,8 @@ func TestCoordinator_ReadOnlyAdapterFailClosedToNeedsYou(t *testing.T) {
 		SessionID:        sid,
 		ExecutorProvider: "openai",
 		ExecutorModel:    "gpt-5.4",
-		ReviewerProvider: string(domain.ReviewerAgy),
-		ReviewerModel:    "gemini-3-pro",
+		ReviewerProvider: string(domain.ReviewerGrok),
+		ReviewerModel:    "grok-code-fast",
 	})
 	require.NoError(t, err)
 	require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
@@ -2071,4 +2073,440 @@ func TestVerifyPostQAPassWorktree_RejectsLateCheckWhileRound2Active(t *testing.T
 	events, err := s.EventsAfter(ctx, seqBefore, 20)
 	require.NoError(t, err)
 	require.Empty(t, events, "late Round 1 check while Round 2 is active must not emit CDC")
+}
+
+func TestCoordinator_AllowedFilesSelfCleanupBeforeNeedsYou(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("recovers_on_single_bounded_cleanup", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+
+		_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+			SessionID:    sid,
+			Scope:        "app.txt",
+			Role:         "EXECUTOR",
+			Model:        "gpt-5.4",
+			OwnerOLID:    "OL-2026-12-16-001",
+			Phase:        store.HarnessPhase2,
+			BaseRevision: baseRev,
+		})
+		require.NoError(t, err)
+		_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "app.txt"), []byte("valid-change\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "outside.txt"), []byte("oops\n"), 0o644))
+
+		var cleanupCalls int
+		var gotViolating []string
+		coord := &Coordinator{
+			Store: s,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				cleanupCalls++
+				gotViolating = append([]string(nil), req.ViolatingFiles...)
+				return os.Remove(filepath.Join(wt, "outside.txt"))
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa ok"}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, cleanupCalls)
+		require.Equal(t, []string{"outside.txt"}, gotViolating)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	})
+
+	t.Run("escalates_to_needs_you_if_still_violating", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+
+		_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+			SessionID:    sid,
+			Scope:        "app.txt",
+			Role:         "EXECUTOR",
+			Model:        "gpt-5.4",
+			OwnerOLID:    "OL-2026-12-16-002",
+			Phase:        store.HarnessPhase2,
+			BaseRevision: baseRev,
+		})
+		require.NoError(t, err)
+		_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "outside.txt"), []byte("still-here\n"), 0o644))
+
+		var cleanupCalls int
+		coord := &Coordinator{Store: s}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				cleanupCalls++
+				return nil // fails to remove outside.txt
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, cleanupCalls)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+		require.Equal(t, []string{"outside.txt"}, snap.State.ViolatingFiles)
+	})
+
+	t.Run("read_only_grant_never_runs_cleanup", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+
+		_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+			SessionID:    sid,
+			Scope:        "READ_ONLY",
+			Role:         "EXECUTOR",
+			Model:        "gpt-5.4",
+			OwnerOLID:    "OL-2026-12-16-003",
+			Phase:        store.HarnessPhase2,
+			BaseRevision: baseRev,
+		})
+		require.NoError(t, err)
+		_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "outside.txt"), []byte("ro-violation\n"), 0o644))
+
+		var cleanupCalls int
+		coord := &Coordinator{Store: s}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				cleanupCalls++
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0, cleanupCalls)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+	})
+}
+
+func TestCoordinator_RealAppTestRuntimeFailureRoutesToExecutorFix(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("runtime_failure_routes_to_executor_fix_and_passes_on_retry", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var verifyCalls int
+		var fixCalls int
+		var fixFindings []store.HarnessReviewFinding
+		coord := &Coordinator{
+			Store: s,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultVerifyQARealAppFn: func(ctx context.Context, req QARequest, res QAResult) error {
+				verifyCalls++
+				if verifyCalls == 1 {
+					return errors.New("daemon real-app test failed: button click timed out")
+				}
+				return nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				fixFindings = append([]store.HarnessReviewFinding(nil), req.Findings...)
+				return os.WriteFile(filepath.Join(wt, "app.txt"), []byte("fixed-real-app\n"), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa ok"}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, fixCalls)
+		require.Equal(t, 2, verifyCalls)
+		require.NotEmpty(t, fixFindings)
+		require.Equal(t, "REAL_APP_TEST_FAILED", fixFindings[0].ID)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	})
+
+	t.Run("missing_real_app_test_cmd_stays_needs_you", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var fixCalls int
+		coord := &Coordinator{
+			Store: s,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultVerifyQARealAppFn: func(ctx context.Context, req QARequest, res QAResult) error {
+				return fmt.Errorf("%w for daemon real-app verification", ErrMissingRealAppTestCmd)
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				return nil
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa ok"}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0, fixCalls)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+	})
+}
+
+func TestSubmitQA_RealAppTestRuntimeFailureRoutesToExecutorFix(t *testing.T) {
+	s := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	wt := initTestWorktree(t)
+	sid := seedCoordinatorSession(t, s, wt)
+
+	var verifyCalls int
+	var fixCalls int
+	var coord *Coordinator
+	coord = &Coordinator{
+		Store: s,
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultVerifyQARealAppFn: func(ctx context.Context, req QARequest, res QAResult) error {
+			verifyCalls++
+			if verifyCalls == 1 {
+				return errors.New("daemon real-app test failed: exit status 1")
+			}
+			return nil
+		},
+	}
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoFixFn: func(ctx context.Context, req FixRequest) error {
+			fixCalls++
+			return os.WriteFile(filepath.Join(wt, "app.txt"), []byte("fixed-via-submitqa\n"), 0o644)
+		},
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			subSnap, subErr := coord.SubmitQA(ctx, SubmitQAInput{
+				SessionID:        req.SessionID,
+				RunID:            req.RunID,
+				QARoundID:        req.QARoundID,
+				ExpectedRevision: req.Revision,
+				Status:           store.HarnessRoundStatusPass,
+				Summary:          "qa pass",
+			})
+			require.NoError(t, subErr)
+			return QAResult{Status: subSnap.State.ReviewStatus, Summary: "submitted"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, fixCalls)
+	require.Equal(t, 2, verifyCalls)
+	require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+}
+
+func TestIsTransientHarnessError(t *testing.T) {
+	transientCases := []struct {
+		name string
+		err  error
+	}{
+		{"io_eof", io.EOF},
+		{"unexpected_eof", io.ErrUnexpectedEOF},
+		{"deadline_exceeded", context.DeadlineExceeded},
+		{"controller_not_running", errors.New("controller not running")},
+		{"daemon_not_ready", errors.New("session controller not ready")},
+		{"connection_reset", errors.New("read tcp 127.0.0.1:1234: connection reset by peer")},
+		{"http_429", errors.New("upstream returned status 429 too many requests")},
+		{"http_503", errors.New("HTTP 503 service unavailable")},
+		{"cli_disconnect", errors.New("CLI process disconnected unexpectedly")},
+	}
+	for _, tc := range transientCases {
+		t.Run("transient/"+tc.name, func(t *testing.T) {
+			require.True(t, IsTransientHarnessError(tc.err))
+		})
+	}
+
+	nonTransientCases := []struct {
+		name string
+		err  error
+	}{
+		{"nil", nil},
+		{"context_canceled", context.Canceled},
+		{"cutoff_reached", ErrCutoffReached},
+		{"escalation_locked", ErrEscalationLocked},
+		{"missing_real_app_cmd", ErrMissingRealAppTestCmd},
+		{"scope_violation", ErrScopeViolation},
+		{"missing_grant", errors.New("missing grant for session")},
+		{"permission_denied", errors.New("permission denied: 403 forbidden")},
+		{"readonly_unsupported", errors.New("reviewer adapter cannot guarantee read-only mode")},
+		{"missing_config", errors.New("missing Owner project config")},
+	}
+	for _, tc := range nonTransientCases {
+		t.Run("non_transient/"+tc.name, func(t *testing.T) {
+			require.False(t, IsTransientHarnessError(tc.err))
+		})
+	}
+}
+
+func TestCoordinator_BoundedTransientRetry_InitialExecAutoFixAutoQA(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("retries_transient_errors_up_to_2_times_and_succeeds", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var initCalls, lintCalls, fixCalls, qaCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				lintCalls++
+				if lintCalls == 1 {
+					return LintTestResult{Passed: false, Output: "lint fail", Digest: "d1"}, nil
+				}
+				return LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:          sid,
+			WorktreePath:       wt,
+			RequireInitialExec: true,
+			ExecutorProvider:   "openai",
+			ExecutorModel:      "gpt-5.4",
+			ReviewerProvider:   "anthropic",
+			ReviewerModel:      "claude-sonnet-4-5",
+			InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				initCalls++
+				if initCalls <= 2 {
+					return errors.New("controller not running: temporary disconnect")
+				}
+				return os.WriteFile(filepath.Join(wt, "init.txt"), []byte("ok\n"), 0o644)
+			},
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				if fixCalls <= 2 {
+					return errors.New("HTTP 503 service unavailable")
+				}
+				return os.WriteFile(filepath.Join(wt, "fix.txt"), []byte("fixed\n"), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				qaCalls++
+				if qaCalls <= 2 {
+					return QAResult{}, io.ErrUnexpectedEOF
+				}
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa ok"}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 3, initCalls)
+		require.Equal(t, 3, fixCalls)
+		require.Equal(t, 3, qaCalls)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	})
+
+	t.Run("exhausted_transient_retries_escalate_with_structured_blocker", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var initCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:          sid,
+			WorktreePath:       wt,
+			RequireInitialExec: true,
+			ExecutorProvider:   "openai",
+			ExecutorModel:      "gpt-5.4",
+			ReviewerProvider:   "anthropic",
+			ReviewerModel:      "claude-sonnet-4-5",
+			InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				initCalls++
+				return errors.New("HTTP 429 rate limit")
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 3, initCalls)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+		require.Contains(t, snap.State.NeedsYouReason, "[INIT]")
+		require.Contains(t, snap.State.NeedsYouReason, "· Xử lý: Executor")
+	})
+
+	t.Run("non_transient_error_does_not_retry_and_formats_owner_blocker", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var initCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:          sid,
+			WorktreePath:       wt,
+			RequireInitialExec: true,
+			ExecutorProvider:   "openai",
+			ExecutorModel:      "gpt-5.4",
+			ReviewerProvider:   "anthropic",
+			ReviewerModel:      "claude-sonnet-4-5",
+			InitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+				initCalls++
+				return errors.New("missing grant permission for session")
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, initCalls)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+		require.Contains(t, snap.State.NeedsYouReason, "[INIT]")
+		require.Contains(t, snap.State.NeedsYouReason, "· Xử lý: Owner")
+	})
 }

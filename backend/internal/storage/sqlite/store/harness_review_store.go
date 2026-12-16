@@ -508,6 +508,14 @@ func (s *Store) AcquireHarnessRun(ctx context.Context, in AcquireHarnessRunInput
 			active_review_session_id = '',
 			active_stage = excluded.active_stage,
 			review_status = excluded.review_status,
+			lint_attempts = CASE
+				WHEN current_revision != excluded.current_revision THEN 0
+				ELSE lint_attempts
+			END,
+			last_lint_digest = CASE
+				WHEN current_revision != excluded.current_revision THEN ''
+				ELSE last_lint_digest
+			END,
 			current_revision = excluded.current_revision,
 			lint_cmd = excluded.lint_cmd,
 			test_cmd = excluded.test_cmd,

@@ -23,6 +23,7 @@ import (
 	acpsdk "github.com/coder/acp-go-sdk"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	acpdriver "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -124,7 +125,7 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 				return acpdriver.Launch{}, err
 			}
 			if target.cli {
-				return acpdriver.Launch{Command: target.path, Args: cliLaunchArgs(env, resolve.getenv), Env: env}, nil
+				return acpdriver.Launch{Command: target.path, Args: cliLaunchArgs(env, resolve.getenv, cfg.ReadOnly), Env: env}, nil
 			}
 			if env[harnessPathEnvVar] == "" {
 				if harness := resolve.harnessPath(target.path); harness != "" {
@@ -151,6 +152,7 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 		// allow_always, which would let a cached grant survive a later switch to
 		// a stricter approval mode.
 		PermissionPolicy: permissionPolicy,
+		ReadOnly:         agyReadOnlySession,
 		SteerPrompt:      &acpdriver.SteerPrompt{Supported: cliSteers},
 		// Subagents run as agy sessions of their own; see subagents.go.
 		ChildSessions: childSessions(agy.GeminiHome),
@@ -168,8 +170,11 @@ func buildConfig(plugin Plugin, resolve resolver, log *slog.Logger) acpdriver.Co
 // ignores the GEMINI_HOME variable and stores under its --gemini-dir, so a
 // GEMINI_HOME set for the session or inherited by the daemon is passed as that
 // flag, the same precedence agy.GeminiHome uses.
-func cliLaunchArgs(env map[string]string, getenv func(string) string) []string {
+func cliLaunchArgs(env map[string]string, getenv func(string) string, readOnly bool) []string {
 	args := []string{"acp", "--app-data-dir", agy.ACPStorageDir}
+	if readOnly {
+		args = append(args, "--sandbox")
+	}
 	home := strings.TrimSpace(env[agy.GeminiHomeEnv])
 	if home == "" {
 		home = strings.TrimSpace(getenv(agy.GeminiHomeEnv))
@@ -226,6 +231,123 @@ func permissionPolicy(permission ports.PermissionMode, request acpsdk.RequestPer
 		}
 	}
 	return "", false
+}
+
+// agyReadOnlySession pins Antigravity to "default" mode so every gated tool
+// reaches AO's permission policy instead of auto-approving edits, and enforces
+// strict read-only confinement in place of a human.
+func agyReadOnlySession(cfg acpdriver.LaunchConfig) acpdriver.ReadOnlySession {
+	return acpdriver.ReadOnlySession{
+		Mode:             modeDefault,
+		PermissionPolicy: reviewerPermissionPolicy(strings.TrimSpace(cfg.Env["AO_REVIEW_WORKER_SESSION_ID"])),
+	}
+}
+
+func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy {
+	return func(_ ports.PermissionMode, params acpsdk.RequestPermissionRequest) (acpsdk.PermissionOptionId, bool) {
+		if params.ToolCall.Kind != nil {
+			switch *params.ToolCall.Kind {
+			case acpsdk.ToolKindRead, acpsdk.ToolKindSearch, acpsdk.ToolKindThink:
+				if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+					return id, true
+				}
+			case acpsdk.ToolKindExecute:
+				command := extractExecuteCommand(params.ToolCall.RawInput)
+				if claudecode.ReviewerSubmitCommandAllowed(command, workerSessionID) || isReadOnlyReviewerCommand(command) {
+					if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+						return id, true
+					}
+				}
+			}
+		}
+		for _, kind := range []acpsdk.PermissionOptionKind{acpsdk.PermissionOptionKindRejectOnce, acpsdk.PermissionOptionKindRejectAlways} {
+			if id, ok := permissionOption(params.Options, kind); ok {
+				return id, true
+			}
+		}
+		return acpdriver.CancelPermission, true
+	}
+}
+
+func permissionOption(options []acpsdk.PermissionOption, kind acpsdk.PermissionOptionKind) (acpsdk.PermissionOptionId, bool) {
+	for _, option := range options {
+		if option.Kind == kind {
+			return option.OptionId, true
+		}
+	}
+	return "", false
+}
+
+func extractExecuteCommand(rawInput any) string {
+	input, ok := rawInput.(map[string]any)
+	if !ok {
+		return ""
+	}
+	for _, key := range []string{"command", "cmd", "CommandLine"} {
+		if v, ok := input[key].(string); ok && strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func isReadOnlyReviewerCommand(command string) bool {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return false
+	}
+	// Reject shell metacharacters, chaining, redirection, subshells, and newlines.
+	if strings.ContainsAny(command, ";&|><`\n\r") || strings.Contains(command, "$(") {
+		return false
+	}
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "git":
+		if len(fields) < 2 {
+			return false
+		}
+		switch fields[1] {
+		case "status", "diff", "log", "show", "rev-parse":
+			for _, arg := range fields[2:] {
+				if arg == "-o" || arg == "--output" || strings.HasPrefix(arg, "--output=") || arg == "--ext-diff" {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
+	case "gh":
+		if len(fields) < 3 || fields[1] != "pr" {
+			return false
+		}
+		switch fields[2] {
+		case "view", "diff", "checks":
+			return true
+		default:
+			return false
+		}
+	case "go":
+		if len(fields) < 2 {
+			return false
+		}
+		switch fields[1] {
+		case "test", "vet":
+			for _, arg := range fields[2:] {
+				if arg == "-o" || strings.HasPrefix(arg, "-o=") || arg == "-c" {
+					return false
+				}
+			}
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }
 
 // launchArgs mirrors the registry entry's per-platform arguments. The Linux

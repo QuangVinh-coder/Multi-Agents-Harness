@@ -64,6 +64,16 @@ func (*Reviewer) Harness() domain.ReviewerHarness { return HarnessID }
 
 var _ ports.Reviewer = (*Reviewer)(nil)
 var _ ports.ReviewerCanceller = (*Reviewer)(nil)
+var _ ports.ReviewerChatProfile = (*Reviewer)(nil)
+var _ ports.ReviewerReadOnlyGuarantee = (*Reviewer)(nil)
+
+// GuaranteesReadOnly reports that Agy enforces read-only confinement via
+// `agy acp --sandbox` and adapter permission policy in Chat mode, and
+// `--mode plan` in TUI fallback.
+func (*Reviewer) GuaranteesReadOnly() bool { return true }
+
+// ReviewChatHarness runs review passes in Agy's ACP Chat transport.
+func (*Reviewer) ReviewChatHarness() domain.AgentHarness { return domain.HarnessAgy }
 
 // ReviewCommand launches Agy's permanent interactive TUI in sandbox mode. The
 // checkout and AO prompt root are explicitly added because this experimental
@@ -426,9 +436,8 @@ func writePrivateJSON(path string, value any) error {
 }
 
 func interactiveArgv(binary, workspacePath, promptRoot, model, prompt string) []string {
-	// Agy's default and accept-edits modes ask before every shell command, which
-	// nobody answers in the reviewer pane. Auto runs them in Agy's terminal sandbox.
-	argv := []string{binary, "--sandbox", "--mode", "auto"}
+	// Run TUI fallback in Agy's read-only plan mode inside its terminal sandbox.
+	argv := []string{binary, "--sandbox", "--mode", "plan"}
 	// Mirror the Agy worker launcher: pass the configured model, and omit the
 	// flag when unset so Agy falls back to its own default (#8919).
 	if model = strings.TrimSpace(model); model != "" {

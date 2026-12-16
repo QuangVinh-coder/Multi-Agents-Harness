@@ -609,7 +609,7 @@ export const workspaceQueryOptions = {
 };
 
 export const workspaceRefetchInterval = (query: Query<WorkspaceSummary[]>) =>
-	workspaceStatusesChecking(query.state.data) ? 300 : 15_000;
+	workspaceStatusesChecking(query.state.data) ? 2_000 : 15_000;
 
 /**
  * Drives the workspace poll from one place. Mounted once by the shell; it never

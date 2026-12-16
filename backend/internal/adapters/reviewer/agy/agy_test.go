@@ -364,9 +364,9 @@ func TestInteractiveArgvModelFlag(t *testing.T) {
 		model string
 		want  []string
 	}{
-		{"", []string{"agy", "--sandbox", "--mode", "auto", "--prompt-interactive", "p"}},
-		{"   ", []string{"agy", "--sandbox", "--mode", "auto", "--prompt-interactive", "p"}},
-		{"gemini-3-flash", []string{"agy", "--sandbox", "--mode", "auto", "--model", "gemini-3-flash", "--prompt-interactive", "p"}},
+		{"", []string{"agy", "--sandbox", "--mode", "plan", "--prompt-interactive", "p"}},
+		{"   ", []string{"agy", "--sandbox", "--mode", "plan", "--prompt-interactive", "p"}},
+		{"gemini-3-flash", []string{"agy", "--sandbox", "--mode", "plan", "--model", "gemini-3-flash", "--prompt-interactive", "p"}},
 	} {
 		if got := interactiveArgv("agy", "", "", tc.model, "p"); !slices.Equal(got, tc.want) {
 			t.Errorf("interactiveArgv(model=%q) = %#v, want %#v", tc.model, got, tc.want)
@@ -563,7 +563,7 @@ func assertOnboardingComplete(t *testing.T, path string) map[string]json.RawMess
 
 func TestInteractiveArgvIsPermanentTUIOnly(t *testing.T) {
 	argv := interactiveArgv("agy", "/worker", "/ao/prompts", "", "Read and follow `/ao/task.md`.")
-	want := []string{"agy", "--sandbox", "--mode", "auto", "--add-dir", "/worker", "--add-dir", "/ao/prompts", "--prompt-interactive", "Read and follow `/ao/task.md`."}
+	want := []string{"agy", "--sandbox", "--mode", "plan", "--add-dir", "/worker", "--add-dir", "/ao/prompts", "--prompt-interactive", "Read and follow `/ao/task.md`."}
 	if !slices.Equal(argv, want) {
 		t.Fatalf("argv = %#v, want %#v", argv, want)
 	}
@@ -571,6 +571,16 @@ func TestInteractiveArgvIsPermanentTUIOnly(t *testing.T) {
 		if slices.Contains(argv, forbidden) {
 			t.Fatalf("interactive argv contains forbidden %q: %#v", forbidden, argv)
 		}
+	}
+}
+
+func TestReviewerGuaranteesReadOnlyAndChatProfile(t *testing.T) {
+	r := New()
+	if !r.GuaranteesReadOnly() {
+		t.Fatal("GuaranteesReadOnly() = false, want true")
+	}
+	if got := r.ReviewChatHarness(); got != domain.HarnessAgy {
+		t.Fatalf("ReviewChatHarness() = %q, want %q", got, domain.HarnessAgy)
 	}
 }
 

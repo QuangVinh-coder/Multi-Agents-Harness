@@ -659,3 +659,108 @@ func TestCLISignedInFollowsAgyModelsExitStatus(t *testing.T) {
 		t.Error("no CLI is no sign-in")
 	}
 }
+
+func TestAgyACPDriverSupportsReadOnlyAndLaunchesSandbox(t *testing.T) {
+	driver := New(nil, nil)
+	ro, ok := driver.(ports.ChatReadOnlyCapability)
+	if !ok || !ro.SupportsReadOnly() {
+		t.Fatalf("SupportsReadOnly() = %v (ok=%v), want true", ro != nil && ro.SupportsReadOnly(), ok)
+	}
+
+	readOnlyArgs := cliLaunchArgs(map[string]string{}, func(string) string { return "" }, true)
+	if !slicesContains(readOnlyArgs, "--sandbox") {
+		t.Fatalf("readOnly cliLaunchArgs = %v, want --sandbox", readOnlyArgs)
+	}
+	normalArgs := cliLaunchArgs(map[string]string{}, func(string) string { return "" }, false)
+	if slicesContains(normalArgs, "--sandbox") {
+		t.Fatalf("normal cliLaunchArgs = %v, must not include --sandbox", normalArgs)
+	}
+}
+
+func TestAgyReadOnlySessionPinsDefaultAndEnforcesPermissionPolicy(t *testing.T) {
+	session := agyReadOnlySession(acpdriver.LaunchConfig{
+		ReadOnly: true,
+		Env:      map[string]string{"AO_REVIEW_WORKER_SESSION_ID": "w1"},
+	})
+	if session.Mode != modeDefault {
+		t.Fatalf("Mode = %q, want %q", session.Mode, modeDefault)
+	}
+	if session.PermissionPolicy == nil {
+		t.Fatal("PermissionPolicy is nil")
+	}
+
+	options := []acpsdk.PermissionOption{
+		{OptionId: "allow", Kind: acpsdk.PermissionOptionKindAllowOnce},
+		{OptionId: "reject", Kind: acpsdk.PermissionOptionKindRejectOnce},
+	}
+	ask := func(kind *acpsdk.ToolKind, rawInput any) acpsdk.PermissionOptionId {
+		id, ok := session.PermissionPolicy(ports.PermissionModeAuto, acpsdk.RequestPermissionRequest{
+			Options: options,
+			ToolCall: acpsdk.ToolCallUpdate{
+				Kind:     kind,
+				RawInput: rawInput,
+			},
+		})
+		if !ok {
+			t.Fatal("read-only policy must always answer permission requests")
+		}
+		return id
+	}
+
+	for _, kind := range []acpsdk.ToolKind{acpsdk.ToolKindRead, acpsdk.ToolKindSearch, acpsdk.ToolKindThink} {
+		k := kind
+		if got := ask(&k, nil); got != "allow" {
+			t.Errorf("tool kind %q = %q, want allow", kind, got)
+		}
+	}
+	for _, kind := range []acpsdk.ToolKind{
+		acpsdk.ToolKindEdit, acpsdk.ToolKindDelete, acpsdk.ToolKindMove,
+		acpsdk.ToolKindSwitchMode, acpsdk.ToolKindFetch, acpsdk.ToolKindOther,
+	} {
+		k := kind
+		if got := ask(&k, nil); got != "reject" {
+			t.Errorf("write/unsafe tool kind %q = %q, want reject", kind, got)
+		}
+	}
+	if got := ask(nil, nil); got != "reject" {
+		t.Errorf("nil tool kind = %q, want reject", got)
+	}
+
+	execKind := acpsdk.ToolKindExecute
+	allowedCmds := []map[string]any{
+		{"CommandLine": "git status"},
+		{"command": "git diff HEAD"},
+		{"command": "git log -n 5"},
+		{"command": "go test ./internal/adapters/reviewer/agy/..."},
+		{"command": "ao review submit --session w1 --run r1 --verdict approved --body - <<'AO_REVIEW_EOF'\nok\nAO_REVIEW_EOF"},
+	}
+	for _, input := range allowedCmds {
+		if got := ask(&execKind, input); got != "allow" {
+			t.Errorf("allowed execute %v = %q, want allow", input, got)
+		}
+	}
+
+	deniedCmds := []map[string]any{
+		{"CommandLine": "rm -rf ."},
+		{"command": "git commit -m nope"},
+		{"command": "git diff --output=leak.patch"},
+		{"command": "git status && touch evil"},
+		{"command": "echo hi > evil.txt"},
+		{"command": "ao review submit --session other --run r1 --verdict approved --body - <<'AO_REVIEW_EOF'\nok\nAO_REVIEW_EOF"},
+		{"command": ""},
+	}
+	for _, input := range deniedCmds {
+		if got := ask(&execKind, input); got != "reject" {
+			t.Errorf("denied execute %v = %q, want reject", input, got)
+		}
+	}
+}
+
+func slicesContains(items []string, target string) bool {
+	for _, item := range items {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}

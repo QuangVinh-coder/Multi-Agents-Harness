@@ -61,6 +61,76 @@ const CDC_EVENT_TYPES = [
 	"review_run_updated",
 ] as const;
 
+const HARNESS_CDC_EVENT_TYPES = [
+	"harness_grant_updated",
+	"harness_review_updated",
+	"harness_full_auto_updated",
+	"harness.grant_updated",
+	"harness.grant_approved",
+	"harness.grant_rejected",
+	"harness.review_updated",
+	"harness.review_started",
+	"harness.review_completed",
+	"harness.review_stage_changed",
+	"harness.qa_submitted",
+	"harness.role_config_updated",
+	"harness.run_started",
+	"harness.run_completed",
+	"harness.lint_completed",
+	"harness.cto_arbitration",
+	"harness.full_auto_updated",
+] as const;
+
+export interface SharedHarnessEventListener {
+	onEvent: (event: Event) => void;
+	onReconnect?: () => void;
+}
+
+let sharedTransportActiveCount = 0;
+const sharedTransportStateListeners = new Set<(active: boolean) => void>();
+const sharedHarnessEventListeners = new Set<SharedHarnessEventListener>();
+
+export function isSharedEventTransportActive(): boolean {
+	return sharedTransportActiveCount > 0;
+}
+
+export function subscribeSharedEventTransportState(listener: (active: boolean) => void): () => void {
+	sharedTransportStateListeners.add(listener);
+	return () => {
+		sharedTransportStateListeners.delete(listener);
+	};
+}
+
+export function subscribeSharedHarnessEvents(listener: SharedHarnessEventListener): () => void {
+	sharedHarnessEventListeners.add(listener);
+	return () => {
+		sharedHarnessEventListeners.delete(listener);
+	};
+}
+
+function setSharedTransportActive(delta: 1 | -1) {
+	const wasActive = sharedTransportActiveCount > 0;
+	sharedTransportActiveCount = Math.max(0, sharedTransportActiveCount + delta);
+	const isActive = sharedTransportActiveCount > 0;
+	if (wasActive !== isActive) {
+		for (const listener of sharedTransportStateListeners) {
+			listener(isActive);
+		}
+	}
+}
+
+function dispatchSharedHarnessEvent(event: Event) {
+	for (const listener of sharedHarnessEventListeners) {
+		listener.onEvent(event);
+	}
+}
+
+function notifySharedHarnessReconnect() {
+	for (const listener of sharedHarnessEventListeners) {
+		listener.onReconnect?.();
+	}
+}
+
 /**
  * Wires live server state into the TanStack Query cache. Three sources feed it:
  *   - daemon lifecycle over Electron IPC (coming up/down changes session availability)
@@ -73,6 +143,9 @@ const CDC_EVENT_TYPES = [
 export function createEventTransport(queryClient: QueryClient): EventTransport {
 	return {
 		connect() {
+			setSharedTransportActive(1);
+			let hasOpenedOnce = false;
+			let sawDisconnect = false;
 			let healthAttempt = 0;
 			let refreshTimer: ReturnType<typeof setTimeout> | undefined;
 			const pendingConversationSessions = new Set<string>();
@@ -645,14 +718,21 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 						if (disposed || source !== connectedSource) return;
 						sawFrame();
 						opened = true;
+						const isReconnect = hasOpenedOnce || sawDisconnect;
+						hasOpenedOnce = true;
+						sawDisconnect = false;
 						healthAttempt += 1;
 						retries = 0;
 						setEventsConnectionState("connected");
 						// Events emitted during the gap were lost; refetch once on (re)open.
 						refreshWorkspaces();
+						if (isReconnect) {
+							notifySharedHarnessReconnect();
+						}
 					};
 					source.onerror = () => {
 						if (disposed || source !== connectedSource) return;
+						sawDisconnect = true;
 						// While readyState is CONNECTING the browser retries on its own;
 						// either way the stream is not delivering, so surface it instead
 						// of looping silently against a dead daemon.
@@ -678,10 +758,19 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 					const delivered = (event: Event) => {
 						sawFrame();
 						refreshWorkspaces(event);
+						dispatchSharedHarnessEvent(event);
+					};
+					const deliveredHarness = (event: Event) => {
+						if (source !== connectedSource) return;
+						sawFrame();
+						dispatchSharedHarnessEvent(event);
 					};
 					source.onmessage = delivered; // unnamed events, if any
 					for (const type of CDC_EVENT_TYPES) {
 						source.addEventListener(type, delivered);
+					}
+					for (const type of HARNESS_CDC_EVENT_TYPES) {
+						source.addEventListener(type, deliveredHarness);
 					}
 					source.addEventListener("cursor", sawFrame);
 					source.addEventListener("heartbeat", () => {
@@ -733,6 +822,8 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 			syncRemoteSources();
 
 			return () => {
+				if (disposed) return;
+				setSharedTransportActive(-1);
 				healthAttempt += 1;
 				disposed = true;
 				if (refreshTimer !== undefined) clearTimeout(refreshTimer);

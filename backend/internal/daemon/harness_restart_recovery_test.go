@@ -2277,3 +2277,130 @@ func TestHarnessRestartRecovery_AfterLintRecordedBeforeQA_RecoversOnceAndBlocksD
 		runCase(t, "lint_interrupted")
 	})
 }
+
+func TestHarnessStaleWatcher_FencesActiveRunAndMarksCleanDriftStale(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	st, err := openStore(config.Config{DataDir: dataDir}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	worktree, baseRev := initTestGitWorktree(t)
+	sessionID := seedDaemonHarnessSession(t, st, worktree, baseRev)
+
+	if _, err := st.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:    sessionID,
+		Scope:        "app.txt",
+		Role:         "EXECUTOR",
+		Model:        "gpt-5.4",
+		OwnerOLID:    "OL-2026-12-16-004",
+		Phase:        sqlitestore.HarnessPhase2,
+		BaseRevision: baseRev,
+	}); err != nil {
+		t.Fatalf("UpsertHarnessGrant: %v", err)
+	}
+	if _, err := st.ApproveHarnessGrantWithBaseRevision(ctx, sessionID, "approved", baseRev); err != nil {
+		t.Fatalf("ApproveHarnessGrantWithBaseRevision: %v", err)
+	}
+
+	rev1, _, err := harnessloop.ComputeWorktreeRevision(ctx, worktree)
+	if err != nil {
+		t.Fatalf("ComputeWorktreeRevision: %v", err)
+	}
+	round1, err := st.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sessionID,
+		RunID:     "run-stale-watch-1",
+		Stage:     sqlitestore.HarnessStageQA,
+		Revision:  rev1,
+		LintCmd:   "echo ok",
+		TestCmd:   "echo ok",
+	})
+	if err != nil {
+		t.Fatalf("AcquireHarnessRun: %v", err)
+	}
+	if _, err := st.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sessionID,
+		RunID:            "run-stale-watch-1",
+		QARoundID:        round1.ID,
+		ExpectedRevision: rev1,
+		Status:           sqlitestore.HarnessRoundStatusPass,
+		Summary:          "qa pass",
+	}); err != nil {
+		t.Fatalf("CompleteHarnessRun: %v", err)
+	}
+
+	// Drift the worktree after QA_PASS.
+	if err := os.WriteFile(filepath.Join(worktree, "app.txt"), []byte("modified-after-qa\n"), 0o644); err != nil {
+		t.Fatalf("write app.txt: %v", err)
+	}
+	rev2, _, err := harnessloop.ComputeWorktreeRevision(ctx, worktree)
+	if err != nil {
+		t.Fatalf("ComputeWorktreeRevision rev2: %v", err)
+	}
+
+	pendingRevs := make(map[domain.SessionID]string)
+
+	// Tick 1 records pending rev2.
+	runHarnessStaleWatcherTick(ctx, st, slog.New(slog.DiscardHandler), pendingRevs)
+	if pendingRevs[sessionID] != rev2 {
+		t.Fatalf("expected pendingRevs[%s] = %q after tick 1, got %q", sessionID, rev2, pendingRevs[sessionID])
+	}
+
+	// Start a new run before Tick 2: watcher must fence and NOT mark STALE.
+	if _, err := st.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sessionID,
+		RunID:     "run-stale-watch-2",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  rev2,
+	}); err != nil {
+		t.Fatalf("AcquireHarnessRun run-2: %v", err)
+	}
+	runHarnessStaleWatcherTick(ctx, st, slog.New(slog.DiscardHandler), pendingRevs)
+	if _, ok := pendingRevs[sessionID]; ok {
+		t.Fatalf("expected pendingRevs cleared while run-2 is active")
+	}
+	snapActive, err := st.GetHarnessReviewSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("GetHarnessReviewSnapshot: %v", err)
+	}
+	if snapActive.State.ActiveRunID != "run-stale-watch-2" || snapActive.State.ReviewStatus == sqlitestore.HarnessReviewStatusStale {
+		t.Fatalf("expected active run-2 not marked STALE, got %+v", snapActive.State)
+	}
+
+	// Complete run-2 as QA_PASS on rev2, then drift to rev3: two ticks must mark STALE via MarkStaleIfMatches.
+	if _, err := st.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+		SessionID:        sessionID,
+		RunID:            "run-stale-watch-2",
+		NextStage:        sqlitestore.HarnessStageQA,
+		ExpectedRevision: rev2,
+	}); err != nil {
+		t.Fatalf("TransitionHarnessStage: %v", err)
+	}
+	if _, err := st.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sessionID,
+		RunID:            "run-stale-watch-2",
+		ExpectedRevision: rev2,
+		Status:           sqlitestore.HarnessRoundStatusPass,
+		Summary:          "qa pass 2",
+	}); err != nil {
+		t.Fatalf("CompleteHarnessRun run-2: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, "app.txt"), []byte("modified-after-qa-2\n"), 0o644); err != nil {
+		t.Fatalf("write app.txt rev3: %v", err)
+	}
+	rev3, _, err := harnessloop.ComputeWorktreeRevision(ctx, worktree)
+	if err != nil {
+		t.Fatalf("ComputeWorktreeRevision rev3: %v", err)
+	}
+	runHarnessStaleWatcherTick(ctx, st, slog.New(slog.DiscardHandler), pendingRevs)
+	runHarnessStaleWatcherTick(ctx, st, slog.New(slog.DiscardHandler), pendingRevs)
+	snapStale, err := st.GetHarnessReviewSnapshot(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("GetHarnessReviewSnapshot stale: %v", err)
+	}
+	if snapStale.State.ReviewStatus != sqlitestore.HarnessReviewStatusStale || snapStale.State.CurrentRevision != rev3 {
+		t.Fatalf("expected STALE at rev3 %q, got %+v", rev3, snapStale.State)
+	}
+}

@@ -163,7 +163,7 @@ func (s *Store) GetHarnessGrant(ctx context.Context, sessionID domain.SessionID)
 		}
 		return HarnessGrant{}, errors.Errorf("get harness grant %s: %w", sessionID, err)
 	}
-	return g, nil
+	return syncPendingGrantRoleModelQuery(ctx, s.readDB, g), nil
 }
 
 // ListHarnessGrants returns all stored Harness Assignment Grants keyed by session ID.
@@ -202,6 +202,10 @@ func (s *Store) listHarnessGrants(ctx context.Context, query string, args ...any
 	}
 	if err := rows.Err(); err != nil {
 		return nil, errors.Errorf("iterate harness grants: %w", err)
+	}
+	_ = rows.Close()
+	for i := range out {
+		out[i] = syncPendingGrantRoleModelQuery(ctx, s.readDB, out[i])
 	}
 	return out, nil
 }
@@ -312,6 +316,13 @@ func (s *Store) ApproveHarnessGrantWithBaseRevision(ctx context.Context, session
 		}
 		return HarnessGrant{}, errors.Errorf("load harness grant %s for approval: %w", sessionID, err)
 	}
+	if g.ApprovalStatus == HarnessGrantPending {
+		g = syncPendingGrantRoleModelQuery(ctx, tx, g)
+		phase := strings.ToUpper(strings.TrimSpace(g.Phase))
+		if (phase == "" || phase == HarnessPhase2) && strings.TrimSpace(g.OwnerOLID) == "" {
+			g.OwnerOLID = autoGenerateOLID(now, string(sessionID), "OL")
+		}
+	}
 	if err := g.ValidatePhase2(); err != nil {
 		return HarnessGrant{}, err
 	}
@@ -367,10 +378,10 @@ func (s *Store) ApproveHarnessGrantWithBaseRevision(ctx context.Context, session
 	dispatchToken := uuid.NewString()
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_session_grants
-		SET approval_status = ?, decision_note = ?, base_revision = ?, locked_role_configs_json = ?,
+		SET role = ?, model = ?, owner_ol_id = ?, approval_status = ?, decision_note = ?, base_revision = ?, locked_role_configs_json = ?,
 		    qa_dispatch_status = ?, qa_dispatch_token = ?, qa_dispatch_owner = '', decided_at = ?, updated_at = ?
 		WHERE session_id = ?
-	`, string(nextStatus), cleanNote, effectiveBaseRev, string(lockedBytes),
+	`, g.Role, g.Model, g.OwnerOLID, string(nextStatus), cleanNote, effectiveBaseRev, string(lockedBytes),
 		string(HarnessQADispatchPending), dispatchToken, now, now, string(sessionID)); err != nil {
 		return HarnessGrant{}, errors.Errorf("approve harness grant %s: %w", sessionID, err)
 	}
@@ -852,4 +863,251 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 		g.DecidedAt = &t
 	}
 	return g, nil
+}
+
+func sanitizeOLSessionID(sessionID string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(sessionID) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('-')
+		}
+	}
+	out := strings.Trim(b.String(), "._-")
+	if out == "" {
+		return "session"
+	}
+	return out
+}
+
+func autoGenerateOLID(now time.Time, sessionID, prefix string) string {
+	return fmt.Sprintf("%s-%s-%s", prefix, now.UTC().Format("2006-01-02"), sanitizeOLSessionID(sessionID))
+}
+
+func syncPendingGrantRoleModelQuery(ctx context.Context, q roleConfigQuerier, g HarnessGrant) HarnessGrant {
+	if g.ApprovalStatus != HarnessGrantPending || len(g.LockedRoleConfigs) > 0 {
+		return g
+	}
+	var projectID string
+	_ = q.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id = ?`, string(g.SessionID)).Scan(&projectID)
+	cfg, err := resolveRoleConfigQuery(ctx, q, projectID, string(g.SessionID), "EXECUTOR")
+	if err != nil {
+		return g
+	}
+	if strings.TrimSpace(g.Role) == "" {
+		g.Role = "EXECUTOR"
+	}
+	if m := strings.TrimSpace(cfg.Model); m != "" {
+		g.Model = m
+	}
+	return g
+}
+
+// AutoApproveProjectGrantsForFullAuto auto-upserts and approves PENDING_APPROVAL or missing Grants
+// for active non-orchestrator sessions in projectID before Full Auto snapshots eligible tasks.
+func (s *Store) AutoApproveProjectGrantsForFullAuto(ctx context.Context, projectID domain.ProjectID, selected map[domain.SessionID]struct{}) error {
+	pid := strings.TrimSpace(string(projectID))
+	if pid == "" {
+		return nil
+	}
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT id FROM sessions
+		WHERE project_id = ? AND is_terminated = 0 AND LOWER(COALESCE(kind, '')) NOT IN (?, ?)
+		ORDER BY created_at ASC, id ASC
+	`, pid, string(domain.KindOrchestrator), string(domain.KindBot))
+	if err != nil {
+		return errors.Errorf("list project sessions for full auto auto-approve %s: %w", pid, err)
+	}
+	var sessionIDs []domain.SessionID
+	for rows.Next() {
+		var rawID string
+		if scanErr := rows.Scan(&rawID); scanErr != nil {
+			_ = rows.Close()
+			return errors.Errorf("scan session id for full auto auto-approve: %w", scanErr)
+		}
+		sid := domain.SessionID(strings.TrimSpace(rawID))
+		if sid == "" {
+			continue
+		}
+		if len(selected) > 0 {
+			if _, ok := selected[sid]; !ok {
+				continue
+			}
+		}
+		sessionIDs = append(sessionIDs, sid)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return errors.Errorf("iterate sessions for full auto auto-approve: %w", err)
+	}
+	_ = rows.Close()
+
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return errors.Errorf("begin full auto auto-approve tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, sid := range sessionIDs {
+		if _, _, err := autoApproveSessionGrantTx(ctx, tx, pid, sid, now); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return errors.Errorf("commit full auto auto-approve tx: %w", err)
+	}
+	return nil
+}
+
+// AutoApproveGrantForFullAuto auto-approves a single active non-orchestrator session's Grant
+// when Full Auto is running on its project.
+func (s *Store) AutoApproveGrantForFullAuto(ctx context.Context, sessionID domain.SessionID) (HarnessGrant, bool, error) {
+	sid := domain.SessionID(strings.TrimSpace(string(sessionID)))
+	if sid == "" {
+		return HarnessGrant{}, false, nil
+	}
+	var (
+		projectID    string
+		kind         string
+		isTerminated int
+	)
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT project_id, COALESCE(kind, ''), is_terminated
+		FROM sessions
+		WHERE id = ?
+	`, string(sid)).Scan(&projectID, &kind, &isTerminated)
+	if err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return HarnessGrant{}, false, nil
+		}
+		return HarnessGrant{}, false, errors.Errorf("lookup session %s for full auto auto-approve: %w", sid, err)
+	}
+	normKind := strings.ToLower(strings.TrimSpace(kind))
+	if isTerminated != 0 || normKind == string(domain.KindOrchestrator) || normKind == string(domain.KindBot) {
+		return HarnessGrant{}, false, nil
+	}
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, false, errors.Errorf("begin single full auto auto-approve tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	g, changed, err := autoApproveSessionGrantTx(ctx, tx, strings.TrimSpace(projectID), sid, now)
+	if err != nil {
+		return HarnessGrant{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, false, errors.Errorf("commit single full auto auto-approve tx: %w", err)
+	}
+	return g, changed, nil
+}
+
+func autoApproveSessionGrantTx(ctx context.Context, tx *sql.Tx, projectID string, sid domain.SessionID, now time.Time) (HarnessGrant, bool, error) {
+	g, err := loadHarnessGrantTx(ctx, tx, string(sid))
+	hasExisting := err == nil
+	if err != nil {
+		if !stderrors.Is(err, sql.ErrNoRows) {
+			return HarnessGrant{}, false, errors.Errorf("load harness grant %s for full auto auto-approve: %w", sid, err)
+		}
+		g = HarnessGrant{
+			SessionID:      sid,
+			Phase:          HarnessPhase2,
+			ApprovalStatus: HarnessGrantPending,
+		}
+	} else if g.ApprovalStatus != HarnessGrantPending {
+		return g, false, nil
+	}
+
+	scope := strings.TrimSpace(g.Scope)
+	if scope == "" {
+		scope = "."
+	}
+	role := "EXECUTOR"
+
+	model := ""
+	if cfg, cfgErr := resolveRoleConfigTx(ctx, tx, projectID, string(sid), role); cfgErr == nil {
+		model = strings.TrimSpace(cfg.Model)
+	} else if !stderrors.Is(cfgErr, ErrHarnessRoleConfigNotFound) {
+		return HarnessGrant{}, false, cfgErr
+	}
+	if model == "" {
+		model = strings.TrimSpace(g.Model)
+	}
+	if model == "" {
+		model = "default"
+	}
+
+	olID := strings.TrimSpace(g.OwnerOLID)
+	if olID == "" || !harnessOLPattern.MatchString(olID) {
+		olID = autoGenerateOLID(now, string(sid), "OL-AUTO")
+	}
+
+	g.Scope = scope
+	g.Role = role
+	g.Model = model
+	g.OwnerOLID = olID
+	g.Phase = HarnessPhase2
+
+	lockedConfigs, err := resolveAndLockGrantRoleConfigsTx(ctx, tx, g)
+	if err != nil {
+		return HarnessGrant{}, false, errors.Errorf("lock role configs for full auto grant %s: %w", sid, err)
+	}
+	lockedBytes, err := json.Marshal(lockedConfigs)
+	if err != nil {
+		return HarnessGrant{}, false, errors.Errorf("marshal locked role configs: %w", err)
+	}
+
+	effectiveBaseRev := strings.TrimSpace(g.BaseRevision)
+	if effectiveBaseRev == "" {
+		_ = tx.QueryRowContext(ctx, `SELECT current_revision FROM harness_review_states WHERE session_id = ?`, string(sid)).Scan(&effectiveBaseRev)
+		effectiveBaseRev = strings.TrimSpace(effectiveBaseRev)
+	}
+
+	dispatchToken := uuid.NewString()
+	const decisionNote = "Auto-approved by Full Auto"
+	if !hasExisting {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO harness_session_grants (
+				session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision,
+				locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+		`, string(sid), scope, role, model, olID, HarnessPhase2, string(HarnessGrantApproved), decisionNote, effectiveBaseRev,
+			string(lockedBytes), string(HarnessQADispatchPending), dispatchToken, now, now); err != nil {
+			return HarnessGrant{}, false, errors.Errorf("insert full auto approved grant %s: %w", sid, err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE harness_session_grants
+			SET scope = ?, role = ?, model = ?, owner_ol_id = ?, phase = ?, approval_status = ?, decision_note = ?,
+			    base_revision = ?, locked_role_configs_json = ?, qa_dispatch_status = ?, qa_dispatch_token = ?,
+			    qa_dispatch_owner = '', decided_at = ?, updated_at = ?
+			WHERE session_id = ?
+		`, scope, role, model, olID, HarnessPhase2, string(HarnessGrantApproved), decisionNote,
+			effectiveBaseRev, string(lockedBytes), string(HarnessQADispatchPending), dispatchToken, now, now, string(sid)); err != nil {
+			return HarnessGrant{}, false, errors.Errorf("update full auto approved grant %s: %w", sid, err)
+		}
+	}
+
+	updated, err := loadHarnessGrantTx(ctx, tx, string(sid))
+	if err != nil {
+		return HarnessGrant{}, false, errors.Errorf("reload full auto approved grant %s: %w", sid, err)
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, string(sid), ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updated), now); err != nil {
+		return HarnessGrant{}, false, err
+	}
+	return updated, true, nil
 }

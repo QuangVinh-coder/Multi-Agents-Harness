@@ -657,3 +657,132 @@ func TestBuildHarnessMergeBranchesFn_FullAutoBlocksIntegrationOnConflict(t *test
 		runGitMergeTest(t, wtInt, "merge-base", "--is-ancestor", sha, "HEAD")
 	}
 }
+
+func TestBuildHarnessMergeBranchesFn_PostMergeFailureRecovery(t *testing.T) {
+	ctx := context.Background()
+	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	ownerRepo, _ := initTestGitWorktree(t)
+	if err := os.WriteFile(filepath.Join(ownerRepo, "a.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownerRepo, "e2e.txt"), []byte("base\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMergeTest(t, ownerRepo, "add", "a.txt", "e2e.txt")
+	runGitMergeTest(t, ownerRepo, "commit", "-m", "base files")
+	baseSHA := runGitMergeTest(t, ownerRepo, "rev-parse", "HEAD")
+
+	wtA := filepath.Join(t.TempDir(), "wt-pm-a")
+	wtInt := filepath.Join(t.TempDir(), "wt-pm-int")
+	runGitMergeTest(t, ownerRepo, "worktree", "add", "-b", "feat-postmerge-a", wtA, baseSHA)
+	runGitMergeTest(t, ownerRepo, "worktree", "add", "-b", "int-postmerge", wtInt, baseSHA)
+	t.Cleanup(func() {
+		_ = exec.Command("git", "-C", ownerRepo, "worktree", "remove", "--force", wtA).Run()
+		_ = exec.Command("git", "-C", ownerRepo, "worktree", "remove", "--force", wtInt).Run()
+	})
+
+	if err := os.WriteFile(filepath.Join(wtA, "a.txt"), []byte("feat-a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitMergeTest(t, wtA, "add", "a.txt")
+	runGitMergeTest(t, wtA, "commit", "-m", "feat-a change")
+	shaA := runGitMergeTest(t, wtA, "rev-parse", "HEAD")
+
+	const pid = domain.ProjectID("proj-postmerge-recovery")
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: string(pid), Path: ownerRepo, RegisteredAt: now}); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+	if err := store.SetProjectHarnessCommands(ctx, pid, "", "go test ./..."); err != nil {
+		t.Fatalf("SetProjectHarnessCommands: %v", err)
+	}
+
+	var sessA, sessInt domain.SessionID
+	for _, s := range []struct {
+		target     *domain.SessionID
+		wt, branch string
+		scope      string
+	}{
+		{&sessA, wtA, "feat-postmerge-a", "a.txt"},
+		{&sessInt, wtInt, "int-postmerge", "e2e.txt,a.txt"},
+	} {
+		created, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID: pid, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+			CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{Branch: s.branch, WorkspacePath: s.wt},
+		})
+		if err != nil {
+			t.Fatalf("CreateSession %s: %v", s.branch, err)
+		}
+		*s.target = created.ID
+		if _, err := store.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+			SessionID: created.ID, Scope: s.scope, Role: "EXECUTOR", Model: "gpt-6.2-sol",
+			OwnerOLID: "OL-POSTMERGE", Phase: sqlitestore.HarnessPhase2,
+		}); err != nil {
+			t.Fatalf("UpsertHarnessGrant %s: %v", created.ID, err)
+		}
+		if _, err := store.ApproveHarnessGrantWithBaseRevision(ctx, created.ID, "approved", baseSHA); err != nil {
+			t.Fatalf("ApproveHarnessGrant %s: %v", created.ID, err)
+		}
+	}
+
+	var intLintCalls, intFixCalls int
+	coord := &harnessloop.Coordinator{
+		Store:        store,
+		RetryBackoff: time.Millisecond,
+		DefaultInitialExecFn: func(context.Context, harnessloop.InitialExecRequest) error {
+			return nil
+		},
+		RunLintFn: func(_ context.Context, wt, _, _ string, _ time.Duration, _ func(pid int)) (harnessloop.LintTestResult, error) {
+			if filepath.Clean(wt) == filepath.Clean(wtInt) {
+				intLintCalls++
+				if intLintCalls == 1 {
+					return harnessloop.LintTestResult{Passed: false, Output: "post-merge integration test failed", Digest: "pm-fail"}, nil
+				}
+			}
+			return harnessloop.LintTestResult{Passed: true, Digest: "ok"}, nil
+		},
+		DefaultAutoFixFn: func(_ context.Context, req harnessloop.FixRequest) error {
+			if req.SessionID == sessInt {
+				intFixCalls++
+				return os.WriteFile(filepath.Join(req.WorktreePath, "e2e.txt"), []byte("post-merge-fixed\n"), 0o644)
+			}
+			return nil
+		},
+		DefaultAutoQAFn: func(_ context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
+			return harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass, Summary: "ok " + req.Revision}, nil
+		},
+	}
+	mgr := &harnessloop.FullAutoManager{
+		Store:       store,
+		Coordinator: coord,
+		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, ready []string, req harnessloop.InitialExecRequest) error {
+			return buildHarnessMergeBranchesFn(store, slog.New(slog.DiscardHandler), harnessMergeResolution{request: req})(ctx, projectID, ready)
+		},
+	}
+
+	if _, err := mgr.Start(ctx, harnessloop.StartFullAutoInput{
+		ProjectID:            pid,
+		Mode:                 sqlitestore.FullAutoModeUntilDone,
+		IntegrationSessionID: sessInt,
+	}); err != nil {
+		t.Fatalf("FullAutoManager.Start: %v", err)
+	}
+	mgr.Wait()
+
+	snap, err := mgr.GetLatest(ctx, pid)
+	if err != nil {
+		t.Fatalf("GetLatest: %v", err)
+	}
+	if snap.Run.DoneCount != 2 || snap.Run.BlockedCount != 0 {
+		t.Fatalf("expected post-merge failure recovery to finish DONE=2 BLOCKED=0, got %+v", snap.Run)
+	}
+	if intFixCalls != 1 || intLintCalls != 2 {
+		t.Fatalf("expected 1 post-merge auto-fix and 2 lint runs, got fix=%d lint=%d", intFixCalls, intLintCalls)
+	}
+	runGitMergeTest(t, wtInt, "merge-base", "--is-ancestor", shaA, "HEAD")
+}

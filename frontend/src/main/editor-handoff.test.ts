@@ -155,12 +155,18 @@ describe("editor handoff", () => {
 	});
 
 	it("restores the generic Linux menu fallback when the named terminal is removed", async () => {
-		let installed = true;
-		const handoff = createEditorHandoff(deps({ platform: "linux", isDirectory: () => false,
-			isExecutable: (value) => value === "/bin/x-terminal-emulator" || (installed && value === "/bin/gnome-terminal") }));
-		expect((await handoff.getState("ao-1")).targets.filter((target) => target.kind === "terminal").map((target) => target.id)).toEqual(["gnome-terminal"]);
-		installed = false;
-		expect((await handoff.getState("ao-1")).targets.filter((target) => target.kind === "terminal").map((target) => target.id)).toEqual(["terminal"]);
+		vi.useFakeTimers();
+		try {
+			let installed = true;
+			const handoff = createEditorHandoff(deps({ platform: "linux", isDirectory: () => false,
+				isExecutable: (value) => value === "/bin/x-terminal-emulator" || (installed && value === "/bin/gnome-terminal") }));
+			expect((await handoff.getState("ao-1")).targets.filter((target) => target.kind === "terminal").map((target) => target.id)).toEqual(["gnome-terminal"]);
+			installed = false;
+			vi.advanceTimersByTime(60_000);
+			expect((await handoff.getState("ao-1")).targets.filter((target) => target.kind === "terminal").map((target) => target.id)).toEqual(["terminal"]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("discovers Windows Terminal from PATH", async () => {
@@ -804,16 +810,22 @@ describe("editor handoff (win32 fallback discovery)", () => {
 	});
 
 	it("re-resolves editors installed after handoff creation instead of freezing at startup", async () => {
-		const installed = new Set<string>();
-		const input = winDeps({
-			isExecutable: (candidatePath) => installed.has(candidatePath),
-			isDirectory: () => false,
-		});
-		const handoff = createEditorHandoff(input);
-		expect((await handoff.getState("ao-1")).targets.some(({ id }) => id === "cursor")).toBe(false);
+		vi.useFakeTimers();
+		try {
+			const installed = new Set<string>();
+			const input = winDeps({
+				isExecutable: (candidatePath) => installed.has(candidatePath),
+				isDirectory: () => false,
+			});
+			const handoff = createEditorHandoff(input);
+			expect((await handoff.getState("ao-1")).targets.some(({ id }) => id === "cursor")).toBe(false);
 
-		installed.add(cursorBin);
-		expect((await handoff.getState("ao-1")).targets.some(({ id }) => id === "cursor")).toBe(true);
+			installed.add(cursorBin);
+			vi.advanceTimersByTime(60_000);
+			expect((await handoff.getState("ao-1")).targets.some(({ id }) => id === "cursor")).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
@@ -1007,5 +1019,65 @@ describe("chat path actions", () => {
 		expect(input.launch).toHaveBeenCalledWith("C:\\Windows\\System32\\cmd.exe", ["/d", "/s", "/v:off", "/c", '"start "" "C:\\bin\\nvim.exe" "C:\\worktrees\\ao-1\\src\\a b.ts""'], "C:\\worktrees\\ao-1\\src");
 		await expect(createEditorHandoff(input).pathAction({ sessionId: "ao-1", path: "src/%TEMP%.ts", action: "open", editorId: "neovim" })).rejects.toThrow("safely");
 		expect(input.launch).toHaveBeenCalledTimes(1);
+	});
+
+	it("caches resolved editors and terminals across repeated calls until TTL expires or refreshTerminals is requested", async () => {
+		vi.useFakeTimers();
+		try {
+			const isExecutable = vi.fn(async (candidatePath: string) => candidatePath === "/bin/code");
+			const isDirectory = vi.fn(async (candidatePath: string) => candidatePath === "/Applications/Cursor.app");
+			const discoverTerminalApps = vi.fn().mockResolvedValue([]);
+			const handoff = createEditorHandoff(deps({ isExecutable, isDirectory, discoverTerminalApps }));
+
+			const first = await handoff.getState("ao-1");
+			const probesAfterFirst = isExecutable.mock.calls.length + isDirectory.mock.calls.length;
+			expect(probesAfterFirst).toBeGreaterThan(0);
+
+			const second = await handoff.getState("ao-1");
+			expect(second).toEqual(first);
+			expect(isExecutable.mock.calls.length + isDirectory.mock.calls.length).toBe(probesAfterFirst);
+
+			await handoff.getEditors();
+			expect(isExecutable.mock.calls.length + isDirectory.mock.calls.length).toBe(probesAfterFirst);
+
+			// Explicit terminal refresh bypasses the terminal cache without waiting for TTL.
+			await handoff.getState("ao-1", { refreshTerminals: true });
+			expect(discoverTerminalApps).toHaveBeenCalledTimes(1);
+			const probesAfterRefresh = isExecutable.mock.calls.length + isDirectory.mock.calls.length;
+			expect(probesAfterRefresh).toBeGreaterThan(probesAfterFirst);
+
+			// Advancing past the 60s TTL invalidates the cached probes.
+			vi.advanceTimersByTime(60_000);
+			await handoff.getState("ao-1");
+			expect(isExecutable.mock.calls.length + isDirectory.mock.calls.length).toBeGreaterThan(probesAfterRefresh);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("deduplicates concurrent in-flight editor and terminal probes", async () => {
+		const baselineExecutable = vi.fn(async (candidatePath: string) => candidatePath === "/bin/code");
+		await createEditorHandoff(deps({ isExecutable: baselineExecutable, isDirectory: () => false })).getState("ao-1");
+		const singleScanCalls = baselineExecutable.mock.calls.length;
+
+		let releaseProbe!: () => void;
+		const gate = new Promise<void>((resolve) => { releaseProbe = resolve; });
+		const isExecutable = vi.fn(async (candidatePath: string) => {
+			await gate;
+			return candidatePath === "/bin/code";
+		});
+		const handoff = createEditorHandoff(deps({ isExecutable, isDirectory: () => false }));
+
+		const p1 = handoff.getState("ao-1");
+		const p2 = handoff.getEditors();
+		const p3 = handoff.getState("ao-2");
+		await Promise.resolve();
+		releaseProbe();
+
+		const [s1, editors, s2] = await Promise.all([p1, p2, p3]);
+		expect(s1.targets.map(({ id }) => id)).toEqual(["vscode", "file-manager", "terminal"]);
+		expect(s2.targets).toEqual(s1.targets);
+		expect(editors.editors.map(({ id }) => id)).toEqual(["vscode"]);
+		expect(isExecutable.mock.calls.length).toBe(singleScanCalls);
 	});
 });

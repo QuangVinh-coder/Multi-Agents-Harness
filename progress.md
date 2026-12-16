@@ -422,3 +422,22 @@
 - Kết quả `QA_BLOCKED` và lỗi khởi chạy reviewer không tiêu hao lượt QA. Board hiện lý do và Inspector hiện bước gần nhất. Hồi quy xác nhận hai lượt bị chặn giữ bộ đếm ở 0 và lượt kế tiếp có thể lên `Ready` khi đã đủ điều kiện.
 - Connector Firebase là cấu hình cục bộ trong app. Trên máy tiếp quản, thêm Firebase MCP tại **Settings → Connectors**, chọn riêng dự án và dùng Firebase CLI đã đăng nhập bằng tài khoản được cấp quyền. Bản đã kiểm dùng `firebase-tools@15.40.0` với đúng thư mục cấu hình dự án và `--tools firebase_get_environment,firebase_get_project,firebase_list_apps,auth_get_users`. Phiên agent mới hoặc khởi chạy lại sẽ nhận connector.
 - Orchestrator đã đọc được metadata Firebase qua MCP và đối chiếu deployment Cloudflare hiện tại. Thẻ A vẫn chờ xác minh bản cần nghiệm thu, quyền smoke staging và dữ liệu thử. B chờ số đo trên bản đó, C chờ bộ portable đã ký, QA chờ bằng chứng từ A/B/C.
+
+
+### Kiểm định REAL_RUNTIME Overnight Full Auto (16/12/2026)
+
+- **Môi trường cô lập:** `D:\Harness-Orchestrator-Lab\ao-spike.exe` (build `12/16/2026 9:10:24 PM`) + Vite renderer (`127.0.0.1:5198`, không đặt `VITE_NO_ELECTRON=1`), `AO_DATA_DIR=%TEMP%\ao-overnight-verify\data`, `AO_PORT=3168`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`, role routing dự án `EXECUTOR=agy/gemini-4-hydrogen-medium (effort="")`, `TESTER=codex/gpt-6-luna (medium, read-only)`, `ORCHESTRATOR=codex/gpt-6.2-sol (low)`. Đây là kiểm chứng **REAL_RUNTIME** độc lập (không tính là Go unit/integration test).
+- **Scenario A (Agy Hydrogen Medium Full Loop qua SSE không F5):**
+  - Session `repo-2` (`orchestrator/double-function-2/root`, Grant `PHASE_2` scope `src/feature_a.js`): `agy/gemini-4-hydrogen-medium` sửa và commit `2fe3ae8c59651f730ba0d965ef75dabfad340fe3`, `LINT_TEST` (`node --check src/feature_a.js` & `node --test`) `PASS`, `codex/gpt-6-luna` read-only QA ký `QA_PASS` trên đúng revision `2fe3ae8c59651f730ba0d965ef75dabfad340fe3`.
+  - Playwright quan sát trực tiếp thẻ `repo-2` chuyển cột sang `Ready` qua SSE không F5 (`[t=0s] VISIBLE_NOT_READY` → `[t=49s] READY`).
+  - Ảnh: `C:\Users\DTVS\.gemini\antigravity\brain\f1ca2a32-12c0-44b8-923d-119eebc91c9d\scenario_a_board_ready.png`.
+- **Scenario B (Full Auto Batch qua Board UI + Cô lập Blocker + Tích hợp cuối):**
+  - Batch `c9124caf-6e3d-48a2-9288-345c291d4e83` trên dự án `repo-c` kích hoạt từ popover `Full Auto` trên Board (`until_done`, `integrationSessionId=repo-c-4`, chọn `repo-c-1` & `repo-c-2`), kết quả SQLite `harness_full_auto_runs.status=COMPLETED` (`total_count=3, done_count=3, blocked_count=0`).
+  - `repo-c-1` (`Task A: Feature A`) đạt `QA_PASS` / `Ready` với `handoff_revision=cda87e01c27bdd58b48573a8bb751847e79b87b6`; `repo-c-2` (`Task B: Feature B`) đạt `QA_PASS` / `Ready` với `handoff_revision=c4b06a0e2fad5b5eaf074914885720ef805da0bc`.
+  - `repo-c-3` (`Task C: Failing Gate`, worktree riêng) dừng tại `Needs you` với lý do thất bại gate test (`35c6502435234bc14241aa5a48cb33a0da44580c`) mà không chặn A/B/tích hợp; ghi nhận thêm ở batch tiền kiểm `repo-b` (`9827c694-e873-41a7-bb32-c10e55da4d83`), mục `repo-b-4` hiển thị blocker chuẩn `[INIT] ... · Xử lý: Owner`.
+  - `repo-c-4` (`Integration: Merge A+B`, `is_integration=1`) merge sạch hai commit `cda87e0` và `c4b06a0` thành `ae057bea2d641e51960df7bad7e0a36f13df16e9`, đạt `QA_PASS` và chuyển sang `Ready` qua SSE không F5 (`[t=247s]`).
+  - Ảnh: `C:\Users\DTVS\.gemini\antigravity\brain\f1ca2a32-12c0-44b8-923d-119eebc91c9d\scenario_b_board_full_auto.png`.
+- **Scenario C (Live Daemon Restart Recovery & Concurrent Busy Lock):**
+  - Session `repo-d-2` đang chạy `LINT_TEST` (`runId=1fdd79bc-9a8c-4e69-9f83-431e8f377282`, `activePid=38432`, `startTime=2026-12-16T21:44:51.6251247+07:00`). Đã kill `ao-spike.exe` cũ (`pid=36716`) và khởi chạy daemon mới (`pid=42308`) khi tiến trình `38432` còn sống; ngay sau `/healthz`, `38432` vẫn sống và `harness_review_state` còn giữ khóa `1fdd79bc-9a8c-4e69-9f83-431e8f377282`.
+  - Theo thiết kế `ReconcileCapturedRuns` (`coordinator.go:227`), daemon mới gọi `KillProcessTree(38432)`, đánh dấu `LINT_TEST #1` là `INTERRUPTED`, nhả khóa và chạy lại một lượt sạch `LINT_TEST #2` (`dbee7b9b-8d62-4674-a000-d5055731f613`, `PASS`) không bị chạy đúp. Gửi trigger trùng trong lúc `repo-d-2` đang chạy trả HTTP `409` (`HARNESS_RUN_BUSY`, `daemon.log` lúc `21:49:03.210+07:00`).
+- **Log & Cleanup:** Log tại `%TEMP%\ao-overnight-verify\data\daemon.log` và `%TEMP%\ao-overnight-verify\logs\daemon_restarts.log`. Đã dừng toàn bộ tiến trình daemon/Vite cô lập (cổng 3168, 5198 đã giải phóng).

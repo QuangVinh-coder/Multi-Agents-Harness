@@ -579,10 +579,8 @@ func TestFullAuto_ReadOnlyQAGuard_DaemonRealAppEvidence_AndFinalIntegrationMerge
 	base1Safe, _, err := ComputeWorktreeRevision(ctx, wt1Safe)
 	require.NoError(t, err)
 	s1Safe := seedFullAutoSession(t, s, pid, "sess-feat-1-safe", wt1Safe, "ui.tsx", base1Safe)
-	// Reset s1's grant back to pending so the project batch only runs s1Safe + sInt.
-	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
-		SessionID: s1, Scope: "ui.tsx", Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-2026-12-09-FA01", Phase: store.HarnessPhase2, BaseRevision: base1,
-	})
+	// Reject s1 so the project batch only runs s1Safe + sInt.
+	_, err = s.RejectHarnessGrant(ctx, s1, "reset for test")
 	require.NoError(t, err)
 
 	var mergeCalled atomic.Bool
@@ -1892,4 +1890,200 @@ func TestVerifyAndCheckpoint_ConcurrentEditAndHeadMoveAndCrashRecovery(t *testin
 		require.Equal(t, store.FullAutoItemBlocked, finalBatch.Items[0].Status)
 		require.Empty(t, finalBatch.Items[0].HandoffRevision)
 	})
+}
+
+func TestFullAuto_StructuredBlockerKeepsIndependentWorktreesRunning(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex",
+	})
+	require.NoError(t, err)
+
+	wtBlocked := initTestWorktree(t)
+	wtHealthy := initTestWorktree(t)
+	baseBlocked, _, err := ComputeWorktreeRevision(ctx, wtBlocked)
+	require.NoError(t, err)
+	baseHealthy, _, err := ComputeWorktreeRevision(ctx, wtHealthy)
+	require.NoError(t, err)
+
+	pid := "proj-structured-blocker"
+	sBlocked := seedFullAutoSession(t, s, pid, "sess-sb-1", wtBlocked, "a.txt", baseBlocked)
+	sHealthy := seedFullAutoSession(t, s, pid, "sess-sb-2", wtHealthy, "b.txt", baseHealthy)
+
+	coord := &Coordinator{
+		Store:        s,
+		RetryBackoff: time.Millisecond,
+		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			if req.SessionID == sBlocked {
+				return errors.New("missing grant permission for connector")
+			}
+			return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("healthy\n"), 0o644)
+		},
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+		},
+	}
+
+	mgr := &FullAutoManager{Store: s, Coordinator: coord}
+	_, err = mgr.Start(ctx, StartFullAutoInput{
+		ProjectID: domain.ProjectID(pid),
+		Mode:      store.FullAutoModeUntilDone,
+	})
+	require.NoError(t, err)
+	mgr.Wait()
+
+	finalBatch, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+	require.NoError(t, err)
+	require.Equal(t, 1, finalBatch.Run.DoneCount)
+	require.Equal(t, 1, finalBatch.Run.BlockedCount)
+
+	bySID := map[domain.SessionID]store.HarnessFullAutoItem{}
+	for _, it := range finalBatch.Items {
+		bySID[it.SessionID] = it
+	}
+	require.Equal(t, store.FullAutoItemBlocked, bySID[sBlocked].Status)
+	require.Contains(t, bySID[sBlocked].BlockReason, "[INIT]")
+	require.Contains(t, bySID[sBlocked].BlockReason, "· Xử lý: Owner")
+	require.Equal(t, store.FullAutoItemDone, bySID[sHealthy].Status)
+	require.NotEmpty(t, bySID[sHealthy].HandoffRevision)
+}
+
+func TestFullAuto_AutoApprovesPendingAndMissingGrantsAndEnqueuesNewSessions(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	pid := "proj-fullauto-autoapprove"
+	wt1 := initTestWorktree(t)
+	wt2 := initTestWorktree(t)
+	wt3 := initTestWorktree(t)
+
+	require.NoError(t, s.UpsertProject(ctx, domain.ProjectRecord{
+		ID: pid, Path: wt1, RegisteredAt: time.Now().UTC().Truncate(time.Second),
+	}))
+	require.NoError(t, s.SetProjectHarnessCommands(ctx, domain.ProjectID(pid), "echo lint-ok", "echo test-ok"))
+	_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "agy", Model: "gemini-4-hydrogen-medium", Effort: "medium",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex", Effort: "medium",
+	})
+	require.NoError(t, err)
+
+	now := time.Now().UTC().Truncate(time.Second)
+	// Orchestrator session must never be auto-approved or enqueued.
+	orch, err := s.CreateSession(ctx, domain.SessionRecord{
+		ID: "sess-orch", ProjectID: domain.ProjectID(pid), Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex,
+		CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: wt1},
+	})
+	require.NoError(t, err)
+
+	// Worker 1: PENDING_APPROVAL Grant with stale model and empty ownerOlId.
+	wPending, err := s.CreateSession(ctx, domain.SessionRecord{
+		ID: "sess-pending", ProjectID: domain.ProjectID(pid), Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+		CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: wt1},
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID: wPending.ID, Scope: "a.txt", Role: "EXECUTOR", Model: "gpt-6.2-sol", Phase: store.HarnessPhase2,
+	})
+	require.NoError(t, err)
+
+	// Worker 2: No Grant yet at all.
+	wNoGrant, err := s.CreateSession(ctx, domain.SessionRecord{
+		ID: "sess-nogrant", ProjectID: domain.ProjectID(pid), Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+		CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: wt2},
+	})
+	require.NoError(t, err)
+
+	inExec := make(chan struct{}, 1)
+	releaseExec := make(chan struct{})
+	var dynamicSpawned atomic.Bool
+	var wDynamicID domain.SessionID
+
+	coord := &Coordinator{
+		Store: s,
+		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			if req.SessionID == wPending.ID && dynamicSpawned.CompareAndSwap(false, true) {
+				select {
+				case inExec <- struct{}{}:
+				default:
+				}
+				<-releaseExec
+			}
+			target := "a.txt"
+			if req.SessionID == wNoGrant.ID {
+				target = "b.txt"
+			} else if req.SessionID == wDynamicID {
+				target = "c.txt"
+			}
+			return os.WriteFile(filepath.Join(req.WorktreePath, target), []byte("ok\n"), 0o644)
+		},
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
+		},
+	}
+
+	mgr := &FullAutoManager{Store: s, Coordinator: coord}
+	snap, err := mgr.Start(ctx, StartFullAutoInput{
+		ProjectID: domain.ProjectID(pid),
+		Mode:      store.FullAutoModeUntilDone,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, snap.Run)
+
+	// Wait until wPending is mid-execution, then spawn a 3rd worker while Full Auto is RUNNING.
+	<-inExec
+	wDynamic, err := s.CreateSession(ctx, domain.SessionRecord{
+		ID: "sess-dynamic", ProjectID: domain.ProjectID(pid), Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+		CreatedAt: time.Now().UTC().Truncate(time.Second), UpdatedAt: time.Now().UTC().Truncate(time.Second),
+		Metadata: domain.SessionMetadata{WorkspacePath: wt3},
+	})
+	require.NoError(t, err)
+	wDynamicID = wDynamic.ID
+	added, syncErr := mgr.SyncRunningProject(ctx, domain.ProjectID(pid))
+	require.NoError(t, syncErr)
+	require.True(t, added)
+	close(releaseExec)
+
+	mgr.Wait()
+
+	// Orchestrator must still have no Grant.
+	_, err = s.GetHarnessGrant(ctx, orch.ID)
+	require.ErrorIs(t, err, store.ErrHarnessGrantNotFound)
+
+	// wPending preserved its scope and locked live EXECUTOR model with OL-AUTO-.
+	gPending, err := s.GetHarnessGrant(ctx, wPending.ID)
+	require.NoError(t, err)
+	require.Equal(t, "a.txt", gPending.Scope)
+	require.Equal(t, "EXECUTOR", gPending.Role)
+	require.Equal(t, "gemini-4-hydrogen-medium", gPending.Model)
+	require.Regexp(t, `^OL-AUTO-\d{4}-\d{2}-\d{2}-`+string(wPending.ID)+`$`, gPending.OwnerOLID)
+	locked, ok := gPending.LockedRoleConfig("EXECUTOR")
+	require.True(t, ok)
+	require.Equal(t, "gemini-4-hydrogen-medium", locked.Model)
+
+	// wNoGrant got scope "." (never READ_ONLY) and live EXECUTOR model.
+	gNoGrant, err := s.GetHarnessGrant(ctx, wNoGrant.ID)
+	require.NoError(t, err)
+	require.Equal(t, ".", gNoGrant.Scope)
+	require.Equal(t, "gemini-4-hydrogen-medium", gNoGrant.Model)
+	require.Regexp(t, `^OL-AUTO-\d{4}-\d{2}-\d{2}-`+string(wNoGrant.ID)+`$`, gNoGrant.OwnerOLID)
+
+	// Final batch completed all 3 workers end-to-end without manual approval.
+	finalSnap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+	require.NoError(t, err)
+	require.NotNil(t, finalSnap.Run)
+	require.Equal(t, store.FullAutoStatusCompleted, finalSnap.Run.Status)
+	require.Equal(t, 3, finalSnap.Run.DoneCount)
 }

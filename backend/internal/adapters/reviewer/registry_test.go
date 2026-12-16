@@ -146,14 +146,14 @@ func TestResolverGuaranteesReadOnlyFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []domain.ReviewerHarness{
-		domain.ReviewerCodex, domain.ReviewerClaudeCode, domain.ReviewerOpenCode, domain.ReviewerOpenCodeV2, domain.ReviewerAider,
+		domain.ReviewerAgy, domain.ReviewerCodex, domain.ReviewerClaudeCode, domain.ReviewerOpenCode, domain.ReviewerOpenCodeV2, domain.ReviewerAider,
 	} {
 		if !resolver.GuaranteesReadOnly(h) {
 			t.Errorf("%s should guarantee read-only", h)
 		}
 	}
 	for _, h := range []domain.ReviewerHarness{
-		domain.ReviewerAgy, domain.ReviewerAuggie, domain.ReviewerAutohand, domain.ReviewerCline,
+		domain.ReviewerAuggie, domain.ReviewerAutohand, domain.ReviewerCline,
 		domain.ReviewerDevin, domain.ReviewerDroid, domain.ReviewerGrok, domain.ReviewerKimchi, domain.ReviewerKimi,
 		domain.ReviewerHarness("unknown-harness"),
 	} {

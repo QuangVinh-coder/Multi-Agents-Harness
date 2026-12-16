@@ -239,6 +239,113 @@ func (s *Store) PopulateWaitingHarnessFullAutoRun(ctx context.Context, batchID s
 	return snap, tx.Commit()
 }
 
+// EnqueueHarnessFullAutoItems appends newly approved tasks into an already-RUNNING Full Auto batch
+// without duplicating existing items or disturbing in-flight work.
+func (s *Store) EnqueueHarnessFullAutoItems(ctx context.Context, batchID string, items []CreateHarnessFullAutoItemInput) (HarnessFullAutoSnapshot, int, error) {
+	bid := strings.TrimSpace(batchID)
+	if bid == "" || len(items) == 0 {
+		return HarnessFullAutoSnapshot{}, 0, nil
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessFullAutoSnapshot{}, 0, errors.Errorf("begin enqueue full auto items tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var status string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM harness_full_auto_runs WHERE id = ?`, bid).Scan(&status); err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return HarnessFullAutoSnapshot{}, 0, ErrFullAutoNotFound
+		}
+		return HarnessFullAutoSnapshot{}, 0, errors.Errorf("lookup full auto run %s: %w", bid, err)
+	}
+	if status != FullAutoStatusRunning {
+		snap, loadErr := loadFullAutoSnapshotByIDTx(ctx, tx, bid)
+		return snap, 0, loadErr
+	}
+
+	existing := make(map[domain.SessionID]struct{})
+	rows, err := tx.QueryContext(ctx, `SELECT session_id FROM harness_full_auto_items WHERE batch_id = ?`, bid)
+	if err != nil {
+		return HarnessFullAutoSnapshot{}, 0, errors.Errorf("list existing full auto items %s: %w", bid, err)
+	}
+	for rows.Next() {
+		var rawSID string
+		if scanErr := rows.Scan(&rawSID); scanErr != nil {
+			_ = rows.Close()
+			return HarnessFullAutoSnapshot{}, 0, errors.Errorf("scan existing full auto item: %w", scanErr)
+		}
+		existing[domain.SessionID(strings.TrimSpace(rawSID))] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return HarnessFullAutoSnapshot{}, 0, err
+	}
+	_ = rows.Close()
+
+	var maxSeq int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(seq_order), 0)
+		FROM harness_full_auto_items
+		WHERE batch_id = ? AND is_integration = 0
+	`, bid).Scan(&maxSeq); err != nil {
+		return HarnessFullAutoSnapshot{}, 0, errors.Errorf("read max seq_order %s: %w", bid, err)
+	}
+
+	var toInsert []CreateHarnessFullAutoItemInput
+	for _, it := range items {
+		if it.IsIntegration {
+			continue
+		}
+		sid := domain.SessionID(strings.TrimSpace(string(it.SessionID)))
+		if sid == "" {
+			continue
+		}
+		if _, exists := existing[sid]; exists {
+			continue
+		}
+		existing[sid] = struct{}{}
+		maxSeq++
+		it.SessionID = sid
+		it.SeqOrder = maxSeq
+		toInsert = append(toInsert, it)
+	}
+	if len(toInsert) == 0 {
+		snap, loadErr := loadFullAutoSnapshotByIDTx(ctx, tx, bid)
+		return snap, 0, loadErr
+	}
+
+	if err := insertFullAutoItems(ctx, tx, bid, toInsert, now); err != nil {
+		return HarnessFullAutoSnapshot{}, 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE harness_full_auto_runs
+		SET total_count = (SELECT COUNT(*) FROM harness_full_auto_items WHERE batch_id = ?),
+		    updated_at = ?
+		WHERE id = ?
+	`, bid, now, bid); err != nil {
+		return HarnessFullAutoSnapshot{}, 0, errors.Errorf("update full auto total_count %s: %w", bid, err)
+	}
+
+	snap, err := loadFullAutoSnapshotByIDTx(ctx, tx, bid)
+	if err != nil {
+		return HarnessFullAutoSnapshot{}, 0, err
+	}
+	if snap.Run != nil {
+		if _, err := insertProjectHarnessChangeLogTx(ctx, tx, string(snap.Run.ProjectID), ChangeLogEventHarnessFullAutoUpdated, snap, now); err != nil {
+			return HarnessFullAutoSnapshot{}, 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessFullAutoSnapshot{}, 0, errors.Errorf("commit enqueue full auto items: %w", err)
+	}
+	return snap, len(toInsert), nil
+}
+
 // GetLatestHarnessFullAutoSnapshot returns the most recent Full Auto batch snapshot for a project.
 func (s *Store) GetLatestHarnessFullAutoSnapshot(ctx context.Context, projectID domain.ProjectID) (HarnessFullAutoSnapshot, error) {
 	return s.GetLatestFullAutoSnapshotForIntegration(ctx, projectID, "")

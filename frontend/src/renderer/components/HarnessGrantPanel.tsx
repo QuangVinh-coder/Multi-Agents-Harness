@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, TriangleAlert, X } from "@/components/app-icons";
+import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
 	effectiveReviewStage,
 	harnessStatusLabel,
@@ -10,10 +11,12 @@ import {
 	useHarnessGrantMutations,
 	useHarnessReview,
 	useHarnessReviewMutations,
+	useHarnessRoleConfigs,
 	type HarnessApprovalStatus,
 	type HarnessGrant,
 	type HarnessReviewFinding,
 	type HarnessReviewStage,
+	type HarnessRoleConfig,
 } from "../lib/harness-grant-api";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -27,6 +30,30 @@ const HARNESS_ROLES = [
 	"CTO",
 	"MAINTAINER",
 ] as const;
+
+const OL_ID_PATTERN = /^OL-[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function buildDefaultOlId(sessionId: string, now = new Date()): string {
+	const date = now.toISOString().slice(0, 10);
+	const safeSession = sessionId.trim().replace(/[^A-Za-z0-9._-]+/g, "-") || "task";
+	return `OL-${date}-${safeSession}`;
+}
+
+function resolveExecutorRoleModel(configs: HarnessRoleConfig[], projectId?: string): string {
+	let projectModel = "";
+	let appModel = "";
+	for (const cfg of configs) {
+		if (cfg.role.trim().toUpperCase() !== "EXECUTOR") continue;
+		const model = cfg.model?.trim() ?? "";
+		if (!model) continue;
+		if (projectId && cfg.scopeType === "PROJECT" && cfg.scopeId === projectId) {
+			projectModel = model;
+		} else if (cfg.scopeType === "APP" && !appModel) {
+			appModel = model;
+		}
+	}
+	return projectModel || appModel;
+}
 
 function statusBadgeClasses(status: HarnessApprovalStatus): string {
 	switch (status) {
@@ -124,6 +151,8 @@ export function HarnessGrantPanel({
 }) {
 	const { data: grant, isLoading } = useHarnessGrant(sessionId);
 	const { data: review } = useHarnessReview(sessionId);
+	const workspaceQuery = useWorkspaceQuery({ includeCloud: false });
+	const roleConfigsQuery = useHarnessRoleConfigs();
 	const { upsert, approve, reject, markRunning } = useHarnessGrantMutations(sessionId);
 	const { runReview } = useHarnessReviewMutations(sessionId);
 
@@ -140,27 +169,54 @@ export function HarnessGrantPanel({
 	const [note, setNote] = useState("");
 	const [actionError, setActionError] = useState<string | null>(null);
 
+	const projectId = useMemo(() => {
+		for (const ws of workspaceQuery.data ?? []) {
+			if (ws.sessions?.some((s) => s.id === sessionId)) {
+				return ws.id;
+			}
+		}
+		return undefined;
+	}, [workspaceQuery.data, sessionId]);
+
+	const configuredExecutorModel = useMemo(
+		() => resolveExecutorRoleModel(roleConfigsQuery.data ?? [], projectId),
+		[roleConfigsQuery.data, projectId],
+	);
+	const isExecutorRole = !grant?.role || grant.role.trim().toUpperCase() === "EXECUTOR";
+	const effectiveModel =
+		isExecutorRole && configuredExecutorModel ? configuredExecutorModel : (grant?.model?.trim() || defaultModel);
+	const defaultOlId = useMemo(() => buildDefaultOlId(sessionId), [sessionId]);
+	const hasValidGrantOl = Boolean(grant?.ownerOlId?.trim() && OL_ID_PATTERN.test(grant.ownerOlId.trim()));
+	const effectiveOlId = hasValidGrantOl ? grant!.ownerOlId.trim() : defaultOlId;
+
 	useEffect(() => {
 		if (grant) {
 			setScope(grant.scope);
 			setRole(grant.role || "EXECUTOR");
-			setModel(grant.model || defaultModel);
-			setOwnerOlId(grant.ownerOlId);
+			setModel(grant.approvalStatus === "PENDING_APPROVAL" ? effectiveModel : (grant.model || effectiveModel));
+			setOwnerOlId(grant.ownerOlId?.trim() || defaultOlId);
 			setPhase(grant.phase || "PHASE_2");
 			setNote(grant.decisionNote || "");
 		} else {
 			setScope("");
 			setRole("EXECUTOR");
-			setModel(defaultModel);
-			setOwnerOlId("");
+			setModel(effectiveModel);
+			setOwnerOlId(defaultOlId);
 			setPhase("PHASE_2");
 			setNote("");
 		}
 		setActionError(null);
-	}, [grant, defaultModel, sessionId]);
+	}, [grant, effectiveModel, defaultOlId, sessionId]);
 
 	const draft = { scope, role, model, ownerOlId, phase };
-	const missingFields = grant ? missingPhase2Fields(grant) : missingPhase2Fields(draft);
+	const effectiveGrant = grant
+		? {
+				...grant,
+				model: grant.approvalStatus === "PENDING_APPROVAL" ? effectiveModel : grant.model,
+				ownerOlId: effectiveOlId,
+			}
+		: draft;
+	const missingFields = missingPhase2Fields(effectiveGrant);
 	const canApprove = Boolean(grant) && missingFields.length === 0;
 	const busy =
 		upsert.isPending ||
@@ -183,6 +239,21 @@ export function HarnessGrantPanel({
 	const handleApprove = async () => {
 		setActionError(null);
 		try {
+			if (grant) {
+				const nextModel = effectiveModel || grant.model;
+				const needsSync =
+					effectiveOlId !== grant.ownerOlId.trim() ||
+					(Boolean(nextModel) && nextModel !== grant.model);
+				if (needsSync) {
+					await upsert.mutateAsync({
+						scope: grant.scope,
+						role: grant.role || "EXECUTOR",
+						model: nextModel,
+						ownerOlId: effectiveOlId,
+						phase: grant.phase || "PHASE_2",
+					});
+				}
+			}
 			await approve.mutateAsync(note);
 		} catch (err) {
 			setActionError(err instanceof Error ? err.message : "Không thể duyệt Grant");
@@ -232,7 +303,9 @@ export function HarnessGrantPanel({
 		(!grant?.phase || grant.phase.trim().toUpperCase() === "PHASE_2");
 	const executorDisplay = formatProviderModel(
 		latestRound?.executorProvider || reviewState?.executorProvider,
-		latestRound?.executorModel || reviewState?.executorModel || grant?.model,
+		latestRound?.executorModel ||
+			reviewState?.executorModel ||
+			(grant?.approvalStatus === "PENDING_APPROVAL" ? effectiveModel : grant?.model),
 	);
 	const qaDisplay = formatProviderModel(
 		latestRound?.reviewerProvider || reviewState?.reviewerProvider,
@@ -402,11 +475,11 @@ export function HarnessGrantPanel({
 						</dd>
 						<dt className="text-muted-foreground">Model</dt>
 						<dd className="font-mono text-foreground" data-testid="harness-grant-model-val">
-							{grant.model || "—"}
+							{(grant.approvalStatus === "PENDING_APPROVAL" ? effectiveModel : grant.model || effectiveModel) || "—"}
 						</dd>
 						<dt className="text-muted-foreground">Mã OL</dt>
 						<dd className="font-mono text-foreground" data-testid="harness-grant-ol-val">
-							{grant.ownerOlId || "—"}
+							{(grant.approvalStatus === "PENDING_APPROVAL" ? effectiveOlId : grant.ownerOlId) || "—"}
 						</dd>
 						<dt className="text-muted-foreground">Pha</dt>
 						<dd className="text-foreground">{grant.phase}</dd>

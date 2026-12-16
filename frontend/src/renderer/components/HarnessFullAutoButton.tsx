@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from "react";
-import { ChevronDown, Clock, Loader2, Play, Square, Zap } from "@/components/app-icons";
+import { ChevronDown, Clock, Play, Zap } from "@/components/app-icons";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
 	effectiveReviewStage,
@@ -15,6 +15,7 @@ import { isOrchestratorSession, sessionIsActive } from "../types/workspace";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
+import { Switch } from "./ui/switch";
 
 const DEFAULT_TIMED_HOURS = 8;
 
@@ -202,66 +203,84 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 		);
 	};
 
-	if (active && run) {
-		return (
-			<div
-				className="inline-flex items-center gap-1.5 rounded-(--radius-control) border border-border bg-surface px-2 py-0.5 text-xs text-foreground"
-				data-testid="harness-full-auto-running"
-			>
-				<Loader2 className="size-3.5 shrink-0 animate-spin text-primary" aria-hidden="true" />
-				<span className="font-medium tabular-nums" data-testid="harness-full-auto-progress">
-					{run.totalCount > 0 ? `${run.doneCount}/${run.totalCount}` : "Đang chờ task được duyệt"}
-				</span>
-				{run.blockedCount > 0 ? <span className="text-warning">{run.blockedCount} bị chặn</span> : null}
-				{remainingText ? (
-					<span
-						className="inline-flex items-center gap-1 text-muted-foreground tabular-nums"
-						data-testid="harness-full-auto-remaining"
-					>
-						<Clock className="size-3 shrink-0" aria-hidden="true" />
-						{remainingText}
-					</span>
-				) : null}
-				{runIntegrationLabel ? (
-					<span
-						className="max-w-36 truncate text-muted-foreground"
-						title={`Task tích hợp cuối: ${runIntegrationLabel}`}
-						data-testid="harness-full-auto-integration-summary"
-					>
-						· Tích hợp: {runIntegrationLabel}
-					</span>
-				) : null}
-				<Button
-					type="button"
-					size="xs"
-					variant="secondary"
-					disabled={stopping}
-					onClick={() => stop.mutate()}
-					data-testid="harness-full-auto-stop"
-				>
-					<Square className="size-3" aria-hidden="true" />
-					{stopping ? "Đang dừng" : "Dừng"}
-				</Button>
-			</div>
-		);
-	}
+	const handleToggleSwitch = (checked: boolean) => {
+		if (checked) {
+			handleStartUntilDone();
+		} else {
+			stop.mutate();
+		}
+	};
 
-	const mutationError = start.error instanceof Error ? start.error.message : null;
+	const mutationError =
+		start.error instanceof Error
+			? start.error.message
+			: stop.error instanceof Error
+				? stop.error.message
+				: null;
 
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
-			<PopoverTrigger asChild>
-				<Button
-					type="button"
-					size="sm"
-					variant="secondary"
-					data-testid="harness-full-auto-trigger"
-				>
-					<Zap className="size-3.5" aria-hidden="true" />
-					<span>Full Auto</span>
-					<ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
-				</Button>
-			</PopoverTrigger>
+			<div
+				className="inline-flex items-center gap-1.5 rounded-(--radius-control) border border-border bg-surface px-2 py-0.5 text-xs text-foreground"
+				data-testid={active ? "harness-full-auto-running" : "harness-full-auto-control"}
+				title={mutationError ?? undefined}
+			>
+				<Zap
+					className={`size-3.5 shrink-0 ${active ? "text-primary" : "text-muted-foreground"}`}
+					aria-hidden="true"
+				/>
+				<span className="font-medium">Full Auto</span>
+				<Switch
+					aria-label="Full Auto"
+					checked={active}
+					data-testid="harness-full-auto-switch"
+					disabled={start.isPending || stopping}
+					onCheckedChange={handleToggleSwitch}
+				/>
+				{active && run ? (
+					<>
+						<span className="font-medium tabular-nums" data-testid="harness-full-auto-progress">
+							{`${run.doneCount}/${run.totalCount}`}
+						</span>
+						{stopping ? (
+							<span className="text-muted-foreground" data-testid="harness-full-auto-stopping">
+								Đang dừng
+							</span>
+						) : null}
+						{run.blockedCount > 0 ? <span className="text-warning">{run.blockedCount} bị chặn</span> : null}
+						{remainingText ? (
+							<span
+								className="inline-flex items-center gap-1 text-muted-foreground tabular-nums"
+								data-testid="harness-full-auto-remaining"
+							>
+								<Clock className="size-3 shrink-0" aria-hidden="true" />
+								{remainingText}
+							</span>
+						) : null}
+						{runIntegrationLabel ? (
+							<span
+								className="max-w-36 truncate text-muted-foreground"
+								title={`Task tích hợp cuối: ${runIntegrationLabel}`}
+								data-testid="harness-full-auto-integration-summary"
+							>
+								· Tích hợp: {runIntegrationLabel}
+							</span>
+						) : null}
+					</>
+				) : null}
+				<PopoverTrigger asChild>
+					<Button
+						aria-label="Tùy chọn Full Auto"
+						className="h-6 w-6 px-0"
+						data-testid="harness-full-auto-trigger"
+						size="xs"
+						type="button"
+						variant="quiet"
+					>
+						<ChevronDown className="size-3.5 text-muted-foreground" aria-hidden="true" />
+					</Button>
+				</PopoverTrigger>
+			</div>
 			<PopoverContent align="end" className="w-80 p-3" data-testid="harness-full-auto-popover">
 				<div className="flex flex-col gap-2.5">
 					<div className="text-xs font-medium text-foreground">Chế độ Full Auto</div>
@@ -317,7 +336,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 						size="sm"
 						variant="secondary"
 						className="w-full justify-start"
-						disabled={start.isPending}
+						disabled={start.isPending || active}
 						onClick={handleStartUntilDone}
 						data-testid="harness-full-auto-until-done"
 					>
@@ -344,7 +363,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 							size="xs"
 							variant="secondary"
 							className="ml-auto"
-							disabled={start.isPending || !validHours}
+							disabled={start.isPending || active || !validHours}
 							onClick={handleStartTimed}
 							data-testid="harness-full-auto-timed-start"
 						>

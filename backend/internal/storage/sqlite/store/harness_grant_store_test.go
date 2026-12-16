@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -328,4 +329,94 @@ func TestHarnessGrantQADispatch_LINTBeforeQAEdges(t *testing.T) {
 			t.Fatalf("expected HasPostApprovalRoundOnRevision=true while QA alive, got %v err=%v", hasRound, err)
 		}
 	})
+}
+
+func TestHarnessGrantAutoFillOLAndLiveExecutorModelSync(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	seedProject(t, s, "proj-sync")
+	rec := sampleRecord("proj-sync")
+	created, err := s.CreateSession(ctx, rec)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	sid := created.ID
+
+	// Direct ValidatePhase2 on struct must still reject empty ownerOlId.
+	if err := (sqlitestore.HarnessGrant{
+		Scope: "backend/internal", Role: "EXECUTOR", Model: "gemini-4-hydrogen-medium", Phase: "PHASE_2",
+	}).ValidatePhase2(); !errors.Is(err, sqlitestore.ErrHarnessGrantIncomplete) {
+		t.Fatalf("expected direct ValidatePhase2 to reject empty ownerOlId, got %v", err)
+	}
+
+	// Upsert PENDING_APPROVAL grant with stale model and empty ownerOlId/role.
+	if _, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID: sid,
+		Scope:     "backend/internal/httpd",
+		Role:      "",
+		Model:     "gpt-6.2-sol",
+		OwnerOLID: "",
+		Phase:     sqlitestore.HarnessPhase2,
+	}); err != nil {
+		t.Fatalf("upsert grant: %v", err)
+	}
+
+	// Switch live Settings EXECUTOR role config to agy / gemini-4-hydrogen-medium.
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeApp,
+		Role:      "EXECUTOR",
+		Provider:  "agy",
+		Model:     "gemini-4-hydrogen-medium",
+		Effort:    "medium",
+	}); err != nil {
+		t.Fatalf("upsert role config: %v", err)
+	}
+
+	// Pending Grant reads/lists must reflect live EXECUTOR model without locking yet.
+	got, err := s.GetHarnessGrant(ctx, sid)
+	if err != nil {
+		t.Fatalf("GetHarnessGrant: %v", err)
+	}
+	if got.Model != "gemini-4-hydrogen-medium" || got.Role != "EXECUTOR" || len(got.LockedRoleConfigs) != 0 {
+		t.Fatalf("expected live synced model & unlocked pending grant, got %+v", got)
+	}
+	listed, err := s.ListHarnessGrants(ctx)
+	if err != nil || len(listed) != 1 || listed[0].Model != "gemini-4-hydrogen-medium" {
+		t.Fatalf("expected ListHarnessGrants to sync pending model, got %+v err=%v", listed, err)
+	}
+
+	// Approve with empty ownerOlId must auto-fill OL-YYYY-MM-DD-<sessionId> and lock role configs.
+	approved, err := s.ApproveHarnessGrant(ctx, sid, "ok")
+	if err != nil {
+		t.Fatalf("ApproveHarnessGrant: %v", err)
+	}
+	if approved.ApprovalStatus != sqlitestore.HarnessGrantApproved {
+		t.Fatalf("expected APPROVED_WAITING_RUN, got %s", approved.ApprovalStatus)
+	}
+	if !strings.HasPrefix(approved.OwnerOLID, "OL-") {
+		t.Fatalf("expected auto-generated OL- prefix, got %q", approved.OwnerOLID)
+	}
+	if approved.Model != "gemini-4-hydrogen-medium" {
+		t.Fatalf("expected approved model gemini-4-hydrogen-medium, got %q", approved.Model)
+	}
+	if locked, ok := approved.LockedRoleConfig("EXECUTOR"); !ok || locked.Provider != "agy" || locked.Model != "gemini-4-hydrogen-medium" {
+		t.Fatalf("expected locked EXECUTOR role config, got ok=%v cfg=%+v", ok, locked)
+	}
+
+	// Subsequent Settings change must NOT mutate an already-approved/locked Grant.
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeApp,
+		Role:      "EXECUTOR",
+		Provider:  "codex",
+		Model:     "gpt-9.9",
+	}); err != nil {
+		t.Fatalf("update role config: %v", err)
+	}
+	reloaded, err := s.GetHarnessGrant(ctx, sid)
+	if err != nil {
+		t.Fatalf("reload approved grant: %v", err)
+	}
+	if reloaded.Model != "gemini-4-hydrogen-medium" {
+		t.Fatalf("expected approved grant to keep locked model, got %q", reloaded.Model)
+	}
 }

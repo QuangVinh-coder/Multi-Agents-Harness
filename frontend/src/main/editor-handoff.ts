@@ -1,6 +1,6 @@
 import { terminalCommand, LINUX_TERMINAL_LAUNCHERS } from "./terminal-command";
 import { createHash } from "node:crypto";
-import { closeSync, constants, openSync, readSync, statSync } from "node:fs";
+import { constants, open, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import {
 	isEditorId,
@@ -108,10 +108,10 @@ export type EditorHandoffDeps = {
 	readIcon?: (appPath: string) => Promise<string>;
 	/** Registered macOS shell apps that accept folder-open events. */
 	discoverTerminalApps?: () => Promise<MacTerminalApp[]>;
-	isExecutable?: (candidatePath: string) => boolean;
-	isDirectory?: (candidatePath: string) => boolean;
+	isExecutable?: (candidatePath: string) => boolean | Promise<boolean>;
+	isDirectory?: (candidatePath: string) => boolean | Promise<boolean>;
 	/** Reads the first bytes of a file as text, or undefined when unreadable. */
-	readFileHead?: (candidatePath: string) => string | undefined;
+	readFileHead?: (candidatePath: string) => (string | undefined) | Promise<string | undefined>;
 	logError?: (message: string, error: unknown) => void;
 };
 
@@ -126,38 +126,43 @@ export type EditorHandoff = {
 	copyWorkspacePath(sessionId: string): Promise<void>;
 };
 
-function defaultIsExecutable(candidatePath: string, platform: Platform): boolean {
+type IsExecutableFn = (candidatePath: string) => boolean | Promise<boolean>;
+type IsDirectoryFn = (candidatePath: string) => boolean | Promise<boolean>;
+type ReadFileHeadFn = (candidatePath: string) => (string | undefined) | Promise<string | undefined>;
+
+async function defaultIsExecutable(candidatePath: string, platform: Platform): Promise<boolean> {
 	try {
-		const stat = statSync(candidatePath);
-		return stat.isFile() && (platform === "win32" || (stat.mode & constants.X_OK) !== 0);
+		const info = await stat(candidatePath);
+		return info.isFile() && (platform === "win32" || (info.mode & constants.X_OK) !== 0);
 	} catch {
 		return false;
 	}
 }
 
-function defaultReadFileHead(candidatePath: string): string | undefined {
-	let fd: number | undefined;
+async function defaultReadFileHead(candidatePath: string): Promise<string | undefined> {
+	let handle: FileHandle | undefined;
 	try {
-		fd = openSync(candidatePath, "r");
+		handle = await open(candidatePath, "r");
 		const buffer = Buffer.alloc(4096);
-		return buffer.toString("utf8", 0, readSync(fd, buffer, 0, buffer.length, 0));
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+		return buffer.toString("utf8", 0, bytesRead);
 	} catch {
 		return undefined;
 	} finally {
-		if (fd !== undefined) closeSync(fd);
+		await handle?.close().catch(() => undefined);
 	}
 }
 
 // The Cursor Agent CLI installer puts a `cursor` shim in ~/.local/bin. Without
 // the Cursor IDE it only runs `cursor agent` and exits 1 for anything else, so
 // it must not count as an installed editor.
-function isCursorAgentShim(candidatePath: string, readFileHead: (candidatePath: string) => string | undefined): boolean {
-	return readFileHead(candidatePath)?.includes("No Cursor IDE installation found") === true;
+async function isCursorAgentShim(candidatePath: string, readFileHead: ReadFileHeadFn): Promise<boolean> {
+	return (await readFileHead(candidatePath))?.includes("No Cursor IDE installation found") === true;
 }
 
-function defaultIsDirectory(candidatePath: string): boolean {
+async function defaultIsDirectory(candidatePath: string): Promise<boolean> {
 	try {
-		return statSync(candidatePath).isDirectory();
+		return (await stat(candidatePath)).isDirectory();
 	} catch {
 		return false;
 	}
@@ -215,24 +220,37 @@ function commandSearchDirs(platform: Platform, env: NodeJS.ProcessEnv): string[]
 	return fromPath;
 }
 
-function resolveOnPath(
+async function resolveOnPath(
 	command: string,
 	platform: Platform,
 	env: NodeJS.ProcessEnv,
-	isExecutable: (candidatePath: string) => boolean,
-	skip?: (candidatePath: string) => boolean,
-): string | undefined {
+	isExecutable: IsExecutableFn,
+	skip?: (candidatePath: string) => boolean | Promise<boolean>,
+): Promise<string | undefined> {
 	for (const directory of commandSearchDirs(platform, env)) {
 		for (const name of executableNames(command, platform, env)) {
 			const candidatePath = pathAPI(platform).join(directory, name);
-			if (isExecutable(candidatePath) && !skip?.(candidatePath)) return candidatePath;
+			if ((await isExecutable(candidatePath)) && !(await skip?.(candidatePath))) return candidatePath;
 		}
 	}
 	return undefined;
 }
 
-function resolveTerminalEditor(editorCommand: string, deps: EditorHandoffDeps, isExecutable: (candidatePath: string) => boolean): ResolvedCommand | undefined {
-	const resolve = (target: string) => terminalCommand([editorCommand, target], deps.platform, deps.env, isExecutable);
+async function resolveTerminalEditor(editorCommand: string, deps: EditorHandoffDeps, isExecutable: IsExecutableFn): Promise<ResolvedCommand | undefined> {
+	let syncIsExecutable: (candidatePath: string) => boolean = () => false;
+	if (deps.platform === "linux") {
+		let foundLauncher: string | undefined;
+		for (const launcher of LINUX_TERMINAL_LAUNCHERS) {
+			const resolved = await resolveOnPath(launcher.command, deps.platform, deps.env, isExecutable);
+			if (resolved) {
+				foundLauncher = resolved;
+				break;
+			}
+		}
+		if (!foundLauncher) return undefined;
+		syncIsExecutable = (candidatePath: string) => candidatePath === foundLauncher;
+	}
+	const resolve = (target: string) => terminalCommand([editorCommand, target], deps.platform, deps.env, syncIsExecutable);
 	const spec = resolve(".");
 	return spec
 		? {
@@ -262,41 +280,51 @@ function winInstallDirsFor(candidate: EditorCandidate, env: NodeJS.ProcessEnv): 
 	return dirs;
 }
 
-function resolveInDirs(
+async function resolveInDirs(
 	command: string,
 	platform: Platform,
 	env: NodeJS.ProcessEnv,
 	dirs: readonly string[],
-	isExecutable: (candidatePath: string) => boolean,
-): string | undefined {
+	isExecutable: IsExecutableFn,
+): Promise<string | undefined> {
 	for (const directory of dirs) {
 		for (const name of executableNames(command, platform, env)) {
 			const candidatePath = pathAPI(platform).join(directory, name);
-			if (isExecutable(candidatePath)) return candidatePath;
+			if (await isExecutable(candidatePath)) return candidatePath;
 		}
 	}
 	return undefined;
 }
 
-function resolveEditor(
+async function resolveEditor(
 	candidate: EditorCandidate,
 	deps: EditorHandoffDeps,
-	isExecutable: (candidatePath: string) => boolean,
-	isDirectory: (candidatePath: string) => boolean,
-	readFileHead: (candidatePath: string) => string | undefined,
-): ResolvedCommand | undefined {
+	isExecutable: IsExecutableFn,
+	isDirectory: IsDirectoryFn,
+	readFileHead: ReadFileHeadFn,
+): Promise<ResolvedCommand | undefined> {
 	for (const command of candidate.commands) {
 		// Keep scanning PATH past the agent shim: a real Cursor CLI may follow it.
 		const skip = candidate.id === "cursor" ? (candidatePath: string) => isCursorAgentShim(candidatePath, readFileHead) : undefined;
-		const resolved = resolveOnPath(command, deps.platform, deps.env, isExecutable, skip);
+		const resolved = await resolveOnPath(command, deps.platform, deps.env, isExecutable, skip);
 		if (resolved) {
 			if (candidate.requiresTerminal) {
-				const terminal = resolveTerminalEditor(resolved, deps, isExecutable);
+				const terminal = await resolveTerminalEditor(resolved, deps, isExecutable);
 				return terminal ? { ...terminal, iconPath: resolved } : undefined;
 			}
-			const appPath = deps.platform === "darwin" ? (candidate.macApps ?? []).flatMap((name) =>
-				["/Applications", path.posix.join(deps.homeDir, "Applications")].map((root) => path.posix.join(root, `${name}.app`)),
-			).find(isDirectory) : undefined;
+			let appPath: string | undefined;
+			if (deps.platform === "darwin") {
+				for (const name of candidate.macApps ?? []) {
+					for (const root of ["/Applications", path.posix.join(deps.homeDir, "Applications")]) {
+						const candidateApp = path.posix.join(root, `${name}.app`);
+						if (await isDirectory(candidateApp)) {
+							appPath = candidateApp;
+							break;
+						}
+					}
+					if (appPath) break;
+				}
+			}
 			return {
 				command: resolved,
 				iconPath: appPath ?? resolved,
@@ -311,7 +339,7 @@ function resolveEditor(
 	if (deps.platform === "win32") {
 		const installDirs = winInstallDirsFor(candidate, deps.env);
 		for (const command of candidate.commands) {
-			const resolved = resolveInDirs(command, deps.platform, deps.env, installDirs, isExecutable);
+			const resolved = await resolveInDirs(command, deps.platform, deps.env, installDirs, isExecutable);
 			if (resolved) return {
 				command: resolved, iconPath: resolved,
 				argsForFile: (filePath) => [...(candidate.fileArgs ?? []), filePath],
@@ -322,7 +350,7 @@ function resolveEditor(
 	if (deps.platform !== "darwin") return undefined;
 	for (const appName of candidate.macApps ?? []) {
 		for (const root of ["/Applications", path.posix.join(deps.homeDir, "Applications")]) {
-			if (isDirectory(path.posix.join(root, `${appName}.app`))) {
+			if (await isDirectory(path.posix.join(root, `${appName}.app`))) {
 				return {
 					command: "/usr/bin/open",
 					iconPath: path.posix.join(root, `${appName}.app`),
@@ -337,10 +365,10 @@ function resolveEditor(
 	return undefined;
 }
 
-function resolveTerminal(
+async function resolveTerminal(
 	deps: EditorHandoffDeps,
-	isExecutable: (candidatePath: string) => boolean,
-): { target: OpenTarget; command: ResolvedCommand } | undefined {
+	isExecutable: IsExecutableFn,
+): Promise<{ target: OpenTarget; command: ResolvedCommand } | undefined> {
 	if (deps.platform === "darwin") {
 		return {
 			target: { id: "terminal", name: "Terminal", kind: "terminal" },
@@ -355,7 +383,7 @@ function resolveTerminal(
 		// The launcher detaches with null stdio, so a bare cmd.exe exits at once.
 		// start gives the prompt its own console; it inherits the launch cwd, so
 		// the workspace path never passes through cmd.exe parsing (e.g. %TEMP%).
-		const spec = terminalCommand([deps.env.ComSpec || deps.env.COMSPEC || "cmd.exe"], deps.platform, deps.env, isExecutable)!;
+		const spec = terminalCommand([deps.env.ComSpec || deps.env.COMSPEC || "cmd.exe"], deps.platform, deps.env, () => false)!;
 		return {
 			target: { id: "terminal", name: "Command Prompt", kind: "terminal" },
 			command: {
@@ -365,7 +393,7 @@ function resolveTerminal(
 		};
 	}
 	for (const launcher of LINUX_TERMINAL_LAUNCHERS) {
-		const resolved = resolveOnPath(launcher.command, deps.platform, deps.env, isExecutable);
+		const resolved = await resolveOnPath(launcher.command, deps.platform, deps.env, isExecutable);
 		if (resolved) {
 			return {
 				target: { id: "terminal", name: "Terminal", kind: "terminal" },
@@ -397,15 +425,15 @@ const TERMINAL_CANDIDATES: {
 	{ id: "windows-terminal", name: "Windows Terminal", command: "wt", platforms: ["win32"], args: (dir) => ["-d", dir] },
 ];
 
-function resolveInstalledTerminals(
+async function resolveInstalledTerminals(
 	deps: EditorHandoffDeps,
-	isExecutable: (candidatePath: string) => boolean,
-	isDirectory: (candidatePath: string) => boolean,
+	isExecutable: IsExecutableFn,
+	isDirectory: IsDirectoryFn,
 	macApps: MacTerminalApp[],
-): { target: OpenTarget; command: ResolvedCommand }[] {
+): Promise<{ target: OpenTarget; command: ResolvedCommand }[]> {
 	const claimedApps = new Set<string>();
-	const known = TERMINAL_CANDIDATES.flatMap((candidate) => {
-		if (!candidate.platforms.includes(deps.platform)) return [];
+	const knownResults = await Promise.all(TERMINAL_CANDIDATES.map(async (candidate) => {
+		if (!candidate.platforms.includes(deps.platform)) return null;
 		const target: OpenTarget = { id: candidate.id, name: candidate.name, kind: "terminal" };
 		if (deps.platform === "darwin" && candidate.macApp) {
 			const registered = macApps.filter((app) => path.posix.basename(app.appPath) === `${candidate.macApp}.app`);
@@ -414,41 +442,87 @@ function resolveInstalledTerminals(
 				...["/Applications", path.posix.join(deps.homeDir, "Applications")].map((root) => path.posix.join(root, `${candidate.macApp}.app`)),
 			];
 			for (const appPath of appPaths) {
-				if (!isDirectory(appPath)) continue;
-				for (const app of registered) claimedApps.add(app.appPath);
-				claimedApps.add(appPath);
+				if (!(await isDirectory(appPath))) continue;
 				const iconDataUrl = registered.find((app) => app.appPath === appPath)?.iconDataUrl;
 				if (iconDataUrl) target.iconDataUrl = iconDataUrl;
-				return [{ target, command: {
-					command: "/usr/bin/open",
-					iconPath: appPath,
-					// Ghostty and iTerm set the surface directory from folder-open
-					// events, including when already running. Other apps use CLI flags.
-					argsForWorkspace: (dir: string) => candidate.id === "iterm2" || candidate.id === "ghostty"
-						? ["-a", appPath, dir]
-						: ["-n", "-a", appPath, "--args", ...candidate.args(dir)],
-				} }];
+				return {
+					entry: {
+						target,
+						command: {
+							command: "/usr/bin/open",
+							iconPath: appPath,
+							// Ghostty and iTerm set the surface directory from folder-open
+							// events, including when already running. Other apps use CLI flags.
+							argsForWorkspace: (dir: string) => candidate.id === "iterm2" || candidate.id === "ghostty"
+								? ["-a", appPath, dir]
+								: ["-n", "-a", appPath, "--args", ...candidate.args(dir)],
+						},
+					},
+					claimed: [...registered.map((app) => app.appPath), appPath],
+				};
 			}
 			// Ghostty's native macOS app must launch through Launch Services.
-			if (candidate.id === "ghostty" || candidate.id === "iterm2") return [];
+			if (candidate.id === "ghostty" || candidate.id === "iterm2") return null;
 		}
-		const command = candidate.command && resolveOnPath(candidate.command, deps.platform, deps.env, isExecutable);
-		return command ? [{ target, command: { command, argsForWorkspace: candidate.args } }] : [];
-	});
+		const command = candidate.command ? await resolveOnPath(candidate.command, deps.platform, deps.env, isExecutable) : undefined;
+		return command ? { entry: { target, command: { command, argsForWorkspace: candidate.args } }, claimed: [] as string[] } : null;
+	}));
+	const known: { target: OpenTarget; command: ResolvedCommand }[] = [];
+	for (const result of knownResults) {
+		if (!result) continue;
+		known.push(result.entry);
+		for (const appPath of result.claimed) claimedApps.add(appPath);
+	}
 	const claimedBundleIds = new Set(["com.apple.terminal"]);
-	const discovered = macApps.flatMap((app) => {
-		if (claimedBundleIds.has(app.bundleId.toLowerCase()) || claimedApps.has(app.appPath) || !isDirectory(app.appPath)) return [];
+	const discovered: { target: OpenTarget; command: ResolvedCommand }[] = [];
+	for (const app of macApps) {
+		if (claimedBundleIds.has(app.bundleId.toLowerCase()) || claimedApps.has(app.appPath) || !(await isDirectory(app.appPath))) continue;
 		claimedApps.add(app.appPath);
 		claimedBundleIds.add(app.bundleId.toLowerCase());
 		// An opaque stable ID crosses IPC; installation paths remain in main.
 		const id: TerminalId = `terminal-app:${createHash("sha256").update(app.bundleId.toLowerCase()).digest("hex")}`;
-		return [{ target: { id, name: app.name, kind: "terminal" as const, ...(app.iconDataUrl ? { iconDataUrl: app.iconDataUrl } : {}) }, command: {
-			command: "/usr/bin/open",
-			iconPath: app.appPath,
-			argsForWorkspace: (dir: string) => ["-a", app.appPath, dir],
-		} }];
-	});
+		discovered.push({
+			target: { id, name: app.name, kind: "terminal" as const, ...(app.iconDataUrl ? { iconDataUrl: app.iconDataUrl } : {}) },
+			command: {
+				command: "/usr/bin/open",
+				iconPath: app.appPath,
+				argsForWorkspace: (dir: string) => ["-a", app.appPath, dir],
+			},
+		});
+	}
 	return [...known, ...discovered.sort((a, b) => a.target.name.localeCompare(b.target.name))];
+}
+
+const TARGET_CACHE_TTL_MS = 60_000;
+
+function createCachedResolver<T>(ttlMs: number, loader: () => Promise<T>): (forceRefresh?: boolean) => Promise<T> {
+	let cached: { value: T; expiresAt: number } | undefined;
+	let inFlight: Promise<T> | undefined;
+	let generation = 0;
+
+	return (forceRefresh = false) => {
+		if (!forceRefresh && cached && Date.now() < cached.expiresAt) {
+			return Promise.resolve(cached.value);
+		}
+		if (forceRefresh) {
+			cached = undefined;
+			inFlight = undefined;
+			generation += 1;
+		}
+		if (!inFlight) {
+			const runGeneration = generation;
+			const run = loader().then((value) => {
+				if (generation === runGeneration) {
+					cached = { value, expiresAt: Date.now() + ttlMs };
+				}
+				return value;
+			}).finally(() => {
+				if (inFlight === run) inFlight = undefined;
+			});
+			inFlight = run;
+		}
+		return inFlight;
+	};
 }
 
 export function createEditorHandoff(deps: EditorHandoffDeps): EditorHandoff {
@@ -493,14 +567,20 @@ export function createEditorHandoff(deps: EditorHandoffDeps): EditorHandoff {
 		}
 		return terminalRefresh;
 	};
-	const resolveEditors = () => EDITOR_CANDIDATES.flatMap((candidate) => {
-		const command = resolveEditor(candidate, deps, isExecutable, isDirectory, readFileHead);
-		return command ? [{ target: { id: candidate.id, name: candidate.name, kind: "editor" } as OpenTarget, command }] : [];
+	const resolveEditors = createCachedResolver(TARGET_CACHE_TTL_MS, async () => {
+		const resolved = await Promise.all(EDITOR_CANDIDATES.map(async (candidate) => {
+			const command = await resolveEditor(candidate, deps, isExecutable, isDirectory, readFileHead);
+			return command ? { target: { id: candidate.id, name: candidate.name, kind: "editor" } as OpenTarget, command } : null;
+		}));
+		return resolved.filter((entry): entry is { target: OpenTarget; command: ResolvedCommand } => entry !== null);
 	});
-	const resolveTerminals = () => {
-		const terminal = resolveTerminal(deps, isExecutable);
-		return [...(terminal ? [terminal] : []), ...resolveInstalledTerminals(deps, isExecutable, isDirectory, macApps)];
-	};
+	const resolveTerminals = createCachedResolver(TARGET_CACHE_TTL_MS, async () => {
+		const [terminal, installed] = await Promise.all([
+			resolveTerminal(deps, isExecutable),
+			resolveInstalledTerminals(deps, isExecutable, isDirectory, macApps),
+		]);
+		return [...(terminal ? [terminal] : []), ...installed];
+	});
 
 	const openTarget = async (target: OpenTarget, resolved: ResolvedCommand | undefined, directory: string, revealPath?: string) => {
 		try {
@@ -580,20 +660,20 @@ export function createEditorHandoff(deps: EditorHandoffDeps): EditorHandoff {
 				return;
 			}
 			if (!isEditorId(input.editorId)) throw new Error("That editor is not supported.");
-			const editor = resolveEditors().find(({ target }) => target.id === input.editorId);
+			const editor = (await resolveEditors()).find(({ target }) => target.id === input.editorId);
 			if (!editor) throw new Error("That editor is not installed. Choose another option.");
 			// Batch shims and terminal editors use cmd.exe, which expands percent variables even in quotes.
 			const command = editor.command.command;
 			if (deps.platform === "win32" && /[%!"]/.test(realTarget) && (/\.(?:cmd|bat)$/i.test(command) || api.basename(command).toLowerCase() === "cmd.exe")) {
 				throw new Error("That path cannot be passed safely to this editor launcher.");
 			}
-			const cwd = isDirectory(realTarget) ? realTarget : api.dirname(realTarget);
+			const cwd = (await isDirectory(realTarget)) ? realTarget : api.dirname(realTarget);
 			await deps.launch(editor.command.command, (editor.command.argsForFile ?? editor.command.argsForWorkspace)(realTarget), cwd);
 		},
 		async getState(sessionId, options) {
-			if (options?.refreshTerminals === true) await refreshTerminals();
-			const editors = resolveEditors();
-			const terminals = resolveTerminals();
+			const refresh = options?.refreshTerminals === true;
+			if (refresh) await refreshTerminals();
+			const [editors, terminals] = await Promise.all([resolveEditors(), resolveTerminals(refresh)]);
 			// Linux's generic launcher may be the same binary (or an alternatives
 			// symlink) as a named terminal. Show it only as a fallback in the menu;
 			// the generic target remains available to existing shortcut/artifact callers.
@@ -633,12 +713,13 @@ export function createEditorHandoff(deps: EditorHandoffDeps): EditorHandoff {
 		},
 
 		async getEditors() {
-			return { editors: resolveEditors().map(({ target }) => target), preferredEditorId: await deps.readPreference() };
+			const [editors, preferredEditorId] = await Promise.all([resolveEditors(), deps.readPreference()]);
+			return { editors: editors.map(({ target }) => target), preferredEditorId };
 		},
 
 		async setPreferredEditor(editorId) {
 			if (!isEditorId(editorId)) throw new Error("That editor is not supported.");
-			if (!resolveEditors().some(({ target }) => target.id === editorId)) {
+			if (!(await resolveEditors()).some(({ target }) => target.id === editorId)) {
 				throw new Error("That editor is not installed. Choose another option.");
 			}
 			await deps.writePreference(editorId);
@@ -653,8 +734,16 @@ export function createEditorHandoff(deps: EditorHandoffDeps): EditorHandoff {
 			if (input.targetId && input.targetId !== "file-manager" && !isTerminalId(input.targetId) && !isEditorId(input.targetId)) {
 				throw new Error("That open target is not supported.");
 			}
-			const entry = targetId === "file-manager" ? undefined
-				: (isTerminalId(targetId) ? resolveTerminals() : resolveEditors()).find(({ target }) => target.id === targetId);
+			let entry = targetId === "file-manager" ? undefined
+				: (await (isTerminalId(targetId) ? resolveTerminals() : resolveEditors())).find(({ target }) => target.id === targetId);
+			if (entry) {
+				const stillPresent = entry.command.command === "/usr/bin/open" && entry.command.iconPath
+					? await isDirectory(entry.command.iconPath)
+					: await isExecutable(entry.command.command);
+				if (!stillPresent) {
+					entry = (await (isTerminalId(targetId) ? resolveTerminals(true) : resolveEditors(true))).find(({ target }) => target.id === targetId);
+				}
+			}
 			const target = targetId === "file-manager" ? fileManager : entry?.target;
 			if (!target) {
 				if (isEditorId(targetId)) throw new Error("That editor is not installed. Choose another option.");
@@ -673,7 +762,9 @@ export function createEditorHandoff(deps: EditorHandoffDeps): EditorHandoff {
 			if (input.targetId !== "file-manager" && input.targetId !== "terminal") {
 				throw new Error("That open target is not supported.");
 			}
-			const terminal = input.targetId === "terminal" ? resolveTerminal(deps, isExecutable) : undefined;
+			const terminal = input.targetId === "terminal"
+				? (await resolveTerminals()).find(({ target }) => target.id === "terminal")
+				: undefined;
 			const target = input.targetId === "file-manager" ? fileManager : terminal?.target;
 			if (!target) throw new Error("That open target is not available.");
 			const artifactDir = await deps.resolveArtifactDir(sessionId);

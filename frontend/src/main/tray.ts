@@ -67,6 +67,10 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
 	let lastAwake = false;
 	let locale = options.locale;
 	let catalog = catalogFor(locale);
+	let lastIconKey: "awake" | "default" | undefined;
+	let lastTitle: string | undefined;
+	let lastTooltip: string | undefined;
+	let lastMenuKey: string | undefined;
 
 	const t = (key: MessageKey, vars?: Record<string, string | number>): string => {
 		const raw = catalog[key] ?? key;
@@ -90,12 +94,25 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
 	const render = () => {
 		const count = sessions.length;
 		// A compact drawn cup stays legible without relying on font glyph sizing.
-		tray.setImage(lastAwake ? awakeIcon : icon);
-		tray.setTitle([lastAwake && awake === null ? "?" : "", count > 0 ? String(count) : ""].filter(Boolean).join(" "));
+		const nextIconKey = lastAwake ? "awake" : "default";
+		if (nextIconKey !== lastIconKey) {
+			tray.setImage(lastAwake ? awakeIcon : icon);
+			lastIconKey = nextIconKey;
+		}
+		const nextTitle = [lastAwake && awake === null ? "?" : "", count > 0 ? String(count) : ""].filter(Boolean).join(" ");
+		if (nextTitle !== lastTitle) {
+			tray.setTitle(nextTitle);
+			lastTitle = nextTitle;
+		}
 		const awakeLabel = awake === true ? t("tray.awakeActive") : awake === null && lastAwake ? t("tray.awakeUnknown") : "";
-		tray.setToolTip([count > 0 ? tPlural("tray.attentionTooltip", count) : "Orchestrator", awakeLabel].filter(Boolean).join(" — "));
+		const nextTooltip = [count > 0 ? tPlural("tray.attentionTooltip", count) : "Orchestrator", awakeLabel].filter(Boolean).join(" — ");
+		if (nextTooltip !== lastTooltip) {
+			tray.setToolTip(nextTooltip);
+			lastTooltip = nextTooltip;
+		}
 
 		const items: MenuItemConstructorOptions[] = [];
+		let orderedTargets: string[] = [];
 		if (awakeLabel) {
 			items.push({ label: awakeLabel, enabled: false }, { type: "separator" });
 		}
@@ -105,6 +122,7 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
 			const ordered = [...sessions].sort(
 				(a, b) => zoneRank[a.zone] - zoneRank[b.zone] || a.title.localeCompare(b.title),
 			);
+			orderedTargets = ordered.map((s) => `${s.projectId}\0${s.sessionId}`);
 			const visible = ordered.slice(0, MAX_MENU_SESSIONS);
 			const overflow = ordered.slice(MAX_MENU_SESSIONS);
 
@@ -125,7 +143,11 @@ export function createTrayController(options: TrayControllerOptions): TrayContro
 		items.push({ type: "separator" });
 		items.push({ label: t("tray.show"), click: () => options.focusWindow() });
 		items.push({ label: t("tray.quit"), click: () => options.quitCompletely() });
-		tray.setContextMenu(Menu.buildFromTemplate(items));
+		const nextMenuKey = JSON.stringify({ items, orderedTargets });
+		if (nextMenuKey !== lastMenuKey) {
+			tray.setContextMenu(Menu.buildFromTemplate(items));
+			lastMenuKey = nextMenuKey;
+		}
 	};
 
 	render();

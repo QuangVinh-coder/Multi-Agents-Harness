@@ -66,8 +66,24 @@ import { MovedHereNote } from "./MovedHereNote";
 import { MovedToCloudNote } from "./MovedToCloudNote";
 import { useSessionContentExpired } from "../stores/content-expired-sessions-store";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
-import { effectiveReviewStage, formatHarnessReviewBlocker, type HarnessGrant, type HarnessReviewSnapshot } from "../lib/harness-grant-api";
+import {
+	effectiveReviewStage,
+	formatHarnessQaFailStatus,
+	formatHarnessReviewBlocker,
+	isHarnessBlockerDisplayStatus,
+	qaFailReason,
+	type HarnessGrant,
+	type HarnessReviewSnapshot,
+} from "../lib/harness-grant-api";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
+
+function isWaitingOnTaskDisplayStatus(displayStatus?: string): boolean {
+	return Boolean(
+		displayStatus?.startsWith("Chờ ") &&
+			!displayStatus.startsWith("Chờ duyệt") &&
+			!displayStatus.startsWith("Chờ thao tác"),
+	);
+}
 
 function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessReviewSnapshot, displayStatus?: string, activityState?: string) {
 	if (displayStatus === "Chờ duyệt (Accept)") {
@@ -107,7 +123,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				return {
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
-					label: "Cần kiểm lại",
+					label: "Cần kiểm lại · mã thay đổi",
 					tone: "var(--color-status-in-review)",
 				};
 			case "CTO_ARBITRATION":
@@ -115,7 +131,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				return {
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
-					label: displayStatus?.trim() || stage,
+					label: displayStatus?.trim() || formatHarnessQaFailStatus(qaFailReason(review, stage)),
 					tone: "var(--color-status-in-review)",
 				};
 			case "QA_PASS":
@@ -129,8 +145,26 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				return undefined;
 		}
 	})();
+	const blockerPresentation = isHarnessBlockerDisplayStatus(displayStatus)
+		? {
+				className: "text-status-in-review",
+				indicatorClassName: "bg-status-in-review",
+				label: displayStatus!.trim(),
+				tone: "var(--color-status-in-review)",
+			}
+		: undefined;
+	const waitingTaskPresentation = isWaitingOnTaskDisplayStatus(displayStatus)
+		? {
+				className: "text-status-idle",
+				indicatorClassName: "bg-status-idle",
+				label: displayStatus!.trim(),
+				tone: "var(--color-status-idle)",
+			}
+		: undefined;
 	if (!grant) {
 		if (stagePresentation) return stagePresentation;
+		if (blockerPresentation) return blockerPresentation;
+		if (waitingTaskPresentation) return waitingTaskPresentation;
 		if (displayStatus?.startsWith("Chờ ")) {
 			return {
 				className: "text-status-in-review",
@@ -146,6 +180,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 			if (stage === "NEEDS_YOU") {
 				return stagePresentation;
 			}
+			if (blockerPresentation) return blockerPresentation;
 			if (activityState === "active") {
 				return {
 					className: "text-status-working",
@@ -157,7 +192,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 			return {
 				className: "text-status-in-review",
 				indicatorClassName: "bg-status-in-review",
-				label: "Chờ duyệt Harness",
+				label: "Chờ duyệt Harness · Owner",
 				tone: "var(--color-status-in-review)",
 			};
 		case "REJECTED":
@@ -170,6 +205,8 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 		case "APPROVED_WAITING_RUN":
 		case "RUNNING": {
 			if (stagePresentation) return stagePresentation;
+			if (blockerPresentation) return blockerPresentation;
+			if (waitingTaskPresentation) return waitingTaskPresentation;
 			if (displayStatus?.startsWith("Chờ ")) {
 				return {
 					className: "text-status-in-review",

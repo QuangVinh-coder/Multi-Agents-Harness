@@ -340,6 +340,9 @@ describe("HarnessFullAutoButton", () => {
 			if (url.endsWith("/api/v1/harness/grants") && method === "GET") {
 				return createJsonResponse({ grants: mockGrants });
 			}
+			if (url.endsWith("/api/v1/harness/reviews") && method === "GET") {
+				return createJsonResponse({ reviews: Object.values(mockReviews) });
+			}
 			const reviewMatch = url.match(/\/api\/v1\/sessions\/([^/]+)\/harness-review$/);
 			if (reviewMatch && method === "GET") {
 				const review = mockReviews[decodeURIComponent(reviewMatch[1] ?? "")];
@@ -397,6 +400,36 @@ describe("HarnessFullAutoButton", () => {
 		vi.useRealTimers();
 		globalThis.EventSource = originalEventSource;
 		globalThis.fetch = originalFetch;
+	});
+
+	it("toggles Full Auto ON and OFF in one click via the switch", async () => {
+		renderWithQueryClient();
+
+		const toggle = await screen.findByTestId("harness-full-auto-switch");
+		expect(toggle).toHaveAttribute("role", "switch");
+		expect(toggle).toHaveAttribute("aria-checked", "false");
+
+		fireEvent.click(toggle);
+
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/start",
+				expect.objectContaining({
+					method: "POST",
+					body: JSON.stringify({ mode: "until_done" }),
+				}),
+			);
+		});
+		expect(await screen.findByTestId("harness-full-auto-progress")).toHaveTextContent("1/4");
+		expect(screen.getByTestId("harness-full-auto-switch")).toHaveAttribute("aria-checked", "true");
+
+		fireEvent.click(screen.getByTestId("harness-full-auto-switch"));
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/stop",
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
 	});
 
 	it("opens idle menu with 2 choices, default 8h, and role summary", async () => {
@@ -502,9 +535,10 @@ describe("HarnessFullAutoButton", () => {
 		expect(afterRemaining).toMatch(/^01:(29:5\d|30:0[0-2])$/);
 		expect(afterRemaining).not.toBe(initialRemaining);
 
-		const stopButton = screen.getByTestId("harness-full-auto-stop");
-		expect(stopButton).not.toBeDisabled();
-		fireEvent.click(stopButton);
+		const toggleSwitch = screen.getByTestId("harness-full-auto-switch");
+		expect(toggleSwitch).toHaveAttribute("aria-checked", "true");
+		expect(toggleSwitch).not.toBeDisabled();
+		fireEvent.click(toggleSwitch);
 
 		await waitFor(() => {
 			expect(fetchSpy).toHaveBeenCalledWith(
@@ -513,9 +547,9 @@ describe("HarnessFullAutoButton", () => {
 			);
 		});
 		await waitFor(() => {
-			expect(screen.getByTestId("harness-full-auto-stop")).toBeDisabled();
+			expect(screen.getByTestId("harness-full-auto-switch")).toBeDisabled();
 		});
-		expect(screen.getByTestId("harness-full-auto-stop")).toHaveTextContent("Đang dừng");
+		expect(screen.getByTestId("harness-full-auto-stopping")).toHaveTextContent("Đang dừng");
 	});
 
 	it("updates live on harness_full_auto_updated SSE event", async () => {
@@ -648,7 +682,7 @@ describe("applyHarnessGrantToSession blocker and waiting projection", () => {
 		const projected = applyHarnessGrantToSession(baseSession, undefined, review);
 		expect(projected.kanbanColumn).toBe("needs_review");
 		expect(projected.status).toBe("needs_input");
-		expect(projected.displayStatus).toBe("Needs you · missing connector github-pat");
+		expect(projected.displayStatus).toBe("Thiếu cấu hình/quyền · Owner · missing connector github-pat");
 
 		const qaReason = "Owner cần cấp tài khoản staging";
 		review.state.needsYouReason = qaReason;

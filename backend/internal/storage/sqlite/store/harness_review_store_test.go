@@ -339,20 +339,20 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 		t.Fatalf("expected failed check in the Board reason, got %q", state.NeedsYouReason)
 	}
 
-	// New commit rev-2 must NOT reset lint_attempts.
+	// Same revision rev-1 across restarts must NOT reset lint_attempts.
 	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
 		SessionID: sessionID,
 		RunID:     "lint-2",
 		Stage:     sqlitestore.HarnessStageLint,
-		Revision:  "rev-2",
+		Revision:  "rev-1",
 		PID:       102,
 	}); err != nil {
-		t.Fatalf("acquire lint-2 on rev-2: %v", err)
+		t.Fatalf("acquire lint-2 on rev-1: %v", err)
 	}
 	state, err = s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
 		SessionID:        sessionID,
 		RunID:            "lint-2",
-		ExpectedRevision: "rev-2",
+		ExpectedRevision: "rev-1",
 		Status:           sqlitestore.HarnessRoundStatusLintFail,
 		LintDigest:       "digest-2",
 	})
@@ -360,15 +360,15 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 		t.Fatalf("complete lint-2: %v", err)
 	}
 	if state.LintAttempts != 2 {
-		t.Fatalf("expected lint_attempts=2 persisted across rev-2, got %+v", state)
+		t.Fatalf("expected lint_attempts=2 persisted across rev-1, got %+v", state)
 	}
 
-	// Even a 3rd lint fail caps lint_attempts at 2.
+	// Even a 3rd lint fail on same revision caps lint_attempts at 2.
 	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
 		SessionID: sessionID,
 		RunID:     "lint-3",
 		Stage:     sqlitestore.HarnessStageLint,
-		Revision:  "rev-3",
+		Revision:  "rev-1",
 		PID:       103,
 	}); err != nil {
 		t.Fatalf("acquire lint-3: %v", err)
@@ -376,7 +376,7 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 	state, err = s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
 		SessionID:        sessionID,
 		RunID:            "lint-3",
-		ExpectedRevision: "rev-3",
+		ExpectedRevision: "rev-1",
 		Status:           sqlitestore.HarnessRoundStatusLintFail,
 	})
 	if err != nil {
@@ -391,7 +391,7 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 		SessionID: sessionID,
 		RunID:     "qa-1",
 		Stage:     sqlitestore.HarnessStageQA,
-		Revision:  "rev-3",
+		Revision:  "rev-1",
 		PID:       201,
 	}); err != nil {
 		t.Fatalf("acquire qa-1: %v", err)
@@ -399,7 +399,7 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 	state, err = s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
 		SessionID:        sessionID,
 		RunID:            "qa-1",
-		ExpectedRevision: "rev-3",
+		ExpectedRevision: "rev-1",
 		Status:           sqlitestore.HarnessRoundStatusQAFail,
 		Summary:          "missing edge case",
 		Findings: []sqlitestore.HarnessReviewFinding{
@@ -441,7 +441,7 @@ func TestHarnessReviewStaleResultLintPersistenceAndEscalationCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get snapshot: %v", err)
 	}
-	if snap.State.CurrentRevision != "rev-4" || !snap.State.EscalationLocked || snap.State.LintAttempts != 2 {
+	if snap.State.CurrentRevision != "rev-4" || !snap.State.EscalationLocked || snap.State.LintAttempts != 0 {
 		t.Fatalf("unexpected snapshot state: %+v", snap.State)
 	}
 	if len(snap.Rounds) != 5 {
@@ -1715,4 +1715,99 @@ func TestHarnessReviewFencedPostQAChecks(t *testing.T) {
 			t.Fatalf("expected ErrHarnessStaleRun after NEEDS_YOU, got %v", err)
 		}
 	})
+}
+
+func TestHarnessReview_AcquireHarnessRunResetsLintAttemptsOnNewRevision(t *testing.T) {
+	ctx := context.Background()
+	s := newTestStore(t)
+	sid := seedHarnessReviewSession(t, s, "proj-lint-reset")
+
+	// Run 1 on rev-1 hits LintAttempts = 2 and LINT_FAIL.
+	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-1",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  "rev-1",
+		LintCmd:   "echo lint",
+		TestCmd:   "echo test",
+	}); err != nil {
+		t.Fatalf("acquire run-1: %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if _, err := s.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+			SessionID:            sid,
+			RunID:                "run-1",
+			NextStage:            sqlitestore.HarnessStageFix,
+			ExpectedRevision:     "rev-1",
+			PreviousRoundStatus:  sqlitestore.HarnessRoundStatusLintFail,
+			PreviousRoundSummary: "lint failed",
+			PreviousLintDigest:   "digest-1",
+		}); err != nil {
+			t.Fatalf("transition to FIX #%d: %v", i, err)
+		}
+		if i == 1 {
+			if _, err := s.TransitionHarnessStage(ctx, sqlitestore.TransitionHarnessStageInput{
+				SessionID:        sid,
+				RunID:            "run-1",
+				NextStage:        sqlitestore.HarnessStageLint,
+				ExpectedRevision: "rev-1",
+			}); err != nil {
+				t.Fatalf("transition back to LINT: %v", err)
+			}
+		}
+	}
+	if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-1",
+		ExpectedRevision: "rev-1",
+		Status:           sqlitestore.HarnessRoundStatusLintFail,
+		Summary:          "max lint attempts",
+		LintDigest:       "digest-1",
+	}); err != nil {
+		t.Fatalf("complete run-1: %v", err)
+	}
+
+	// Acquiring on the SAME revision rev-1 must preserve LintAttempts=2 and LastLintDigest.
+	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-2",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  "rev-1",
+	}); err != nil {
+		t.Fatalf("acquire run-2 same rev: %v", err)
+	}
+	snapSame, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	if err != nil {
+		t.Fatalf("snapshot same rev: %v", err)
+	}
+	if snapSame.State.LintAttempts != 2 || snapSame.State.LastLintDigest != "digest-1" {
+		t.Fatalf("expected preserved LintAttempts=2 and LastLintDigest=digest-1 on same rev, got %+v", snapSame.State)
+	}
+	if _, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-2",
+		ExpectedRevision: "rev-1",
+		Status:           sqlitestore.HarnessRoundStatusLintFail,
+		Summary:          "still failing on rev-1",
+		LintDigest:       "digest-1",
+	}); err != nil {
+		t.Fatalf("complete run-2: %v", err)
+	}
+
+	// Acquiring on a DIFFERENT revision rev-2 must reset LintAttempts=0 and LastLintDigest="".
+	if _, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID: sid,
+		RunID:     "run-3",
+		Stage:     sqlitestore.HarnessStageLint,
+		Revision:  "rev-2",
+	}); err != nil {
+		t.Fatalf("acquire run-3 new rev: %v", err)
+	}
+	snapNew, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	if err != nil {
+		t.Fatalf("snapshot new rev: %v", err)
+	}
+	if snapNew.State.LintAttempts != 0 || snapNew.State.LastLintDigest != "" {
+		t.Fatalf("expected reset LintAttempts=0 and LastLintDigest=\"\" on new rev, got %+v", snapNew.State)
+	}
 }

@@ -49,7 +49,7 @@ vi.mock("./host-clients", () => ({
 	clientForSessionHost: () => ({ GET: remoteGetMock }),
 }));
 
-import { createEventTransport, EVENT_STREAM_STALL_MS } from "./event-transport";
+import { createEventTransport, EVENT_STREAM_STALL_MS, isSharedEventTransportActive, subscribeSharedHarnessEvents } from "./event-transport";
 import { interfaceTransitionRefetchInterval } from "../hooks/useSessionInterfaceTransition";
 import { getEventsConnectionState, setEventsConnectionState } from "./events-connection";
 import { conversationQueryOptions } from "../hooks/useConversation";
@@ -1532,6 +1532,27 @@ describe("local chat tail refresh", () => {
 			disconnect();
 			unsubscribe();
 			client.clear();
+		}
+	});
+
+	it("forwards harness CDC events to shared subscribers without opening a second EventSource", () => {
+		const client = fakeQueryClient();
+		const disconnect = createEventTransport(client as never).connect();
+		const received: Event[] = [];
+		const unsub = subscribeSharedHarnessEvents({
+			onEvent: (event) => received.push(event),
+		});
+		try {
+			expect(isSharedEventTransportActive()).toBe(true);
+			expect(EventSourceStub.instances).toHaveLength(1);
+			const source = EventSourceStub.instances[0];
+			expect(source.listeners).toContain("harness.review_updated");
+			source.emit("harness.review_updated", JSON.stringify({ type: "harness.review_updated", sessionId: "sess-1" }));
+			expect(received).toHaveLength(1);
+			expect(EventSourceStub.instances).toHaveLength(1);
+		} finally {
+			unsub();
+			disconnect();
 		}
 	});
 });

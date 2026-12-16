@@ -53,7 +53,7 @@ vi.mock("./useCloudOrg", () => ({
 }));
 
 import { CloudCpError } from "../lib/cloud-cp";
-import { SHARED_ARTIFACT_RETRY_MS, UNKNOWN_CLOUD_PROJECT_REFETCH_DEBOUNCE_MS, cloudProjectsQueryKey, cloudSessionsQueryKey, refetchCloudProjectsForUnknownSessions, refreshCloudSessionLifecycle, toCloudWorkspace, sharedCloudWorkspacesQueryKey, useCloudSessionQuery, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, useWorkspaceSession, useWorkspaceTraySessions, workspaceQueryKey, workspaceQueryKeyForHost } from "./useWorkspaceQuery";
+import { SHARED_ARTIFACT_RETRY_MS, UNKNOWN_CLOUD_PROJECT_REFETCH_DEBOUNCE_MS, cloudProjectsQueryKey, cloudSessionsQueryKey, refetchCloudProjectsForUnknownSessions, refreshCloudSessionLifecycle, toCloudWorkspace, sharedCloudWorkspacesQueryKey, useCloudSessionQuery, useSharedCloudWorkspacesQuery, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, useWorkspaceSession, useWorkspaceTraySessions, workspaceQueryKey, workspaceQueryKeyForHost, workspaceRefetchInterval } from "./useWorkspaceQuery";
 import { forgetSharedSessions, sessionWasSharedWithYou } from "../lib/shared-session-memory";
 
 it("preserves the existing local and remote workspace cache keys", () => {
@@ -1284,5 +1284,22 @@ describe("toCloudWorkspace", () => {
 	it("keeps the main repository for the project's avatar, except on a standalone agent", () => {
 		expect(toCloudWorkspace(project({}) as never, [], "org-1").repo).toBe("https://github.com/acme/api");
 		expect(toCloudWorkspace({ ...project({}), repositoryUrl: "", standaloneAgent: true } as never, [], "org-1").repo).toBeUndefined();
+	});
+});
+
+describe("workspaceRefetchInterval", () => {
+	it("polls every 2000ms while checking readiness and every 15000ms when ready", () => {
+		const checkingQuery = {
+			state: {
+				data: [{ id: "ws-1", sessions: [{ id: "s-1", statusReadiness: "checking" }] }],
+			},
+		} as never;
+		const readyQuery = {
+			state: {
+				data: [{ id: "ws-1", sessions: [{ id: "s-1", statusReadiness: "ready" }] }],
+			},
+		} as never;
+		expect(workspaceRefetchInterval(checkingQuery)).toBe(2_000);
+		expect(workspaceRefetchInterval(readyQuery)).toBe(15_000);
 	});
 });
