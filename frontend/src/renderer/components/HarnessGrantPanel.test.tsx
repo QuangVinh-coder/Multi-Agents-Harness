@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HarnessGrantPanel } from "./HarnessGrantPanel";
-import type { HarnessGrant, HarnessRoleConfig } from "../lib/harness-grant-api";
+import type { HarnessGrant, HarnessReviewSnapshot, HarnessRoleConfig } from "../lib/harness-grant-api";
 
 vi.mock("../lib/api-client", () => ({
 	getApiBaseUrl: () => "http://127.0.0.1:3001",
@@ -62,12 +62,14 @@ describe("HarnessGrantPanel", () => {
 	const originalFetch = globalThis.fetch;
 
 	let currentGrant: HarnessGrant;
+	let currentReview: HarnessReviewSnapshot | null;
 	let roleConfigs: HarnessRoleConfig[];
 	let fetchSpy: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
 		globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 		const nowIso = "2026-12-16T12:00:00Z";
+		currentReview = null;
 		currentGrant = {
 			sessionId: "sess-1",
 			scope: "frontend/src/renderer/components/HarnessGrantPanel.tsx",
@@ -98,7 +100,9 @@ describe("HarnessGrantPanel", () => {
 				return createJsonResponse(currentGrant);
 			}
 			if (url.endsWith("/api/v1/sessions/sess-1/harness-review") && method === "GET") {
-				return createJsonResponse({ error: "not found" }, 404);
+				return currentReview
+					? createJsonResponse(currentReview)
+					: createJsonResponse({ error: "not found" }, 404);
 			}
 			if (url.endsWith("/api/v1/projects") && method === "GET") {
 				return createJsonResponse({
@@ -211,5 +215,62 @@ describe("HarnessGrantPanel", () => {
 		const approveBtn = await screen.findByTestId("harness-grant-approve-btn");
 		expect(approveBtn).toBeDisabled();
 		expect(screen.getByTestId("harness-grant-incomplete-warning")).toHaveTextContent("Phạm vi (scope)");
+	});
+
+	it("shows Vietnamese Settings -> Phân vai -> Theo dự án hint when lintCmd/testCmd is missing", async () => {
+		currentGrant.approvalStatus = "RUNNING";
+		currentReview = {
+			state: {
+				sessionId: "sess-1",
+				activeRunId: "",
+				activePid: 0,
+				activeStage: "IDLE",
+				reviewStatus: "NEEDS_YOU",
+				lintAttempts: 0,
+				qaFailCount: 0,
+				currentRevision: "abc123456789",
+				lastLintDigest: "",
+				lintCmd: "",
+				testCmd: "",
+				escalationLocked: false,
+				needsYouReason:
+					"[Bước] INIT · Lý do: Missing Owner-configured lintCmd/testCmd on project · Xử lý: Configure project lintCmd/testCmd in Settings and resume",
+				updatedAt: "2026-12-16T12:00:00Z",
+			},
+			rounds: [],
+		};
+		renderPanel("sess-1");
+
+		const hint = await screen.findByTestId("harness-missing-commands-hint");
+		expect(hint).toHaveTextContent("Settings -> Phân vai -> Theo dự án");
+	});
+
+	it("does not show missing commands hint for normal lint failures, and surfaces CTO escalation lock clearly", async () => {
+		currentGrant.approvalStatus = "RUNNING";
+		currentReview = {
+			state: {
+				sessionId: "sess-1",
+				activeRunId: "",
+				activePid: 0,
+				activeStage: "IDLE",
+				reviewStatus: "CTO_ARBITRATION",
+				lintAttempts: 0,
+				qaFailCount: 2,
+				currentRevision: "abc123456789",
+				lastLintDigest: "",
+				lintCmd: "npm run lint",
+				testCmd: "npm test",
+				escalationLocked: true,
+				updatedAt: "2026-12-16T12:00:00Z",
+			},
+			rounds: [],
+		};
+		renderPanel("sess-1");
+
+		const alert = await screen.findByTestId("harness-needs-you-alert");
+		expect(alert).toHaveTextContent("Chờ CTO phân xử");
+		expect(screen.getByTestId("harness-cto-escalation-hint")).toHaveTextContent("QA Fail 2/2");
+		expect(screen.queryByTestId("harness-missing-commands-hint")).not.toBeInTheDocument();
+		expect(screen.getByTestId("harness-run-btn")).toBeDisabled();
 	});
 });

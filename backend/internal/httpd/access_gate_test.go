@@ -327,6 +327,9 @@ func TestRealRouterGatesTokensAndServesWhoami(t *testing.T) {
 	if w := call(http.MethodGet, "/api/v1/access/tokens", secret); w.Code != 403 {
 		t.Errorf("token list with a token: status %d, want 403", w.Code)
 	}
+	if w := call(http.MethodPost, "/api/v1/sessions/x/harness-review/qa-submit", secret); w.Code != 403 {
+		t.Errorf("qa-submit with a regular token: status %d, want 403", w.Code)
+	}
 	check := httptest.NewRequest(http.MethodPost, "/api/v1/access/check", strings.NewReader(`{"method":"POST","path":"/api/v1/sessions/x/send"}`))
 	check.Header.Set("Authorization", "Bearer "+secret)
 	checked := httptest.NewRecorder()
@@ -586,5 +589,59 @@ func TestWebhookRoutesServeTheUserAndAManageToken(t *testing.T) {
 		if w := put(who.header, who.value); w.Code != 200 || strings.Contains(w.Body.String(), "secret-key") || hooks.saved.Key != "secret-key" {
 			t.Errorf("%q: %d %s, saved %+v", who.header, w.Code, w.Body, hooks.saved)
 		}
+	}
+}
+
+func TestAccessGatePreservesQASubmitCarveOut(t *testing.T) {
+	f := newGateFixture(t)
+	f.router.Post("/api/v1/sessions/{sessionId}/harness-review/qa-submit", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	f.router.Get("/api/v1/sessions/{sessionId}/harness-review", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	manage := f.token("admin", access.LevelManage)
+	if status, code, reason := f.do(gateCall{
+		method: http.MethodPost,
+		path:   "/api/v1/sessions/api-1/harness-review/qa-submit",
+		token:  manage,
+	}); status != http.StatusForbidden || code != "GRANT_REFUSED" || reason != access.ReasonCatalog {
+		t.Fatalf("regular manage token on qa-submit = %d %q %q, want 403 GRANT_REFUSED %q", status, code, reason, access.ReasonCatalog)
+	}
+
+	qaGrant := access.Grant{
+		Level:    access.LevelOperate,
+		Projects: []string{"api"},
+		Harness: &access.HarnessScope{
+			SessionID: "api-1",
+			RunID:     "run-1",
+			Revision:  "rev-1",
+		},
+	}
+	_, qaSecret, err := f.registry.Create("qa-scoped", qaGrant, time.Now())
+	if err != nil {
+		t.Fatalf("create qa token: %v", err)
+	}
+	if status, code, reason := f.do(gateCall{
+		method: http.MethodPost,
+		path:   "/api/v1/sessions/api-1/harness-review/qa-submit",
+		token:  qaSecret,
+	}); status != http.StatusOK {
+		t.Fatalf("scoped qa token on target qa-submit = %d %q %q, want 200", status, code, reason)
+	}
+	if status, code, reason := f.do(gateCall{
+		method: http.MethodPost,
+		path:   "/api/v1/sessions/web-1/harness-review/qa-submit",
+		token:  qaSecret,
+	}); status != http.StatusForbidden || code != "GRANT_REFUSED" || reason != access.ReasonProject {
+		t.Fatalf("scoped qa token on wrong session = %d %q %q, want 403 GRANT_REFUSED %q", status, code, reason, access.ReasonProject)
+	}
+	if status, code, reason := f.do(gateCall{
+		method: http.MethodGet,
+		path:   "/api/v1/sessions/api-1/harness-review",
+		token:  qaSecret,
+	}); status != http.StatusForbidden || code != "GRANT_REFUSED" || reason != access.ReasonCatalog {
+		t.Fatalf("scoped qa token on non-qa-submit route = %d %q %q, want 403 GRANT_REFUSED %q", status, code, reason, access.ReasonCatalog)
 	}
 }

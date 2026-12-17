@@ -2718,7 +2718,43 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 	}
 }
 
+type harnessRealAppRunner func(
+	ctx context.Context,
+	worktreePath, lintCmd, testCmd string,
+	envOverrides []string,
+	timeout time.Duration,
+	onStart func(pid int),
+) (harnessloop.LintTestResult, error)
+
 func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
+	return buildHarnessVerifyQARealAppFnWithRunner(store, harnessloop.RunLintTestWithEnv)
+}
+
+func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessRealAppRunner) func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
+	if runFn == nil {
+		runFn = harnessloop.RunLintTestWithEnv
+	}
+	const realAppTimeout = 5 * time.Minute
+	var (
+		projectLocksMu sync.Mutex
+		projectLocks   = make(map[domain.ProjectID]chan struct{})
+	)
+	acquireProjectLock := func(ctx context.Context, projectID domain.ProjectID) (func(), error) {
+		projectLocksMu.Lock()
+		sem, ok := projectLocks[projectID]
+		if !ok {
+			sem = make(chan struct{}, 1)
+			projectLocks[projectID] = sem
+		}
+		projectLocksMu.Unlock()
+		select {
+		case sem <- struct{}{}:
+			return func() { <-sem }, nil
+		case <-ctx.Done():
+			return nil, fmt.Errorf("wait for project %s real-app verification lock: %w", projectID, ctx.Err())
+		}
+	}
+
 	return func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
 		baseRev := ""
 		if store != nil {
@@ -2730,6 +2766,9 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 		if err != nil {
 			return err
 		}
+		if len(changed) == 0 {
+			return nil
+		}
 		needsRealApp := false
 		for _, f := range changed {
 			lf := strings.ToLower(f)
@@ -2740,27 +2779,51 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 				break
 			}
 		}
-		if !needsRealApp {
+		var (
+			sess       domain.SessionRecord
+			realAppCmd string
+		)
+		if store != nil {
+			if s, found, sErr := store.GetSession(ctx, req.SessionID); sErr == nil && found {
+				sess = s
+				if cmd, cmdErr := store.GetProjectRealAppTestCommand(ctx, sess.ProjectID); cmdErr == nil {
+					realAppCmd = strings.TrimSpace(cmd)
+				}
+			}
+		}
+		if !needsRealApp && realAppCmd == "" {
 			return nil
 		}
 		if strings.TrimSpace(req.QARoundID) == "" || strings.TrimSpace(req.Revision) == "" {
 			return fmt.Errorf("missing qaRoundId or revision for daemon real-app verification")
 		}
+		if store == nil {
+			return fmt.Errorf("store unavailable to resolve project real-app test command")
+		}
+		if sess.ID == "" {
+			s, found, sErr := store.GetSession(ctx, req.SessionID)
+			if sErr != nil || !found {
+				return fmt.Errorf("session not found for real-app verification")
+			}
+			sess = s
+		}
+		if realAppCmd == "" {
+			cmd, cmdErr := store.GetProjectRealAppTestCommand(ctx, sess.ProjectID)
+			if cmdErr != nil || strings.TrimSpace(cmd) == "" {
+				return fmt.Errorf("%w for daemon real-app verification", harnessloop.ErrMissingRealAppTestCmd)
+			}
+			realAppCmd = strings.TrimSpace(cmd)
+		}
+		unlock, lockErr := acquireProjectLock(ctx, sess.ProjectID)
+		if lockErr != nil {
+			return lockErr
+		}
+		defer unlock()
+
 		if _, drifted, rErr := harnessloop.VerifyWorktreeRevision(ctx, req.WorktreePath, req.Revision); rErr != nil {
 			return fmt.Errorf("verify revision before real-app test: %w", rErr)
 		} else if drifted {
 			return fmt.Errorf("worktree revision drifted during daemon real-app verification")
-		}
-		if store == nil {
-			return fmt.Errorf("store unavailable to resolve project real-app test command")
-		}
-		sess, found, sErr := store.GetSession(ctx, req.SessionID)
-		if sErr != nil || !found {
-			return fmt.Errorf("session not found for real-app verification")
-		}
-		realAppCmd, cmdErr := store.GetProjectRealAppTestCommand(ctx, sess.ProjectID)
-		if cmdErr != nil || strings.TrimSpace(realAppCmd) == "" {
-			return fmt.Errorf("%w for daemon real-app verification", harnessloop.ErrMissingRealAppTestCmd)
 		}
 		tmpDataDir, mkErr := os.MkdirTemp("", "ao-qa-realapp-*")
 		if mkErr != nil {
@@ -2777,7 +2840,7 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 		if proj, projFound, pErr := store.GetProject(ctx, string(sess.ProjectID)); pErr == nil && projFound && strings.TrimSpace(proj.Path) != "" {
 			cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, req.WorktreePath)
 		}
-		testRes, runErr := harnessloop.RunLintTestWithEnv(ctx, req.WorktreePath, "", realAppCmd, isoEnv, 5*time.Minute, nil)
+		testRes, runErr := runFn(ctx, req.WorktreePath, "", realAppCmd, isoEnv, realAppTimeout, nil)
 		if cleanupDevVars != nil {
 			cleanupDevVars()
 		}
@@ -2785,14 +2848,21 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 			return fmt.Errorf("daemon real-app test execution failed: %w", runErr)
 		}
 		if !testRes.Passed {
+			statusDetail := "non-zero exit status"
+			switch {
+			case testRes.TimedOut:
+				statusDetail = fmt.Sprintf("timed out after %s", realAppTimeout)
+			case testRes.Killed:
+				statusDetail = "killed before completion"
+			}
 			outTail := strings.TrimSpace(testRes.Output)
 			if len(outTail) > 500 {
 				outTail = outTail[len(outTail)-500:]
 			}
 			if outTail != "" {
-				return fmt.Errorf("daemon real-app test failed for round %s revision %s: %s", req.QARoundID, req.Revision, outTail)
+				return fmt.Errorf("daemon real-app test failed (%s) for round %s revision %s: %s", statusDetail, req.QARoundID, req.Revision, outTail)
 			}
-			return fmt.Errorf("daemon real-app test failed for round %s revision %s", req.QARoundID, req.Revision)
+			return fmt.Errorf("daemon real-app test failed (%s) for round %s revision %s", statusDetail, req.QARoundID, req.Revision)
 		}
 		if _, drifted, rErr := harnessloop.VerifyWorktreeRevision(ctx, req.WorktreePath, req.Revision); rErr != nil {
 			return fmt.Errorf("verify revision after real-app test: %w", rErr)

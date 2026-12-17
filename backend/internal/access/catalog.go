@@ -106,6 +106,8 @@ var catalog = []Action{
 	onProject("project.update", LevelManage, http.MethodPut, ""),
 	onProject("project.configure", LevelManage, http.MethodPut, "/config"),
 	onProject("project.instructions", LevelManage, http.MethodPatch, "/instructions"),
+	onProject("project.harness-commands.get", LevelRead, http.MethodGet, "/harness-commands"),
+	onProject("project.harness-commands.set", LevelManage, http.MethodPut, "/harness-commands"),
 	onProject("project.remove", LevelManage, http.MethodDelete, ""),
 
 	everyProject("pr.merge", LevelOperate, http.MethodPost, "/api/v1/prs/{id}/merge"),
@@ -137,6 +139,7 @@ var catalog = []Action{
 	machine("settings.get", LevelRead, http.MethodGet, "/api/v1/settings"),
 	everyProject("settings.harness-default", LevelManage, http.MethodPatch, "/api/v1/settings/harness-defaults/{agent}"),
 	everyProject("settings.session-interface", LevelManage, http.MethodPatch, "/api/v1/settings/session-interface"),
+	everyProject("settings.default-permission-mode", LevelManage, http.MethodPatch, "/api/v1/settings/default-permission-mode"),
 	everyProject("settings.chat-hibernation", LevelManage, http.MethodPatch, "/api/v1/settings/chat-hibernation"),
 	everyProject("settings.session-retention", LevelManage, http.MethodPatch, "/api/v1/settings/session-retention"),
 	everyProject("settings.account-handoff", LevelManage, http.MethodPatch, "/api/v1/settings/account-handoff"),
@@ -146,6 +149,24 @@ var catalog = []Action{
 	machine("webhook.test", LevelOperate, http.MethodPost, "/api/v1/webhook/test"),
 	everyProject("webhook.set", LevelManage, http.MethodPut, "/api/v1/webhook"),
 	everyProject("webhook.delete", LevelManage, http.MethodDelete, "/api/v1/webhook"),
+
+	everyProject("harness.grant.list", LevelRead, http.MethodGet, "/api/v1/harness/grants"),
+	onSession("harness.grant.get", LevelRead, http.MethodGet, "/harness-grant"),
+	onSession("harness.grant.upsert", LevelManage, http.MethodPut, "/harness-grant"),
+	onSession("harness.grant.approve", LevelManage, http.MethodPost, "/harness-grant/approve"),
+	onSession("harness.grant.reject", LevelManage, http.MethodPost, "/harness-grant/reject"),
+	onSession("harness.grant.mark-running", LevelOperate, http.MethodPost, "/harness-grant/mark-running"),
+
+	everyProject("harness.role-config.list", LevelRead, http.MethodGet, "/api/v1/harness/role-configs"),
+	everyProject("harness.role-config.upsert", LevelManage, http.MethodPut, "/api/v1/harness/role-configs"),
+	everyProject("harness.review.list", LevelRead, http.MethodGet, "/api/v1/harness/reviews"),
+	onSession("harness.review.get", LevelRead, http.MethodGet, "/harness-review"),
+	onSession("harness.review.run", LevelOperate, http.MethodPost, "/harness-review/run"),
+
+	{ID: "harness.full-auto.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-full-auto", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.full-auto.start", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.full-auto.start-selected", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start-selected", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.full-auto.stop", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/stop", Project: ProjectParam, Key: "projectId"},
 }
 
 // Catalog returns every action a grant can reach, in catalog order.

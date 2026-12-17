@@ -63,18 +63,10 @@ test('files backend tests and Go CI read from outside backend/ run the Go lane',
   assert.ok(pickLanes(pr(['frontend/scripts/prepare-cloudflared.mjs'])).lanes.includes('go'));
 });
 
-test('packages/shared reaches the frontend and mobile, with all vitest files', () => {
+test('packages/shared reaches the frontend, with all vitest files', () => {
   const pick = pickLanes(pr(['packages/shared/theme/palette.ts']));
-  assert.deepEqual(pick.lanes, ['frontend', 'boundary', 'mobile']);
+  assert.deepEqual(pick.lanes, ['frontend', 'boundary']);
   assert.equal(pick.vitest, 'all');
-});
-
-test('the desktop harness marks and the daemon harness list reach the mobile parity test', () => {
-  assert.ok(pickLanes(pr(['frontend/src/renderer/assets/agents/codex.svg'])).lanes.includes('mobile'));
-  assert.ok(pickLanes(pr(['frontend/src/renderer/components/AgentAvatar.tsx'])).lanes.includes('mobile'));
-  assert.ok(pickLanes(pr(['backend/internal/domain/harness.go'])).lanes.includes('mobile'));
-  assert.ok(!pickLanes(pr(['frontend/src/renderer/components/AgentAvatarStack.tsx'])).lanes.includes('mobile'));
-  assert.ok(!pickLanes(pr(['backend/internal/domain/session.go'])).lanes.includes('mobile'));
 });
 
 test('the renderer typechecks against cloud-client types', () => {

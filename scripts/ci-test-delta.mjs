@@ -14,7 +14,6 @@ const SUITE_LABELS = {
   vitest: 'Frontend Vitest',
   node: 'Node test',
   playwright: 'Playwright E2E',
-  mobile: 'Mobile',
   other: 'Other tests',
 };
 
@@ -37,9 +36,6 @@ export function classifyTestFile(path) {
   }
   if (/^frontend\/.+\.test\.[cm]?[jt]sx?$/.test(path)) {
     return 'vitest';
-  }
-  if (/^packages\/mobile\/.+\.test\.[cm]?[jt]sx?$/.test(path)) {
-    return 'mobile';
   }
   if (/^(?:packages|scripts|\.github\/scripts)\/.+\.test\.[cm]?[jt]sx?$/.test(path) || /^(?:scripts|\.github\/scripts)\/.+\.test\.sh$/.test(path)) {
     return 'other';

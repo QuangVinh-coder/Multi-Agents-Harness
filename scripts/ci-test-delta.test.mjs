@@ -18,7 +18,7 @@ test('classifyTestFile maps repo test paths to suites and ignores production cod
   assert.equal(classifyTestFile('frontend/scripts/build-wake-helper.node-test.mjs'), 'node');
   assert.equal(classifyTestFile('frontend/e2e/smoke-t0.spec.ts'), 'playwright');
   assert.equal(classifyTestFile('test/e2e-pod/real-app.spec.ts'), 'playwright');
-  assert.equal(classifyTestFile('packages/mobile/lib/chat/foo.test.ts'), 'mobile');
+  assert.equal(classifyTestFile('packages/product-ui/src/foo.test.ts'), 'other');
   assert.equal(classifyTestFile('scripts/ci-test-delta.test.mjs'), 'other');
   assert.equal(classifyTestFile('.github/scripts/pr-review-leaderboard.test.mjs'), 'other');
   assert.equal(classifyTestFile('backend/internal/service/chat/service.go'), null);

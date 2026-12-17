@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyHarnessGrantToSession,
 	effectiveReviewStage,
+	fetchProjectHarnessCommands,
 	formatHarnessReviewBlocker,
+	updateProjectHarnessCommands,
 	useHarnessEventsSubscription,
 	useHarnessReviews,
+	useProjectHarnessCommands,
+	useUpdateProjectHarnessCommands,
 	type HarnessFullAutoItem,
 	type HarnessGrant,
 	type HarnessReviewSnapshot,
@@ -313,4 +317,116 @@ it("batches useHarnessReviews into a single GET /api/v1/harness/reviews request"
 	expect(result.current.get("sess-2")?.state.reviewStatus).toBe("QA_PASS");
 	expect(fetchMock).toHaveBeenCalledTimes(1);
 	expect(fetchMock.mock.calls[0]?.[0]).toBe("http://127.0.0.1:3148/api/v1/harness/reviews");
+});
+
+describe("Project Harness Commands API and hooks", () => {
+	it("fetches and updates project harness commands via GET/PUT /api/v1/projects/{id}/harness-commands", async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (url === "http://127.0.0.1:3148/api/v1/projects/proj%2F1/harness-commands" && method === "GET") {
+				return new Response(
+					JSON.stringify({ lintCmd: "npm run lint", testCmd: "npm test" }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url === "http://127.0.0.1:3148/api/v1/projects/proj%2F1/harness-commands" && method === "PUT") {
+				const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+				expect(Object.keys(parsed).sort()).toEqual(["lintCmd", "realAppTestCmd", "testCmd"]);
+				return new Response(JSON.stringify(parsed), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const fetched = await fetchProjectHarnessCommands("proj/1");
+		expect(fetched).toEqual({
+			lintCmd: "npm run lint",
+			testCmd: "npm test",
+			realAppTestCmd: "",
+		});
+
+		const updated = await updateProjectHarnessCommands("proj/1", {
+			lintCmd: "go vet ./...",
+			testCmd: "go test ./...",
+			realAppTestCmd: "node tests/e2e.mjs",
+		});
+		expect(updated).toEqual({
+			lintCmd: "go vet ./...",
+			testCmd: "go test ./...",
+			realAppTestCmd: "node tests/e2e.mjs",
+		});
+	});
+
+	it("useProjectHarnessCommands and useUpdateProjectHarnessCommands load and persist commands", async () => {
+		let state = {
+			lintCmd: "npm run lint",
+			testCmd: "npm test",
+			realAppTestCmd: "",
+		};
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (url === "http://127.0.0.1:3148/api/v1/projects/proj-9/harness-commands" && method === "GET") {
+				return new Response(JSON.stringify(state), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (url === "http://127.0.0.1:3148/api/v1/projects/proj-9/harness-commands" && method === "PUT") {
+				const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+					lintCmd: string;
+					testCmd: string;
+					realAppTestCmd?: string;
+				};
+				// Verify strict DTO fields only (no stray projectId key).
+				expect(parsed).not.toHaveProperty("projectId");
+				state = {
+					lintCmd: parsed.lintCmd,
+					testCmd: parsed.testCmd,
+					realAppTestCmd: parsed.realAppTestCmd ?? "",
+				};
+				return new Response(JSON.stringify(state), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return new Response(JSON.stringify({ error: "unexpected" }), { status: 404 });
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+		});
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		);
+
+		const { result } = renderHook(
+			() => ({
+				query: useProjectHarnessCommands("proj-9"),
+				mutation: useUpdateProjectHarnessCommands("proj-9"),
+			}),
+			{ wrapper },
+		);
+
+		await waitFor(() => expect(result.current.query.data).toEqual(state));
+
+		await result.current.mutation.mutateAsync({
+			lintCmd: "npm run typecheck",
+			testCmd: "npm test",
+			realAppTestCmd: "node tests/real.mjs",
+		});
+
+		await waitFor(() =>
+			expect(result.current.query.data).toEqual({
+				lintCmd: "npm run typecheck",
+				testCmd: "npm test",
+				realAppTestCmd: "node tests/real.mjs",
+			}),
+		);
+	});
 });

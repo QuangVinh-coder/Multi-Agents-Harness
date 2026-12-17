@@ -2,12 +2,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiClient } from "../../lib/api-client";
-import { setApiBaseUrl } from "../../lib/api-client";
-import { HarnessRoleRoutingSection } from "./HarnessRoleRoutingSection";
+import { apiClient, setApiBaseUrl } from "../../lib/api-client";
+import { useUiStore } from "../../stores/ui-store";
+import { HarnessRoleRoutingSection, QA_READ_ONLY_PROVIDERS } from "./HarnessRoleRoutingSection";
 
 const readinessMocks = vi.hoisted(() => ({
 	agents: [
+		{ id: "agy", label: "Antigravity" },
 		{ id: "codex", label: "Codex" },
 		{ id: "claude-code", label: "Claude Code" },
 		{ id: "opencode", label: "OpenCode" },
@@ -42,10 +43,24 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 	}),
 }));
 
-const MODEL_CATALOGS: Record<string, { models: Array<{ id: string; label: string; isDefault?: boolean; efforts?: string[]; defaultEffort?: string }> }> = {
+const MODEL_CATALOGS: Record<
+	string,
+	{ models: Array<{ id: string; label: string; isDefault?: boolean; efforts?: string[]; defaultEffort?: string }> }
+> = {
+	agy: {
+		models: [
+			{
+				id: "gemini-4-neon-medium",
+				label: "Gemini 4 Neon",
+				isDefault: true,
+				efforts: ["low", "medium", "high"],
+			},
+		],
+	},
 	codex: {
 		models: [
 			{ id: "gpt-5.3-codex", label: "GPT-5.3 Codex", isDefault: true, efforts: ["low", "medium", "high"] },
+			{ id: "gpt-5.4", label: "GPT-5.4", efforts: ["low", "medium", "high"] },
 		],
 	},
 	"claude-code": {
@@ -65,7 +80,7 @@ const MODEL_CATALOGS: Record<string, { models: Array<{ id: string; label: string
 	},
 };
 
-function renderSection() {
+function renderSection(props?: { titleHidden?: boolean }) {
 	const queryClient = new QueryClient({
 		defaultOptions: {
 			queries: { retry: false, gcTime: 0 },
@@ -74,16 +89,38 @@ function renderSection() {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<HarnessRoleRoutingSection />
+			<HarnessRoleRoutingSection {...props} />
 		</QueryClientProvider>,
 	);
 }
 
 describe("HarnessRoleRoutingSection", () => {
-	const savedRequests: Array<{ scopeType: string; scopeId: string; role: string; provider: string; model: string; effort?: string }> = [];
+	const savedRequests: Array<{
+		scopeType: string;
+		scopeId: string;
+		role: string;
+		provider: string;
+		model: string;
+		effort?: string;
+	}> = [];
+	const storedConfigs = new Map<
+		string,
+		{ scopeType: string; scopeId: string; role: string; provider: string; model: string; effort?: string }
+	>();
+	const storedCommands = new Map<string, { lintCmd: string; testCmd: string; realAppTestCmd: string }>();
+	const savedCommandRequests: Array<{
+		projectId: string;
+		body: { lintCmd: string; testCmd: string; realAppTestCmd?: string };
+	}> = [];
+	let failCommandSave = false;
 
 	beforeEach(() => {
 		savedRequests.length = 0;
+		storedConfigs.clear();
+		storedCommands.clear();
+		savedCommandRequests.length = 0;
+		failCommandSave = false;
+		useUiStore.setState({ harnessRoleScopeType: "APP", harnessRoleProjectId: "" });
 		setApiBaseUrl("http://127.0.0.1:3001");
 
 		vi.spyOn(apiClient, "GET").mockImplementation(async (path, init) => {
@@ -99,8 +136,6 @@ describe("HarnessRoleRoutingSection", () => {
 			}
 			return { data: {}, error: undefined } as never;
 		});
-
-		const storedConfigs = new Map<string, { scopeType: string; scopeId: string; role: string; provider: string; model: string; effort?: string }>();
 
 		vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 			const url = typeof input === "string" ? input : input.toString();
@@ -133,6 +168,44 @@ describe("HarnessRoleRoutingSection", () => {
 					headers: { "Content-Type": "application/json" },
 				});
 			}
+			const commandsMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-commands$/);
+			if (commandsMatch && method === "GET") {
+				const projectId = decodeURIComponent(commandsMatch[1] ?? "");
+				const commands = storedCommands.get(projectId) ?? {
+					lintCmd: "",
+					testCmd: "",
+					realAppTestCmd: "",
+				};
+				return new Response(JSON.stringify(commands), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (commandsMatch && method === "PUT") {
+				const projectId = decodeURIComponent(commandsMatch[1] ?? "");
+				if (failCommandSave) {
+					return new Response(JSON.stringify({ message: "Không lưu được lệnh" }), {
+						status: 500,
+						headers: { "Content-Type": "application/json" },
+					});
+				}
+				const body = JSON.parse(String(init?.body ?? "{}")) as {
+					lintCmd: string;
+					testCmd: string;
+					realAppTestCmd?: string;
+				};
+				const next = {
+					lintCmd: body.lintCmd ?? "",
+					testCmd: body.testCmd ?? "",
+					realAppTestCmd: body.realAppTestCmd ?? storedCommands.get(projectId)?.realAppTestCmd ?? "",
+				};
+				storedCommands.set(projectId, next);
+				savedCommandRequests.push({ projectId, body });
+				return new Response(JSON.stringify(next), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
 			return new Response(JSON.stringify({}), {
 				status: 200,
 				headers: { "Content-Type": "application/json" },
@@ -145,15 +218,19 @@ describe("HarnessRoleRoutingSection", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("excludes non-read-only providers from QA while keeping them for Executor", async () => {
+	it("allows agy and other read-only providers for QA while excluding non-read-only providers", async () => {
+		expect(QA_READ_ONLY_PROVIDERS.has("agy")).toBe(true);
 		const user = userEvent.setup();
-		renderSection();
+		renderSection({ titleHidden: true });
+
+		expect(screen.getByTestId("harness-role-routing-note")).toHaveTextContent(/Orchestrator/);
 
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "QA Provider" })).toBeEnabled();
 		});
 
 		await user.click(screen.getByRole("button", { name: "QA Provider" }));
+		expect(screen.getByRole("menuitem", { name: "Antigravity" })).toBeInTheDocument();
 		expect(screen.getByRole("menuitem", { name: "Codex" })).toBeInTheDocument();
 		expect(screen.getByRole("menuitem", { name: "Claude Code" })).toBeInTheDocument();
 		expect(screen.getByRole("menuitem", { name: "OpenCode" })).toBeInTheDocument();
@@ -245,9 +322,9 @@ describe("HarnessRoleRoutingSection", () => {
 		}
 	});
 
-	it("supports saving role config at PROJECT scope", async () => {
+	it("supports saving role config at PROJECT scope and persists scope/project across Back navigation", async () => {
 		const user = userEvent.setup();
-		renderSection();
+		const firstRender = renderSection();
 
 		await user.click(screen.getByRole("button", { name: "Phạm vi cấu hình" }));
 		await user.click(await screen.findByRole("menuitem", { name: "Theo dự án (PROJECT)" }));
@@ -270,6 +347,138 @@ describe("HarnessRoleRoutingSection", () => {
 				model: "",
 				effort: "",
 			});
+		});
+
+		// Simulate navigating Back and reopening Settings -> Phân vai.
+		firstRender.unmount();
+		renderSection();
+
+		expect(screen.getByRole("button", { name: "Phạm vi cấu hình" })).toHaveTextContent("Theo dự án (PROJECT)");
+		expect(screen.getByRole("button", { name: "Dự án áp dụng" })).toHaveTextContent("Beta Project");
+		expect(useUiStore.getState().harnessRoleScopeType).toBe("PROJECT");
+		expect(useUiStore.getState().harnessRoleProjectId).toBe("proj-2");
+	});
+
+	it("shows inherited APP config in PROJECT scope and writes PROJECT override cleanly on edit", async () => {
+		storedConfigs.set("APP:default:EXECUTOR", {
+			scopeType: "APP",
+			scopeId: "default",
+			role: "EXECUTOR",
+			provider: "codex",
+			model: "gpt-5.3-codex",
+			effort: "high",
+		});
+		storedConfigs.set("APP:default:TESTER", {
+			scopeType: "APP",
+			scopeId: "default",
+			role: "TESTER",
+			provider: "agy",
+			model: "gemini-4-neon-medium",
+			effort: "medium",
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		await user.click(screen.getByRole("button", { name: "Phạm vi cấu hình" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Theo dự án (PROJECT)" }));
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Executor Provider" })).toHaveTextContent("Codex");
+			expect(screen.getByRole("button", { name: "Executor Model" })).toHaveTextContent("GPT-5.3 Codex");
+			expect(screen.getByRole("button", { name: "Executor Effort" })).toHaveTextContent("High");
+			expect(screen.getByTestId("harness-role-inherited-EXECUTOR")).toHaveTextContent("Kế thừa từ Toàn app");
+			expect(screen.getByRole("button", { name: "QA Provider" })).toHaveTextContent("Antigravity");
+			expect(screen.getByTestId("harness-role-inherited-TESTER")).toHaveTextContent("Kế thừa từ Toàn app");
+		});
+
+		// Override Executor model at PROJECT scope without re-picking provider.
+		await user.click(screen.getByRole("button", { name: "Executor Model" }));
+		await user.click(await screen.findByRole("menuitem", { name: "GPT-5.4" }));
+
+		await waitFor(() => {
+			expect(savedRequests).toContainEqual({
+				scopeType: "PROJECT",
+				scopeId: "proj-1",
+				role: "EXECUTOR",
+				provider: "codex",
+				model: "gpt-5.4",
+				effort: "high",
+			});
+		});
+
+		await waitFor(() => {
+			expect(screen.queryByTestId("harness-role-inherited-EXECUTOR")).not.toBeInTheDocument();
+			// QA still inherits from APP.
+			expect(screen.getByTestId("harness-role-inherited-TESTER")).toHaveTextContent("Kế thừa từ Toàn app");
+		});
+	});
+
+	it("loads, saves, and reports errors for Project Harness Commands in PROJECT scope", async () => {
+		storedCommands.set("proj-1", {
+			lintCmd: "npm run lint",
+			testCmd: "npm test",
+			realAppTestCmd: "node tests/alpha.mjs",
+		});
+		storedCommands.set("proj-2", {
+			lintCmd: "go vet ./...",
+			testCmd: "go test ./...",
+			realAppTestCmd: "",
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		// Hidden in APP scope.
+		expect(screen.queryByLabelText(/Lệnh lint/)).not.toBeInTheDocument();
+
+		await user.click(screen.getByRole("button", { name: "Phạm vi cấu hình" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Theo dự án (PROJECT)" }));
+
+		const lintInput = await screen.findByLabelText(/Lệnh lint/);
+		const testInput = screen.getByLabelText(/Lệnh test/);
+		const realAppInput = screen.getByLabelText(/Lệnh kiểm thử app thật/);
+
+		await waitFor(() => {
+			expect(lintInput).toHaveValue("npm run lint");
+			expect(testInput).toHaveValue("npm test");
+			expect(realAppInput).toHaveValue("node tests/alpha.mjs");
+		});
+
+		// Switch project -> loads proj-2 commands.
+		await user.click(screen.getByRole("button", { name: "Dự án áp dụng" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Beta Project" }));
+
+		await waitFor(() => {
+			expect(screen.getByLabelText(/Lệnh lint/)).toHaveValue("go vet ./...");
+			expect(screen.getByLabelText(/Lệnh test/)).toHaveValue("go test ./...");
+			expect(screen.getByLabelText(/Lệnh kiểm thử app thật/)).toHaveValue("");
+		});
+
+		// Edit and save.
+		await user.clear(screen.getByLabelText(/Lệnh test/));
+		await user.type(screen.getByLabelText(/Lệnh test/), "go test -race ./...");
+		await user.type(screen.getByLabelText(/Lệnh kiểm thử app thật/), "node tests/beta.mjs");
+
+		await user.click(screen.getByRole("button", { name: "Lưu lệnh dự án" }));
+
+		await waitFor(() => {
+			expect(savedCommandRequests).toContainEqual({
+				projectId: "proj-2",
+				body: {
+					lintCmd: "go vet ./...",
+					testCmd: "go test -race ./...",
+					realAppTestCmd: "node tests/beta.mjs",
+				},
+			});
+			expect(screen.getByRole("status")).toHaveTextContent("Đã lưu lệnh dự án.");
+		});
+
+		// Error feedback when save fails.
+		failCommandSave = true;
+		await user.click(screen.getByRole("button", { name: "Lưu lệnh dự án" }));
+		await waitFor(() => {
+			expect(screen.getByRole("alert")).toHaveTextContent("Không lưu được lệnh");
 		});
 	});
 });

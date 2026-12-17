@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1115,6 +1116,323 @@ func TestHarnessVerifyQARealApp_CommittedUIDiff_BlocksQAPassWhenRealAppCmdMissin
 		if rnd.ID == round.ID && rnd.RealAppVerifiedRevision != "" {
 			t.Fatalf("expected empty RealAppVerifiedRevision when missing, got %q", rnd.RealAppVerifiedRevision)
 		}
+	}
+}
+
+func TestHarnessVerifyQARealApp_SerializesSameProjectAllowsDifferentProjects(t *testing.T) {
+	ctx := context.Background()
+	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	seedSessionWithCommit := func(projectID domain.ProjectID, branch, relFile, runID string) (domain.SessionID, string, string, string) {
+		t.Helper()
+		worktree, baseRev := initTestGitWorktree(t)
+		if err := store.UpsertProject(ctx, domain.ProjectRecord{
+			ID:           string(projectID),
+			Path:         worktree,
+			RegisteredAt: now,
+		}); err != nil {
+			t.Fatalf("upsert project %s: %v", projectID, err)
+		}
+		if err := store.SetProjectRealAppTestCommand(ctx, projectID, "echo real-app-"+string(projectID)); err != nil {
+			t.Fatalf("set realAppTestCmd %s: %v", projectID, err)
+		}
+		sess, err := store.CreateSession(ctx, domain.SessionRecord{
+			ProjectID:        projectID,
+			Kind:             domain.KindWorker,
+			Harness:          domain.HarnessCodex,
+			Activity:         domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+			Metadata:         domain.SessionMetadata{Branch: branch, WorkspacePath: worktree},
+			AutoInjectReview: true,
+			AutoInjectCI:     true,
+			CreatedAt:        now,
+			UpdatedAt:        now,
+		})
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		if _, err := store.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+			SessionID:    sess.ID,
+			Scope:        "**",
+			Role:         "EXECUTOR",
+			Model:        "gpt-6.2-sol",
+			OwnerOLID:    "OL-2026-12-17-SERIAL",
+			Phase:        sqlitestore.HarnessPhase2,
+			BaseRevision: baseRev,
+		}); err != nil {
+			t.Fatalf("upsert grant: %v", err)
+		}
+		fullPath := filepath.Join(worktree, filepath.FromSlash(relFile))
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", fullPath, err)
+		}
+		if err := os.WriteFile(fullPath, []byte("export const x = 1;\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", fullPath, err)
+		}
+		for _, args := range [][]string{{"add", relFile}, {"commit", "-m", "change " + relFile}} {
+			cmd := exec.Command("git", append([]string{"-C", worktree}, args...)...)
+			if out, gErr := cmd.CombinedOutput(); gErr != nil {
+				t.Fatalf("git %v: %v\n%s", args, gErr, string(out))
+			}
+		}
+		revOut, gErr := exec.Command("git", "-C", worktree, "rev-parse", "HEAD").CombinedOutput()
+		if gErr != nil {
+			t.Fatalf("git rev-parse HEAD: %v\n%s", gErr, string(revOut))
+		}
+		newRev := strings.TrimSpace(string(revOut))
+		round, err := store.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+			SessionID:        sess.ID,
+			RunID:            runID,
+			Stage:            sqlitestore.HarnessStageQA,
+			Revision:         newRev,
+			ExecutorProvider: "codex",
+			ExecutorModel:    "gpt-6.2-sol",
+			ReviewerProvider: "codex",
+			ReviewerModel:    "gpt-6-luna",
+		})
+		if err != nil {
+			t.Fatalf("acquire run %s: %v", runID, err)
+		}
+		return sess.ID, worktree, newRev, round.ID
+	}
+
+	sidA1, wtA1, revA1, roundA1 := seedSessionWithCommit("proj-a", "feat/a1", "frontend/a1.ts", "run-a1")
+	sidA2, wtA2, revA2, roundA2 := seedSessionWithCommit("proj-a", "feat/a2", "frontend/a2.ts", "run-a2")
+	sidB1, wtB1, revB1, roundB1 := seedSessionWithCommit("proj-b", "feat/b1", "frontend/b1.ts", "run-b1")
+
+	var (
+		activeProjA      atomic.Int32
+		maxActiveProjA   atomic.Int32
+		activeTotal      atomic.Int32
+		maxActiveTotal   atomic.Int32
+		enteredA1        = make(chan struct{})
+		releaseA1        = make(chan struct{})
+		enteredA2        = make(chan struct{})
+		enteredB1        = make(chan struct{})
+		releaseB1        = make(chan struct{})
+	)
+	recordMax := func(dst *atomic.Int32, v int32) {
+		for {
+			cur := dst.Load()
+			if v <= cur || dst.CompareAndSwap(cur, v) {
+				return
+			}
+		}
+	}
+
+	verifyFn := buildHarnessVerifyQARealAppFnWithRunner(store, func(_ context.Context, worktreePath, _, _ string, _ []string, _ time.Duration, _ func(int)) (harnessloop.LintTestResult, error) {
+		total := activeTotal.Add(1)
+		recordMax(&maxActiveTotal, total)
+		defer activeTotal.Add(-1)
+
+		switch worktreePath {
+		case wtA1:
+			n := activeProjA.Add(1)
+			recordMax(&maxActiveProjA, n)
+			defer activeProjA.Add(-1)
+			close(enteredA1)
+			<-releaseA1
+		case wtA2:
+			n := activeProjA.Add(1)
+			recordMax(&maxActiveProjA, n)
+			defer activeProjA.Add(-1)
+			close(enteredA2)
+		case wtB1:
+			close(enteredB1)
+			<-releaseB1
+		default:
+			t.Errorf("unexpected worktreePath %q", worktreePath)
+		}
+		return harnessloop.LintTestResult{Passed: true, Output: "[PASS] ok"}, nil
+	})
+
+	errA1 := make(chan error, 1)
+	go func() {
+		errA1 <- verifyFn(ctx, harnessloop.QARequest{
+			SessionID:    sidA1,
+			QARoundID:    roundA1,
+			Revision:     revA1,
+			WorktreePath: wtA1,
+		}, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass})
+	}()
+	select {
+	case <-enteredA1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for proj-a session 1 to enter real-app runner")
+	}
+
+	// Start second session in the SAME project (must wait for session 1).
+	errA2 := make(chan error, 1)
+	go func() {
+		errA2 <- verifyFn(ctx, harnessloop.QARequest{
+			SessionID:    sidA2,
+			QARoundID:    roundA2,
+			Revision:     revA2,
+			WorktreePath: wtA2,
+		}, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass})
+	}()
+
+	// Start a session in a DIFFERENT project (must run concurrently with proj-a session 1).
+	errB1 := make(chan error, 1)
+	go func() {
+		errB1 <- verifyFn(ctx, harnessloop.QARequest{
+			SessionID:    sidB1,
+			QARoundID:    roundB1,
+			Revision:     revB1,
+			WorktreePath: wtB1,
+		}, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass})
+	}()
+
+	select {
+	case <-enteredB1:
+	case <-time.After(5 * time.Second):
+		t.Fatal("different project proj-b was blocked behind proj-a real-app lock")
+	}
+	select {
+	case <-enteredA2:
+		t.Fatal("same-project session A2 overlapped with session A1 in real-app runner")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(releaseB1)
+	close(releaseA1)
+
+	select {
+	case <-enteredA2:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session A2 did not proceed after session A1 released project lock")
+	}
+
+	for name, ch := range map[string]chan error{"A1": errA1, "A2": errA2, "B1": errB1} {
+		select {
+		case err := <-ch:
+			if err != nil {
+				t.Fatalf("%s verify failed: %v", name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %s result", name)
+		}
+	}
+	if got := maxActiveProjA.Load(); got != 1 {
+		t.Fatalf("max concurrent proj-a real-app runs = %d, want 1", got)
+	}
+	if got := maxActiveTotal.Load(); got < 2 {
+		t.Fatalf("max concurrent across different projects = %d, want >= 2", got)
+	}
+}
+
+func TestHarnessVerifyQARealApp_NonWebDiffAndFailureDetails(t *testing.T) {
+	ctx := context.Background()
+	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	worktree, baseRev := initTestGitWorktree(t)
+	sid := seedDaemonHarnessSession(t, store, worktree, baseRev)
+	if _, err := store.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:    sid,
+		Scope:        "Assets/**",
+		Role:         "EXECUTOR",
+		Model:        "gpt-6.2-sol",
+		OwnerOLID:    "OL-2026-12-17-UNITY",
+		Phase:        sqlitestore.HarnessPhase2,
+		BaseRevision: baseRev,
+	}); err != nil {
+		t.Fatalf("upsert grant: %v", err)
+	}
+
+	csPath := filepath.Join(worktree, "Assets", "Scripts", "Player.cs")
+	if err := os.MkdirAll(filepath.Dir(csPath), 0o755); err != nil {
+		t.Fatalf("mkdir Assets/Scripts: %v", err)
+	}
+	if err := os.WriteFile(csPath, []byte("public class Player {}\n"), 0o644); err != nil {
+		t.Fatalf("write Player.cs: %v", err)
+	}
+	for _, args := range [][]string{{"add", "Assets/Scripts/Player.cs"}, {"commit", "-m", "unity cs change"}} {
+		cmd := exec.Command("git", append([]string{"-C", worktree}, args...)...)
+		if out, gErr := cmd.CombinedOutput(); gErr != nil {
+			t.Fatalf("git %v: %v\n%s", args, gErr, string(out))
+		}
+	}
+	revOut, gErr := exec.Command("git", "-C", worktree, "rev-parse", "HEAD").CombinedOutput()
+	if gErr != nil {
+		t.Fatalf("git rev-parse HEAD: %v\n%s", gErr, string(revOut))
+	}
+	newRev := strings.TrimSpace(string(revOut))
+
+	round, err := store.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-unity-1",
+		Stage:            sqlitestore.HarnessStageQA,
+		Revision:         newRev,
+		ExecutorProvider: "codex",
+		ExecutorModel:    "gpt-6.2-sol",
+		ReviewerProvider: "codex",
+		ReviewerModel:    "gpt-6-luna",
+	})
+	if err != nil {
+		t.Fatalf("acquire run: %v", err)
+	}
+	req := harnessloop.QARequest{
+		SessionID:    sid,
+		QARoundID:    round.ID,
+		Revision:     newRev,
+		WorktreePath: worktree,
+	}
+
+	// Without explicit real_app_test_cmd, non-web diff skips cleanly without error.
+	ran := 0
+	verifyNoCmd := buildHarnessVerifyQARealAppFnWithRunner(store, func(context.Context, string, string, string, []string, time.Duration, func(int)) (harnessloop.LintTestResult, error) {
+		ran++
+		return harnessloop.LintTestResult{Passed: true}, nil
+	})
+	if err := verifyNoCmd(ctx, req, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass}); err != nil {
+		t.Fatalf("expected non-web diff without real_app_test_cmd to skip cleanly, got %v", err)
+	}
+	if ran != 0 {
+		t.Fatalf("runner invoked %d times when real_app_test_cmd was empty, want 0", ran)
+	}
+
+	// With explicit real_app_test_cmd configured, non-web diff MUST run real_app_test_cmd.
+	if err := store.SetProjectRealAppTestCommand(ctx, "proj-restart", "dotnet test"); err != nil {
+		t.Fatalf("set real_app_test_cmd: %v", err)
+	}
+	verifyPass := buildHarnessVerifyQARealAppFnWithRunner(store, func(_ context.Context, _, _, testCmd string, _ []string, _ time.Duration, _ func(int)) (harnessloop.LintTestResult, error) {
+		ran++
+		if testCmd != "dotnet test" {
+			t.Errorf("testCmd = %q, want %q", testCmd, "dotnet test")
+		}
+		return harnessloop.LintTestResult{Passed: true, Output: "[PASS] unity"}, nil
+	})
+	if err := verifyPass(ctx, req, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass}); err != nil {
+		t.Fatalf("expected non-web diff with explicit real_app_test_cmd to pass, got %v", err)
+	}
+	if ran != 1 {
+		t.Fatalf("runner invoked %d times for explicit non-web real_app_test_cmd, want 1", ran)
+	}
+
+	// Timeout failure must surface explicit timeout detail alongside earlier [PASS] stdout lines.
+	verifyTimeout := buildHarnessVerifyQARealAppFnWithRunner(store, func(context.Context, string, string, string, []string, time.Duration, func(int)) (harnessloop.LintTestResult, error) {
+		return harnessloop.LintTestResult{Passed: false, TimedOut: true, Killed: true, Output: "[PASS] step 1"}, nil
+	})
+	if err := verifyTimeout(ctx, req, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass}); err == nil ||
+		!strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "[PASS] step 1") {
+		t.Fatalf("timeout error = %v, want explicit timeout detail + outTail", err)
+	}
+
+	// Non-zero exit failure must surface explicit exit status detail alongside earlier [PASS] stdout lines.
+	verifyExitFail := buildHarnessVerifyQARealAppFnWithRunner(store, func(context.Context, string, string, string, []string, time.Duration, func(int)) (harnessloop.LintTestResult, error) {
+		return harnessloop.LintTestResult{Passed: false, Output: "[PASS] step 1"}, nil
+	})
+	if err := verifyExitFail(ctx, req, harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass}); err == nil ||
+		!strings.Contains(err.Error(), "non-zero exit status") || !strings.Contains(err.Error(), "[PASS] step 1") {
+		t.Fatalf("exit failure error = %v, want explicit non-zero exit status detail + outTail", err)
 	}
 }
 

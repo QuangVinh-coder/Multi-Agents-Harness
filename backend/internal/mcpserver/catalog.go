@@ -549,6 +549,40 @@ var catalog = []catalogTool{
 	routed("review_list", "List a session's reviews", "Lists Orchestrator's code reviews of a worker session's pull request.", false,
 		map[string]any{"sessionId": sessionProp}, nil,
 		routeTool{method: http.MethodGet, path: "sessions/{sessionId}/reviews", pick: func(m map[string]any) any { return keep(m, "reviews", "runs", "reviewerHarness") }}),
+	routed("harness_role_configs_list", "List Harness role routing configs",
+		"Lists Harness role routing configurations (ORCHESTRATOR, EXECUTOR, TESTER, CTO) across app, project, or session scopes.", false,
+		map[string]any{
+			"scopeType": enumProp("Optional scope filter.", "APP", "PROJECT", "SESSION"),
+			"scopeId":   stringProp("Optional project or session id for PROJECT or SESSION scope."),
+		}, nil,
+		routeTool{method: http.MethodGet, path: "harness/role-configs", query: []string{"scopeType", "scopeId"},
+			pick: func(m map[string]any) any {
+				return map[string]any{"configs": each(m["configs"], func(cfg map[string]any) map[string]any {
+					return keep(cfg, "scopeType", "scopeId", "role", "provider", "model", "effort", "fallbacks", "updatedAt")
+				})}
+			}}),
+	routed("harness_grant_get", "Get a session's Harness grant",
+		"Returns a session's Harness Assignment Grant: scope, role, model, ownerOlId, phase, approvalStatus, baseRevision, and lockedRoleConfigs.", false,
+		map[string]any{"sessionId": sessionProp}, nil,
+		routeTool{method: http.MethodGet, path: "sessions/{sessionId}/harness-grant",
+			pick: func(m map[string]any) any {
+				return keep(m, "sessionId", "scope", "role", "model", "ownerOlId", "phase", "approvalStatus", "decisionNote", "baseRevision", "lockedRoleConfigs", "qaDispatchStatus", "decidedAt", "updatedAt")
+			}}),
+	routed("harness_review_get", "Get a session's Harness review state",
+		"Returns a session's Harness lint/test and independent QA review state and rounds.", false,
+		map[string]any{"sessionId": sessionProp}, nil,
+		routeTool{method: http.MethodGet, path: "sessions/{sessionId}/harness-review",
+			pick: func(m map[string]any) any {
+				out := map[string]any{
+					"rounds": each(m["rounds"], func(rnd map[string]any) map[string]any {
+						return keep(rnd, "id", "runId", "stage", "roundNo", "revision", "status", "executorProvider", "executorModel", "reviewerProvider", "reviewerModel", "summary", "findings", "startedAt", "finishedAt")
+					}),
+				}
+				if state, ok := m["state"].(map[string]any); ok {
+					out["state"] = keep(state, "sessionId", "activeRunId", "activeQaRoundId", "activeStage", "reviewStatus", "lintAttempts", "qaFailCount", "currentRevision", "lintCmd", "testCmd", "escalationLocked", "staleReason", "staleAt", "needsYouReason", "violatingFiles", "updatedAt", "executorProvider", "executorModel", "reviewerProvider", "reviewerModel")
+				}
+				return out
+			}}),
 	routed("automation_list", "List automations", "Lists the recurring session automations.", false,
 		map[string]any{"projectId": stringProp("Only automations of this project.")}, nil,
 		routeTool{method: http.MethodGet, path: "automations", query: []string{"projectId"}}),
@@ -689,4 +723,24 @@ var catalog = []catalogTool{
 	connectorTools[1],
 	actionTools[0],
 	actionTools[1],
+}
+
+func init() {
+	toolOutputs["harness_role_configs_list"] = object(map[string]any{
+		"configs": listOf(object(map[string]any{
+			"scopeType": textOut, "scopeId": textOut, "role": textOut,
+			"provider": textOut, "model": textOut, "effort": textOut,
+			"fallbacks": listOut, "updatedAt": textOut,
+		})),
+	})
+	toolOutputs["harness_grant_get"] = object(map[string]any{
+		"sessionId": textOut, "scope": textOut, "role": textOut, "model": textOut,
+		"ownerOlId": textOut, "phase": textOut, "approvalStatus": textOut,
+		"decisionNote": textOut, "baseRevision": textOut, "lockedRoleConfigs": anyOut,
+		"qaDispatchStatus": textOut, "decidedAt": textOut, "updatedAt": textOut,
+	})
+	toolOutputs["harness_review_get"] = object(map[string]any{
+		"state":  anyOut,
+		"rounds": listOut,
+	})
 }

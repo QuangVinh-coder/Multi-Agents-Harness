@@ -133,6 +133,23 @@ function formatRevision(revision?: string): string {
 	return rev.length > 12 ? rev.slice(0, 12) : rev;
 }
 
+function isMissingProjectCommandsReason(reason?: string): boolean {
+	const trimmed = reason?.trim().toLowerCase() ?? "";
+	if (!trimmed) return false;
+	const mentionsCommand =
+		trimmed.includes("lintcmd") ||
+		trimmed.includes("testcmd") ||
+		trimmed.includes("real_app_test_cmd") ||
+		trimmed.includes("realapptestcmd");
+	if (!mentionsCommand) return false;
+	return (
+		trimmed.includes("missing") ||
+		trimmed.includes("thiếu") ||
+		trimmed.includes("not configured") ||
+		trimmed.includes("chưa cấu hình")
+	);
+}
+
 export function HarnessGrantBadge({ grant }: { grant: HarnessGrant }) {
 	return (
 		<span
@@ -331,8 +348,11 @@ export function HarnessGrantPanel({
 		[historyRounds],
 	);
 	const violatingFiles = reviewState?.violatingFiles ?? [];
+	const showMissingCommandsHint = isMissingProjectCommandsReason(reviewState?.needsYouReason);
 	const showNeedsYou =
 		activeStage === "NEEDS_YOU" ||
+		activeStage === "CTO_ARBITRATION" ||
+		Boolean(reviewState?.escalationLocked) ||
 		Boolean(reviewState?.needsYouReason?.trim()) ||
 		violatingFiles.length > 0;
 	const showStale =
@@ -540,6 +560,11 @@ export function HarnessGrantPanel({
 								disabled={busy || loopActive || Boolean(reviewState?.escalationLocked)}
 								onClick={() => void handleRunHarness()}
 								size="sm"
+								title={
+									reviewState?.escalationLocked
+										? "Đã khóa leo thang QA: cần CTO hoặc Owner chốt hướng xử lý trước khi chạy lại."
+										: undefined
+								}
 								type="button"
 								variant="primary"
 							>
@@ -614,16 +639,32 @@ export function HarnessGrantPanel({
 						>
 							<div className="flex items-center gap-1.5 font-semibold text-rose-100">
 								<TriangleAlert className="size-3.5 shrink-0 text-rose-400" aria-hidden="true" />
-								<span>{qaBlocked ? "QA chưa kiểm xong" : "Needs you"}</span>
+								<span>
+									{qaBlocked
+										? "QA chưa kiểm xong"
+										: activeStage === "CTO_ARBITRATION"
+											? "Chờ CTO phân xử"
+											: "Needs you"}
+								</span>
 							</div>
 							<p className="text-muted-foreground">
 								{qaBlocked ? "Bước đang vướng" : "Bước gần nhất"} · {lastCheck}
 							</p>
 							<p className="break-words text-foreground">
-								{reviewState?.needsYouReason?.trim() || "Cần can thiệp thủ công trước khi tiếp tục."}
+								{reviewState?.needsYouReason?.trim() ||
+									(reviewState?.escalationLocked
+										? "Phiên đã tạm khóa sau khi chạm ngưỡng leo thang QA."
+										: "Cần can thiệp thủ công trước khi tiếp tục.")}
 							</p>
+							{showMissingCommandsHint ? (
+								<p className="text-rose-100" data-testid="harness-missing-commands-hint">
+									Gợi ý: Mở Settings -&gt; Phân vai -&gt; Theo dự án để cấu hình lệnh kiểm định dự án (lintCmd / testCmd / realAppTestCmd) rồi chạy lại.
+								</p>
+							) : null}
 							{reviewState?.escalationLocked ? (
-								<p>CTO cần xem kết quả các lượt QA và chốt cách xử lý trước khi chạy tiếp.</p>
+								<p data-testid="harness-cto-escalation-hint">
+									Đã khóa chạy tự động (QA Fail {reviewState.qaFailCount}/2). CTO cần xem kết quả các lượt QA và chốt hướng xử lý (hoặc kiểm tra vai CTO trong Settings -&gt; Phân vai) trước khi chạy tiếp.
+								</p>
 							) : null}
 							{violatingFiles.length > 0 ? (
 								<div>

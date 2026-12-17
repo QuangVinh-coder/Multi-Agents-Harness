@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -132,8 +133,19 @@ func TestGrantCheck(t *testing.T) {
 		"operate may run an automation now":        {grant: operate, action: "automation.run"},
 		"operate may start a worker":               {grant: operateAPI, action: "orchestrator.delegate", project: "api", known: true},
 		"worker in another project":                {grant: operateAPI, action: "orchestrator.delegate", project: "web", known: true, want: ReasonProject},
-		"read may not start a worker":              {grant: read, action: "orchestrator.delegate", project: "api", known: true, want: ReasonLevel},
-		"operate may message its chat":             {grant: operateAPI, action: "chat.message.send", project: "api", known: true},
+		"read may not start a worker":                {grant: read, action: "orchestrator.delegate", project: "api", known: true, want: ReasonLevel},
+		"operate may message its chat":               {grant: operateAPI, action: "chat.message.send", project: "api", known: true},
+		"read may inspect harness grant":             {grant: read, action: "harness.grant.get", project: "api", known: true},
+		"operate may not approve harness grant":      {grant: operateAPI, action: "harness.grant.approve", project: "api", known: true, want: ReasonLevel},
+		"manage may approve harness grant":           {grant: manageAPI, action: "harness.grant.approve", project: "api", known: true},
+		"operate may run harness review in project":  {grant: operateAPI, action: "harness.review.run", project: "api", known: true},
+		"operate may not run review elsewhere":       {grant: operateAPI, action: "harness.review.run", project: "web", known: true, want: ReasonProject},
+		"operate may start full auto in project":     {grant: operateAPI, action: "harness.full-auto.start", project: "api", known: true},
+		"operate may not start full auto elsewhere":  {grant: operateAPI, action: "harness.full-auto.start", project: "web", known: true, want: ReasonProject},
+		"operate may not set project commands":       {grant: operateAPI, action: "project.harness-commands.set", project: "api", known: true, want: ReasonLevel},
+		"manage may set project commands in project": {grant: manageAPI, action: "project.harness-commands.set", project: "api", known: true},
+		"limited manage on default permission mode":  {grant: manageAPI, action: "settings.default-permission-mode", want: ReasonProject},
+		"unlimited manage on default permission":     {grant: manage, action: "settings.default-permission-mode"},
 	} {
 		refusal := tc.grant.Check(mustAction(t, tc.action), tc.project, tc.known)
 		got := ""
@@ -173,8 +185,10 @@ func TestRegistryLifecycle(t *testing.T) {
 	if strings.Contains(string(raw), secret) {
 		t.Error("the secret is on disk")
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
-		t.Errorf("mode %v, want 0600", info.Mode().Perm())
+	if runtime.GOOS != "windows" {
+		if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
+			t.Errorf("mode %v, want 0600", info.Mode().Perm())
+		}
 	}
 
 	reloaded, err := LoadRegistry(path)

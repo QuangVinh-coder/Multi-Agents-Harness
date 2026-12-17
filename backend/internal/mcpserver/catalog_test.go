@@ -1212,3 +1212,43 @@ func TestProjectInstructionsGetRefusesDegradedProject(t *testing.T) {
 		t.Fatalf("degraded get: isError=%v text=%s", isError, text)
 	}
 }
+
+func TestHarnessReadOnlyToolsCallRoutesAndTrimAnswers(t *testing.T) {
+	daemon := startFakeDaemon(t, map[string]func() (int, string){
+		"GET /api/v1/harness/role-configs": fixed(200, `{"configs":[{"scopeType":"PROJECT","scopeId":"proj-1","role":"TESTER","provider":"codex","model":"gpt-6-luna","effort":"medium","fallbacks":[{"provider":"agy","model":"gemini-4-neon-medium"}],"updatedAt":"2026-12-17T00:00:00Z"}]}`),
+		"GET /api/v1/sessions/ao-2/harness-grant": fixed(200, `{"sessionId":"ao-2","scope":"backend/**","role":"EXECUTOR","model":"gpt-6.2-sol","ownerOlId":"OL-123","phase":"PHASE_2","approvalStatus":"APPROVED_WAITING_RUN","baseRevision":"abc123","qaDispatchToken":"secret-token","updatedAt":"2026-12-17T00:00:00Z"}`),
+		"GET /api/v1/sessions/ao-1/harness-review": fixed(200, `{"state":{"sessionId":"ao-1","activeStage":"QA_PASS","reviewStatus":"QA_PASS","qaFailCount":0,"currentRevision":"abc123"},"rounds":[{"id":"r1","runId":"run-1","stage":"QA_REVIEW","roundNo":1,"revision":"abc123","status":"PASS","summary":"verified","findings":[],"lintOutput":"huge-lint-log"}]}`),
+	})
+
+	text, isError := callTool(t, "harness_role_configs_list", map[string]any{"scopeType": "PROJECT", "scopeId": "proj-1"})
+	if isError || !strings.Contains(text, `"role":"TESTER"`) || !strings.Contains(text, `"provider":"codex"`) {
+		t.Fatalf("harness_role_configs_list: isError=%v text=%s", isError, text)
+	}
+	if got := daemon.last(t, http.MethodGet, "/api/v1/harness/role-configs").query; got != "scopeId=proj-1&scopeType=PROJECT" {
+		t.Errorf("role-configs query = %q", got)
+	}
+
+	text, isError = callTool(t, "harness_grant_get", map[string]any{"sessionId": "ao-2"})
+	if isError || !strings.Contains(text, `"ownerOlId":"OL-123"`) || strings.Contains(text, "secret-token") {
+		t.Fatalf("harness_grant_get: isError=%v text=%s", isError, text)
+	}
+
+	text, isError = callTool(t, "harness_review_get", nil)
+	if isError || !strings.Contains(text, `"reviewStatus":"QA_PASS"`) || strings.Contains(text, "huge-lint-log") {
+		t.Fatalf("harness_review_get: isError=%v text=%s", isError, text)
+	}
+	daemon.last(t, http.MethodGet, "/api/v1/sessions/ao-1/harness-review")
+
+	if len(daemon.seen()) != 3 {
+		t.Errorf("read-only harness tools should not check permission mode: %+v", daemon.seen())
+	}
+	for _, name := range []string{"harness_role_configs_list", "harness_grant_get", "harness_review_get"} {
+		for _, tool := range catalog {
+			if tool.name == name {
+				if tool.act || len(tool.desc) == 0 || len(tool.desc) > 2048 {
+					t.Errorf("%s: act=%v descLen=%d", name, tool.act, len(tool.desc))
+				}
+			}
+		}
+	}
+}

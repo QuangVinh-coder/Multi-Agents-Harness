@@ -97,6 +97,7 @@ var lanControlBlockedPrefixes = []string{
 	"/api/v1/system/install",
 	"/api/v1/computer-use",
 	"/api/v1/settings/computer-use",
+	"/api/v1/settings/default-permission-mode",
 	"/api/v1/agents/codex/accounts",
 	"/api/v1/agents/codex/account-switches",
 	"/oauth/mcp",
@@ -132,8 +133,14 @@ func isLANControlBlockedRequest(method, path string) bool {
 // beneath it ("/api/v1/mobile/status") but must not catch unrelated siblings
 // such as "/api/v1/mobileapp".
 func isLANControlBlockedPath(path string) bool {
-	if strings.HasPrefix(path, "/api/v1/sessions/") && strings.HasSuffix(strings.TrimSuffix(path, "/"), "/preview/server") {
+	trimmedPath := strings.TrimSuffix(path, "/")
+	if strings.HasPrefix(path, "/api/v1/sessions/") && strings.HasSuffix(trimmedPath, "/preview/server") {
 		return true
+	}
+	if rest, ok := strings.CutPrefix(trimmedPath, "/api/v1/projects/"); ok {
+		if strings.HasSuffix(rest, "/harness-commands") || strings.Contains(rest, "/harness-commands/") {
+			return true
+		}
 	}
 	for _, prefix := range lanControlBlockedPrefixes {
 		trimmed := prefix

@@ -33,6 +33,8 @@ export { readStoredThemePreference, readStoredThemeStyle, resolveTheme } from ".
 
 export type ChatSendKeyMode = "enter" | "mod-enter";
 
+export type HarnessRoleRoutingScope = "APP" | "PROJECT";
+
 export type GlobalSettingsSection =
 	| "general"
 	| "harness"
@@ -435,6 +437,12 @@ export type UiState = {
 	// session. Surfaces outside the session subtree (the notification runtime)
 	// need that distinction, and SessionView's own target is local state.
 	visibleTerminalKindBySession: Record<string, TerminalTarget["kind"]>;
+	/** Persisted scope ("APP" or "PROJECT") in Settings → Phân vai across Back navigation. */
+	harnessRoleScopeType: HarnessRoleRoutingScope;
+	/** Persisted selected project ID in Settings → Phân vai across Back navigation. */
+	harnessRoleProjectId: string;
+	setHarnessRoleScopeType: (scopeType: HarnessRoleRoutingScope) => void;
+	setHarnessRoleProjectId: (projectId: string) => void;
 	setWorkbenchTab: (tab: WorkbenchTab) => void;
 	setThemePreference: (theme: ThemePreference) => void;
 	/** Flip light/dark; landing on the OS appearance picks System instead. */
@@ -823,6 +831,10 @@ export const useUiStore = create<UiState>((set, get) => ({
 	newShellTerminalNonce: 0,
 	activeShellTerminalHandleId: null,
 	visibleTerminalKindBySession: {},
+	harnessRoleScopeType: "APP",
+	harnessRoleProjectId: "",
+	setHarnessRoleScopeType: (harnessRoleScopeType) => set({ harnessRoleScopeType }),
+	setHarnessRoleProjectId: (harnessRoleProjectId) => set({ harnessRoleProjectId }),
 	setWorkbenchTab: (workbenchTab) => set({ workbenchTab }),
 	setThemePreference: (themePreference) => {
 		const request = ++themePreferenceRequest;

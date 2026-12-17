@@ -709,3 +709,57 @@ func TestLANServesOnlyTheRemoteComputerUseRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestLANBlocksHarnessHostMutatingControlRoutes(t *testing.T) {
+	reached := false
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	})
+	st := &authState{}
+	st.setHash(mobilebridge.HashPassword("secret12"))
+	m := NewLANManager(inner, st, 0, slog.Default(), nil)
+	port, err := m.Start(0)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer m.Stop(context.Background())
+
+	cases := []struct {
+		method  string
+		path    string
+		blocked bool
+	}{
+		{http.MethodGet, "/api/v1/projects/proj-1/harness-commands", true},
+		{http.MethodPut, "/api/v1/projects/proj-1/harness-commands", true},
+		{http.MethodPut, "/api/v1/projects/proj-1/harness-commands/", true},
+		{http.MethodPatch, "/api/v1/settings/default-permission-mode", true},
+		{http.MethodPatch, "/api/v1/settings/default-permission-mode/", true},
+		{http.MethodGet, "/api/v1/settings/default-permission-mode", true},
+		// Non-blocked siblings stay reachable on LAN.
+		{http.MethodGet, "/api/v1/projects/proj-1", false},
+		{http.MethodGet, "/api/v1/projects/proj-1/harness-full-auto", false},
+		{http.MethodGet, "/api/v1/projects/proj-1/harness-commands-other", false},
+		{http.MethodGet, "/api/v1/settings", false},
+		{http.MethodPatch, "/api/v1/settings/session-interface", false},
+		{http.MethodPatch, "/api/v1/settings/default-permission-modes", false},
+	}
+	for _, tc := range cases {
+		reached = false
+		req, err := http.NewRequest(tc.method, fmt.Sprintf("http://127.0.0.1:%d%s", port, tc.path), strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
+		}
+		req.Host = "127.0.0.1" // spoofed loopback Host must not bypass LAN control block
+		req.Header.Set("Authorization", "Bearer secret12")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: request failed: %v", tc.method, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		gotBlocked := resp.StatusCode == http.StatusNotFound && !reached
+		if gotBlocked != tc.blocked {
+			t.Fatalf("%s %s: status=%d reached=%v; want blocked=%v", tc.method, tc.path, resp.StatusCode, reached, tc.blocked)
+		}
+	}
+}

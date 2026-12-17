@@ -88,6 +88,18 @@ export interface UpsertHarnessRoleConfigPayload {
 	fallbacks?: HarnessRoleFallback[];
 }
 
+export interface ProjectHarnessCommands {
+	lintCmd: string;
+	testCmd: string;
+	realAppTestCmd: string;
+}
+
+export interface UpdateProjectHarnessCommandsPayload {
+	lintCmd: string;
+	testCmd: string;
+	realAppTestCmd?: string;
+}
+
 export interface HarnessReviewFinding {
 	acId: string;
 	evidence: string;
@@ -266,6 +278,9 @@ export const HARNESS_REVIEWS_QUERY_KEY = ["harness", "reviews"] as const;
 export const harnessReviewQueryKey = (sessionId: string) => ["harness", "review", sessionId] as const;
 export const HARNESS_FULL_AUTO_QUERY_ROOT = ["harness", "full-auto"] as const;
 export const harnessFullAutoQueryKey = (projectId: string) => ["harness", "full-auto", projectId] as const;
+export const PROJECT_HARNESS_COMMANDS_QUERY_ROOT = ["harness", "project-commands"] as const;
+export const projectHarnessCommandsQueryKey = (projectId: string) =>
+	["harness", "project-commands", projectId] as const;
 
 const OL_ID_PATTERN = /^OL-[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -898,6 +913,75 @@ export function useUpsertHarnessRoleConfig() {
 				body: JSON.stringify(payload),
 			}),
 		onSuccess: () => queryClient.invalidateQueries({ queryKey: HARNESS_ROLE_CONFIGS_QUERY_KEY }),
+	});
+}
+
+export async function fetchProjectHarnessCommands(projectId: string): Promise<ProjectHarnessCommands> {
+	const data = await harnessFetch<{
+		lintCmd?: string;
+		testCmd?: string;
+		realAppTestCmd?: string;
+	}>(`/api/v1/projects/${encodeURIComponent(projectId)}/harness-commands`);
+	return {
+		lintCmd: data.lintCmd ?? "",
+		testCmd: data.testCmd ?? "",
+		realAppTestCmd: data.realAppTestCmd ?? "",
+	};
+}
+
+export async function updateProjectHarnessCommands(
+	projectId: string,
+	payload: UpdateProjectHarnessCommandsPayload,
+): Promise<ProjectHarnessCommands> {
+	const body: { lintCmd: string; testCmd: string; realAppTestCmd?: string } = {
+		lintCmd: payload.lintCmd,
+		testCmd: payload.testCmd,
+		...(payload.realAppTestCmd !== undefined ? { realAppTestCmd: payload.realAppTestCmd } : {}),
+	};
+	const data = await harnessFetch<{
+		lintCmd?: string;
+		testCmd?: string;
+		realAppTestCmd?: string;
+	}>(`/api/v1/projects/${encodeURIComponent(projectId)}/harness-commands`, {
+		method: "PUT",
+		body: JSON.stringify(body),
+	});
+	return {
+		lintCmd: data.lintCmd ?? "",
+		testCmd: data.testCmd ?? "",
+		realAppTestCmd: data.realAppTestCmd ?? "",
+	};
+}
+
+export function useProjectHarnessCommands(projectId?: string, enabled = true) {
+	const active = enabled && Boolean(projectId);
+	return useQuery({
+		queryKey: projectId ? projectHarnessCommandsQueryKey(projectId) : ["harness", "project-commands", "none"],
+		queryFn: () =>
+			projectId
+				? fetchProjectHarnessCommands(projectId)
+				: Promise.resolve({ lintCmd: "", testCmd: "", realAppTestCmd: "" }),
+		enabled: active,
+	});
+}
+
+export function useUpdateProjectHarnessCommands(projectId?: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (payload: UpdateProjectHarnessCommandsPayload & { projectId?: string }) => {
+			const targetProjectId = payload.projectId ?? projectId ?? "";
+			if (!targetProjectId) {
+				return Promise.reject(new Error("projectId is required"));
+			}
+			const { projectId: _ignored, ...body } = payload;
+			return updateProjectHarnessCommands(targetProjectId, body);
+		},
+		onSuccess: (updated, variables) => {
+			const targetProjectId = variables.projectId ?? projectId ?? "";
+			if (!targetProjectId) return;
+			queryClient.setQueryData(projectHarnessCommandsQueryKey(targetProjectId), updated);
+			return queryClient.invalidateQueries({ queryKey: projectHarnessCommandsQueryKey(targetProjectId) });
+		},
 	});
 }
 
