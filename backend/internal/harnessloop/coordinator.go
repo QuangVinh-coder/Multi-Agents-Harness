@@ -70,6 +70,7 @@ type ReviewStore interface {
 	CheckHarnessWorktreeAvailable(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID) error
 	UpdateHarnessGrantBaseRevision(ctx context.Context, sessionID domain.SessionID, baseRevision string) error
 	CountCTORetriesSinceLastPass(ctx context.Context, sessionID domain.SessionID) (int, error)
+	CTOStagnationStats(ctx context.Context, sessionID domain.SessionID) (store.CTOStagnationStats, error)
 	StartCTOArbitration(ctx context.Context, sessionID domain.SessionID) (store.HarnessReviewState, error)
 	ApplyCTOArbitrationDecision(ctx context.Context, in store.ApplyCTOArbitrationInput) (store.HarnessReviewState, error)
 }
@@ -140,18 +141,21 @@ const (
 
 // CTORequest describes an escalated session at Escalation Cap = 2 for read-only CTO arbitration.
 type CTORequest struct {
-	SessionID        domain.SessionID
-	RunID            string
-	QARoundID        string
-	Revision         string
-	WorktreePath     string
-	QAFailCount      int
-	LastSummary      string
-	LastFindings     []store.HarnessReviewFinding
-	ExecutorProvider string
-	ExecutorModel    string
-	ReviewerProvider string
-	ReviewerModel    string
+	SessionID            domain.SessionID
+	RunID                string
+	QARoundID            string
+	Revision             string
+	WorktreePath         string
+	QAFailCount          int
+	LastSummary          string
+	LastFindings         []store.HarnessReviewFinding
+	RepeatedSameError    bool
+	ConsecutiveSameError int
+	PriorQASummaries     []string
+	ExecutorProvider     string
+	ExecutorModel        string
+	ReviewerProvider     string
+	ReviewerModel        string
 }
 
 // CTOResult is the structured decision returned by the read-only CTO arbitrator.
@@ -1925,22 +1929,26 @@ func (c *Coordinator) tryCTOArbitration(
 		lastSummary = snap.State.NeedsYouReason
 	}
 
+	stagnation, _ := c.Store.CTOStagnationStats(ctx, sid)
 	_, _ = c.Store.StartCTOArbitration(context.WithoutCancel(ctx), sid)
 
 	ctoRes, err := retryTransient(ctx, c.retryBackoff(), shouldStopFn, func() (CTOResult, error) {
 		return autoCTOFn(ctx, CTORequest{
-			SessionID:        sid,
-			RunID:            runID,
-			QARoundID:        qaRoundID,
-			Revision:         rev,
-			WorktreePath:     worktreePath,
-			QAFailCount:      snap.State.QAFailCount,
-			LastSummary:      lastSummary,
-			LastFindings:     lastFindings,
-			ExecutorProvider: execProvider,
-			ExecutorModel:    execModel,
-			ReviewerProvider: revProvider,
-			ReviewerModel:    revModel,
+			SessionID:            sid,
+			RunID:                runID,
+			QARoundID:            qaRoundID,
+			Revision:             rev,
+			WorktreePath:         worktreePath,
+			QAFailCount:          snap.State.QAFailCount,
+			LastSummary:          lastSummary,
+			LastFindings:         lastFindings,
+			RepeatedSameError:    stagnation.RepeatedSameError,
+			ConsecutiveSameError: stagnation.ConsecutiveSameError,
+			PriorQASummaries:     stagnation.RecentQASummaries,
+			ExecutorProvider:     execProvider,
+			ExecutorModel:        execModel,
+			ReviewerProvider:     revProvider,
+			ReviewerModel:        revModel,
 		})
 	})
 	if err != nil {

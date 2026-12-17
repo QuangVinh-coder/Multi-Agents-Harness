@@ -7,6 +7,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -51,9 +52,10 @@ const (
 	HarnessRoundStatusCTOApprove  = "CTO_APPROVE"
 	HarnessRoundStatusCTOEscalate = "CTO_ESCALATE"
 
-	HarnessMaxLintAttempts = 2
-	HarnessEscalationCap   = 2
-	HarnessMaxCTORetries   = 1
+	HarnessMaxLintAttempts    = 2
+	HarnessEscalationCap      = 2
+	HarnessMaxCTORetries      = 3
+	HarnessMaxTotalCTORetries = 10
 )
 
 var (
@@ -1356,30 +1358,131 @@ type ApplyCTOArbitrationInput struct {
 	CTOModel    string
 }
 
-// CountCTORetriesSinceLastPass returns how many CTO_RETRY rounds occurred since the latest QA_PASS round.
-func (s *Store) CountCTORetriesSinceLastPass(ctx context.Context, sessionID domain.SessionID) (int, error) {
+// CTOStagnationStats summarizes whether recent QA failures are progressing or repeating the same defect.
+type CTOStagnationStats struct {
+	ConsecutiveSameError int
+	TotalCTORetries      int
+	RepeatedSameError    bool
+	RecentQASummaries    []string
+}
+
+// HarnessQAFingerprint computes a deterministic defect signature from structured findings (or normalized summary).
+func HarnessQAFingerprint(findings []HarnessReviewFinding, summary string) string {
+	if len(findings) > 0 {
+		parts := make([]string, 0, len(findings))
+		for _, f := range findings {
+			id := strings.ToUpper(strings.TrimSpace(f.ID))
+			file := strings.ToLower(strings.TrimSpace(f.File))
+			title := strings.ToLower(strings.Join(strings.Fields(f.Title), " "))
+			if id == "" && file == "" && title == "" {
+				continue
+			}
+			parts = append(parts, id+"|"+file+"|"+title)
+		}
+		if len(parts) > 0 {
+			sort.Strings(parts)
+			return strings.Join(parts, ";")
+		}
+	}
+	norm := strings.ToLower(strings.Join(strings.Fields(summary), " "))
+	if len(norm) > 200 {
+		norm = norm[:200]
+	}
+	return norm
+}
+
+// CTOStagnationStats inspects QA and CTO rounds since the latest QA_PASS to distinguish progress from repetition.
+func (s *Store) CTOStagnationStats(ctx context.Context, sessionID domain.SessionID) (CTOStagnationStats, error) {
 	sid := strings.TrimSpace(string(sessionID))
 	if sid == "" {
-		return 0, errors.New("sessionId is required")
+		return CTOStagnationStats{}, errors.New("sessionId is required")
 	}
 	var lastPassRowID int64
 	err := s.readDB.QueryRowContext(ctx, `
 		SELECT COALESCE(MAX(rowid), 0)
 		FROM harness_review_rounds
-		WHERE session_id = ? AND status IN (?, ?)
-	`, sid, HarnessRoundStatusPass, HarnessReviewStatusQAPass).Scan(&lastPassRowID)
+		WHERE session_id = ?
+		  AND UPPER(stage) IN (?, ?, ?, ?)
+		  AND status IN (?, ?, ?)
+	`, sid, HarnessStageQA, HarnessStageReview, HarnessReviewStatusQAReview, HarnessStageCTO,
+		HarnessRoundStatusPass, HarnessReviewStatusQAPass, HarnessRoundStatusCTOApprove).Scan(&lastPassRowID)
 	if err != nil {
-		return 0, errors.Errorf("query latest pass round %s: %w", sid, err)
+		return CTOStagnationStats{}, errors.Errorf("query latest pass round %s: %w", sid, err)
 	}
-	var cnt int
-	if err := s.readDB.QueryRowContext(ctx, `
-		SELECT COUNT(*)
+
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT stage, status, summary, findings_json
 		FROM harness_review_rounds
-		WHERE session_id = ? AND rowid > ? AND UPPER(stage) = ? AND status = ?
-	`, sid, lastPassRowID, HarnessStageCTO, HarnessRoundStatusCTORetry).Scan(&cnt); err != nil {
-		return 0, errors.Errorf("count CTO retries %s: %w", sid, err)
+		WHERE session_id = ? AND rowid > ?
+		ORDER BY rowid ASC
+	`, sid, lastPassRowID)
+	if err != nil {
+		return CTOStagnationStats{}, errors.Errorf("query rounds for CTO stagnation %s: %w", sid, err)
 	}
-	return cnt, nil
+	defer rows.Close()
+
+	var stats CTOStagnationStats
+	var qaFingerprints []string
+	var qaSummaries []string
+	for rows.Next() {
+		var stage, status, summary, findingsJSON string
+		if scanErr := rows.Scan(&stage, &status, &summary, &findingsJSON); scanErr != nil {
+			return CTOStagnationStats{}, errors.Errorf("scan round for CTO stagnation %s: %w", sid, scanErr)
+		}
+		upperStage := strings.ToUpper(strings.TrimSpace(stage))
+		upperStatus := strings.ToUpper(strings.TrimSpace(status))
+		if upperStage == HarnessStageCTO && upperStatus == HarnessRoundStatusCTORetry {
+			stats.TotalCTORetries++
+			continue
+		}
+		if (upperStage == HarnessStageQA || upperStage == HarnessStageReview || upperStage == HarnessReviewStatusQAReview) &&
+			(upperStatus == HarnessRoundStatusQAFail || upperStatus == HarnessRoundStatusFail || upperStatus == HarnessReviewStatusCTOArbitration) {
+			var findings []HarnessReviewFinding
+			if strings.TrimSpace(findingsJSON) != "" {
+				_ = json.Unmarshal([]byte(findingsJSON), &findings)
+			}
+			fp := HarnessQAFingerprint(findings, summary)
+			qaFingerprints = append(qaFingerprints, fp)
+			if sTrim := strings.TrimSpace(summary); sTrim != "" {
+				qaSummaries = append(qaSummaries, sTrim)
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return CTOStagnationStats{}, errors.Errorf("iterate rounds for CTO stagnation %s: %w", sid, err)
+	}
+
+	if n := len(qaFingerprints); n >= 2 {
+		latest := qaFingerprints[n-1]
+		if latest != "" {
+			for i := n - 2; i >= 0; i-- {
+				if qaFingerprints[i] == latest {
+					stats.ConsecutiveSameError++
+				} else {
+					break
+				}
+			}
+		}
+	}
+	stats.RepeatedSameError = stats.ConsecutiveSameError > 0
+	if len(qaSummaries) > 3 {
+		qaSummaries = qaSummaries[len(qaSummaries)-3:]
+	}
+	stats.RecentQASummaries = qaSummaries
+	return stats, nil
+}
+
+// CountCTORetriesSinceLastPass returns the effective stagnation count since the latest QA_PASS round.
+// Different/progressing errors reset the consecutive streak, while repeated identical errors count toward HarnessMaxCTORetries.
+func (s *Store) CountCTORetriesSinceLastPass(ctx context.Context, sessionID domain.SessionID) (int, error) {
+	stats, err := s.CTOStagnationStats(ctx, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	if stats.TotalCTORetries >= HarnessMaxTotalCTORetries {
+		return HarnessMaxCTORetries, nil
+	}
+	return stats.ConsecutiveSameError, nil
 }
 
 // StartCTOArbitration marks the review state as actively running CTO arbitration so Board/Inspector show live progress.

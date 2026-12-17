@@ -229,7 +229,7 @@ You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harn
 2. Decide one of:
    - "RETRY_FIX": The QA findings are clear, fixable technical/test defects within AllowedFiles scope with no Owner product/tradeoff conflict. Provide concrete, actionable fix instructions in "guidance" so the Executor can fix them in one targeted pass.
    - "CTO_APPROVE": All main-flow (TIER_B) and safety (TIER_C) criteria are satisfied and only minor non-blocking TIER_A advisories remain.
-   - "ESCALATE_OWNER": There is a genuine product/tradeoff conflict, missing Owner credential/decision, or out-of-scope prerequisite that requires Owner intervention.
+   - "ESCALATE_OWNER": There is a genuine product/tradeoff conflict, missing Owner credential/decision, out-of-scope prerequisite, or [REPEATED_SAME_ERROR] shows the exact same defect is repeating without progress after prior CTO retries.
 3. End your response with a single `+"`json`"+` code block:
 `+"```json"+`
 {

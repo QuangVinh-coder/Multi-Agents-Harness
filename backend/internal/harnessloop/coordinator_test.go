@@ -2615,4 +2615,72 @@ func TestCoordinator_CTOArbitration_RetryFixAndApprove(t *testing.T) {
 		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
 		require.False(t, snap.State.EscalationLocked)
 	})
+
+	t.Run("progress_across_distinct_defects_resets_cap_while_repeated_same_error_flags_and_caps", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var qaCalls, fixCalls, ctoCalls int
+		var seenRepeated []bool
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			WorktreePath:     wt,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				return os.WriteFile(filepath.Join(wt, "fix.txt"), []byte(fmt.Sprintf("fix-%d\n", fixCalls)), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				qaCalls++
+				switch qaCalls {
+				case 1:
+					return QAResult{
+						Status:   store.HarnessRoundStatusQAFail,
+						Summary:  "AC-1 missing header",
+						Findings: []store.HarnessReviewFinding{{ID: "AC-1", File: "a.ts", Title: "Missing header"}},
+					}, nil
+				case 2:
+					return QAResult{
+						Status:   store.HarnessRoundStatusQAFail,
+						Summary:  "AC-2 D1 lock",
+						Findings: []store.HarnessReviewFinding{{ID: "AC-2", File: "b.mjs", Title: "D1 lock"}},
+					}, nil
+				case 3, 4:
+					return QAResult{
+						Status:   store.HarnessRoundStatusQAFail,
+						Summary:  "AC-2 D1 lock still fails",
+						Findings: []store.HarnessReviewFinding{{ID: "AC-2", File: "b.mjs", Title: "D1 lock"}},
+					}, nil
+				default:
+					return QAResult{Status: store.HarnessRoundStatusPass, Summary: "all green"}, nil
+				}
+			},
+			AutoCTOFn: func(ctx context.Context, req CTORequest) (CTOResult, error) {
+				ctoCalls++
+				seenRepeated = append(seenRepeated, req.RepeatedSameError)
+				return CTOResult{
+					Decision: CTODecisionRetryFix,
+					Reason:   "Retry fix",
+					Guidance: "Fix defect",
+					Provider: "agy",
+					Model:    "gemini-4-neon-medium",
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 3, ctoCalls)
+		require.Equal(t, []bool{false, true, true}, seenRepeated)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	})
 }

@@ -3074,7 +3074,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 		if log != nil {
 			log.Info("harness auto-fix starting", "sessionId", req.SessionID, "stage", req.Stage, "revision", req.Revision)
 		}
-		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 2*time.Minute); err != nil {
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 10*time.Minute); err != nil {
 			return fmt.Errorf("wait for executor idle before send: %w", err)
 		}
 		var convID string
@@ -3085,7 +3085,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 				if turn, turnErr := store.LatestConversationTurn(ctx, convID); turnErr == nil {
 					prevTurnID = turn.ID
 					if !turn.State.Terminal() {
-						if err := waitForConversationTurnTerminal(ctx, store, convID, "", 2*time.Minute); err != nil {
+						if err := waitForConversationTurnTerminal(ctx, store, convID, "", 10*time.Minute); err != nil {
 							return fmt.Errorf("wait for prior executor turn: %w", err)
 						}
 					}
@@ -3862,6 +3862,16 @@ func buildHarnessAutoCTOFn(store *sqlite.Store, launcher reviewcore.Launcher, ro
 		}
 
 		var failureReport strings.Builder
+		if req.RepeatedSameError {
+			fmt.Fprintf(&failureReport, "[REPEATED_SAME_ERROR] Same QA defect fingerprint repeated %d consecutive time(s) after prior attempt.\n\n", req.ConsecutiveSameError+1)
+		}
+		if len(req.PriorQASummaries) > 1 {
+			failureReport.WriteString("Prior QA Round Summaries (oldest -> newest):\n")
+			for idx, s := range req.PriorQASummaries {
+				fmt.Fprintf(&failureReport, "%d. %s\n", idx+1, s)
+			}
+			failureReport.WriteString("\n")
+		}
 		if strings.TrimSpace(req.LastSummary) != "" {
 			fmt.Fprintf(&failureReport, "Latest Summary:\n%s\n", strings.TrimSpace(req.LastSummary))
 		}
