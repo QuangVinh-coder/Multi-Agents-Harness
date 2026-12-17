@@ -120,8 +120,8 @@ test('vitest runs all files when related selection cannot be trusted', () => {
 });
 
 test('outputs are one GitHub output line each', () => {
-  const text = outputs(pickLanes(pr(['frontend/src/docs/content/a.mdx'])));
-  assert.equal(text, 'lanes=["docs"]\nfrontend=true\nfull=false\nvitest=\n');
+  const text = outputs(pickLanes(pr(['packages/product-ui/src/index.ts'])));
+  assert.equal(text, 'lanes=["frontend","boundary","product-ui"]\nfrontend=true\nfull=false\nvitest=all\n');
 });
 
 test('every lane is used by a workflow', () => {

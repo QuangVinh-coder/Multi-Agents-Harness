@@ -9,7 +9,7 @@ import (
 // and the only commands it may run. It replaces the standalone worker role
 // for a session spawned with requestedOutput "onboarding", so the agent can
 // answer from its first turn without reading a file. Edit the Markdown file,
-// not this string; docs/onboarding.md explains the flow.
+// not this string.
 //
 //go:embed onboarding_guide.md
 var onboardingGuide string
