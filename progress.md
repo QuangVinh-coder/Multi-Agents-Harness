@@ -465,3 +465,17 @@
 - **Điểm nghi vấn cần rà đầu tiên:**
   - Truy nguồn đã gọi dừng/đóng controller của `review-harness-qa-*` ngay sau `session/prompt` (đặc biệt khi `keywebsite-8` hoặc `keywebsite-1` vừa `session_load` cùng lúc): kiểm tra `backend/internal/daemon/lifecycle_wiring.go` (`StartReviewChat`), `backend/internal/service/chat/service.go` (`StopForOwner`, `StartChat`), `backend/internal/service/chat/controller.go` (`CleanupOwnedReviewControllerWork`), và `backend/internal/daemon/daemon.go` (`runHarnessQACandidate`).
   - Lưu ý phụ: `TESTER` trong `ao.db` đang đặt `agy / gemini-4-neon-medium` với `fallbacks: []` nên khi gặp lỗi trên chưa có fallback dự phòng.
+
+
+## Bàn giao 17/12/2026 — CTO Arbitration, Liveness Watchdog, QA/Real-App & Lỗi còn tồn
+
+- **Đã sửa và kiểm chứng:**
+  - Nối **CTO Arbitration chỉ đọc** tự động khi chạm `Escalation Cap = 2` (kể cả trong Full Auto), thêm trạng thái `CTO_RUNNING` (`Verifying`) và theo dõi tiến triển vs lặp lỗi (`CTOStagnationStats`, `HarnessMaxCTORetries = 3`, `[REPEATED_SAME_ERROR]`).
+  - Thêm **Liveness Watchdog** (`backend/internal/harnessloop/watchdog.go`, `120s` ping cục bộ / `5m` cảnh báo / `10m` stall / `90m` trần cứng) + chặn `retryTransient` gửi đè khi lượt trước vẫn chạy.
+  - Sửa **QA `agy` trả rỗng (`QA reviewer returned empty response`)**: cập nhật prompt QA chỉ đọc cấm gọi shell (`run_command`), thêm `returned empty response` vào danh sách transient retry, và đính kèm `Latest Executor Chat Update` bên cạnh `ao report`.
+  - Sửa **`qa-submit` bị cắt ngang ở 15 giây**: tăng timeout `submitHarnessQAVerdictHTTP` từ `15s` lên `6 phút` + dùng `ctx` gốc, và tự mượn tạm `.dev.vars` (gitignored) khi chạy `real_app_test_cmd`.
+  - Sửa UI: đơn giản hóa nhãn thẻ Board (`Working` / `Verifying`), sửa lỗi `APPROVED_WAITING_RUN` vẫn hiện `"Đã duyệt · Chờ chạy"` khi `activityState === "active"`, và thêm nút về **Board** bên trái nút **Open orchestrator** trong màn hình chat worker (`SessionTopbarActions.tsx`).
+- **Lỗi hiện đang mắc phải (cần xử lý lượt tới):**
+  1. **Va chạm song song khi chạy `real_app_test_cmd` cùng dự án (P1):** Cả `keywebsite-7` và `keywebsite-9` đều đã đạt `QA_PASS` từ `agy`, nhưng khi `Full Auto` chạy `buildHarnessVerifyQARealAppFn` song song trên 2 worktree, cả hai cùng gọi `node tests/portal_acceptance_test.mjs` tranh chấp port cố định `8792` và thư mục `TEMP_PERSIST_PORTAL` dùng chung (`keywebsite-7` qua bước 1–3 rồi fail; `keywebsite-9` gặp `500 !== 200` tại dòng 155). Hướng sửa: thêm mutex khóa tuần tự theo `projectID` trong `buildHarnessVerifyQARealAppFn` (`daemon.go`) để 2 task cùng dự án không chạy `real_app_test_cmd` đè nhau (và tùy chọn tách port/persist dir trong test của KeyWebsite).
+  2. **`M2-Slice-2` (chưa làm):** Xoay tài khoản tự động khi quota ≤5%.
+  3. **Cải tiến UI tùy chọn:** Bấm vào dòng lệnh nền đang chạy trong chat để preview tiến trình con / 20–30 dòng cuối log task `agy`.

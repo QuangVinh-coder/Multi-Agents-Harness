@@ -128,29 +128,48 @@ export function SessionTopbarActions({
 			{/* While the org runs on the free hour, the minutes it has left. */}
 			{session?.cloud && !hostId ? <FreeCloudChip session={session} /> : null}
 			{isOrchestrator ? <ProjectTerminationFeedback projectId={projectId} hostId={hostId} /> : null}
-			{/* A worker's way back to its orchestrator leads the row. */}
+			{/* A worker's way back to its project board and orchestrator leads the row. */}
 			{!isOrchestrator && supportsProjectActions ? (
-				<Tooltip>
-					<TooltipTrigger asChild>
-						<span className="inline-flex" style={noDragStyle}>
+				<>
+					<Tooltip>
+						<TooltipTrigger asChild>
 							<Button type="button" size="sm"
-								data-telemetry-id="topbar.open_orchestrator"
-								aria-label={orchestratorReplyLabel(t("shell.openOrchestrator"), orchestratorReply, t)}
+								data-telemetry-id="topbar.open_board"
+								data-ao-target="board"
+								aria-label={t("shell.board")}
 								data-priority="secondary"
-								disabled={isSpawning || isProjectRestarting || isProvisioning}
-								onClick={() => {
-									captureTopbarAction("open_orchestrator", view);
-									void openOrchestrator();
-								}}
+								onClick={openBoard}
+								style={noDragStyle}
 								variant="quiet"
 							>
-								<OrchestratorReplyIcon className="size-icon-md" reply={orchestratorReply} surface="topbar" />
-								<span data-compact-label>{t("shell.orchestrator")}</span>
+								<LayoutDashboard className="size-icon-md" aria-hidden="true" />
+								<span data-compact-label>{t("shell.board")}</span>
 							</Button>
-						</span>
-					</TooltipTrigger>
-					<TooltipContent shortcut={orchestratorTooltipShortcut} side="bottom">{orchestratorReplyLabel(orchestratorTooltip, orchestratorReply, t)}</TooltipContent>
-				</Tooltip>
+						</TooltipTrigger>
+						<TooltipContent side="bottom">{t("shell.board")}</TooltipContent>
+					</Tooltip>
+					<Tooltip>
+						<TooltipTrigger asChild>
+							<span className="inline-flex" style={noDragStyle}>
+								<Button type="button" size="sm"
+									data-telemetry-id="topbar.open_orchestrator"
+									aria-label={orchestratorReplyLabel(t("shell.openOrchestrator"), orchestratorReply, t)}
+									data-priority="secondary"
+									disabled={isSpawning || isProjectRestarting || isProvisioning}
+									onClick={() => {
+										captureTopbarAction("open_orchestrator", view);
+										void openOrchestrator();
+									}}
+									variant="quiet"
+								>
+									<OrchestratorReplyIcon className="size-icon-md" reply={orchestratorReply} surface="topbar" />
+									<span data-compact-label>{t("shell.orchestrator")}</span>
+								</Button>
+							</span>
+						</TooltipTrigger>
+						<TooltipContent shortcut={orchestratorTooltipShortcut} side="bottom">{orchestratorReplyLabel(orchestratorTooltip, orchestratorReply, t)}</TooltipContent>
+					</Tooltip>
+				</>
 			) : null}
 			{sessionAction ? (
 				<div className="inline-flex shrink-0 items-center" style={noDragStyle}>

@@ -1823,6 +1823,7 @@ func IsTransientHarnessError(err error) bool {
 		"timed out",
 		"deadline exceeded",
 		"too many requests",
+		"returned empty response",
 		"rate limit",
 		"429",
 		"500",

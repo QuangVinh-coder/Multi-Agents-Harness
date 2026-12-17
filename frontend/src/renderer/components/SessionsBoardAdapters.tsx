@@ -216,7 +216,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					tone: "var(--color-status-in-review)",
 				};
 			}
-			if (grant.approvalStatus === "APPROVED_WAITING_RUN") {
+			if (grant.approvalStatus === "APPROVED_WAITING_RUN" && activityState !== "active") {
 				return {
 					className: "text-status-validating",
 					indicatorClassName: "bg-status-validating",

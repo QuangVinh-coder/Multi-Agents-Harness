@@ -3944,7 +3944,7 @@ func runHarnessQACandidate(
 						return harnessloop.QAResult{}, parseErr
 					}
 					if verdict.Status != sqlitestore.HarnessRoundStatusQABlocked && daemonURL != "" && req.AccessToken != "" {
-						if subErr := submitHarnessQAVerdictHTTP(qaCtx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
+						if subErr := submitHarnessQAVerdictHTTP(ctx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
 							return harnessloop.QAResult{}, subErr
 						}
 					}
@@ -4354,7 +4354,7 @@ func submitHarnessQAVerdictHTTP(ctx context.Context, daemonURL, token string, si
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(httpReq)
+	resp, err := (&http.Client{Timeout: 6 * time.Minute}).Do(httpReq)
 	if err != nil {
 		return err
 	}
