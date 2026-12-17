@@ -72,6 +72,7 @@ function reviewStageBadgeClasses(stage: HarnessReviewStage): string {
 	switch (stage) {
 		case "LINT_TEST":
 		case "QA_REVIEW":
+		case "CTO_RUNNING":
 			return "border-sky-500/40 bg-sky-500/15 text-sky-300";
 		case "EXECUTOR_FIX":
 		case "STALE":
@@ -102,6 +103,9 @@ function reviewStageLabel(stage: HarnessReviewStage): string {
 		case "FIX":
 		case "EXECUTOR_FIX":
 			return "Executor sửa lỗi";
+		case "CTO":
+		case "CTO_RUNNING":
+			return "CTO đang phân xử";
 		case "CTO_ARBITRATION":
 			return "Chờ CTO phân xử";
 		case "QA_PASS":

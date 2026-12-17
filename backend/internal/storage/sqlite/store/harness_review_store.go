@@ -27,6 +27,7 @@ const (
 	HarnessStageReview = "REVIEW"
 	HarnessStageQA     = "QA"
 	HarnessStageFix    = "FIX"
+	HarnessStageCTO    = "CTO"
 
 	HarnessReviewStatusInitialExec    = "INITIAL_EXEC"
 	HarnessReviewStatusLintTest       = "LINT_TEST"
@@ -34,6 +35,7 @@ const (
 	HarnessReviewStatusExecutorFix    = "EXECUTOR_FIX"
 	HarnessReviewStatusQAPass         = "QA_PASS"
 	HarnessReviewStatusQAFail         = "QA_FAIL"
+	HarnessReviewStatusCTORunning     = "CTO_RUNNING"
 	HarnessReviewStatusCTOArbitration = "CTO_ARBITRATION"
 	HarnessReviewStatusStale          = "STALE"
 	HarnessReviewStatusNeedsYou       = "NEEDS_YOU"
@@ -45,9 +47,13 @@ const (
 	HarnessRoundStatusQAFail      = "QA_FAIL"
 	HarnessRoundStatusQABlocked   = "QA_BLOCKED"
 	HarnessRoundStatusInterrupted = "INTERRUPTED"
+	HarnessRoundStatusCTORetry    = "CTO_RETRY"
+	HarnessRoundStatusCTOApprove  = "CTO_APPROVE"
+	HarnessRoundStatusCTOEscalate = "CTO_ESCALATE"
 
 	HarnessMaxLintAttempts = 2
 	HarnessEscalationCap   = 2
+	HarnessMaxCTORetries   = 1
 )
 
 var (
@@ -1336,6 +1342,207 @@ func verifyPostQAPassFenceTx(ctx context.Context, tx *sql.Tx, sid, expRunID, exp
 // preserving review_status = "STALE", qa_fail_count, and existing round history.
 func (s *Store) ReleaseStaleHarnessRun(ctx context.Context, sessionID domain.SessionID, runID string) (HarnessReviewState, error) {
 	return s.ReleaseHarnessRunLock(ctx, sessionID, runID)
+}
+
+// ApplyCTOArbitrationInput records a read-only CTO arbitration outcome after EscalationLocked.
+type ApplyCTOArbitrationInput struct {
+	SessionID   domain.SessionID
+	RunID       string
+	RoundID     string
+	Revision    string
+	Status      string
+	Summary     string
+	CTOProvider string
+	CTOModel    string
+}
+
+// CountCTORetriesSinceLastPass returns how many CTO_RETRY rounds occurred since the latest QA_PASS round.
+func (s *Store) CountCTORetriesSinceLastPass(ctx context.Context, sessionID domain.SessionID) (int, error) {
+	sid := strings.TrimSpace(string(sessionID))
+	if sid == "" {
+		return 0, errors.New("sessionId is required")
+	}
+	var lastPassRowID int64
+	err := s.readDB.QueryRowContext(ctx, `
+		SELECT COALESCE(MAX(rowid), 0)
+		FROM harness_review_rounds
+		WHERE session_id = ? AND status IN (?, ?)
+	`, sid, HarnessRoundStatusPass, HarnessReviewStatusQAPass).Scan(&lastPassRowID)
+	if err != nil {
+		return 0, errors.Errorf("query latest pass round %s: %w", sid, err)
+	}
+	var cnt int
+	if err := s.readDB.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM harness_review_rounds
+		WHERE session_id = ? AND rowid > ? AND UPPER(stage) = ? AND status = ?
+	`, sid, lastPassRowID, HarnessStageCTO, HarnessRoundStatusCTORetry).Scan(&cnt); err != nil {
+		return 0, errors.Errorf("count CTO retries %s: %w", sid, err)
+	}
+	return cnt, nil
+}
+
+// StartCTOArbitration marks the review state as actively running CTO arbitration so Board/Inspector show live progress.
+func (s *Store) StartCTOArbitration(ctx context.Context, sessionID domain.SessionID) (HarnessReviewState, error) {
+	sid := strings.TrimSpace(string(sessionID))
+	if sid == "" {
+		return HarnessReviewState{}, errors.New("sessionId is required")
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("begin tx start CTO arbitration %s: %w", sid, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE harness_review_states
+		SET active_stage = ?,
+			review_status = ?,
+			needs_you_reason = '',
+			updated_at = ?
+		WHERE session_id = ? AND active_run_id = ''
+	`, HarnessStageCTO, HarnessReviewStatusCTORunning, now, sid); err != nil {
+		return HarnessReviewState{}, errors.Errorf("mark CTO running %s: %w", sid, err)
+	}
+	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessReviewState{}, err
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, sid, ChangeLogEventHarnessReviewUpdated, reviewChangeLogPayload(updatedState), now); err != nil {
+		return HarnessReviewState{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessReviewState{}, errors.Errorf("commit start CTO arbitration %s: %w", sid, err)
+	}
+	return updatedState, nil
+}
+
+// ApplyCTOArbitrationDecision records a CTO arbitration round and updates escalation/review state atomically.
+func (s *Store) ApplyCTOArbitrationDecision(ctx context.Context, in ApplyCTOArbitrationInput) (HarnessReviewState, error) {
+	sid := strings.TrimSpace(string(in.SessionID))
+	if sid == "" {
+		return HarnessReviewState{}, errors.New("sessionId is required")
+	}
+	status := strings.ToUpper(strings.TrimSpace(in.Status))
+	if status != HarnessRoundStatusCTORetry && status != HarnessRoundStatusCTOApprove && status != HarnessRoundStatusCTOEscalate {
+		return HarnessReviewState{}, errors.Errorf("invalid CTO arbitration status %q", in.Status)
+	}
+	summary := strings.TrimSpace(in.Summary)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("begin tx apply CTO arbitration %s: %w", sid, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	state, found, err := loadReviewStateTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessReviewState{}, errors.Errorf("load harness review state %s: %w", sid, err)
+	}
+	if !found {
+		return HarnessReviewState{}, ErrHarnessStaleRun
+	}
+	if strings.TrimSpace(state.ActiveRunID) != "" {
+		return HarnessReviewState{}, ErrHarnessRunBusy
+	}
+	if !state.EscalationLocked {
+		return HarnessReviewState{}, ErrHarnessStaleRun
+	}
+
+	var maxRoundNo int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(round_no), 0) FROM harness_review_rounds WHERE session_id = ?`, sid).Scan(&maxRoundNo); err != nil {
+		return HarnessReviewState{}, errors.Errorf("query max round_no %s: %w", sid, err)
+	}
+	nextRoundNo := maxRoundNo + 1
+	roundID := strings.TrimSpace(in.RoundID)
+	if roundID == "" {
+		roundID = fmt.Sprintf("cto-%s-%d-%d", sid, nextRoundNo, now.UnixNano())
+	}
+	rev := strings.TrimSpace(in.Revision)
+	if rev == "" {
+		rev = state.CurrentRevision
+	}
+	rid := strings.TrimSpace(in.RunID)
+	if rid == "" {
+		rid = fmt.Sprintf("cto-run-%d", now.UnixNano())
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO harness_review_rounds (
+			id, session_id, run_id, stage, round_no, revision, status,
+			executor_provider, executor_model, reviewer_provider, reviewer_model,
+			summary, findings_json, lint_output, started_at, finished_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?, '[]', '', ?, ?)
+	`, roundID, sid, rid, HarnessStageCTO, nextRoundNo, rev, status,
+		strings.TrimSpace(in.CTOProvider), strings.TrimSpace(in.CTOModel), summary, now, now); err != nil {
+		return HarnessReviewState{}, errors.Errorf("insert CTO arbitration round %s: %w", sid, err)
+	}
+
+	switch status {
+	case HarnessRoundStatusCTORetry:
+		state.EscalationLocked = false
+		state.ReviewStatus = HarnessReviewStatusExecutorFix
+		state.ActiveStage = HarnessStageIdle
+		if state.QAFailCount >= HarnessEscalationCap {
+			state.QAFailCount = HarnessEscalationCap - 1
+		}
+		state.NeedsYouReason = ""
+	case HarnessRoundStatusCTOApprove:
+		state.EscalationLocked = false
+		state.ReviewStatus = HarnessReviewStatusQAPass
+		state.ActiveStage = HarnessStageIdle
+		state.QAFailCount = 0
+		state.NeedsYouReason = ""
+		if rev != "" {
+			state.CurrentRevision = rev
+		}
+	case HarnessRoundStatusCTOEscalate:
+		state.EscalationLocked = true
+		state.ReviewStatus = HarnessReviewStatusCTOArbitration
+		state.ActiveStage = HarnessStageIdle
+		if summary != "" {
+			state.NeedsYouReason = summary
+		}
+	}
+
+	lockedInt := 0
+	if state.EscalationLocked {
+		lockedInt = 1
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE harness_review_states
+		SET active_stage = ?,
+			review_status = ?,
+			qa_fail_count = ?,
+			escalation_locked = ?,
+			needs_you_reason = ?,
+			current_revision = ?,
+			updated_at = ?
+		WHERE session_id = ?
+	`, state.ActiveStage, state.ReviewStatus, state.QAFailCount, lockedInt, state.NeedsYouReason, state.CurrentRevision, now, sid); err != nil {
+		return HarnessReviewState{}, errors.Errorf("update harness review state after CTO %s: %w", sid, err)
+	}
+
+	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessReviewState{}, err
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, sid, ChangeLogEventHarnessReviewUpdated, reviewChangeLogPayload(updatedState), now); err != nil {
+		return HarnessReviewState{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessReviewState{}, errors.Errorf("commit apply CTO arbitration %s: %w", sid, err)
+	}
+	return updatedState, nil
 }
 
 // MarkStaleKeepLock records STALE with reason without incrementing qa_fail_count while keeping the active run lock

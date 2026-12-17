@@ -69,6 +69,9 @@ type ReviewStore interface {
 	MarkHarnessInitialExecDone(ctx context.Context, sessionID domain.SessionID, revision string) error
 	CheckHarnessWorktreeAvailable(ctx context.Context, worktreePath string, excludeSessionID domain.SessionID) error
 	UpdateHarnessGrantBaseRevision(ctx context.Context, sessionID domain.SessionID, baseRevision string) error
+	CountCTORetriesSinceLastPass(ctx context.Context, sessionID domain.SessionID) (int, error)
+	StartCTOArbitration(ctx context.Context, sessionID domain.SessionID) (store.HarnessReviewState, error)
+	ApplyCTOArbitrationDecision(ctx context.Context, in store.ApplyCTOArbitrationInput) (store.HarnessReviewState, error)
 }
 
 // EventPublisher publishes live CDC events (satisfied by *cdc.Broadcaster).
@@ -129,6 +132,37 @@ type QAResult struct {
 	Findings []store.HarnessReviewFinding
 }
 
+const (
+	CTODecisionRetryFix      = "RETRY_FIX"
+	CTODecisionApprove       = "CTO_APPROVE"
+	CTODecisionEscalateOwner = "ESCALATE_OWNER"
+)
+
+// CTORequest describes an escalated session at Escalation Cap = 2 for read-only CTO arbitration.
+type CTORequest struct {
+	SessionID        domain.SessionID
+	RunID            string
+	QARoundID        string
+	Revision         string
+	WorktreePath     string
+	QAFailCount      int
+	LastSummary      string
+	LastFindings     []store.HarnessReviewFinding
+	ExecutorProvider string
+	ExecutorModel    string
+	ReviewerProvider string
+	ReviewerModel    string
+}
+
+// CTOResult is the structured decision returned by the read-only CTO arbitrator.
+type CTOResult struct {
+	Decision string
+	Reason   string
+	Guidance string
+	Provider string
+	Model    string
+}
+
 // TriggerReviewInput configures a single TriggerReview invocation.
 type TriggerReviewInput struct {
 	SessionID            domain.SessionID
@@ -147,6 +181,7 @@ type TriggerReviewInput struct {
 	PrepareIntegrationFn func(ctx context.Context, req InitialExecRequest) error
 	AutoFixFn            func(ctx context.Context, req FixRequest) error
 	AutoQAFn             func(ctx context.Context, req QARequest) (QAResult, error)
+	AutoCTOFn            func(ctx context.Context, req CTORequest) (CTOResult, error)
 	VerifyQARealAppFn    func(ctx context.Context, req QARequest, res QAResult) error
 	CleanupReviewerFn    func(ctx context.Context, req QARequest) error
 }
@@ -183,6 +218,7 @@ type Coordinator struct {
 	DefaultInitialExecFn     func(ctx context.Context, req InitialExecRequest) error
 	DefaultAutoFixFn         func(ctx context.Context, req FixRequest) error
 	DefaultAutoQAFn          func(ctx context.Context, req QARequest) (QAResult, error)
+	DefaultAutoCTOFn         func(ctx context.Context, req CTORequest) (CTOResult, error)
 	DefaultVerifyQARealAppFn func(ctx context.Context, req QARequest, res QAResult) error
 	WatchDebounce            time.Duration
 	RetryBackoff             time.Duration
@@ -410,12 +446,41 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		return store.HarnessReviewSnapshot{}, err
 	}
 
+	autoCTOFn := in.AutoCTOFn
+	if autoCTOFn == nil {
+		autoCTOFn = c.DefaultAutoCTOFn
+	}
 	snap, err := c.Store.GetHarnessReviewSnapshot(ctx, sid)
 	if err != nil {
 		return store.HarnessReviewSnapshot{}, err
 	}
 	if snap.State.EscalationLocked {
-		return snap, ErrEscalationLocked
+		if autoCTOFn == nil {
+			return snap, ErrEscalationLocked
+		}
+		retriesUsed, cntErr := c.Store.CountCTORetriesSinceLastPass(ctx, sid)
+		if cntErr != nil || retriesUsed >= store.HarnessMaxCTORetries {
+			return snap, ErrEscalationLocked
+		}
+		earlyAutoFixFn := in.AutoFixFn
+		if earlyAutoFixFn == nil {
+			earlyAutoFixFn = c.DefaultAutoFixFn
+		}
+		earlyVerifyQAFn := in.VerifyQARealAppFn
+		if earlyVerifyQAFn == nil {
+			earlyVerifyQAFn = c.DefaultVerifyQARealAppFn
+		}
+		ctoSnap, ctoDecision, ctoErr := c.tryCTOArbitration(ctx, sid, worktreePath, snap, "", "", snap.State.CurrentRevision, execProvider, execModel, execEffort, revProvider, revModel, autoCTOFn, earlyAutoFixFn, earlyVerifyQAFn, in.ShouldStopFn)
+		if ctoErr != nil {
+			return ctoSnap, ctoErr
+		}
+		if ctoDecision == CTODecisionApprove {
+			return ctoSnap, nil
+		}
+		if ctoDecision != CTODecisionRetryFix {
+			return ctoSnap, ErrEscalationLocked
+		}
+		snap = ctoSnap
 	}
 
 	// Strictly read lintCmd/testCmd from Owner-controlled project config; never trust request overrides.
@@ -1027,6 +1092,21 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				}
 				if postSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
 					return c.verifyPostQAPassWorktree(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, postSnap), nil
+				}
+				if postSnap.State.ReviewStatus == store.HarnessReviewStatusCTOArbitration && postSnap.State.EscalationLocked && autoCTOFn != nil {
+					if in.ShouldStopFn == nil || !in.ShouldStopFn() {
+						retriesUsed, cntErr := c.Store.CountCTORetriesSinceLastPass(ctx, sid)
+						if cntErr == nil && retriesUsed < store.HarnessMaxCTORetries {
+							ctoSnap, ctoDecision, ctoErr := c.tryCTOArbitration(ctx, sid, worktreePath, postSnap, runID, qaRoundID, qaRev, execProvider, execModel, execEffort, revProvider, revModel, autoCTOFn, autoFixFn, verifyQAFn, in.ShouldStopFn)
+							if ctoErr != nil {
+								return ctoSnap, ctoErr
+							}
+							if ctoDecision == CTODecisionRetryFix {
+								return c.TriggerReview(ctx, in)
+							}
+							return ctoSnap, nil
+						}
+					}
 				}
 				return postSnap, nil
 			}
@@ -1807,4 +1887,186 @@ func retryTransient[T any](ctx context.Context, backoff time.Duration, shouldSto
 			return zero, ErrCutoffReached
 		}
 	}
+}
+
+func (c *Coordinator) tryCTOArbitration(
+	ctx context.Context,
+	sid domain.SessionID,
+	worktreePath string,
+	snap store.HarnessReviewSnapshot,
+	runID, qaRoundID, rev string,
+	execProvider, execModel, execEffort, revProvider, revModel string,
+	autoCTOFn func(ctx context.Context, req CTORequest) (CTOResult, error),
+	autoFixFn func(ctx context.Context, req FixRequest) error,
+	verifyQAFn func(ctx context.Context, req QARequest, res QAResult) error,
+	shouldStopFn func() bool,
+) (store.HarnessReviewSnapshot, string, error) {
+	if strings.TrimSpace(runID) == "" {
+		runID = uuid.NewString()
+	}
+	if rev == "" {
+		rev = snap.State.CurrentRevision
+	}
+	var lastSummary string
+	var lastFindings []store.HarnessReviewFinding
+	for i := len(snap.Rounds) - 1; i >= 0; i-- {
+		rd := snap.Rounds[i]
+		if strings.EqualFold(rd.Stage, store.HarnessStageQA) || strings.EqualFold(rd.Stage, store.HarnessStageReview) {
+			if lastSummary == "" {
+				lastSummary = rd.Summary
+			}
+			if len(lastFindings) == 0 && len(rd.Findings) > 0 {
+				lastFindings = rd.Findings
+			}
+			break
+		}
+	}
+	if strings.TrimSpace(lastSummary) == "" {
+		lastSummary = snap.State.NeedsYouReason
+	}
+
+	_, _ = c.Store.StartCTOArbitration(context.WithoutCancel(ctx), sid)
+
+	ctoRes, err := retryTransient(ctx, c.retryBackoff(), shouldStopFn, func() (CTOResult, error) {
+		return autoCTOFn(ctx, CTORequest{
+			SessionID:        sid,
+			RunID:            runID,
+			QARoundID:        qaRoundID,
+			Revision:         rev,
+			WorktreePath:     worktreePath,
+			QAFailCount:      snap.State.QAFailCount,
+			LastSummary:      lastSummary,
+			LastFindings:     lastFindings,
+			ExecutorProvider: execProvider,
+			ExecutorModel:    execModel,
+			ReviewerProvider: revProvider,
+			ReviewerModel:    revModel,
+		})
+	})
+	if err != nil {
+		if errors.Is(err, ErrCutoffReached) {
+			return snap, CTODecisionEscalateOwner, ErrCutoffReached
+		}
+		reason := FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("CTO arbitration could not complete: %v", err), "Review QA findings and resolve manually", BlockerActorOwner)
+		_, _ = c.Store.ApplyCTOArbitrationDecision(context.WithoutCancel(ctx), store.ApplyCTOArbitrationInput{
+			SessionID:   sid,
+			RunID:       runID,
+			Revision:    rev,
+			Status:      store.HarnessRoundStatusCTOEscalate,
+			Summary:     reason,
+			CTOProvider: ctoRes.Provider,
+			CTOModel:    ctoRes.Model,
+		})
+		updated, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+		return updated, CTODecisionEscalateOwner, nil
+	}
+
+	decision := strings.ToUpper(strings.TrimSpace(ctoRes.Decision))
+	if decision == CTODecisionApprove && verifyQAFn != nil && !c.isRealAppVerified(qaRoundID, rev) {
+		if vErr := verifyQAFn(ctx, QARequest{
+			SessionID:        sid,
+			RunID:            runID,
+			QARoundID:        qaRoundID,
+			Revision:         rev,
+			WorktreePath:     worktreePath,
+			ExecutorProvider: execProvider,
+			ExecutorModel:    execModel,
+			ReviewerProvider: revProvider,
+			ReviewerModel:    revModel,
+		}, QAResult{Status: store.HarnessRoundStatusPass, Summary: ctoRes.Reason}); vErr != nil {
+			if !isRealAppConfigError(vErr) && autoFixFn != nil {
+				decision = CTODecisionRetryFix
+				ctoRes.Guidance = strings.TrimSpace(ctoRes.Guidance + "\nReal-app verification failed: " + vErr.Error())
+			} else {
+				decision = CTODecisionEscalateOwner
+				ctoRes.Reason = FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("CTO approve blocked by real-app check: %v", vErr), "Resolve real-app verification and re-run", BlockerActorOwner)
+			}
+		} else {
+			c.markRealAppVerified(qaRoundID, rev)
+		}
+	}
+
+	switch decision {
+	case CTODecisionApprove:
+		if _, appErr := c.Store.ApplyCTOArbitrationDecision(context.WithoutCancel(ctx), store.ApplyCTOArbitrationInput{
+			SessionID:   sid,
+			RunID:       runID,
+			Revision:    rev,
+			Status:      store.HarnessRoundStatusCTOApprove,
+			Summary:     firstNonEmpty(ctoRes.Reason, "CTO approved after reviewing QA findings"),
+			CTOProvider: ctoRes.Provider,
+			CTOModel:    ctoRes.Model,
+		}); appErr != nil {
+			return snap, CTODecisionEscalateOwner, appErr
+		}
+		postSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+		return c.verifyPostQAPassWorktree(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, rev, postSnap), CTODecisionApprove, nil
+
+	case CTODecisionRetryFix:
+		if autoFixFn == nil {
+			break
+		}
+		ctoSummary := firstNonEmpty(ctoRes.Reason, "CTO instructed targeted Executor retry")
+		if g := strings.TrimSpace(ctoRes.Guidance); g != "" {
+			ctoSummary += "\n\nCTO Guidance:\n" + g
+		}
+		if _, appErr := c.Store.ApplyCTOArbitrationDecision(context.WithoutCancel(ctx), store.ApplyCTOArbitrationInput{
+			SessionID:   sid,
+			RunID:       runID,
+			Revision:    rev,
+			Status:      store.HarnessRoundStatusCTORetry,
+			Summary:     ctoSummary,
+			CTOProvider: ctoRes.Provider,
+			CTOModel:    ctoRes.Model,
+		}); appErr != nil {
+			return snap, CTODecisionEscalateOwner, appErr
+		}
+		fixRunID := uuid.NewString()
+		if _, acqErr := c.Store.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+			SessionID:        sid,
+			RunID:            fixRunID,
+			Stage:            store.HarnessStageFix,
+			Revision:         rev,
+			ExecutorProvider: execProvider,
+			ExecutorModel:    execModel,
+			ReviewerProvider: revProvider,
+			ReviewerModel:    revModel,
+		}); acqErr != nil {
+			return snap, CTODecisionEscalateOwner, acqErr
+		}
+		if _, fixErr := retryTransient(ctx, c.retryBackoff(), shouldStopFn, func() (struct{}, error) {
+			return struct{}{}, autoFixFn(ctx, FixRequest{
+				SessionID:        sid,
+				WorktreePath:     worktreePath,
+				Stage:            store.HarnessStageQA,
+				Revision:         rev,
+				Summary:          ctoSummary,
+				Findings:         lastFindings,
+				ExecutorProvider: execProvider,
+				ExecutorModel:    execModel,
+				ExecutorEffort:   execEffort,
+			})
+		}); fixErr != nil {
+			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, fixRunID, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Executor retry after CTO arbitration failed: %v", fixErr), "Address QA findings within Grant scope and re-run", BlockerActorExecutor), nil)
+			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, fixRunID)
+			updated, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return updated, CTODecisionEscalateOwner, nil
+		}
+		_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, fixRunID)
+		updated, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+		return updated, CTODecisionRetryFix, nil
+	}
+
+	escReason := firstNonEmpty(ctoRes.Reason, snap.State.NeedsYouReason, "CTO escalated QA findings to Owner")
+	_, _ = c.Store.ApplyCTOArbitrationDecision(context.WithoutCancel(ctx), store.ApplyCTOArbitrationInput{
+		SessionID:   sid,
+		RunID:       runID,
+		Revision:    rev,
+		Status:      store.HarnessRoundStatusCTOEscalate,
+		Summary:     escReason,
+		CTOProvider: ctoRes.Provider,
+		CTOModel:    ctoRes.Model,
+	})
+	updated, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+	return updated, CTODecisionEscalateOwner, nil
 }

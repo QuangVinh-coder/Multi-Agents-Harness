@@ -99,17 +99,18 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 		switch (stage) {
 			case "LINT_TEST":
 			case "QA_REVIEW":
+			case "CTO_RUNNING":
 				return {
 					className: "text-status-validating",
 					indicatorClassName: "bg-status-validating animate-status-pulse",
-					label: stage,
+					label: "Verifying",
 					tone: "var(--color-status-validating)",
 				};
 			case "EXECUTOR_FIX":
 				return {
 					className: "text-status-working",
 					indicatorClassName: "bg-status-working animate-status-pulse",
-					label: "EXECUTOR_FIX",
+					label: "Working",
 					tone: "var(--color-status-working)",
 				};
 			case "NEEDS_YOU":

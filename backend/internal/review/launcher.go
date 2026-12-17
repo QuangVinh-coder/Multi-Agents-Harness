@@ -124,6 +124,17 @@ type LaunchSpec struct {
 	// HarnessQA, when non-nil, switches the reviewer prompt from GitHub PR review
 	// to local Harness QA verification and qa-submit verdict reporting.
 	HarnessQA *HarnessQASpec
+	// HarnessCTO, when non-nil, switches the reviewer prompt to read-only CTO arbitration.
+	HarnessCTO *HarnessCTOSpec
+}
+
+// HarnessCTOSpec configures a local read-only Harness CTO arbitration session.
+type HarnessCTOSpec struct {
+	SessionID     domain.SessionID
+	Revision      string
+	AllowedFiles  string
+	TaskSummary   string
+	FailureReport string
 }
 
 // HarnessQASpec configures a local read-only Harness QA session.
@@ -561,7 +572,7 @@ func truncateReviewHistoryBody(body string) string {
 }
 
 func (l *agentLauncher) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
-	if spec.HarnessQA != nil {
+	if spec.HarnessQA != nil || spec.HarnessCTO != nil {
 		if err := l.CheckReadOnly(spec.Harness); err != nil {
 			return LaunchResult{}, err
 		}
@@ -588,7 +599,7 @@ func (l *agentLauncher) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResul
 }
 
 func (l *agentLauncher) RestoreTerminal(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
-	if spec.HarnessQA != nil {
+	if spec.HarnessQA != nil || spec.HarnessCTO != nil {
 		if err := l.CheckReadOnly(spec.Harness); err != nil {
 			return LaunchResult{}, err
 		}

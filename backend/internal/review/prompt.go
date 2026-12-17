@@ -18,6 +18,9 @@ import (
 // The texts are self-contained — they carry the ids the reviewer needs to
 // submit — so no environment variables are required.
 func reviewTexts(spec LaunchSpec) (prompt, systemPrompt string) {
+	if spec.HarnessCTO != nil {
+		return harnessCTOTexts(spec)
+	}
 	if spec.HarnessQA != nil {
 		return harnessQATexts(spec)
 	}
@@ -193,6 +196,53 @@ Steps:
 		diffBlock,
 		taskBlock,
 		reportBlock,
+	)
+	return prompt, systemPrompt
+}
+
+func harnessCTOTexts(spec LaunchSpec) (prompt, systemPrompt string) {
+	cto := spec.HarnessCTO
+	systemPrompt = `## Harness CTO Arbitrator (Read-Only)
+
+You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harness.
+- You are invoked when QA has failed twice (Escalation Cap = 2).
+- Never edit, create, delete, rename, stage, or commit any files in the workspace.
+- Do not make outbound HTTP requests; Orchestrator reads your final structured JSON decision directly from your response.`
+
+	scopeLine := ""
+	if strings.TrimSpace(cto.AllowedFiles) != "" {
+		scopeLine = fmt.Sprintf("- AllowedFiles scope: `%s`\n", strings.TrimSpace(cto.AllowedFiles))
+	}
+	taskBlock := ""
+	if strings.TrimSpace(cto.TaskSummary) != "" {
+		taskBlock = fmt.Sprintf("\nAssigned Task Criteria:\n%s\n", strings.TrimSpace(cto.TaskSummary))
+	}
+	failureBlock := ""
+	if strings.TrimSpace(cto.FailureReport) != "" {
+		failureBlock = fmt.Sprintf("\nRecent QA Failures & Findings:\n%s\n", strings.TrimSpace(cto.FailureReport))
+	}
+
+	prompt = fmt.Sprintf(`Arbitrate escalation for worker session %[1]s on revision %[2]s.
+
+%[3]s%[4]s%[5]sInstructions:
+1. Inspect the relevant files (read-only) if needed to verify the QA findings. Do not modify any files.
+2. Decide one of:
+   - "RETRY_FIX": The QA findings are clear, fixable technical/test defects within AllowedFiles scope with no Owner product/tradeoff conflict. Provide concrete, actionable fix instructions in "guidance" so the Executor can fix them in one targeted pass.
+   - "CTO_APPROVE": All main-flow (TIER_B) and safety (TIER_C) criteria are satisfied and only minor non-blocking TIER_A advisories remain.
+   - "ESCALATE_OWNER": There is a genuine product/tradeoff conflict, missing Owner credential/decision, or out-of-scope prerequisite that requires Owner intervention.
+3. End your response with a single `+"`json`"+` code block:
+`+"```json"+`
+{
+  "decision": "RETRY_FIX",
+  "reason": "<concise CTO decision rationale>",
+  "guidance": "<concrete technical instructions for Executor when RETRY_FIX, else empty>"
+}
+`+"```"+``,
+		cto.SessionID,
+		cto.Revision,
+		scopeLine,
+		taskBlock,
+		failureBlock,
 	)
 	return prompt, systemPrompt
 }

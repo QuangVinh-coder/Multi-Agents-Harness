@@ -2510,3 +2510,109 @@ func TestCoordinator_BoundedTransientRetry_InitialExecAutoFixAutoQA(t *testing.T
 		require.Contains(t, snap.State.NeedsYouReason, "· Xử lý: Owner")
 	})
 }
+
+func TestCoordinator_CTOArbitration_RetryFixAndApprove(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("cto_retry_fix_unblocks_escalation_cap_and_reaches_qa_pass", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var qaCalls, fixCalls, ctoCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			WorktreePath:     wt,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				return os.WriteFile(filepath.Join(wt, "fix.txt"), []byte(fmt.Sprintf("fix-%d\n", fixCalls)), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				qaCalls++
+				if qaCalls <= 2 {
+					return QAResult{
+						Status:  store.HarnessRoundStatusQAFail,
+						Summary: fmt.Sprintf("qa fail %d", qaCalls),
+						Findings: []store.HarnessReviewFinding{{
+							ID:          "AC-1",
+							Severity:    "major",
+							Tier:        "TIER_B",
+							Title:       "Missing header",
+							Description: "Add security header",
+						}},
+					}, nil
+				}
+				return QAResult{Status: store.HarnessRoundStatusPass, Summary: "qa ok after CTO retry"}, nil
+			},
+			AutoCTOFn: func(ctx context.Context, req CTORequest) (CTOResult, error) {
+				ctoCalls++
+				return CTOResult{
+					Decision: CTODecisionRetryFix,
+					Reason:   "Fixable header bug within scope",
+					Guidance: "Add Cache-Control: no-store to jsonResp",
+					Provider: "agy",
+					Model:    "gemini-4-neon-medium",
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, ctoCalls)
+		require.Equal(t, 2, fixCalls)
+		require.Equal(t, 3, qaCalls)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+		require.False(t, snap.State.EscalationLocked)
+	})
+
+	t.Run("cto_approve_unlocks_and_transitions_to_qa_pass", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var ctoCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			WorktreePath:     wt,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				return os.WriteFile(filepath.Join(wt, "fix.txt"), []byte("fix\n"), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusQAFail, Summary: "minor TIER_A advisory"}, nil
+			},
+			AutoCTOFn: func(ctx context.Context, req CTORequest) (CTOResult, error) {
+				ctoCalls++
+				return CTOResult{
+					Decision: CTODecisionApprove,
+					Reason:   "Only minor TIER_A advisory remains; main flow passes",
+					Provider: "agy",
+					Model:    "gemini-4-neon-medium",
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, ctoCalls)
+		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+		require.False(t, snap.State.EscalationLocked)
+	})
+}

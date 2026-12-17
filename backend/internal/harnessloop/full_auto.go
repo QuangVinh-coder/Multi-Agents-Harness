@@ -213,7 +213,15 @@ func (m *FullAutoManager) selectBatchItems(ctx context.Context, pid domain.Proje
 			return nil, rErr
 		}
 		if revSnap.State.EscalationLocked && (integrationID == "" || g.SessionID == integrationID) {
-			continue
+			canCTOArbitrate := false
+			if m.Coordinator != nil && m.Coordinator.DefaultAutoCTOFn != nil {
+				if cnt, cntErr := m.Coordinator.Store.CountCTORetriesSinceLastPass(ctx, g.SessionID); cntErr == nil && cnt < store.HarnessMaxCTORetries {
+					canCTOArbitrate = true
+				}
+			}
+			if !canCTOArbitrate {
+				continue
+			}
 		}
 		passed := revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass
 		reuseReady := passed && integrationID != "" && g.SessionID != integrationID && !IsReadOnlyAuditScope(g.Scope)

@@ -1391,6 +1391,7 @@ func Run(buildVersion string) (retErr error) {
 		DefaultInitialExecFn:     buildHarnessInitialExecFn(cfg.DataDir, store, sessionSvc, chatSvc, log),
 		DefaultAutoFixFn:         buildHarnessAutoFixFn(store, sessionSvc, log),
 		DefaultAutoQAFn:          buildHarnessAutoQAFn(store, harnessReviewerLauncher, harnessROChecker, getHarnessBaseURL),
+		DefaultAutoCTOFn:         buildHarnessAutoCTOFn(store, harnessReviewerLauncher, harnessROChecker),
 		DefaultVerifyQARealAppFn: buildHarnessVerifyQARealAppFn(store),
 	}
 	fullAutoMgr := &harnessloop.FullAutoManager{
@@ -3837,6 +3838,232 @@ func buildHarnessQADiffSummary(ctx context.Context, worktreePath, baseRev string
 		fmt.Fprintf(&b, "\n```diff\n%s\n```", strings.TrimSpace(text))
 	}
 	return b.String()
+}
+
+func buildHarnessAutoCTOFn(store *sqlite.Store, launcher reviewcore.Launcher, roChecker reviewcore.ReadOnlyChecker) func(ctx context.Context, req harnessloop.CTORequest) (harnessloop.CTOResult, error) {
+	if store == nil || launcher == nil {
+		return nil
+	}
+	return func(ctx context.Context, req harnessloop.CTORequest) (harnessloop.CTOResult, error) {
+		sess, found, err := store.GetSession(ctx, req.SessionID)
+		if err != nil {
+			return harnessloop.CTOResult{}, err
+		}
+		if !found {
+			return harnessloop.CTOResult{}, errors.Errorf("session %s not found", req.SessionID)
+		}
+		grant, gErr := store.GetHarnessGrant(ctx, req.SessionID)
+		if gErr != nil {
+			return harnessloop.CTOResult{}, gErr
+		}
+		candidates := buildHarnessCTOCandidates(ctx, store, sess, req, grant, roChecker)
+		if len(candidates) == 0 {
+			return harnessloop.CTOResult{}, errors.New("no read-only CTO adapter available")
+		}
+
+		var failureReport strings.Builder
+		if strings.TrimSpace(req.LastSummary) != "" {
+			fmt.Fprintf(&failureReport, "Latest Summary:\n%s\n", strings.TrimSpace(req.LastSummary))
+		}
+		if len(req.LastFindings) > 0 {
+			failureReport.WriteString("\nFindings:\n")
+			for _, f := range req.LastFindings {
+				title := strings.TrimSpace(f.Title)
+				if title == "" {
+					title = strings.TrimSpace(f.ID)
+				}
+				desc := strings.TrimSpace(f.Description)
+				fmt.Fprintf(&failureReport, "- [%s/%s] %s (%s): %s\n", f.ID, f.Tier, title, f.File, desc)
+			}
+		}
+
+		var lastErr error
+		for _, cand := range candidates {
+			res, runErr := runHarnessCTOCandidate(ctx, store, launcher, sess, req, grant, cand, failureReport.String())
+			if runErr == nil {
+				return res, nil
+			}
+			lastErr = runErr
+			if ctx.Err() != nil {
+				return harnessloop.CTOResult{}, runErr
+			}
+		}
+		return harnessloop.CTOResult{}, lastErr
+	}
+}
+
+func buildHarnessCTOCandidates(
+	ctx context.Context,
+	store *sqlite.Store,
+	sess domain.SessionRecord,
+	req harnessloop.CTORequest,
+	grant sqlitestore.HarnessGrant,
+	roChecker reviewcore.ReadOnlyChecker,
+) []harnessQACandidate {
+	var out []harnessQACandidate
+	seen := make(map[string]struct{})
+	add := func(provider, model, effort string) {
+		p := strings.ToLower(strings.TrimSpace(provider))
+		m := strings.TrimSpace(model)
+		if p == "" || m == "" {
+			return
+		}
+		if roChecker != nil {
+			if err := roChecker.CheckReadOnly(domain.ReviewerHarness(p)); err != nil {
+				return
+			}
+		}
+		key := p + "\x00" + m + "\x00" + strings.TrimSpace(effort)
+		if _, ok := seen[key]; ok {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, harnessQACandidate{
+			harness: domain.ReviewerHarness(p),
+			model:   m,
+			effort:  strings.TrimSpace(effort),
+		})
+	}
+
+	if lockedCTO, ok := grant.LockedRoleConfig("CTO"); ok {
+		add(lockedCTO.Provider, lockedCTO.Model, lockedCTO.Effort)
+	}
+	if store != nil {
+		if resolved, err := store.ResolveRoleConfig(ctx, string(sess.ProjectID), string(sess.ID), "CTO"); err == nil {
+			add(resolved.Provider, resolved.Model, resolved.Effort)
+		}
+	}
+	add(req.ReviewerProvider, req.ReviewerModel, "")
+	add("agy", "gemini-4-neon-medium", "medium")
+	add("agy", "gemini-4-hydrogen-medium", "medium")
+	return out
+}
+
+func runHarnessCTOCandidate(
+	ctx context.Context,
+	store *sqlite.Store,
+	launcher reviewcore.Launcher,
+	sess domain.SessionRecord,
+	req harnessloop.CTORequest,
+	grant sqlitestore.HarnessGrant,
+	cand harnessQACandidate,
+	failureReport string,
+) (harnessloop.CTOResult, error) {
+	launchID := uuid.NewString()
+	roundTag := launchID[:8]
+	reviewSessionID := "harness-cto-" + string(req.SessionID) + "-" + roundTag
+	reviewHarnessKey := domain.ReviewerHarness(string(cand.harness) + "-cto-" + roundTag)
+	now := time.Now().UTC()
+	if err := store.UpsertReview(ctx, domain.Review{
+		ID:        reviewSessionID,
+		SessionID: req.SessionID,
+		ProjectID: sess.ProjectID,
+		Harness:   reviewHarnessKey,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		return harnessloop.CTOResult{}, errors.Errorf("create harness CTO review record: %w", err)
+	}
+	ctoCtx, cancelCTO := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancelCTO()
+
+	ctoRunID := strings.TrimSpace(req.RunID)
+	if ctoRunID == "" {
+		ctoRunID = "cto-" + roundTag
+	}
+	spec := reviewcore.LaunchSpec{
+		RunID:           ctoRunID,
+		BatchID:         "cto-" + roundTag,
+		ReviewSessionID: reviewSessionID,
+		LaunchID:        launchID,
+		WorkerID:        req.SessionID,
+		ProjectID:       sess.ProjectID,
+		Harness:         cand.harness,
+		AgentConfig:     domain.AgentConfig{Model: cand.model, Effort: cand.effort},
+		WorkspacePath:   req.WorktreePath,
+		TargetSHA:       req.Revision,
+		HarnessCTO: &reviewcore.HarnessCTOSpec{
+			SessionID:     req.SessionID,
+			Revision:      req.Revision,
+			AllowedFiles:  grant.Scope,
+			TaskSummary:   strings.TrimSpace(sess.DisplayName),
+			FailureReport: failureReport,
+		},
+	}
+	res, err := launcher.Spawn(ctoCtx, spec)
+	if err != nil {
+		return harnessloop.CTOResult{}, err
+	}
+	defer func() {
+		_ = launcher.Destroy(context.Background(), res.HandleID)
+	}()
+
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctoCtx.Done():
+			return harnessloop.CTOResult{}, errors.Errorf("CTO arbitrator timed out or cancelled: %w", ctoCtx.Err())
+		case <-ticker.C:
+			if conv, convErr := store.ConversationForReview(ctoCtx, reviewSessionID); convErr == nil {
+				if turn, turnErr := store.LatestConversationTurn(ctoCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
+					if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+						return harnessloop.CTOResult{}, errors.Errorf("CTO arbitrator turn ended in state %s", turn.State)
+					}
+					convSnap, loadErr := store.LoadConversationSnapshot(ctoCtx, conv.ID)
+					if loadErr != nil {
+						return harnessloop.CTOResult{}, loadErr
+					}
+					var assistantText string
+					for i := len(convSnap.Messages) - 1; i >= 0; i-- {
+						if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
+							assistantText = convSnap.Messages[i].Text
+							break
+						}
+					}
+					parsed, parseErr := parseHarnessCTODecision(assistantText)
+					if parseErr != nil {
+						return harnessloop.CTOResult{}, parseErr
+					}
+					parsed.Provider = string(cand.harness)
+					parsed.Model = cand.model
+					return parsed, nil
+				}
+			}
+			alive, aliveErr := launcher.Alive(ctoCtx, res.HandleID, res.LaunchID)
+			if aliveErr == nil && !alive {
+				return harnessloop.CTOResult{}, errors.New("CTO arbitrator exited before returning decision")
+			}
+		}
+	}
+}
+
+func parseHarnessCTODecision(text string) (harnessloop.CTOResult, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return harnessloop.CTOResult{}, errors.New("CTO arbitrator returned empty response")
+	}
+	type rawCTO struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+		Guidance string `json:"guidance"`
+	}
+	candidates := extractJSONBlocks(trimmed)
+	for i := len(candidates) - 1; i >= 0; i-- {
+		var parsed rawCTO
+		if err := json.Unmarshal([]byte(candidates[i]), &parsed); err != nil {
+			continue
+		}
+		dec := strings.ToUpper(strings.TrimSpace(parsed.Decision))
+		if dec == harnessloop.CTODecisionRetryFix || dec == harnessloop.CTODecisionApprove || dec == harnessloop.CTODecisionEscalateOwner {
+			return harnessloop.CTOResult{
+				Decision: dec,
+				Reason:   strings.TrimSpace(parsed.Reason),
+				Guidance: strings.TrimSpace(parsed.Guidance),
+			}, nil
+		}
+	}
+	return harnessloop.CTOResult{}, errors.New("CTO arbitrator response did not contain a valid JSON decision")
 }
 
 func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {

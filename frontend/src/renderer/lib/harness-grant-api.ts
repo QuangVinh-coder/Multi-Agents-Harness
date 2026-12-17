@@ -43,6 +43,7 @@ export type HarnessReviewStage =
 	| "EXECUTOR_FIX"
 	| "QA_PASS"
 	| "QA_FAIL"
+	| "CTO_RUNNING"
 	| "CTO_ARBITRATION"
 	| "STALE"
 	| "NEEDS_YOU"
@@ -1240,18 +1241,19 @@ function applyReviewStageToSession(
 	switch (stage) {
 		case "LINT_TEST":
 		case "QA_REVIEW":
+		case "CTO_RUNNING":
 			return {
 				...session,
 				kanbanColumn: "validating",
 				status: "working",
-				displayStatus: stage,
+				displayStatus: "Verifying",
 			};
 		case "EXECUTOR_FIX":
 			return {
 				...session,
 				kanbanColumn: "building",
 				status: "working",
-				displayStatus: "EXECUTOR_FIX",
+				displayStatus: "Working",
 			};
 		case "NEEDS_YOU":
 			return {

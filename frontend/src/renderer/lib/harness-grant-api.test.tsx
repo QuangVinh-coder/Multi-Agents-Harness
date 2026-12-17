@@ -149,17 +149,17 @@ describe("applyHarnessGrantToSession 5 status categories and blocker clarity", (
 		const lintReview = makeReview({ activeRunId: "run-1", activeStage: "LINT", reviewStatus: "LINT_TEST" });
 		const lintCard = applyHarnessGrantToSession(baseSession, runningGrant, lintReview);
 		expect(lintCard.kanbanColumn).toBe("validating");
-		expect(lintCard.displayStatus).toBe("LINT_TEST");
+		expect(lintCard.displayStatus).toBe("Verifying");
 
 		const qaReview = makeReview({ activeRunId: "run-2", activeStage: "QA", reviewStatus: "QA_REVIEW" });
 		const qaCard = applyHarnessGrantToSession(baseSession, runningGrant, qaReview);
 		expect(qaCard.kanbanColumn).toBe("validating");
-		expect(qaCard.displayStatus).toBe("QA_REVIEW");
+		expect(qaCard.displayStatus).toBe("Verifying");
 
 		const fixReview = makeReview({ activeRunId: "run-3", activeStage: "FIX", reviewStatus: "EXECUTOR_FIX" });
 		const fixCard = applyHarnessGrantToSession(baseSession, runningGrant, fixReview);
 		expect(fixCard.kanbanColumn).toBe("building");
-		expect(fixCard.displayStatus).toBe("EXECUTOR_FIX");
+		expect(fixCard.displayStatus).toBe("Working");
 
 		const passReview = makeReview({ activeStage: "IDLE", reviewStatus: "QA_PASS" });
 		const passCard = applyHarnessGrantToSession(baseSession, runningGrant, passReview);
@@ -259,7 +259,7 @@ describe("applyHarnessGrantToSession 5 status categories and blocker clarity", (
 		});
 		const activeCard = applyHarnessGrantToSession(baseSession, runningGrant, activeReview, undefined, oldBlockedItem);
 		expect(activeCard.kanbanColumn).toBe("validating");
-		expect(activeCard.displayStatus).toBe("QA_REVIEW");
+		expect(activeCard.displayStatus).toBe("Verifying");
 	});
 });
 
