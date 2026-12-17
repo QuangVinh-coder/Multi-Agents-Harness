@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type * as Contract from "../../../packages/cloud-client/src/types";
 import {
 	ARTIFACT_COMMENT_EMPTY_TEXT_HASH,
 	artifactAnchorTextHash,
@@ -23,16 +22,8 @@ import {
 	parseViewerToBridgeMessage,
 	videoCommentAnchor,
 	type ArtifactCommentAnchor,
-	type ArtifactCommentLineRange,
-	type ArtifactCommentRegion,
 	type ArtifactCommentThread,
 } from "./artifact-comments";
-
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-const contractPins: [Equal<ArtifactCommentLineRange, Contract.ArtifactShareCommentLineRange>, Equal<ArtifactCommentRegion, Contract.ArtifactShareCommentRegion>] = [
-	true,
-	true,
-];
 
 const line = (n: number, end = n, tag = "span"): ArtifactCommentAnchor => ({
 	path: tag === "tr" ? `body>main:1>table:1>tbody:1>tr:${n}` : `body>main:1>pre:1>code:1>span:${n}`,
@@ -62,10 +53,6 @@ function thread(id: string, anchor: ArtifactCommentAnchor, createdAt: string, st
 }
 
 describe("anchor kinds on the wire", () => {
-	it("pins the new shapes to the Cloud contract", () => {
-		expect(contractPins.every(Boolean)).toBe(true);
-	});
-
 	it("leaves an element anchor exactly as it was", () => {
 		const element = { path: "body>main:1>h1:1", tag: "h1", textHash: "9f2c00112233aabb", excerpt: "Title" };
 		expect(isArtifactCommentAnchor(element)).toBe(true);

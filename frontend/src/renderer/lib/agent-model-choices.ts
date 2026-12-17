@@ -1,8 +1,8 @@
-import { CLAUDE_DESCRIBED_MODEL, isDefaultPlaceholderLabel } from "../../../../packages/shared/models/cloud-model-label";
 import { collapseModelVariants, listsModelVariants } from "./model-variants";
 
-// Named as the mobile app names them: one copy, in packages/shared.
-export { cloudModelLabel, isDefaultPlaceholderLabel } from "../../../../packages/shared/models/cloud-model-label";
+export function isDefaultPlaceholderLabel(label: string): boolean {
+	return /^default(?:\s*\([^)]*\))?$/i.test(label.trim());
+}
 
 export function isConcreteModelID(id: string): boolean {
 	return id !== "" && id.toLowerCase() !== "default";
@@ -68,25 +68,6 @@ export function agentModelDisplayLabel(agentId: string | undefined, label: strin
 }
 
 const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"];
-
-/**
- * The model a Cloud catalog marks as its default, among `offered` (named by cloudModelLabel).
- * A placeholder default ("Default (recommended)") stands for the model its description
- * names, which Claude lists as a family alias: "Opus 5.5" is `opus`.
- */
-export function cloudDefaultModel<T extends { id: string; label: string }>(
-	catalog: ReadonlyArray<{ id: string; description?: string; default: boolean }>,
-	offered: T[],
-): T | undefined {
-	const marked = catalog.find((model) => model.default);
-	if (!marked) return undefined;
-	if (isConcreteModelID(marked.id)) return offered.find((model) => model.id === marked.id);
-	const described = CLAUDE_DESCRIBED_MODEL.exec(marked.description ?? "");
-	if (!described) return undefined;
-	const name = `${described[1]} ${described[2]}${described[3] ? " (1m context)" : ""}`.toLowerCase();
-	const named = offered.filter((model) => agentModelDisplayLabel("claude-code", model.label).toLowerCase() === name);
-	return named.find((model) => CLAUDE_FAMILIES.includes(model.id.replace(/\[.*\]$/, "").toLowerCase())) ?? named[0];
-}
 
 function claudeFamilyVersion(model: { id: string; label: string }) {
 	for (const text of [modelChoiceLabel(model), model.id]) {

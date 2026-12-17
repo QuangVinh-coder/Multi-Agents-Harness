@@ -191,143 +191,12 @@ describe("artifact snapshot store", () => {
 		expect(render.mock.calls.filter(([request]) => request.path === "cancelled.html")).toHaveLength(2);
 	});
 
-	describe("Cloud snapshots", () => {
-		const cloudJob = job({ path: "cloud.html", cloud: { orgId: "org-1" } });
-		const store = (render = async () => Buffer.from("x")) => createArtifactSnapshotStore({ directory, render, gapMs: 0 });
-
-		it("are made and served only for the signed-in account, from their own folder", async () => {
-			const cache = store();
-			expect(await cache.request(cloudJob)).toBeNull();
-			await cache.bindCloudAccount("user-1");
-			await cache.request(job({ path: "local.html" }));
-			expect(await cache.request(cloudJob)).not.toBeNull();
-			expect(await fs.readdir(path.join(directory, "cloud"))).toHaveLength(1);
-			expect(await cache.get(cloudJob)).not.toBeNull();
-		});
-
-		it("are removed, and only they, on sign-out", async () => {
-			const cache = store();
-			await cache.bindCloudAccount("user-1");
-			await cache.request(job({ path: "local.html" }));
-			await cache.request(cloudJob);
-			await cache.clearCloud();
-			expect(await cache.get(cloudJob)).toBeNull();
-			expect(await cache.get(job({ path: "local.html" }))).not.toBeNull();
-		});
-
-		it("include another host's, which are kept with the account and cleared on sign-out", async () => {
-			const hostJob = job({ path: "remote.html", hostId: "host-2", rawUrl: "http://ao-preview-abc.localhost:5000/remote.html?raw=true" });
-			const cache = store();
-			expect(await cache.request(hostJob)).toBeNull();
-			await cache.bindCloudAccount("user-1");
-			await cache.request(job({ path: "local.html", hostId: "local" }));
-			expect(await cache.request(hostJob)).not.toBeNull();
-			expect(await fs.readdir(path.join(directory, "cloud"))).toHaveLength(1);
-			// The same session and path on this computer is another snapshot.
-			expect(await cache.get(job({ path: "remote.html" }))).toBeNull();
-			await cache.clearCloud();
-			expect(await cache.get(hostJob)).toBeNull();
-			expect(await cache.get(job({ path: "local.html", hostId: "local" }))).not.toBeNull();
-		});
-
-		it("go when another account signs in or this one is lost, even across a restart", async () => {
-			const first = store();
-			await first.bindCloudAccount("user-1");
-			await first.request(cloudJob);
-			// The same account again keeps them, across a restart too.
-			const second = store();
-			await second.bindCloudAccount("user-1");
-			expect(await second.get(cloudJob)).not.toBeNull();
-			// Another account clears them before it can be served any.
-			const third = store();
-			await third.bindCloudAccount("user-2");
-			expect(await third.get(cloudJob)).toBeNull();
-			expect(await fs.readdir(path.join(directory, "cloud")).catch(() => [])).toHaveLength(0);
-			// No account at all (a session that expired for good) clears them as well.
-			await third.request(cloudJob);
-			const fourth = store();
-			await fourth.bindCloudAccount(null);
-			expect(await fourth.get(cloudJob)).toBeNull();
-			expect(await fs.readdir(path.join(directory, "cloud")).catch(() => [])).toHaveLength(0);
-		});
-
-		it("are not handed out from a read that a sign-out overtook", async () => {
-			const cache = store();
-			await cache.bindCloudAccount("user-1");
-			await cache.request(cloudJob);
-			const reading = cache.get(cloudJob);
-			const requesting = cache.request(cloudJob);
-			void cache.clearCloud();
-			expect(await reading).toBeNull();
-			expect(await requesting).toBeNull();
-		});
-
-		it("keep being served, and a render under way keeps going, when the same account is bound again", async () => {
-			let finish: (() => void) | undefined;
-			const render = vi.fn(() => new Promise<Buffer>((resolve) => {
-				finish = () => resolve(Buffer.from("x"));
-			}));
-			const cache = createArtifactSnapshotStore({ directory, render, gapMs: 0 });
-			await cache.bindCloudAccount("user-1");
-			const pending = cache.request(cloudJob);
-			await vi.waitFor(() => expect(render).toHaveBeenCalled());
-			// A session refresh tells main the same account is still signed in.
-			await cache.bindCloudAccount("user-1");
-			finish?.();
-			expect(await pending).not.toBeNull();
-			expect(await cache.get(cloudJob)).not.toBeNull();
-		});
-
-		it("are not served until a failed delete has been retried", async () => {
-			const first = store();
-			await first.bindCloudAccount("user-1");
-			await first.request(cloudJob);
-			const second = store();
-			const remove = vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("busy"));
-			await expect(second.bindCloudAccount("user-2")).rejects.toThrow("busy");
-			remove.mockRestore();
-			expect(await second.get(cloudJob)).toBeNull();
-			// The old owner is still on record, so the next bind deletes them.
-			await second.bindCloudAccount("user-2");
-			expect(await fs.readdir(path.join(directory, "cloud")).catch(() => [])).toHaveLength(0);
-			expect(await second.request(cloudJob)).not.toBeNull();
-		});
-
-		it("are not written by a render that finished after a sign-out", async () => {
-			let finish: (() => void) | undefined;
-			const render = vi.fn(() => new Promise<Buffer>((resolve) => {
-				finish = () => resolve(Buffer.from("x"));
-			}));
-			const cache = createArtifactSnapshotStore({ directory, render, gapMs: 0 });
-			await cache.bindCloudAccount("user-1");
-			const pending = cache.request(cloudJob);
-			await vi.waitFor(() => expect(render).toHaveBeenCalled());
-			await cache.clearCloud();
-			finish?.();
-			expect(await pending).toBeNull();
-			expect(await fs.readdir(path.join(directory, "cloud")).catch(() => [])).toHaveLength(0);
-		});
-
-		it("are not left behind by a write that was already under way when the account was lost", async () => {
-			const cache = store();
-			await cache.bindCloudAccount("user-1");
-			const realMkdir = fs.mkdir.bind(fs);
-			let release: (() => void) | undefined;
-			const held = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const mkdir = vi.spyOn(fs, "mkdir").mockImplementation((async (...args: Parameters<typeof fs.mkdir>) => {
-				await held;
-				return realMkdir(...args);
-			}) as unknown as typeof fs.mkdir);
-			const pending = cache.request(cloudJob);
-			await vi.waitFor(() => expect(mkdir).toHaveBeenCalled());
-			const clearing = cache.clearCloud();
-			release?.();
-			await Promise.all([pending, clearing]);
-			mkdir.mockRestore();
-			expect(await fs.readdir(path.join(directory, "cloud")).catch(() => [])).toHaveLength(0);
-		});
+	it("keeps another host's snapshot apart from this computer's", async () => {
+		const hostJob = job({ path: "remote.html", hostId: "host-2", rawUrl: "http://ao-preview-abc.localhost:5000/remote.html?raw=true" });
+		const cache = createArtifactSnapshotStore({ directory, render: async () => Buffer.from("x"), gapMs: 0 });
+		expect(await cache.request(hostJob)).not.toBeNull();
+		expect(await cache.get(hostJob)).not.toBeNull();
+		expect(await cache.get(job({ path: "remote.html" }))).toBeNull();
 	});
 
 	it("prunes the oldest-read files once the cache is over its limit", async () => {
@@ -366,10 +235,10 @@ describe("registerArtifactSnapshotIpc", () => {
 
 describe("snapshot URLs", () => {
 	it("name the same snapshot as the job they were made from", () => {
-		const cloudJob = job({ hostId: "local", cloud: { orgId: "org-1" }, path: "dir/a b&c=?.html", styleTheme: "nord", theme: "light" });
-		const parsed = parseArtifactSnapshotUrl(artifactSnapshotUrl(cloudJob));
+		const localJob = job({ hostId: "local", path: "dir/a b&c=?.html", styleTheme: "nord", theme: "light" });
+		const parsed = parseArtifactSnapshotUrl(artifactSnapshotUrl(localJob));
 		expect(parsed).toBeDefined();
-		expect(artifactSnapshotKey(parsed!)).toBe(artifactSnapshotKey(cloudJob));
+		expect(artifactSnapshotKey(parsed!)).toBe(artifactSnapshotKey(localJob));
 		expect(artifactSnapshotKey(parseArtifactSnapshotUrl(`${artifactSnapshotUrl(job())}&r=1`)!)).toBe(artifactSnapshotKey(job()));
 	});
 
@@ -396,14 +265,10 @@ describe("registerArtifactSnapshotProtocol", () => {
 		expect(found.status).toBe(200);
 		expect(found.headers.get("content-type")).toBe("image/webp");
 		expect(Buffer.from(await found.arrayBuffer()).toString()).toBe("webp-bytes");
-		// Another host's snapshot is the account's: not served while signed out.
-		expect((await handler!(new Request(artifactSnapshotUrl(job({ hostId: "host-2" }))))).status).toBe(404);
 		expect(found.headers.get("cache-control")).toBe("max-age=31536000, immutable");
-		// Signed in it is served, but never kept by the browser: its URL names no account, so a kept copy would outlive a sign-out.
-		await store.bindCloudAccount("user-1");
 		await store.request(job({ hostId: "host-2" }));
-		const bound = await handler!(new Request(artifactSnapshotUrl(job({ hostId: "host-2" }))));
-		expect(bound.status).toBe(200);
-		expect(bound.headers.get("cache-control")).toBe("no-store");
+		const remote = await handler!(new Request(artifactSnapshotUrl(job({ hostId: "host-2" }))));
+		expect(remote.status).toBe(200);
+		expect(remote.headers.get("cache-control")).toBe("max-age=31536000, immutable");
 	});
 });

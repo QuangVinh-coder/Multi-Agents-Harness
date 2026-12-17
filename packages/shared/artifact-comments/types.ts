@@ -1,8 +1,5 @@
-// Wire types for comments on shared artifact links (Cloud API
-// /artifact-shares/{linkId}/comments*). They mirror the ArtifactShareComment*
-// schemas in contracts/cloud/openapi.yaml; a compile-time test in the desktop
-// keeps the two equal. This file has no imports so the web viewer (ao-landing)
-// can vendor it unchanged.
+// Shared types and validators for artifact comments.
+// This file has no imports so standalone artifact viewers can reuse it unchanged.
 
 export const ARTIFACT_COMMENT_MAX_BODY_LENGTH = 5000;
 export const ARTIFACT_COMMENT_MAX_EXCERPT_LENGTH = 120;

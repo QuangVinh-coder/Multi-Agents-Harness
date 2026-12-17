@@ -12,13 +12,8 @@ import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { ARTIFACT_SNAPSHOT_SCHEME } from "./src/shared/artifact-snapshot";
 import { DEFAULT_POSTHOG_HOST } from "./src/shared/posthog-config";
-import { parseTeamsFlag } from "./src/shared/teams-flag";
 import { devApiProxy } from "./vite.dev-api";
 import { sentrySourceMaps } from "./vite.sentry";
-
-// Read once, when the renderer is built or served: a value that is neither
-// "on" nor "off" stops here instead of shipping a build that guessed.
-const TEAMS_FLAG = parseTeamsFlag(process.env.VITE_AO_TEAMS);
 
 const POSTHOG_ORIGINS = (() => {
 	const configured = process.env.VITE_AO_POSTHOG_HOST?.trim() || DEFAULT_POSTHOG_HOST;
@@ -85,45 +80,12 @@ const DEV_BUILD_INFO = {
 	isDirty: gitIsDirty(),
 };
 
-// Cloud terminals attach over a ticketed wss:// dialed directly from the
-// renderer (the WorkOS token stays in the main process; the single-use ticket
-// is the socket's whole authorization — see lib/cloud-terminal-mux.ts), so the
-// packaged CSP must allow the control-plane origin or every cloud terminal
-// stays on "Connecting…" forever in built apps. The runtime URL is a daemon
-// setting the build cannot read; list the baked defaults and fold in a
-// developer's AO_CLOUD_CONTROL_PLANE_URL override so a custom control plane
-// keeps a working terminal in packaged builds too.
-// The hosted cloud control planes, plus AO_CLOUD_CONTROL_PLANE_URL when set.
-const CLOUD_CP_ORIGINS = (() => {
-	const origins = ["https://staging-api.aoagents.dev", "https://api.aoagents.dev"];
-	const override = process.env.AO_CLOUD_CONTROL_PLANE_URL?.trim();
-	if (!override) return origins;
-	let url: URL;
-	try {
-		url = new URL(override);
-	} catch {
-		return origins;
-	}
-	const origin = `${url.protocol === "http:" ? "http:" : "https:"}//${url.host}`;
-	if (!origins.includes(origin)) origins.push(origin);
-	return origins;
-})();
-
-// Where published artifact links serve their files (one subdomain per link),
-// framed by the Artifacts page's preview of a link shared with this person.
-const SHARE_CONTENT_ORIGINS = ["https://*.orchestratorusercontent-staging.com", "https://*.orchestratorusercontent.com"];
-
-const CLOUD_CP_WS_ORIGINS = CLOUD_CP_ORIGINS.map((origin) => origin.replace(/^http/, "ws"));
-
 // CSP for the renderer. The daemon is loopback-only, so network access is
-// pinned to 127.0.0.1 (REST + SSE over http, terminal mux over ws), plus the
-// cloud control-plane websocket origins above. The policy is injected here
-// rather than written into index.html so the serve variant can differ,
-// relaxed only where the dev server itself needs it. Only the build injects
-// it (injectCspMeta below is build-only), so the dev app runs with no CSP at
-// all: a missing source works in dev and fails only in a packaged build, as
-// the cloud-terminal block in #4666 and the blob: attachment tiles did. Check
-// any new resource scheme against this list by hand.
+// pinned to 127.0.0.1 (REST + SSE over http, terminal mux over ws). The policy
+// is injected here rather than written into index.html so the serve variant can
+// differ, relaxed only where the dev server itself needs it. Only the build
+// injects it (injectCspMeta below is build-only), so the dev app runs with no
+// CSP at all: check any new resource scheme against this list by hand.
 export function inlineScriptHashes(html: string): string[] {
 	const hashes: string[] = [];
 	for (const match of html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -164,10 +126,7 @@ export function contentSecurityPolicy(mode: "build" | "serve", scriptHashes: rea
 		// show as plain images (main/artifact-snapshots.ts). 'self' is only the app:// origin, so
 		// without it every cached card is refused in a packaged build and falls back to live.
 		`img-src 'self' data: blob: http://127.0.0.1:* http://*.localhost:* https: ${ARTIFACT_SNAPSHOT_SCHEME}:`,
-		// A cloud session's audio and video artifacts stream from its control plane;
-		// a shared video plays from its link's file host, which redirects to the
-		// video host (both under the share content origins).
-		["media-src 'self' blob: http://127.0.0.1:* http://*.localhost:*", ...CLOUD_CP_ORIGINS, ...SHARE_CONTENT_ORIGINS].join(" "),
+		"media-src 'self' blob: http://127.0.0.1:* http://*.localhost:*",
 		"font-src 'self' data:",
 		[
 			"connect-src",
@@ -185,7 +144,6 @@ export function contentSecurityPolicy(mode: "build" | "serve", scriptHashes: rea
 			// HMR socket.
 			mode === "serve" ? "ws://localhost:*" : "",
 			...POSTHOG_ORIGINS,
-			...CLOUD_CP_WS_ORIGINS,
 		]
 			.filter(Boolean)
 			.join(" "),
@@ -196,9 +154,7 @@ export function contentSecurityPolicy(mode: "build" | "serve", scriptHashes: rea
 		// 'self' lets dev:web, whose API base is relative, frame a page; the page
 		// keeps its own sandbox from the daemon's CSP header either way.
 		// *.localhost is the inline-artifact origin an HTML artifact is framed from.
-		// A cloud session's HTML artifact is framed from its control plane, whose
-		// response CSP sandboxes it.
-		["frame-src 'self' http://127.0.0.1:* http://*.localhost:*", ...CLOUD_CP_ORIGINS, ...SHARE_CONTENT_ORIGINS].join(" "),
+		"frame-src 'self' http://127.0.0.1:* http://*.localhost:*",
 	].join("; ");
 }
 
@@ -339,7 +295,6 @@ export default defineConfig({
 		"import.meta.env.VITE_AO_GIT_COMMIT": JSON.stringify(DEV_BUILD_INFO.commit),
 		"import.meta.env.VITE_AO_GIT_WORKTREE": JSON.stringify(DEV_BUILD_INFO.worktree),
 		"import.meta.env.VITE_AO_GIT_DIRTY": JSON.stringify(String(DEV_BUILD_INFO.isDirty)),
-		"import.meta.env.VITE_AO_TEAMS": JSON.stringify(TEAMS_FLAG),
 	},
 	// "@/" → the renderer root (src/renderer), the shadcn/ui import convention.
 	resolve: {

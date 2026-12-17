@@ -23,10 +23,8 @@ vi.mock("../lib/api-client", async (importOriginal) => ({
 	apiClient: { GET: h.getMock },
 	hasTrustedApiBaseUrl: () => true,
 }));
-vi.mock("../lib/rename-session", () => ({ renameSession: h.renameSessionMock, renameCloudSession: vi.fn() }));
+vi.mock("../lib/rename-session", () => ({ renameSession: h.renameSessionMock }));
 vi.mock("../lib/telemetry", () => ({ captureRendererEvent: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("../hooks/useCloudCp", () => ({ useCloudCp: () => ({ client: {}, ready: false, baseUrl: "", userId: "" }) }));
-vi.mock("../hooks/useCloudOrg", () => ({ useCloudOrg: () => ({ org: undefined, isLoading: false, error: undefined, ready: false }) }));
 vi.mock("./NotificationCenter", () => ({ NotificationCenter: () => null }));
 vi.mock("./TerminalPane", () => ({ TerminalPane: () => <div>terminal body</div> }));
 vi.mock("motion/react", () => ({
@@ -102,7 +100,7 @@ function nextRename(answer: Deferred<void>, stores = true) {
 let queryClient: QueryClient;
 
 function Harness() {
-	const { data } = useWorkspaceQuery({ includeCloud: false });
+	const { data } = useWorkspaceQuery();
 	const session = data?.flatMap((workspace) => workspace.sessions).find((candidate) => candidate.id === "sess-1");
 	if (!session) return null;
 	return (

@@ -24,7 +24,6 @@ import {
 	type ArtifactCommentThread,
 	type CommentsSelectionRect,
 } from "../../../shared/artifact-comments";
-import type { SharedMediaSource } from "../SharedArtifactFrame";
 import { mediaTime, rememberMediaTime } from "../../lib/media-playback";
 import { artifactCommentAnchorText } from "./anchor-label";
 
@@ -33,9 +32,6 @@ const regionStyle = (region: ArtifactCommentRegion) => ({ left: percent(region.x
 const pinStyle = (region: ArtifactCommentRegion) => (isPointRegion(region) ? { left: percent(region.x), top: percent(region.y) } : regionStyle(region));
 
 const PIN = "pointer-events-auto absolute flex h-5 min-w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-background bg-logo-accent px-1 text-caption leading-none font-semibold text-logo-accent-foreground tabular-nums shadow-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-foreground";
-
-/** How long a media URL is used for seeking before a fresh one is fetched (its view token lasts 10 minutes). */
-const URL_FRESH_FOR = 8 * 60_000;
 
 /** Comments closer than this share one point on the seek bar (a fraction of its length). */
 const SAME_POINT = 0.012;
@@ -108,7 +104,7 @@ export function ArtifactVideoPlayer({ active = true, crossOrigin, onError, posit
 	);
 }
 
-export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOrigin, focused = null, kind, onError, onPick, onSelect, onSelection, onShown, picked, positionKey, selected, selectedKeys, source, src, threads, title }: {
+export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOrigin, focused = null, kind, onError, onPick, onSelect, onSelection, onShown, picked, positionKey, selected, selectedKeys, src, threads, title }: {
 	kind: "image" | "video";
 	/** A video: the anchor key of the thread open in the popover; the frame outlines only its box. */
 	focused?: string | null;
@@ -128,10 +124,8 @@ export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOr
 	/** The selected pin, rectangle or dot's top and bottom inside this view, for the popover; null when none. */
 	onSelection: (rect: CommentsSelectionRect | null) => void;
 	onShown?: () => void;
-	/** Where src came from, to fetch a fresh one before its view token ends. */
-	source?: SharedMediaSource;
 	crossOrigin?: "anonymous" | "use-credentials";
-	/** The file failed to load (after a fresh view token, when it has a source). */
+	/** The file failed to load. */
 	onError?: () => void;
 	/** A video: where it was is kept under this key, and it opens there. */
 	positionKey?: string;
@@ -232,11 +226,7 @@ export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOr
 		if (picked && artifactCommentAnchorKey(picked) === selected) return picked.time ?? null;
 		return groups.find((group) => group.path === selected)?.anchor.time ?? null;
 	}, [kind, selected, picked, groups]);
-	// Seeking asks the file host for more bytes, with the URL's view token, so
-	// a URL near the token's end is fetched again first; a seek made before
-	// the video can take it (or across a new URL) waits for its metadata.
-	const sourceRef = useRef(source);
-	sourceRef.current = source;
+	// A seek made before the video can take it (or across a new URL) waits for its metadata.
 	const pendingSeek = useRef<number | null>(null);
 	const lastTime = useRef(0);
 	const positionKeyRef = useRef(positionKey);
@@ -249,20 +239,6 @@ export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOr
 	const seek = (at: number) => {
 		const video = videoRef.current;
 		if (!video) return;
-		const current = sourceRef.current;
-		if (current && Date.now() - current.fetchedAt > URL_FRESH_FOR) {
-			pendingSeek.current = at;
-			current.refresh();
-			// The same URL back (no reload): seek anyway once the fetch has had its moment.
-			window.setTimeout(() => {
-				const still = videoRef.current;
-				if (still && pendingSeek.current === at && still.readyState >= 1) {
-					pendingSeek.current = null;
-					still.currentTime = at;
-				}
-			}, 3000);
-			return;
-		}
 		if (video.readyState < 1) {
 			pendingSeek.current = at;
 			return;
@@ -280,7 +256,6 @@ export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOr
 	const firstSrc = useRef(src);
 	const selectedTimeRef = useRef(selectedTime);
 	selectedTimeRef.current = selectedTime;
-	const retriedFor = useRef<string | null>(null);
 	useEffect(() => {
 		if (src === firstSrc.current) return;
 		firstSrc.current = src;
@@ -507,17 +482,7 @@ export function ArtifactCommentsMedia({ active = true, autoPlay = false, crossOr
 					crossOrigin={crossOrigin}
 					className="absolute inset-0 h-full w-full object-contain"
 					onDurationChange={(event) => setDuration(Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration : 0)}
-					onError={() => {
-						// Its view token ran out (or the host refused it): once per URL, a fresh one, back at the same moment.
-						const current = sourceRef.current;
-						if (!current || retriedFor.current === src) {
-							onError?.();
-							return;
-						}
-						retriedFor.current = src;
-						pendingSeek.current ??= selectedTimeRef.current ?? lastTime.current;
-						current.refresh();
-					}}
+					onError={() => onError?.()}
 					onLoadedMetadata={(event) => {
 						const video = event.currentTarget;
 						setDuration(Number.isFinite(video.duration) ? video.duration : 0);

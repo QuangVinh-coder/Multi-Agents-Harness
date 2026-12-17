@@ -153,7 +153,7 @@ describe("composer tab", () => {
 		const { container, rerender } = render(<SessionBackgroundTasks session={session} />);
 		expect(container).toBeEmptyDOMElement();
 		queryMock.mockReturnValue({ data: reading });
-		rerender(<SessionBackgroundTasks session={{ ...session, cloud: { orgId: "org" } as WorkspaceSession["cloud"] }} />);
+		rerender(<SessionBackgroundTasks session={{ ...session, mode: "tui" }} />);
 		expect(container).toBeEmptyDOMElement();
 	});
 

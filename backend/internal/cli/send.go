@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -163,8 +162,8 @@ func (c *commandContext) sendAndWait(cmd *cobra.Command, opts sendOptions) error
 	if err == nil {
 		var history sessionHistoryResponse
 		if readErr := c.getJSON(cmd.Context(), "sessions/"+url.PathEscape(session)+"/history?limit=1", &history); readErr != nil {
-			err = fmt.Errorf("the message was sent and answered, but reading the reply failed; read it with %s: %w",
-				c.onHost(fmt.Sprintf("`ao session history %s --limit 1`", session)), readErr)
+			err = fmt.Errorf("the message was sent and answered, but reading the reply failed; read it with `ao session history %s --limit 1`: %w",
+				session, readErr)
 		} else if len(history.Turns) > 0 {
 			opts.result.Reply = history.Turns[0].AgentResponse
 		}
@@ -241,19 +240,14 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) erro
 	return c.steerMessage(ctx, path, message, sender, name, strings.TrimSpace(opts.clientMessageID), opts.recoverOnly, opts.result)
 }
 
-func (c *commandContext) sender(ctx context.Context) (name, session string) {
+func (c *commandContext) sender(_ context.Context) (name, session string) {
 	name = c.fromSession
-	if name != "" && c.host == "" {
+	if name != "" {
 		return "", name
 	}
-	if name == "" {
-		name = "ao send"
-		if match, ok := registry.DetectCaller(os.Getenv); ok {
-			name = string(match.Harness)
-		}
-	}
-	if c.host != "" {
-		name += " on " + c.machineName(ctx)
+	name = "ao send"
+	if match, ok := registry.DetectCaller(os.Getenv); ok {
+		name = string(match.Harness)
 	}
 	name = strings.Map(func(r rune) rune {
 		if r == ']' || r == '#' || r == '\n' {
@@ -265,20 +259,6 @@ func (c *commandContext) sender(ctx context.Context) (name, session string) {
 		name = string(runes[:60])
 	}
 	return name, ""
-}
-
-func (c *commandContext) machineName(ctx context.Context) string {
-	var status remoteHostStatus
-	local := &commandContext{deps: c.deps}
-	if login, err := readCLILogin(); err == nil && login != nil && local.doJSON(ctx, http.MethodGet, "mobile/status", nil, &status) == nil {
-		for _, host := range login.Hosts {
-			if host.HostID == status.HostID && host.Label != "" {
-				return host.Label
-			}
-		}
-	}
-	name, _ := os.Hostname()
-	return fitHostLabel(name)
 }
 
 func (c *commandContext) steerMessage(
@@ -305,9 +285,8 @@ func (c *commandContext) steerMessage(
 			if recoverOnly {
 				return fmt.Errorf("%w; delivery handle %s remains unresolved and was not resent", err, clientMessageID)
 			}
-			return fmt.Errorf("%w; recover this delivery without resending it: %s", err, c.onHost(fmt.Sprintf(
-				"`ao send --session %s --steer --recover-only --client-message-id %s`",
-				strings.TrimPrefix(sessionPath, "sessions/"), clientMessageID)))
+			return fmt.Errorf("%w; recover this delivery without resending it: `ao send --session %s --steer --recover-only --client-message-id %s`", err,
+				strings.TrimPrefix(sessionPath, "sessions/"), clientMessageID)
 		}
 		if errors.Is(err, errDaemonUnavailable) || !hasResponseErr || responseErr.StatusCode >= 500 {
 			return fmt.Errorf(

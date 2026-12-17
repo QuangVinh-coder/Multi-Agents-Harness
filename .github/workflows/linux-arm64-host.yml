@@ -46,10 +46,6 @@ jobs:
     # 22.04 matches the x64 build's glibc baseline.
     runs-on: ubuntu-22.04-arm
     timeout-minutes: 30
-    env:
-      # build-daemon.mjs bakes it in, so `ao login` signs in with the
-      # desktop's WorkOS client.
-      VITE_WORKOS_CLIENT_ID: ${{ vars.VITE_WORKOS_CLIENT_ID }}
     defaults:
       run:
         working-directory: frontend
@@ -65,13 +61,6 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - name: Verify WorkOS build configuration
-        if: inputs.version != ''
-        run: |
-          if [ -z "$VITE_WORKOS_CLIENT_ID" ]; then
-            echo "::error::Repository variable VITE_WORKOS_CLIENT_ID is required for release artifacts." >&2
-            exit 1
-          fi
       - name: Stamp version
         if: inputs.version != ''
         env:
@@ -126,7 +115,6 @@ jobs:
             echo "::error::ao version reports $actual, expected $expected" >&2
             exit 1
           fi
-          "$resources/daemon/ao" hosts --help >/dev/null
           "$resources/acp-runtime/node/bin/node" --version
           "$resources/tmux/bin/tmux" -V
       # The one-line installer (scripts/install.sh) against this package, in a throwaway HOME.

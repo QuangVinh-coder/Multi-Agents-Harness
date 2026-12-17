@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type * as Contract from "../../../packages/cloud-client/src/types";
 import {
 	ARTIFACT_COMMENTS_CONNECT,
 	artifactAnchorExcerpt,
@@ -21,27 +20,8 @@ import {
 	type ArtifactComment,
 	type ArtifactCommentAnchor,
 	type ArtifactCommentAuthor,
-	type ArtifactCommentEditInput,
-	type ArtifactCommentsSnapshot,
 	type ArtifactCommentThread,
-	type ArtifactReplyInput,
-	type ArtifactThreadCreateInput,
-	type ArtifactThreadStatusInput,
 } from "./artifact-comments";
-
-// The shared types must stay exactly the contract's (contracts/cloud/openapi.yaml).
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-const contractPins: [
-	Equal<ArtifactCommentAnchor, Contract.ArtifactShareCommentAnchor>,
-	Equal<ArtifactCommentAuthor, Contract.ArtifactShareCommentAuthor>,
-	Equal<ArtifactComment, Contract.ArtifactShareComment>,
-	Equal<ArtifactCommentThread, Contract.ArtifactShareCommentThread>,
-	Equal<ArtifactCommentsSnapshot, Contract.ArtifactShareCommentsSnapshot>,
-	Equal<ArtifactThreadCreateInput, Contract.ArtifactShareThreadCreateInput>,
-	Equal<ArtifactReplyInput, Contract.ArtifactShareReplyInput>,
-	Equal<ArtifactThreadStatusInput, Contract.ArtifactShareThreadStatusInput>,
-	Equal<ArtifactCommentEditInput, Contract.ArtifactShareCommentEditInput>,
-] = [true, true, true, true, true, true, true, true, true];
 
 const sam = { id: "00000000-0000-4000-8000-000000000001", name: "Sam" };
 const aditi = { id: "00000000-0000-4000-8000-000000000002", name: "Aditi" };
@@ -71,10 +51,6 @@ function thread(id: string, path: string, createdAt: string, status: "open" | "r
 }
 
 describe("artifact comment types", () => {
-	it("pins the shared types to the Cloud contract", () => {
-		expect(contractPins.every(Boolean)).toBe(true);
-	});
-
 	it("labels authors without ever needing an email", () => {
 		expect(artifactCommentAuthorLabel(sam)).toBe("Sam");
 		expect(artifactCommentAuthorLabel({ id: null, name: "Former user" })).toBe("Former user");

@@ -489,18 +489,15 @@ type SessionRecord struct {
 	// HibernatedAt records that the idle Chat controller was stopped while the
 	// session and conversation remain resumable. Nil means no recorded hibernation.
 	HibernatedAt *time.Time `json:"hibernatedAt,omitempty"`
-	// MovedTo is set when the session moved to AO Cloud. The session is
-	// archived here and continues there, so it must not run here again.
-	MovedTo *SessionMove `json:"movedTo,omitempty"`
+	// MovedTo is legacy persistence data for sessions previously moved away.
+	// Internal lifecycle fact, not part of the session API read model.
+	MovedTo *SessionMove `json:"-"`
 	// MoveConversationPlaced is set on a session moved here from AO Cloud once
 	// its conversation and the conversation's sidecar folder are placed.
 	MoveConversationPlaced bool `json:"-"`
-	// MoveStarted is the move id of a move to AO Cloud whose export pushed the
-	// branch and that has neither finished nor been rolled back. Restoring at
-	// startup leaves such a session stopped; an explicit restore or resume ends
-	// the move here and clears it. The app finishes that move under this id
-	// instead of starting a second one.
-	MoveStarted string `json:"moveStarted,omitempty"`
+	// MoveStarted is legacy persistence data for an in-flight move.
+	// Internal lifecycle fact, not part of the session API read model.
+	MoveStarted string `json:"-"`
 	// StaleBinary is set while the session's current launch still runs a
 	// harness release an update has since replaced. It is derived when the row
 	// is read: any later launch starts on the installed release and reads as

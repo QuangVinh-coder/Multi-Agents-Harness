@@ -53,7 +53,7 @@ export function buildQuitEvent(
 	const install = bootstrap.install;
 	const context: Record<string, unknown> = {
 		token: projectKey,
-		distinct_id: bootstrap.cloudUserId ?? bootstrap.distinctId,
+		distinct_id: bootstrap.distinctId,
 		install_id: bootstrap.installId,
 		client: "desktop",
 		app_version: version,
@@ -62,8 +62,8 @@ export function buildQuitEvent(
 		...(import.meta.env.VITE_AO_OFFICIAL_BUILD === "true" ? { official_build: true } : {}),
 		version_channel: /-rc\./i.test(version) ? "rc" : version === "unknown" ? "unknown" : /-nightly\./i.test(version) ? "nightly" : "stable",
 		telemetry_schema_version: 3,
-		is_signed_in: bootstrap.cloudUserId !== undefined,
-		...(bootstrap.cloudUserId ? {} : { $process_person_profile: false }),
+		is_signed_in: false,
+		$process_person_profile: false,
 		...(bootstrap.experimentCohort === undefined ? {} : { experiment_cohort: bootstrap.experimentCohort }),
 		...(bootstrap.firstAppVersion ? { first_app_version: bootstrap.firstAppVersion } : {}),
 		...(daemonVersion && /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/.test(daemonVersion) ? { daemon_version: daemonVersion } : {}),

@@ -47,7 +47,6 @@ type APIDeps struct {
 	AgentAccounts      controllers.AgentAccountService
 	Projects           projectsvc.Manager
 	Sessions           controllers.SessionService
-	SessionMoves       controllers.SessionMover
 	ArtifactVersions   controllers.ArtifactVersionService
 	Automations        controllers.AutomationService
 	DesktopWorkspaces  controllers.DesktopWorkspaceService
@@ -106,8 +105,6 @@ type APIDeps struct {
 	Approvals controllers.ApprovalService
 	// Panes relays split-pane requests from agents to the desktop window.
 	Panes controllers.PaneService
-	// CloudSuggestions relays cloud suggestions between agents and the desktop app.
-	CloudSuggestions controllers.CloudSuggestionService
 	// PaneTerminals lets an agent type into and read its session's shell terminals.
 	PaneTerminals controllers.PaneTerminalService
 	// Devices serves simulators and emulators to sessions; nil answers 501.
@@ -224,7 +221,6 @@ type API struct {
 	attention     *controllers.AttentionController
 	imports       *controllers.ImportController
 	sessionImport *controllers.SessionImportController
-	sessionMoves  *controllers.SessionMovesController
 	fs            *controllers.FSController
 	shellTerms    *controllers.ShellTerminalsController
 	bots          *controllers.BotsController
@@ -236,7 +232,6 @@ type API struct {
 	devices       *controllers.DevicesController
 	browser       *controllers.BrowserController
 	panes         *controllers.PanesController
-	cloudSuggest  *controllers.CloudSuggestionsController
 	system        *controllers.SystemController
 	identity      *controllers.IdentityController
 	endpoints     *controllers.EndpointsController
@@ -324,7 +319,6 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		attention:     &controllers.AttentionController{Tracker: deps.Attention},
 		imports:       &controllers.ImportController{Svc: deps.Import},
 		sessionImport: &controllers.SessionImportController{Svc: deps.SessionImport},
-		sessionMoves:  &controllers.SessionMovesController{Svc: deps.SessionMoves, HostID: deps.HostID},
 		fs:            &controllers.FSController{Svc: deps.Directories},
 		shellTerms:    &controllers.ShellTerminalsController{Svc: deps.ShellTerminals},
 		bots:          &controllers.BotsController{Svc: deps.Bots},
@@ -337,7 +331,6 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		browser:       &controllers.BrowserController{Svc: deps.Browser, Chrome: deps.BrowserChrome},
 		devices:       &controllers.DevicesController{Svc: deps.Devices, Sessions: deps.Sessions, Capabilities: deps.SessionCapabilities},
 		panes:         &controllers.PanesController{Svc: deps.Panes, Terminals: deps.PaneTerminals, Sessions: deps.Sessions, Capabilities: deps.SessionCapabilities},
-		cloudSuggest:  &controllers.CloudSuggestionsController{Svc: deps.CloudSuggestions, Sessions: deps.Sessions, Capabilities: deps.SessionCapabilities},
 		system:        &controllers.SystemController{Checks: deps.SystemChecks},
 		identity:      &controllers.IdentityController{HostID: deps.HostID},
 		endpoints:     &controllers.EndpointsController{Source: deps.Endpoints},
@@ -365,18 +358,6 @@ const attachmentUploadHeader = "X-AO-Attachment-Upload"
 // for the user to approve it.
 const browserCommandBudget = approval.BrowserCommandBudget
 
-// moveCaptureRoute reports a move route that reads a session's whole worktree
-// or fetches origin, either of which can outlast the default request budget.
-// move/targets fetches origin once for each project with the repository.
-func moveCaptureRoute(req *http.Request) bool {
-	switch chi.RouteContext(req.Context()).RoutePattern() {
-	case "/api/v1/sessions/{sessionId}/move/export", "/api/v1/sessions/{sessionId}/move/preview", "/api/v1/sessions/{sessionId}/move/transcript",
-		"/api/v1/sessions/move/targets":
-		return true
-	}
-	return false
-}
-
 // setupRoute reports a request that may run the project's Setup steps.
 func setupRoute(req *http.Request) bool {
 	if req.Method != http.MethodPost {
@@ -387,9 +368,7 @@ func setupRoute(req *http.Request) bool {
 		// The first open of an imported chat runs Setup in its new workspace.
 		"/api/v1/sessions/{sessionId}/resume-agent",
 		// A fork spawns a session, whose Setup runs in its new worktree.
-		"/api/v1/sessions/{sessionId}/fork",
-		// A session moved from AO Cloud is spawned, which runs Setup.
-		"/api/v1/sessions/move/import":
+		"/api/v1/sessions/{sessionId}/fork":
 		return true
 	}
 	return false
@@ -482,11 +461,9 @@ func (a *API) Register(root chi.Router) {
 					if setupRoute(req) {
 						budget := max(timeout, setupRequestBudget)
 						// Resuming an agent reads its whole native history, which takes
-						// over a minute for a large imported Codex thread. A move from
-						// AO Cloud fetches its branch from origin before the spawn.
+						// over a minute for a large imported Codex thread.
 						if attachmentUploadRoute(req) ||
-							chi.RouteContext(req.Context()).RoutePattern() == "/api/v1/sessions/{sessionId}/resume-agent" ||
-							chi.RouteContext(req.Context()).RoutePattern() == "/api/v1/sessions/move/import" {
+							chi.RouteContext(req.Context()).RoutePattern() == "/api/v1/sessions/{sessionId}/resume-agent" {
 							budget = max(timeout, 10*time.Minute)
 						}
 						if chi.RouteContext(req.Context()).RoutePattern() == "/api/v1/sessions/{sessionId}/resume-agent" {
@@ -496,7 +473,7 @@ func (a *API) Register(root chi.Router) {
 						return
 					}
 					// An import scan reads every local history.
-					if attachmentUploadRoute(req) || sessionImportRoute(req) || moveCaptureRoute(req) {
+					if attachmentUploadRoute(req) || sessionImportRoute(req) {
 						upload.ServeHTTP(w, req)
 						return
 					}
@@ -542,7 +519,6 @@ func (a *API) Register(root chi.Router) {
 			a.attention.Register(r)
 			a.imports.Register(r)
 			a.sessionImport.Register(r)
-			a.sessionMoves.Register(r)
 			a.fs.Register(r)
 			a.shellTerms.Register(r)
 			a.bots.Register(r)
@@ -554,7 +530,6 @@ func (a *API) Register(root chi.Router) {
 			a.browser.Register(r)
 			a.devices.Register(r)
 			a.panes.Register(r)
-			a.cloudSuggest.Register(r)
 			a.system.Register(r)
 			a.identity.Register(r)
 			a.endpoints.Register(r)

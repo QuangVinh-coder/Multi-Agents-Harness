@@ -105,12 +105,6 @@ describe("buildQuitEvent", () => {
 		expect(quitEventDenied(["AO.APP.QUIT_REQUESTED"])).toBe(true);
 		expect(quitEventDenied(["*", "ao.app.active"])).toBe(false);
 	});
-
-	it("identifies a signed-in user", () => {
-		const event = buildQuitEvent({ ...bootstrap, cloudUserId: "user_1" }, "k", props, 0);
-		expect(event?.properties).toMatchObject({ distinct_id: "user_1", is_signed_in: true });
-		expect(event?.properties).not.toHaveProperty("$process_person_profile");
-	});
 });
 
 it("stamps official quit events and identifies RC versions", () => {

@@ -1,36 +1,26 @@
 import { issueArtifactType } from "../../shared/github-issue-artifact";
 import { GitHubIssueArtifactDialog } from "./GitHubIssueArtifactDialog";
 import { artifactContentUrl } from "../lib/artifact-content-url";
-import { cloudCpFetch } from "../lib/cloud-cp/renderer-client";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, ChevronDown, Copy, Download, Ellipsis, ExternalLink, EyeOff, FolderOpen, Link, MessageSquarePlus, MoreVertical, Pencil, Pin, PinOff, Share, SquareTerminal, Trash2 } from "@/components/app-icons";
+import { ArrowUpRight, ChevronDown, Copy, Ellipsis, ExternalLink, FolderOpen, MessageSquarePlus, MoreVertical, Pencil, Pin, PinOff, SquareTerminal, Trash2 } from "@/components/app-icons";
 import type { OpenArtifactsTargetId } from "../../shared/editor-handoff";
 import { isBrowserArtifactPath } from "../../shared/editor-handoff";
 import { useOpenArtifactInBrowser, useOpenSessionArtifacts } from "../hooks/useEditorHandoff";
 import { deleteSessionArtifactFile, sessionArtifactFileQueryOptions } from "../hooks/useSessionWorkspaceFiles";
-import { cloudSessionsQueryKey, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
+import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { keptArtifactsQueryKey } from "../hooks/useKeptArtifacts";
-import { useCloudCp } from "../hooks/useCloudCp";
-import { useCloudMeUserId } from "../hooks/useCloudMeUserId";
-import { cloudArtifactFileUrl, useCloudArtifactAccess } from "../hooks/useCloudArtifacts";
 import { aoBridge } from "../lib/bridge";
-import type { CloudCpClient } from "../lib/cloud-cp";
-import { artifactChangeError, artifactKey, canChangeSessionArtifacts, findHostShareLink } from "../lib/artifacts";
+import { artifactKey } from "../lib/artifacts";
 import { fileMediaKind } from "../lib/file-media";
 import { isMacPlatform, isWindowsPlatform } from "../lib/platform";
-import { captureRendererEvent } from "../lib/telemetry";
-import { deleteTargets, prepareUnpublish, publishedCheck, warnLinksStillLive } from "../lib/unpublish-artifacts";
-import { usePublishedLinkCount } from "../hooks/usePublishedLinkCount";
 import { cn } from "../lib/utils";
 import { useArtifactsViewStore } from "../stores/artifacts-view-store";
 import type { SessionArtifact, WorkspaceSession } from "../types/workspace";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Button } from "./ui/button";
-import { ShareArtifactMenuPopover, useHostShareLinks, useShareAccess, useShareAvailable } from "./ShareArtifactPopover";
-import { isUnplayableShareVideo, type CloudShareFile } from "../../shared/cloud-share";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 const ERROR_CLEAR_MS = 5_000;
@@ -44,49 +34,16 @@ export function terminalName(): string {
 }
 
 /**
- * Copies a cloud session's artifact files to its folder under ~/.ao and opens
- * it in the file manager, or, given `reveal`, copies only that artifact and
- * shows it there: a cloud session's artifacts live in the control plane, so
- * this is the folder a local session's "Show in" opens. With `browser`, it
- * copies them all, so a page's own files load, and opens `reveal` in the
- * default browser.
- */
-export async function openCloudArtifactsFolder(
-	client: CloudCpClient,
-	baseUrl: string,
-	orgId: string,
-	sessionId: string,
-	reveal?: Pick<SessionArtifact, "path" | "updatedAt">,
-	browser = false,
-): Promise<void> {
-	const [files, access] = await Promise.all([
-		reveal && !browser ? [reveal] : client.listSessionArtifacts(orgId, sessionId).then(({ artifacts }) => artifacts),
-		client.createSessionArtifactAccess(orgId, sessionId),
-	]);
-	const root = `${baseUrl.replace(/\/+$/, "")}${access.filesPrefix}`;
-	await aoBridge.cloudArtifact.openFolder({
-		sessionId,
-		files: files.map((file) => ({ path: file.path, url: cloudArtifactFileUrl(root, file.path, file.updatedAt) })),
-		reveal: reveal?.path,
-		...(browser ? { open: "browser" as const } : {}),
-	});
-}
-
-/**
  * The open artifact's name, as a menu: show it in the file manager or a
- * terminal (local sessions only), copy its contents, or delete it. Another
- * member's cloud session files are view only: the menu then offers none of
- * the actions that change or copy them, and says why.
+ * terminal (local sessions only), copy its contents, or delete it.
  */
 export function ArtifactActionsMenu({
 	artifact,
-	downloadUrl,
 	hostId,
 	session,
 	viewingHistoricalVersion = false,
 	iconOnly = false,
 	verticalDots = false,
-	share,
 	variant = "default",
 	onEdit,
 	pinInMenu = false,
@@ -99,20 +56,13 @@ export function ArtifactActionsMenu({
 	className,
 	children,
 }: {
-	artifact: Pick<SessionArtifact, "id" | "name" | "path" | "rawUrl" | "updatedAt" | "shareUrl" | "sha256">;
-	downloadUrl?: string;
+	artifact: Pick<SessionArtifact, "id" | "name" | "path" | "rawUrl" | "updatedAt">;
 	hostId?: string;
-	session: Pick<WorkspaceSession, "id" | "cloud">;
+	session: Pick<WorkspaceSession, "id">;
 	viewingHistoricalVersion?: boolean;
 	iconOnly?: boolean;
 	/** Draws the icon-only trigger as a vertical ellipsis. */
 	verticalDots?: boolean;
-	/**
-	 * Adds Publish to an icon-only menu, or Copy public link and Unpublish once
-	 * the artifact is published; Publish and Unpublish open the publish panel
-	 * under the trigger.
-	 */
-	share?: Omit<CloudShareFile, "baseUrl" | "shareId">;
 	variant?: "default" | "sidebar";
 	onEdit?: () => void;
 	pinInMenu?: boolean;
@@ -135,51 +85,22 @@ export function ArtifactActionsMenu({
 	const [menuOpen, setMenuOpen] = useState(false);
 	const filenameButton = useRef<HTMLButtonElement>(null);
 	const [issueOpener, setIssueOpener] = useState<HTMLButtonElement | null>(null);
-	const [shareOpen, setShareOpen] = useState(false);
-	const [shareIntent, setShareIntent] = useState<"publish" | "unpublish">("publish");
-	const published = Boolean(artifact.shareUrl);
-	const sharing = useRef(false);
-	const shareAvailable = useShareAvailable();
-	const canShare = Boolean(share) && iconOnly && shareAvailable && !isUnplayableShareVideo(artifact.path);
-	const actionClassName = cn(className, (menuOpen || shareOpen) && "opacity-100 [@media(hover:hover)]:opacity-100");
+	const openingDialog = useRef(false);
+	const actionClassName = cn(className, menuOpen && "opacity-100 [@media(hover:hover)]:opacity-100");
 	// The artifact directory is on this machine only for a local session.
-	const local = !hostId && !session.cloud;
+	const local = !hostId;
 	const sidebar = variant === "sidebar";
-	const { client: cloudClient, baseUrl: cloudBaseUrl } = useCloudCp(Boolean(session.cloud));
-	const owner = canChangeSessionArtifacts(session.cloud, useCloudMeUserId(Boolean(session.cloud)));
-	const access = useCloudArtifactAccess(session, Boolean(session.cloud) && !downloadUrl);
-	const cloudFileUrl = session.cloud
-		? downloadUrl ?? (access.data ? cloudArtifactFileUrl(access.data, artifact.path, artifact.updatedAt) : undefined)
-		: undefined;
-	const { baseUrl: shareBaseUrl } = useShareAccess();
-	// A cloud file's link is looked up while its delete is being confirmed.
-	// A remote daemon lists no link: a host's file takes it from this computer's host links.
-	const hostLink = findHostShareLink(useHostShareLinks(), hostId ?? "", session.id, artifact);
-	const deleted = { ...artifact, ...(hostId && !artifact.shareUrl && hostLink ? { shareUrl: hostLink.url } : {}) };
-	const deletesLink = usePublishedLinkCount(shareBaseUrl, publishedCheck({ ...session, hostId }, [deleted]), confirmingDelete) > 0;
 	// The deleted file leaves the session's artifact list on the next read.
-	// Its link is looked up while the file is there and unpublished once it is
-	// gone; a remote host's file is matched to this computer's host links then.
 	const remove = useMutation({
 		mutationFn: async () => {
-			const targets = await deleteTargets(shareBaseUrl, { ...session, hostId }, [deleted]);
-			const links = await prepareUnpublish(
-				shareBaseUrl,
-				share ? targets.map(() => share) : targets,
-				{ deleting: [{ hostId, sessionId: session.id, path: artifact.path }] },
-			);
-			await (session.cloud
-				? cloudClient.deleteSessionArtifact(session.cloud.orgId, session.id, artifact.path).catch((error: unknown) => { throw artifactChangeError(error, t("artifacts.viewOnly")); })
-				: deleteSessionArtifactFile({ path: artifact.path, sessionId: session.id, hostId }));
-			return links.unpublish();
+			await deleteSessionArtifactFile({ path: artifact.path, sessionId: session.id, hostId });
 		},
-		onSuccess: async (linksLive) => {
+		onSuccess: async () => {
 			setConfirmingDelete(false);
-			warnLinksStillLive(t, linksLive);
 			useArtifactsViewStore.getState().unpinArtifact(artifactKey({ sessionId: session.id, path: artifact.path, hostId }));
 			onDeleted?.();
 			await Promise.all([
-				queryClient.invalidateQueries({ queryKey: session.cloud ? cloudSessionsQueryKey : workspaceQueryKeyForHost(hostId) }),
+				queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(hostId) }),
 				...(local ? [queryClient.invalidateQueries({ queryKey: keptArtifactsQueryKey })] : []),
 			]);
 		},
@@ -196,81 +117,34 @@ export function ArtifactActionsMenu({
 		setCopyError("");
 		open.mutate({ sessionId: session.id, targetId, path: artifact.path });
 	};
-	// The main process resolves the path inside the session's artifact
-	// directory; a cloud session's file opens from its copy under ~/.ao.
-	// A cloud open copies the session's files first; one at a time.
-	const [cloudBrowserOpening, setCloudBrowserOpening] = useState(false);
-	const openInBrowser = async () => {
+	// The main process resolves the path inside the session's artifact directory.
+	const openInBrowser = () => {
 		open.reset();
 		setCopyError("");
-		if (!session.cloud) {
-			browser.mutate({ sessionId: session.id, path: artifact.path });
-			return;
-		}
-		setCloudBrowserOpening(true);
-		try {
-			await openCloudArtifactsFolder(cloudClient, cloudBaseUrl, session.cloud.orgId, session.id, artifact, true);
-		} catch (error) {
-			setCopyError(error instanceof Error ? error.message : String(error));
-		} finally {
-			setCloudBrowserOpening(false);
-		}
+		browser.mutate({ sessionId: session.id, path: artifact.path });
 	};
-	const browserOpening = browser.isPending || cloudBrowserOpening;
+	const browserOpening = browser.isPending;
 	const browserReadable = isBrowserArtifactPath(artifact.path);
-	const revealCloud = async () => {
-		open.reset();
-		setCopyError("");
-		try {
-			if (!session.cloud) return;
-			await openCloudArtifactsFolder(cloudClient, cloudBaseUrl, session.cloud.orgId, session.id, artifact);
-		} catch (error) {
-			setCopyError(error instanceof Error ? error.message : String(error));
-		}
-	};
 	const copy = async () => {
 		open.reset();
 		setCopyError("");
 		try {
-			const detail = await queryClient.fetchQuery(sessionArtifactFileQueryOptions(session.id, artifact.path, artifact.rawUrl ?? cloudFileUrl, t("files.error.loadArtifact"), Boolean(session.cloud)));
-			// A cloud file is known to be text only once it is read.
-			if (session.cloud && detail.binary) throw new Error(t("artifacts.notText"));
+			const detail = await queryClient.fetchQuery(sessionArtifactFileQueryOptions(session.id, artifact.path, artifact.rawUrl, t("files.error.loadArtifact")));
 			await aoBridge.clipboard.writeText(detail.content);
 		} catch (error) {
 			setCopyError(error instanceof Error ? error.message : String(error));
 		}
 	};
-	const download = async () => {
-		open.reset();
-		setCopyError("");
-		try {
-			if (!cloudFileUrl) throw new Error(t("artifacts.accessError"));
-			const bytes = await aoBridge.cloudArtifact.fetch(cloudFileUrl);
-			await aoBridge.chatImage.save({ name: artifact.name, bytes });
-		} catch (error) {
-			setCopyError(error instanceof Error ? error.message : String(error));
-		}
-	};
 	const issueActionLabel = t(viewingHistoricalVersion ? "issueArtifact.addLatest" : "issueArtifact.add");
-	const canAddToIssue = !iconOnly && owner && !session.cloud?.shared && Boolean(issueArtifactType(artifact.path));
+	const canAddToIssue = !iconOnly && Boolean(issueArtifactType(artifact.path));
 	const readIssueContent = async () => {
-		const url = session.cloud ? cloudFileUrl : artifactContentUrl(session.id, artifact.path, artifact.rawUrl, undefined, hostId);
+		const url = artifactContentUrl(session.id, artifact.path, artifact.rawUrl, undefined, hostId);
 		if (!url) throw new Error(t("files.error.loadArtifact"));
-		const response = session.cloud ? await cloudCpFetch(url) : await fetch(url);
+		const response = await fetch(url);
 		if (!response.ok) throw new Error(t("files.error.loadArtifact"));
 		return new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
 	};
-	const copyable = owner && !fileMediaKind(artifact.path);
-	/** Copies the artifact's public link, showing why below the menu if the clipboard refuses. */
-	const copyPublicLink = async (url: string) => {
-		setCopyError("");
-		try {
-			await aoBridge.clipboard.writeText(url);
-			void captureRendererEvent("ao.artifacts.link_copied", { surface: "menu" });
-		} catch (error) {
-			setCopyError(error instanceof Error ? error.message : String(error));
-		}
-	};
+	const copyable = !fileMediaKind(artifact.path);
 
 	const error = open.error?.message || browser.error?.message || copyError;
 	const resetOpen = open.reset;
@@ -307,16 +181,14 @@ export function ArtifactActionsMenu({
 		<>
 			{sidebar ? (
 				<>
-					{owner && onEdit && !fileMediaKind(artifact.path) ? (
+					{onEdit && !fileMediaKind(artifact.path) ? (
 						<Button aria-label={`${t("files.editFile")}: ${artifact.name}`} className={actionClassName} onClick={onEdit} size="icon-sm" type="button" variant="quiet">
 							<Pencil aria-hidden="true" className="size-icon-sm" />
 						</Button>
 					) : null}
-					{owner ? (
-						<Button aria-label={`${t("artifacts.delete")}: ${artifact.name}`} className={actionClassName} onClick={confirmDelete} size="icon-sm" type="button" variant="destructive-ghost">
-							<Trash2 aria-hidden="true" className="size-icon-sm" />
-						</Button>
-					) : null}
+					<Button aria-label={`${t("artifacts.delete")}: ${artifact.name}`} className={actionClassName} onClick={confirmDelete} size="icon-sm" type="button" variant="destructive-ghost">
+						<Trash2 aria-hidden="true" className="size-icon-sm" />
+					</Button>
 				</>
 			) : null}
 			{onTogglePin && !pinInMenu ? (
@@ -354,51 +226,27 @@ export function ArtifactActionsMenu({
 					<TooltipContent side="bottom">{openLabel}</TooltipContent>
 				</Tooltip>
 			) : null}
-			{!sidebar || local || session.cloud ? <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
-				{iconOnly ? (
-					canShare && share ? (
-						<ShareArtifactMenuPopover file={share} intent={shareIntent} name={artifact.name} onOpenChange={setShareOpen} open={shareOpen}>
-							<span className="inline-flex">{menuTrigger}</span>
-						</ShareArtifactMenuPopover>
-					) : <span className="inline-flex">{menuTrigger}</span>
-				) : menuTrigger}
+			{!sidebar || local ? <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+				{iconOnly ? <span className="inline-flex">{menuTrigger}</span> : menuTrigger}
 				<DropdownMenuContent
 					align={iconOnly ? "end" : "start"}
 					className="min-w-44"
 					data-browser-native-overlay="true"
-					// Focus goes to the share panel, not back to the trigger, which would close it.
+					// Focus goes to the opened dialog, not back to the trigger.
 					onCloseAutoFocus={(event) => {
-						if (!sharing.current) return;
-						sharing.current = false;
+						if (!openingDialog.current) return;
+						openingDialog.current = false;
 						event.preventDefault();
 					}}
 				>
 					{/* The caller's rows come first and end with their own separator, if any render. */}
 					{children}
-					{onTogglePin || onOpenInSession || canShare || published || canAddToIssue ? (
+					{onTogglePin || onOpenInSession || canAddToIssue ? (
 						<>
-							{canShare && !published ? (
-								<DropdownMenuItem onSelect={() => { sharing.current = true; setShareIntent("publish"); setShareOpen(true); }}>
-									<Share aria-hidden="true" />
-									{t("artifacts.share.publish")}
-								</DropdownMenuItem>
-							) : null}
-							{artifact.shareUrl ? (
-								<DropdownMenuItem onSelect={() => void copyPublicLink(artifact.shareUrl ?? "")}>
-									<Link aria-hidden="true" />
-									{t("artifacts.share.copyPublicLink")}
-								</DropdownMenuItem>
-							) : null}
 							{canAddToIssue ? (
-								<DropdownMenuItem onSelect={() => { sharing.current = true; setIssueOpener(filenameButton.current); }}>
+								<DropdownMenuItem onSelect={() => { openingDialog.current = true; setIssueOpener(filenameButton.current); }}>
 									<ArrowUpRight aria-hidden="true" />
 									{issueActionLabel}
-								</DropdownMenuItem>
-							) : null}
-							{canShare && published ? (
-								<DropdownMenuItem onSelect={() => { sharing.current = true; setShareIntent("unpublish"); setShareOpen(true); }}>
-									<EyeOff aria-hidden="true" />
-									{t("artifacts.share.unpublish")}
 								</DropdownMenuItem>
 							) : null}
 							{onTogglePin ? (
@@ -429,29 +277,14 @@ export function ArtifactActionsMenu({
 										{t("artifacts.showIn", { name: terminalName() })}
 									</DropdownMenuItem>
 									{browserReadable ? (
-										<DropdownMenuItem disabled={browserOpening} onSelect={() => void openInBrowser()}>
+										<DropdownMenuItem disabled={browserOpening} onSelect={() => openInBrowser()}>
 											<ExternalLink aria-hidden="true" />
 											{t("artifacts.openInBrowser")}
 										</DropdownMenuItem>
 									) : null}
-									{copyable || session.cloud ? <DropdownMenuSeparator /> : null}
+									{copyable ? <DropdownMenuSeparator /> : null}
 								</>
 							) : null}
-						</>
-					) : null}
-					{session.cloud && owner ? (
-						<>
-							<DropdownMenuItem onSelect={() => void revealCloud()}>
-								<FolderOpen aria-hidden="true" />
-								{t("artifacts.showIn", { name: fileManagerName() })}
-							</DropdownMenuItem>
-							{!sidebar && browserReadable ? (
-								<DropdownMenuItem disabled={browserOpening} onSelect={() => void openInBrowser()}>
-									<ExternalLink aria-hidden="true" />
-									{t("artifacts.openInBrowser")}
-								</DropdownMenuItem>
-							) : null}
-							{!sidebar ? <DropdownMenuSeparator /> : null}
 						</>
 					) : null}
 					{!sidebar && copyable ? (
@@ -460,15 +293,9 @@ export function ArtifactActionsMenu({
 							{t(markdown ? "artifacts.copyMarkdown" : "artifacts.copyContents")}
 						</DropdownMenuItem>
 					) : null}
-					{!sidebar && owner ? (
+					{!sidebar ? (
 						<>
-							{session.cloud ? (
-								<DropdownMenuItem onSelect={() => void download()}>
-									<Download aria-hidden="true" />
-									{t("artifacts.download")}
-								</DropdownMenuItem>
-							) : null}
-							{local || copyable || session.cloud ? <DropdownMenuSeparator /> : null}
+							{local || copyable ? <DropdownMenuSeparator /> : null}
 							<DropdownMenuItem
 								onSelect={confirmDelete}
 								variant="destructive"
@@ -478,16 +305,13 @@ export function ArtifactActionsMenu({
 							</DropdownMenuItem>
 						</>
 					) : null}
-					{owner ? null : (
-						<DropdownMenuLabel className="max-w-64 whitespace-normal font-normal text-muted-foreground">{t("artifacts.viewOnly")}</DropdownMenuLabel>
-					)}
 				</DropdownMenuContent>
 			</DropdownMenu> : null}
 			{issueOpener && <GitHubIssueArtifactDialog actionLabel={issueActionLabel} returnFocus={issueOpener} name={artifact.path.split("/").pop() || artifact.name} readContent={readIssueContent} onClose={() => setIssueOpener(null)} />}
 			<ConfirmDialog
 				busy={remove.isPending}
 				confirmLabel={t("artifacts.delete")}
-				description={`${t(session.cloud ? "artifacts.deleteCloudDescription" : "artifacts.deleteDescription", { name: artifact.name })}${deletesLink ? ` ${t("artifacts.deletePublished")}` : ""}`}
+				description={t("artifacts.deleteDescription", { name: artifact.name })}
 				destructive
 				error={remove.error?.message ?? null}
 				onConfirm={() => remove.mutate()}
@@ -515,11 +339,11 @@ type ArtifactActionsMenuProps = Parameters<typeof ArtifactActionsMenu>[0];
 
 /**
  * An icon-only ArtifactActionsMenu for one card of a long list. The Artifacts
- * page draws one per artifact, and the menu, its tooltips, share popover and
- * delete dialog cost far more to mount than the buttons a closed menu shows.
+ * page draws one per artifact, and the menu, its tooltips and delete dialog
+ * cost far more to mount than the buttons a closed menu shows.
  * Until the pointer or focus first enters the card (its `li`), this draws
- * those buttons with the markup the closed menu gives them and starts the same
- * queries; then it mounts the menu in their place and keeps it.
+ * those buttons with the markup the closed menu gives them; then it mounts
+ * the menu in their place and keeps it.
  *
  * Focus on a replaced button moves to its replacement before the next paint,
  * and a press that still reaches a replaced button, as a touch or a scripted
@@ -528,7 +352,7 @@ type ArtifactActionsMenuProps = Parameters<typeof ArtifactActionsMenu>[0];
  */
 export function DeferredArtifactActionsMenu(props: ArtifactActionsMenuProps) {
 	const { t } = useTranslation();
-	const { artifact, session, className, pinned = false, onTogglePin, pinInMenu = false, onOpenInSession, startsSession = false, verticalDots = false } = props;
+	const { artifact, className, pinned = false, onTogglePin, pinInMenu = false, onOpenInSession, startsSession = false, verticalDots = false } = props;
 	const [active, setActive] = useState(false);
 	const pinRef = useRef<HTMLButtonElement>(null);
 	const openRef = useRef<HTMLButtonElement>(null);
@@ -538,10 +362,6 @@ export function DeferredArtifactActionsMenu(props: ArtifactActionsMenuProps) {
 	const places = useRef(new Map<HTMLButtonElement, number>());
 	// What reached the stand-ins before the menu replaced them, to repeat on it.
 	const replay = useRef<{ hover?: [place: number, move: PointerEvent]; focus?: number; presses: Array<[place: number, press: Press]> }>({ presses: [] });
-	// The queries the menu starts, so it offers the same items when it first opens.
-	useShareAvailable();
-	useCloudMeUserId(Boolean(session.cloud));
-	useCloudArtifactAccess(session, Boolean(session.cloud) && !props.downloadUrl);
 
 	useEffect(() => {
 		const clickers = [pinRef.current, openRef.current].filter((button): button is HTMLButtonElement => Boolean(button));

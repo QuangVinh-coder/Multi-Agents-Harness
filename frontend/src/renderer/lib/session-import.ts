@@ -4,7 +4,7 @@ import { useAgentReadinessQuery } from "../hooks/useAgentReadinessQuery";
 import type { AgentId } from "./agent-options";
 import { IMPORTABLE_AGENTS } from "./session-import-agents";
 import { workspaceQueryKey } from "../hooks/useWorkspaceQuery";
-import { CLOUD_PROJECT_KIND, STANDALONE_WORKSPACE_ID, type WorkspaceSummary } from "../types/workspace";
+import { STANDALONE_WORKSPACE_ID, type WorkspaceSummary } from "../types/workspace";
 import type { components } from "../../api/schema";
 import { apiClient, apiErrorCode } from "./api-client";
 import { apiErrorException } from "./api-error-exception";
@@ -84,7 +84,7 @@ export function folderName(path: string): string {
 }
 
 export function importableProject(workspace: WorkspaceSummary): boolean {
-	return !workspace.hostId && !workspace.shared && workspace.kind !== CLOUD_PROJECT_KIND && workspace.id !== STANDALONE_WORKSPACE_ID;
+	return !workspace.hostId && workspace.id !== STANDALONE_WORKSPACE_ID;
 }
 
 export function projectChats(candidates: ImportCandidate[] | undefined, projectId: string): ImportCandidate[] {
@@ -100,10 +100,10 @@ export function agentBlock(agent: { installation: { state: string }; authenticat
 }
 
 export function useImportedAgentBlock(
-	session: { needsResume?: boolean; provider: string; cloud?: unknown } | undefined,
+	session: { needsResume?: boolean; provider: string } | undefined,
 	hostId?: string,
 ): { block?: AgentBlock; checking: boolean } {
-	const watch = Boolean(session?.needsResume && !session.cloud && !hostId);
+	const watch = Boolean(session?.needsResume && !hostId);
 	const readiness = useAgentReadinessQuery(watch);
 	if (!watch) return { checking: false };
 	return {

@@ -165,7 +165,7 @@ describe("palette registry", () => {
 		});
 
 		it("finds a page the index does not name by its rail label", () => {
-			expect(searchSettings(t, "upgr", [general, { id: "billing", label: "Upgrade" }], regular)[0]).toEqual({ id: "setting:billing", section: "billing", title: "Upgrade", focus: undefined });
+			expect(searchSettings(t, "rout", [general, { id: "roleRouting", label: "Role Routing" }], regular)[0]).toEqual({ id: "setting:roleRouting", section: "roleRouting", title: "Role Routing", focus: undefined });
 		});
 	});
 });

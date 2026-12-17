@@ -10,12 +10,12 @@ export const computerUseTimelineQueryKey = (sessionId: string) => ["computer-use
 
 /**
  * The id of a session whose computer-use timeline this daemon keeps, else
- * undefined. Computer use runs on this machine, so only a local, non-cloud
+ * undefined. Computer use runs on this machine, so only a local
  * session has one, whether it is named with no host or with the local host's
  * id. The inspector tab and the view that opens it share this check.
  */
 export function localComputerUseSessionId(session: WorkspaceSession | undefined, hostId: string | undefined): string | undefined {
-	return session && !session.cloud && (!hostId || isLocal(hostId)) ? session.id : undefined;
+	return session && (!hostId || isLocal(hostId)) ? session.id : undefined;
 }
 
 /**

@@ -393,7 +393,7 @@ describe("telemetry sanitizers", () => {
 		const unknown = document.createElement("button");
 		unknown.setAttribute("data-telemetry-id", "private-made-up-id");
 		const area = document.createElement("div");
-		area.setAttribute("data-telemetry-surface", "settings_billing");
+		area.setAttribute("data-telemetry-surface", "settings_agents");
 		area.append(button);
 		const madeUpArea = document.createElement("div");
 		madeUpArea.setAttribute("data-telemetry-surface", "private-made-up-area");
@@ -419,7 +419,7 @@ describe("telemetry sanitizers", () => {
 			madeUpArea.remove();
 		}
 		expect(captured[0].properties.control_id).toBe("sidebar.home");
-		expect(captured[0].properties.surface).toBe("settings_billing");
+		expect(captured[0].properties.surface).toBe("settings_agents");
 		expect(captured[1].properties.control_id).toBeUndefined();
 		expect(captured[1].properties.surface).toBeUndefined();
 		expect(JSON.stringify(captured)).not.toContain("private-");
@@ -774,65 +774,18 @@ describe("telemetry sanitizers", () => {
 
 	it("keeps only the scope, error code and status on artifact session starts", async () => {
 		expect(await sanitizeRendererProperties("ao.artifacts.session_started", { scope: "project", project_id: "demo-project", name: "plan.md" })).toEqual({ scope: "project" });
-		expect(await sanitizeRendererProperties("ao.artifacts.session_started", { scope: "cloud" })).toEqual({ scope: "cloud" });
 		expect(await sanitizeRendererProperties("ao.artifacts.session_started", { scope: "/Users/alice/secret" })).toEqual({});
 		expect(await sanitizeRendererProperties("ao.artifacts.session_start_failed", {
 			scope: "standalone", error_code: "AGENT_NOT_READY", http_status: 409, message: "Agent is not ready",
 		})).toEqual({ scope: "standalone", error_code: "AGENT_NOT_READY", http_status: 409 });
-		// The control plane's codes are lower case.
-		expect(await sanitizeRendererProperties("ao.artifacts.session_start_failed", {
-			scope: "cloud", error_code: "validation_error", http_status: 422,
-		})).toEqual({ scope: "cloud", error_code: "validation_error", http_status: 422 });
 		expect(await sanitizeRendererProperties("ao.artifacts.session_start_failed", {
 			scope: "standalone", error_code: "agent not ready at /Users/alice", http_status: 200,
 		})).toEqual({ scope: "standalone" });
 	});
 
-	it("keeps only enums and booleans on the artifact publish funnel", async () => {
-		const leaks = { path: "/Users/alice/report.html", name: "report.html", url: "https://share.example/abc", title: "Q3 plan", session: "alice-session", emails: ["bob@example.com"] };
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_clicked", { ...leaks, already_published: false, signed_in: true }))
-			.toEqual({ already_published: false, signed_in: true });
-		expect(await sanitizeRendererProperties("ao.artifacts.sign_in_prompt_shown", { ...leaks, reason: "session_expired" })).toEqual({ reason: "session_expired" });
-		expect(await sanitizeRendererProperties("ao.artifacts.sign_in_clicked", leaks)).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.published", { ...leaks, is_republish: true })).toEqual({ is_republish: true });
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_failed", { ...leaks, is_republish: false, reason: "too_large" }))
-			.toEqual({ is_republish: false, reason: "too_large" });
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_cancelled", { ...leaks, is_republish: true })).toEqual({ is_republish: true });
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_blocked", { ...leaks, reason: "unsupported", is_republish: false }))
-			.toEqual({ reason: "unsupported", is_republish: false });
-		expect(await sanitizeRendererProperties("ao.artifacts.link_copied", { ...leaks, surface: "menu" })).toEqual({ surface: "menu" });
-		expect(await sanitizeRendererProperties("ao.artifacts.unpublished", leaks)).toEqual({});
-	});
-
-	it("keeps only enums, a flag and a count on Recently opened", async () => {
-		const leaks = { link_id: "roadmap", name: "roadmap.md", url: "https://orchestrator.inc/artifact/roadmap", content_url: "https://x.test/?vt=token", title: "Q3 plan" };
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_recorded", { ...leaks, source: "link", access: "restricted", evicted: true }))
-			.toEqual({ source: "link", access: "restricted", evicted: true });
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_recorded", { source: "browser", access: "public", evicted: "yes" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_opened", { ...leaks, owner: "shared" })).toEqual({ owner: "shared" });
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_opened", { owner: "alice" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_open_failed", { ...leaks, reason: "not_found", message: "gone" })).toEqual({ reason: "not_found" });
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_removed", { ...leaks, action: "clear", count: 7 })).toEqual({ action: "clear", count: 7 });
-		expect(await sanitizeRendererProperties("ao.artifacts.recent_removed", { action: "delete", count: 1.5 })).toEqual({});
-	});
-
-	it("drops artifact funnel values outside their vocabulary, and properties on events they do not belong to", async () => {
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_clicked", { already_published: "yes", signed_in: 1 })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.sign_in_prompt_shown", { reason: "Token expired for bob@example.com" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_failed", { reason: "limit" })).toEqual({});
-		// Cancelling is its own event, not a failure reason.
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_failed", { reason: "cancelled" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_blocked", { reason: "refused" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.publish_cancelled", { reason: "other" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.link_copied", { surface: "email" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.published", { reason: "refused", scope: "project" })).toEqual({});
-		expect(await sanitizeRendererProperties("ao.artifacts.unpublished", { is_republish: true, surface: "panel" })).toEqual({});
-	});
-
 	it("silences the renamed artifact session events by their old names", () => {
 		expect(isDeniedEvent("ao.artifacts.session_started", ["ao.renderer.artifact_create_succeeded"])).toBe(true);
 		expect(isDeniedEvent("ao.artifacts.session_start_failed", ["ao.renderer.artifact_create_*"])).toBe(true);
-		expect(isDeniedEvent("ao.artifacts.published", ["ao.renderer.artifact_create_*"])).toBe(false);
 	});
 
 	it("keeps bounded spawn source and typed failure fields", async () => {
@@ -859,13 +812,6 @@ describe("telemetry sanitizers", () => {
 		expect(failure).not.toHaveProperty("spawn_reason");
 		expect(failure).not.toHaveProperty("request_id");
 		expect(failure).not.toHaveProperty("message");
-		const cloud = await sanitizeRendererProperties("ao.renderer.cloud_orchestrator_spawn_succeeded", {
-			project_id: "cloud-project", provider_kind: "cloud", spawn_reason: "sidebar", sandbox_id: "private",
-		});
-		expect(cloud).toHaveProperty("project_id_hash");
-		expect(cloud).not.toHaveProperty("provider_kind");
-		expect(cloud).not.toHaveProperty("spawn_reason");
-		expect(cloud).not.toHaveProperty("sandbox_id");
 	});
 
 	it("keeps every whitelisted spawn source (the shared ORCHESTRATOR_SPAWN_SOURCES list)", async () => {

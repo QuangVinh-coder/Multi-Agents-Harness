@@ -2,18 +2,7 @@ import type posthogModule from "posthog-js/dist/module.full.no-external";
 import { bindSessionReplay, stopSessionReplay, sanitizeReplaySnapshot } from "./session-replay";
 import { setAnalyticsOptedOut } from "./analytics-opt-out";
 import { aoBridge } from "./bridge";
-import {
-	ARTIFACT_LINK_ACCESSES,
-	ARTIFACT_LINK_COPY_SURFACES,
-	ARTIFACT_PUBLISH_BLOCKS,
-	ARTIFACT_PUBLISH_FAILURES,
-	ARTIFACT_RECENT_OPEN_FAILURES,
-	ARTIFACT_RECENT_OWNERS,
-	ARTIFACT_RECENT_REMOVE_ACTIONS,
-	ARTIFACT_RECENT_SOURCES,
-	ARTIFACT_SESSION_SCOPES,
-	ARTIFACT_SIGN_IN_PROMPT_REASONS,
-} from "./artifact-telemetry";
+import { ARTIFACT_SESSION_SCOPES } from "./artifact-telemetry";
 import { sanitizeSensitiveString } from "../../shared/telemetry-text";
 import { ONBOARDING_EVENTS, onboardingRateLimitKey, sanitizeOnboardingProperties } from "./onboarding-telemetry-schema";
 import { ORCHESTRATOR_SPAWN_SOURCES } from "./orchestrator-spawn-sources";
@@ -23,12 +12,8 @@ import { IMPORTABLE_AGENTS } from "./session-import-agents";
 import { TOPBAR_ACTIONS, TOPBAR_VIEWS } from "./topbar-actions";
 import { isUiControl, isUiUsageEvent, sanitizeUiUsageProperties } from "./ui-usage-registry";
 import { isUiSurface } from "./ui-surfaces";
-import { isCloudSuggestionEvent, sanitizeCloudSuggestionProperties } from "./cloud-suggestions/telemetry";
-import { isNudgeEvent, sanitizeNudgeProperties } from "./nudges/telemetry-schema";
-import { isWebDistinctId } from "../../shared/cloud-account";
 import { DEFAULT_POSTHOG_HOST, DEFAULT_POSTHOG_PROJECT_KEY } from "../../shared/posthog-config";
 import { EDITOR_IDS } from "../../shared/editor-handoff";
-import { cloudPlan as cloudPlanValue, isPaidCloudPlan, type CloudPlan } from "../../shared/cloud-plan";
 import type { TelemetryInstallContext } from "../../shared/telemetry";
 import { captureExceptionToSentry, initSentry } from "./sentry";
 import { reserveException } from "./reported-errors";
@@ -88,7 +73,7 @@ export const LEGACY_EVENT_NAMES: Record<string, string[]> = {
 	"ao.artifacts.session_start_failed": ["ao.renderer.artifact_create_failed"],
 };
 // Removed from PostHog by the rename; written to the renderer log instead.
-const LOG_ONLY_EVENTS = new Set(["ao.renderer.agents_available", "ao.renderer.cloud_offering_resolved"]);
+const LOG_ONLY_EVENTS = new Set(["ao.renderer.agents_available"]);
 
 let initPromise: Promise<boolean> | null = null;
 let errorHandlersBound = false;
@@ -417,22 +402,12 @@ export function experimentCohort(): number | undefined {
 }
 
 export function withTelemetryContext(properties: TelemetryProperties): TelemetryProperties {
-	// Anonymous until an AO Cloud sign-in identifies this install. Once signed in
-	// the flag is left to the SDK, which processes the identified person.
 	const currentAge = installTimestampMs === undefined ? undefined : Math.floor((Date.now() - installTimestampMs) / 86_400_000);
-	return { ...telemetryContext, ...cloudContext, ...properties, ...(currentAge === undefined || currentAge < 0 ? {} : { days_since_install: currentAge }), is_signed_in: cloudUser !== null, ...(cloudUser ? {} : { $process_person_profile: false }), install_id: installId };
+	return { ...telemetryContext, ...properties, ...(currentAge === undefined || currentAge < 0 ? {} : { days_since_install: currentAge }), $process_person_profile: false, install_id: installId };
 }
 
-// Who this install is. The GitHub login and AO Cloud user ID ride every event as
-// super properties; email is only ever a person property set at identify time.
-let cloudUser: { id: string; email: string } | null = null;
-let signInKnown = false;
+// GitHub login rides every event as a super property when resolved by the daemon.
 let githubLogin: string | null = null;
-// The ID the SDK is identified as, and the account identify() last ran for.
-// A launch that boots identified (bootstrap.cloudUserId) has the first but not
-// the second, so the person properties are still set once that launch.
-let identifiedId: string | null = null;
-let identifyCalledFor: string | null = null;
 let posthogReady = false;
 let analyticsOptedOut = false;
 /** Counts opt-outs, so work measured before one is never sent after a later opt-in. */
@@ -448,97 +423,7 @@ function registerBaseProperties(): void {
 		...telemetryContext,
 		surface: "renderer",
 		...(githubLogin ? { github_actor: githubLogin } : {}),
-		...(cloudUser ? { ao_cloud_user_id: cloudUser.id } : {}),
 	});
-}
-
-/**
- * Identifies the signed-in AO Cloud user with the AO Cloud user ID. Email is a
- * person property only. An unlinked install starts with its ins_ ID and can be
- * merged into the Cloud person; a linked install starts with a fresh anon_ ID.
- * The signed-in daemon sends events under the Cloud user ID directly.
- */
-export async function identifyCloudUser(user: { id: string; email: string }): Promise<void> {
-	cloudUser = user;
-	signInKnown = true;
-	if (analyticsOptedOut || identifyCalledFor === user.id || !(await initTelemetry())) return;
-	// A sign-out, a different account or an opt-out may have landed while init
-	// was pending; this continuation must not identify who is no longer current.
-	if (analyticsOptedOut || cloudUser?.id !== user.id) return;
-	// Switching accounts without a sign-out: never layer B onto A's person.
-	if (identifiedId !== null && identifiedId !== user.id) posthog.reset();
-	registerBaseProperties();
-	const personProperties = {
-		email: user.email,
-		ao_cloud_user_id: user.id,
-		...(githubLogin ? { github_login: githubLogin } : {}),
-		...cloudPlanPersonProperties(),
-	};
-	const firstAppVersion = telemetryContext.first_app_version;
-	// Set once and never overwritten, so the person keeps the release the
-	// install started on even after it updates.
-	if (typeof firstAppVersion === "string") posthog.identify(user.id, personProperties, { first_app_version: firstAppVersion });
-	else posthog.identify(user.id, personProperties);
-	identifiedId = user.id;
-	identifyCalledFor = user.id;
-	linkPendingWebVisitor(user.id);
-}
-
-// A website visit to link to the account a sign-in just completed. The
-// orchestrator.inc return page adds the visitor's website PostHog id only for
-// visitors who accepted analytics there, and main hands it over once, with that
-// sign-in's notification. Held in memory only, and spent by the first identify
-// of that account, or at once when the account is already identified.
-let pendingWebVisitor: { userId: string; webDistinctId: string } | null = null;
-// alias() queues $create_alias; PostHog can still refuse the merge (the
-// website id already belongs to an identified person), so this records that
-// the link was asked for, not that it happened.
-const WEB_VISITOR_LINK_REQUESTED_EVENT = "ao.renderer.cloud_web_visitor_link_requested";
-
-/**
- * Notes a cloud session notification: the signed-in WorkOS user (null when
- * signed out or local) and the website visitor id a new sign-in carried. Another
- * account or a sign-out drops a visit not yet linked; a token refresh of the
- * same account keeps it.
- */
-export function noteCloudSignInWebVisitor(userId: string | null, webDistinctId?: unknown): void {
-	if (pendingWebVisitor && pendingWebVisitor.userId !== userId) pendingWebVisitor = null;
-	if (!userId || webDistinctId === undefined) return;
-	pendingWebVisitor = null;
-	if (analyticsOptedOut || !isWebDistinctId(webDistinctId) || webDistinctId === userId) return;
-	pendingWebVisitor = { userId, webDistinctId };
-	if (identifiedId === userId) linkPendingWebVisitor(userId);
-}
-
-function linkPendingWebVisitor(userId: string): void {
-	const pending = pendingWebVisitor;
-	if (!pending || pending.userId !== userId) return;
-	pendingWebVisitor = null;
-	if (analyticsOptedOut || !posthogReady) return;
-	if (isDeniedEvent("$create_alias") || isDeniedEvent(WEB_VISITOR_LINK_REQUESTED_EVENT)) return;
-	// alias(alias, original) sends $create_alias, which merges the website
-	// visitor's distinct id into the person already identified as this user.
-	const aliased = posthog.alias(pending.webDistinctId, userId);
-	if (typeof aliased !== "object" || aliased === null) return;
-	void captureRendererEvent(WEB_VISITOR_LINK_REQUESTED_EVENT, { website_distinct_id: pending.webDistinctId });
-}
-
-/**
- * Sign-out: stop attributing renderer events to the user.
- * ponytail: reset() mints a random anonymous ID that lasts until the next
- * launch, when the bootstrap restores the ins_ install ID.
- */
-export function clearCloudUser(): void {
-	cloudUser = null;
-	signInKnown = true;
-	pendingWebVisitor = null;
-	identifyCalledFor = null;
-	// The departing person keeps its last plan; only events and Sentry move to none.
-	setCloudPlan("none", false, false);
-	if (!posthogReady || identifiedId === null) return;
-	identifiedId = null;
-	posthog.reset();
-	registerBaseProperties();
 }
 
 /**
@@ -575,8 +460,6 @@ export async function applyAnalyticsOptOut(optedOut: boolean): Promise<void> {
 	setAnalyticsOptedOut(optedOut);
 	if (optedOut) {
 		optOutGeneration += 1;
-		// A website visit not linked yet is dropped, not kept for a later opt-in.
-		pendingWebVisitor = null;
 		// Updater failures counted before the opt-out must not be exported
 		// after a later opt-in, so the streak and pending daily counts go too.
 		try {
@@ -585,8 +468,6 @@ export async function applyAnalyticsOptOut(optedOut: boolean): Promise<void> {
 			// Storage is best-effort; capture is already gated on the flag.
 		}
 		if (posthogReady) stopPostHogForOptOut(posthog);
-		identifiedId = null;
-		identifyCalledFor = null;
 		return;
 	}
 	if (posthogReady) {
@@ -596,7 +477,6 @@ export async function applyAnalyticsOptOut(optedOut: boolean): Promise<void> {
 		initPromise = null;
 		await initTelemetry();
 	}
-	if (cloudUser) await identifyCloudUser(cloudUser);
 }
 
 // A fresh install often has no GitHub token yet, so the daemon-resolved login is
@@ -616,7 +496,6 @@ async function syncGithubLogin(): Promise<void> {
 		// outside the app or after the onboarding step was closed.
 		void import("./onboarding-telemetry").then((onboarding) => onboarding.completeOnboardingStepIfViewed("github_auth"));
 		registerBaseProperties();
-		if (identifiedId) posthog.setPersonProperties({ github_login: login });
 		return;
 	}
 }
@@ -730,62 +609,6 @@ async function sendFirstOpen(): Promise<void> {
 		}
 		if (claim !== "unknown") return;
 	}
-}
-
-// The signed-in cloud org, tagged on every event and exception once /me has
-// resolved: the org id only as a hash, plus the offering's kind and billing
-// mode from a fixed vocabulary.
-let cloudContext: TelemetryProperties = {};
-const CLOUD_ORG_KINDS = new Set(["b2b", "b2c", "both", "none", "unknown"]);
-const CLOUD_BILLING_MODES = new Set(["self_serve", "contract", "off", "unknown"]);
-
-function enumValue(value: unknown, allowed: ReadonlySet<string>, fallback = "unknown"): string {
-	return typeof value === "string" && allowed.has(value) ? value : fallback;
-}
-
-export function setCloudTelemetryContext(context: { orgId?: string; orgKind?: string; billingMode?: string; plan?: string; paid?: boolean; trial?: boolean }): void {
-	const next: TelemetryProperties = {
-		cloud_org_kind: enumValue(context.orgKind, CLOUD_ORG_KINDS),
-		cloud_billing_mode: enumValue(context.billingMode, CLOUD_BILLING_MODES),
-	};
-	cloudContext = { ...cloudContext, ...next };
-	const plan = cloudPlanValue(context.plan);
-	const paid = context.paid === true && isPaidCloudPlan(plan);
-	setCloudPlan(plan, paid, true, paid && context.trial === true);
-	void hashedTelemetryID(context.orgId).then((hash) => {
-		cloudContext = hash ? { ...cloudContext, cloud_org_id_hash: hash } : omitKey(cloudContext, "cloud_org_id_hash");
-	});
-}
-
-/**
- * The plan on every event (cloud_plan, cloud_paid), on the identified person,
- * and in Electron main, which tags Sentry events with it. Only a change is
- * passed on; main keeps it in memory and sends nothing itself.
- */
-function setCloudPlan(plan: CloudPlan, paid: boolean, updatePerson = true, trial = false): void {
-	const planChanged = cloudContext.cloud_plan !== plan;
-	const changed = planChanged || cloudContext.cloud_paid !== paid || cloudContext.cloud_trial !== trial;
-	cloudContext = { ...cloudContext, cloud_plan: plan, cloud_paid: paid, cloud_trial: trial };
-	if (!changed) return;
-	// Sentry keys only on the plan; a trial is a paid plan there.
-	if (planChanged) void Promise.resolve().then(() => aoBridge.telemetry.setPlan(plan)).catch(() => false);
-	if (updatePerson && posthogReady && identifiedId && !analyticsOptedOut) posthog.setPersonProperties(cloudPlanPersonProperties());
-}
-
-function cloudPlanPersonProperties(): TelemetryProperties {
-	return typeof cloudContext.cloud_plan === "string"
-		? { cloud_plan: cloudContext.cloud_plan, cloud_paid: cloudContext.cloud_paid === true, cloud_trial: cloudContext.cloud_trial === true }
-		: {};
-}
-
-function omitKey(properties: TelemetryProperties, key: string): TelemetryProperties {
-	const { [key]: _omitted, ...rest } = properties;
-	return rest;
-}
-
-/** Test seam. */
-export function resetCloudTelemetryContextForTest(): void {
-	cloudContext = {};
 }
 
 export function postHogEventName(event: string): string {
@@ -1057,181 +880,9 @@ async function sanitizeRendererContextProperties(properties?: TelemetryPropertie
 	return safe;
 }
 
-// Values the cloud funnel events may carry. Anything outside a vocabulary is
-// reported as "other" so a free-form string can never leak through.
-const CLOUD_PROVIDERS = new Set(["coder", "freestyle", "docker", "nodeops", "ecs", "daytona", "default"]);
-const CLOUD_SIGN_IN_METHODS = new Set(["workos", "local"]);
-const CLOUD_SIGN_IN_SOURCES = new Set(["artifact_publish", "onboarding", "cloud_suggestion", "nudge", "move", "other"]);
-const CLOUD_SESSION_KINDS = new Set(["worker", "orchestrator"]);
-const CLOUD_FAILURE_STAGES = new Set(["create", "startup"]);
-const CLOUD_UPGRADE_SOURCES = new Set([
-	"settings", "plan_refusal", "limit_refusal", "limit_notice", "artifact_limit", "free_cloud_used", "checkout_return", "banner", "nudge", "other",
-]);
-const CLOUD_CHECKOUT_SOURCES = new Set(["settings", "free_cloud_used"]);
-const CLOUD_FREE_CARD_REASONS = new Set(["paused", "refused", "create_refused"]);
-const PROJECT_PLACEMENT_VARIANTS = new Set(["control", "benefit"]);
-const PROJECT_PLACEMENT_BADGES = new Set(["free", "starter", "none"]);
-const PROJECT_PLACEMENTS = new Set(["local", "cloud"]);
-const CLOUD_CODE_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-const CLOUD_PLAN_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
-const PLAN_CHANGE_DIRECTIONS = new Set(["upgrade", "downgrade", "cancel", "same_tier"]);
-
-function cloudCode(value: unknown): string {
-	return typeof value === "string" && CLOUD_CODE_PATTERN.test(value) ? value : "other";
-}
-
-function cloudPlan(value: unknown): string {
-	return typeof value === "string" && CLOUD_PLAN_PATTERN.test(value) ? value : "other";
-}
-
 function nonNegativeNumber(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
 }
-
-async function sanitizeCloudFunnelProperties(event: string, properties?: TelemetryProperties): Promise<TelemetryProperties> {
-	const safe: TelemetryProperties = {};
-	switch (event) {
-		case "ao.renderer.cloud_signed_in":
-			safe.method = enumValue(properties?.method, CLOUD_SIGN_IN_METHODS, "other");
-			// Whether Publish's Sign in (artifact_publish) or onboarding's started it, or anything else.
-			if (typeof properties?.source === "string" && CLOUD_SIGN_IN_SOURCES.has(properties.source)) safe.source = properties.source;
-			// Signing in again as the account already signed in; absent on events sent before it was counted.
-			if (typeof properties?.same_account === "boolean") safe.same_account = properties.same_account;
-			break;
-		case "ao.renderer.cloud_web_visitor_link_requested":
-			// The website's own pseudonymous PostHog id, never anything typed.
-			if (isWebDistinctId(properties?.website_distinct_id)) safe.website_distinct_id = properties.website_distinct_id;
-			break;
-		case "ao.renderer.cloud_offering_resolved": {
-			safe.org_kind = enumValue(properties?.org_kind, CLOUD_ORG_KINDS);
-			safe.billing_mode = enumValue(properties?.billing_mode, CLOUD_BILLING_MODES);
-			safe.default_provider = enumValue(properties?.default_provider, CLOUD_PROVIDERS, "other");
-			for (const key of ["provider_count", "org_count"]) {
-				const value = nonNegativeNumber(properties?.[key]);
-				if (value !== undefined) safe[key] = value;
-			}
-			break;
-		}
-		case "ao.renderer.cloud_project_created":
-		case "ao.renderer.cloud_session_create_requested":
-		case "ao.renderer.cloud_session_ready":
-		case "ao.renderer.cloud_session_failed": {
-			safe.provider = enumValue(properties?.provider, CLOUD_PROVIDERS, "other");
-			const projectIDHash = await hashedTelemetryID(properties?.project_id);
-			if (projectIDHash) safe.project_id_hash = projectIDHash;
-			if (event !== "ao.renderer.cloud_project_created") {
-				safe.session_kind = enumValue(properties?.session_kind, CLOUD_SESSION_KINDS, "other");
-			}
-			const ttr = nonNegativeNumber(properties?.ttr_ms);
-			if (ttr !== undefined && event !== "ao.renderer.cloud_session_create_requested") safe.ttr_ms = ttr;
-			if (event === "ao.renderer.cloud_session_failed") {
-				safe.stage = enumValue(properties?.stage, CLOUD_FAILURE_STAGES, "other");
-				safe.code = cloudCode(properties?.code);
-				const status = nonNegativeNumber(properties?.status);
-				if (status !== undefined) safe.status = status;
-			}
-			break;
-		}
-		case "ao.renderer.cloud_upgrade_viewed":
-			safe.source = enumValue(properties?.source, CLOUD_UPGRADE_SOURCES, "other");
-			break;
-		case "ao.renderer.cloud_checkout_started":
-		case "ao.renderer.cloud_checkout_completed": {
-			safe.plan = cloudPlan(properties?.plan);
-			if (typeof properties?.trial === "boolean") safe.trial = properties.trial;
-			if (properties?.interval === "month" || properties?.interval === "year") safe.interval = properties.interval;
-			// Where the Checkout started: Plans, or the free-hour-used card. Absent on events sent before it was recorded.
-			if (properties?.source !== undefined) safe.source = enumValue(properties.source, CLOUD_CHECKOUT_SOURCES, "other");
-			const duration = nonNegativeNumber(properties?.duration_ms);
-			if (duration !== undefined && event === "ao.renderer.cloud_checkout_completed") safe.duration_ms = duration;
-			break;
-		}
-		case "ao.renderer.cloud_trial_started_from_free": {
-			safe.plan = cloudPlan(properties?.plan);
-			if (properties?.interval === "month" || properties?.interval === "year") safe.interval = properties.interval;
-			const duration = nonNegativeNumber(properties?.duration_ms);
-			if (duration !== undefined) safe.duration_ms = duration;
-			break;
-		}
-		case "ao.renderer.cloud_free_card_shown":
-			safe.reason = enumValue(properties?.reason, CLOUD_FREE_CARD_REASONS, "other");
-			for (const key of ["manager", "move_here"]) {
-				if (typeof properties?.[key] === "boolean") safe[key] = properties[key];
-			}
-			break;
-		case "ao.renderer.project_placement_shown":
-		case "ao.renderer.project_placement_chosen":
-		case "ao.renderer.project_placement_backed_out":
-			safe.variant = enumValue(properties?.variant, PROJECT_PLACEMENT_VARIANTS, "other");
-			safe.badge = enumValue(properties?.badge, PROJECT_PLACEMENT_BADGES, "other");
-			if (typeof properties?.signed_in === "boolean") safe.signed_in = properties.signed_in;
-			if (event === "ao.renderer.project_placement_chosen") safe.placement = enumValue(properties?.placement, PROJECT_PLACEMENTS, "other");
-			break;
-		case "ao.billing.plan_changed":
-			safe.from_plan = cloudPlanValue(properties?.from_plan);
-			safe.to_plan = cloudPlanValue(properties?.to_plan);
-			safe.direction = enumValue(properties?.direction, PLAN_CHANGE_DIRECTIONS);
-			for (const key of ["from_trial", "to_trial"]) {
-				if (typeof properties?.[key] === "boolean") safe[key] = properties[key];
-			}
-			break;
-		case "ao.renderer.cloud_plan_refusal_shown":
-		case "ao.renderer.cloud_limit_reached":
-			safe.code = cloudCode(properties?.code);
-			if (typeof properties?.shown === "boolean") safe.shown = properties.shown;
-			if (properties?.source === "chat") safe.source = "chat";
-			break;
-	}
-	return safe;
-}
-
-// Bring-your-own compute (cloud-telemetry.ts reportCompute*): provider types,
-// closed results and stages, and error codes only.
-const COMPUTE_EVENTS = new Set([
-	"ao.compute_connections.added",
-	"ao.compute_connections.validated",
-	"ao.compute_connections.prepared",
-	"ao.compute_connections.failed",
-]);
-const COMPUTE_PROVIDER_TYPES = new Set(["freestyle", "daytona", "e2b", "boat", "coder"]);
-const COMPUTE_VALIDATION_RESULTS = new Set(["valid", "invalid"]);
-const COMPUTE_FAILURE_STAGES = new Set(["add", "validate", "prepare", "rotate", "delete"]);
-
-function sanitizeComputeProperties(event: string, properties?: TelemetryProperties): TelemetryProperties {
-	const safe: TelemetryProperties = { provider: enumValue(properties?.provider, COMPUTE_PROVIDER_TYPES, "other") };
-	switch (event) {
-		case "ao.compute_connections.validated":
-			safe.result = enumValue(properties?.result, COMPUTE_VALIDATION_RESULTS, "other");
-			if (safe.result === "invalid") safe.code = cloudCode(properties?.code);
-			break;
-		case "ao.compute_connections.failed":
-			safe.stage = enumValue(properties?.stage, COMPUTE_FAILURE_STAGES, "other");
-			safe.code = cloudCode(properties?.code);
-			break;
-	}
-	return safe;
-}
-
-const CLOUD_FUNNEL_EVENTS = new Set([
-	"ao.renderer.cloud_signed_in",
-	"ao.renderer.cloud_web_visitor_link_requested",
-	"ao.renderer.cloud_offering_resolved",
-	"ao.renderer.cloud_project_created",
-	"ao.renderer.cloud_session_create_requested",
-	"ao.renderer.cloud_session_ready",
-	"ao.renderer.cloud_session_failed",
-	"ao.renderer.cloud_upgrade_viewed",
-	"ao.renderer.cloud_checkout_started",
-	"ao.renderer.cloud_checkout_completed",
-	"ao.billing.plan_changed",
-	"ao.renderer.cloud_plan_refusal_shown",
-	"ao.renderer.cloud_limit_reached",
-	"ao.renderer.cloud_free_card_shown",
-	"ao.renderer.cloud_trial_started_from_free",
-	"ao.renderer.project_placement_shown",
-	"ao.renderer.project_placement_chosen",
-	"ao.renderer.project_placement_backed_out",
-]);
 
 const ORCHESTRATOR_SPAWN_SOURCE_SET = new Set<string>(ORCHESTRATOR_SPAWN_SOURCES);
 
@@ -1257,9 +908,8 @@ function oneOf(value: unknown, allowed: readonly string[]): string | undefined {
 	return typeof value === "string" && allowed.includes(value) ? value : undefined;
 }
 
-/** The artifact publish funnel's properties: enums and booleans only, never a file name, path, URL, title or invitee. */
+/** The artifact session events' properties: enums and codes only, never a file name, path, URL or title. */
 function sanitizeArtifactProperties(event: string, properties?: TelemetryProperties): TelemetryProperties {
-	const flag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
 	let candidates: TelemetryProperties = {};
 	switch (event) {
 		case "ao.artifacts.session_started":
@@ -1270,53 +920,11 @@ function sanitizeArtifactProperties(event: string, properties?: TelemetryPropert
 			const status = properties?.http_status;
 			candidates = {
 				scope: oneOf(properties?.scope, ARTIFACT_SESSION_SCOPES),
-				// Daemon codes are upper case (AGENT_NOT_READY), the control plane's lower (validation_error).
 				error_code: typeof code === "string" && /^[A-Za-z0-9_]{1,64}$/.test(code) ? code : undefined,
 				http_status: typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined,
 			};
 			break;
 		}
-		case "ao.artifacts.publish_clicked":
-			candidates = { already_published: flag(properties?.already_published), signed_in: flag(properties?.signed_in) };
-			break;
-		case "ao.artifacts.sign_in_prompt_shown":
-			candidates = { reason: oneOf(properties?.reason, ARTIFACT_SIGN_IN_PROMPT_REASONS) };
-			break;
-		case "ao.artifacts.published":
-		case "ao.artifacts.publish_cancelled":
-			candidates = { is_republish: flag(properties?.is_republish) };
-			break;
-		case "ao.artifacts.publish_blocked":
-			candidates = { is_republish: flag(properties?.is_republish), reason: oneOf(properties?.reason, ARTIFACT_PUBLISH_BLOCKS) };
-			break;
-		case "ao.artifacts.publish_failed":
-			candidates = { is_republish: flag(properties?.is_republish), reason: oneOf(properties?.reason, ARTIFACT_PUBLISH_FAILURES) };
-			break;
-		case "ao.artifacts.link_copied":
-			candidates = { surface: oneOf(properties?.surface, ARTIFACT_LINK_COPY_SURFACES) };
-			break;
-		case "ao.artifacts.recent_recorded":
-			candidates = {
-				source: oneOf(properties?.source, ARTIFACT_RECENT_SOURCES),
-				access: oneOf(properties?.access, ARTIFACT_LINK_ACCESSES),
-				evicted: flag(properties?.evicted),
-			};
-			break;
-		case "ao.artifacts.recent_opened":
-			candidates = { owner: oneOf(properties?.owner, ARTIFACT_RECENT_OWNERS) };
-			break;
-		case "ao.artifacts.recent_open_failed":
-			candidates = { reason: oneOf(properties?.reason, ARTIFACT_RECENT_OPEN_FAILURES) };
-			break;
-		case "ao.artifacts.recent_removed": {
-			const count = properties?.count;
-			candidates = {
-				action: oneOf(properties?.action, ARTIFACT_RECENT_REMOVE_ACTIONS),
-				count: typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= 100 ? count : undefined,
-			};
-			break;
-		}
-		// sign_in_clicked and unpublished carry no properties.
 	}
 	const safe: TelemetryProperties = {};
 	for (const [key, value] of Object.entries(candidates)) if (value !== undefined) safe[key] = value;
@@ -1335,10 +943,6 @@ export async function sanitizeRendererProperties(
 	event: string,
 	properties?: TelemetryProperties,
 ): Promise<TelemetryProperties> {
-	if (CLOUD_FUNNEL_EVENTS.has(event)) return sanitizeCloudFunnelProperties(event, properties);
-	if (isCloudSuggestionEvent(event)) return sanitizeCloudSuggestionProperties(event, properties);
-	if (isNudgeEvent(event)) return sanitizeNudgeProperties(event, properties);
-	if (COMPUTE_EVENTS.has(event)) return sanitizeComputeProperties(event, properties);
 	if (ONBOARDING_EVENTS.has(event)) return sanitizeOnboardingProperties(event, properties);
 	if (PERFORMANCE_EVENTS.has(event)) return sanitizePerformanceProperties(event, properties);
 	if (isUiUsageEvent(event)) return sanitizeUiUsageProperties(event, properties);
@@ -1403,24 +1007,6 @@ export async function sanitizeRendererProperties(
 			}
 			break;
 		}
-		case "ao.renderer.cloud_orchestrator_spawn_succeeded":
-		case "ao.renderer.cloud_orchestrator_spawn_failed": {
-			// Cloud orchestrator spawns are the adoption signal for the hosted
-			// offering's core loop; only a hashed project id rides along.
-			const cloudProjectIDHash = await hashedTelemetryID(properties?.project_id);
-			if (cloudProjectIDHash) safe.project_id_hash = cloudProjectIDHash;
-			break;
-		}
-		case "ao.renderer.cloud_workers_viewed":
-			// How many workers an orchestrator is coordinating when the human
-			// looks: the count alone answers "do people use one worker or many".
-			if (typeof properties?.worker_count === "number") safe.worker_count = properties.worker_count;
-			break;
-		case "ao.renderer.cloud_worker_opened":
-			// Whether the click-through happens before or after a PR exists
-			// separates "checking on a worker" from "reviewing its output".
-			if (typeof properties?.has_pr === "boolean") safe.has_pr = properties.has_pr;
-			break;
 		case "ao.orchestrators.spawned":
 		case "ao.orchestrators.spawn_failed": {
 			const projectIDHash = await hashedTelemetryID(properties?.project_id);
@@ -1450,19 +1036,6 @@ export async function sanitizeRendererProperties(
 		}
 		case "ao.artifacts.session_started":
 		case "ao.artifacts.session_start_failed":
-		case "ao.artifacts.publish_clicked":
-		case "ao.artifacts.sign_in_prompt_shown":
-		case "ao.artifacts.sign_in_clicked":
-		case "ao.artifacts.published":
-		case "ao.artifacts.publish_failed":
-		case "ao.artifacts.publish_cancelled":
-		case "ao.artifacts.publish_blocked":
-		case "ao.artifacts.link_copied":
-		case "ao.artifacts.unpublished":
-		case "ao.artifacts.recent_recorded":
-		case "ao.artifacts.recent_opened":
-		case "ao.artifacts.recent_open_failed":
-		case "ao.artifacts.recent_removed":
 			Object.assign(safe, sanitizeArtifactProperties(event, properties));
 			break;
 		case "ao.session_imports.offer_shown":
@@ -1884,16 +1457,7 @@ export async function initTelemetry(): Promise<boolean> {
 		// Loading the SDK is asynchronous; an opt-out in that gap must prevent
 		// both SDK initialization and the unconditional opt-in below.
 		if (analyticsOptedOut) return false;
-		// Boot as the signed-in Cloud user main verified against the daemon's
-		// binding, unless this launch already learned of a sign-out or a
-		// different account (the runtime can resolve while init is pending).
-		const bootCloudId = bootstrap.cloudUserId && !(signInKnown && cloudUser?.id !== bootstrap.cloudUserId) ? bootstrap.cloudUserId : null;
-		if (bootCloudId) {
-			cloudUser ??= { id: bootCloudId, email: "" };
-			signInKnown = true;
-			identifiedId = bootCloudId;
-		}
-		posthog.init(POSTHOG_KEY, buildPostHogConfig(bootCloudId ?? bootstrap.distinctId, bootCloudId !== null));
+		posthog.init(POSTHOG_KEY, buildPostHogConfig(bootstrap.distinctId, false));
 		// A previous launch's opt-out is remembered by the SDK; the AO marker is the
 		// source of truth and the bootstrap is only handed out when it is absent.
 		posthog.opt_in_capturing({ captureEventName: false });

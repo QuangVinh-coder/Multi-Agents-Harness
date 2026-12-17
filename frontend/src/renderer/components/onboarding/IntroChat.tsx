@@ -17,7 +17,7 @@ import { isChatPreflightCode, spawnOrchestrator } from "../../lib/spawn-orchestr
 import { captureRendererEvent } from "../../lib/telemetry";
 import { useUiStore } from "../../stores/ui-store";
 import type { ConversationItem, ConversationSnapshot } from "../../types/conversation";
-import { CLOUD_PROJECT_KIND, STANDALONE_PROJECT_KIND } from "../../types/workspace";
+import { STANDALONE_PROJECT_KIND } from "../../types/workspace";
 import { ChatWorkspace } from "../chat/ChatWorkspace";
 import { startingConversationSnapshot } from "../chat/OrchestratorStartingChat";
 import { SessionChatSurface } from "../chat/SessionChatSurface";
@@ -43,7 +43,7 @@ export function IntroChat() {
 	const agents = useAgentReadinessQuery().data?.agents;
 
 	const localProjects = useMemo(
-		() => workspaces?.filter((project) => project.kind !== STANDALONE_PROJECT_KIND && project.kind !== CLOUD_PROJECT_KIND) ?? null,
+		() => workspaces?.filter((project) => project.kind !== STANDALONE_PROJECT_KIND) ?? null,
 		[workspaces],
 	);
 	const session = useMemo(

@@ -246,9 +246,9 @@ describe("ReadOnlyFileView", () => {
 		open.mockRestore();
 	});
 
-	it.each(["remote", "cloud"])("does not offer a local reveal for a %s artifact", (location) => {
+	it("does not offer a local reveal for a remote artifact", () => {
 		const client = new QueryClient();
-		render(<QueryClientProvider client={client}><ReadOnlyFileView annotation={annotation()} detail={baseDetail({ binary: true, content: "", path: "report.zip" })} hostId={location === "remote" ? "remote-1" : undefined} sessionId="sess-1" source={{ kind: "artifact", cloud: location === "cloud" }} /></QueryClientProvider>);
+		render(<QueryClientProvider client={client}><ReadOnlyFileView annotation={annotation()} detail={baseDetail({ binary: true, content: "", path: "report.zip" })} hostId="remote-1" sessionId="sess-1" source={{ kind: "artifact" }} /></QueryClientProvider>);
 		expect(screen.getByText("Preview isn't available for .zip files.")).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: /^Show in/ })).not.toBeInTheDocument();
 	});

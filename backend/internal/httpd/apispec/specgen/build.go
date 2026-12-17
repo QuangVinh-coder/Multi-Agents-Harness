@@ -260,16 +260,6 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersSettingsResponse":                          "SettingsResponse",
 	"ControllersDesktopWorkspaceLocationResponse":          "DesktopWorkspaceLocationResponse",
 	"ControllersDesktopArtifactLocationResponse":           "DesktopArtifactLocationResponse",
-	"ControllersCloudSuggestionSignals":                    "CloudSuggestionSignals",
-	"ControllersCloudSuggestionConfig":                     "CloudSuggestionConfig",
-	"ControllersCloudSuggestionSessionState":               "CloudSuggestionSessionState",
-	"ControllersCloudSuggestionStateRequest":               "CloudSuggestionStateRequest",
-	"ControllersCloudSuggestionRequest":                    "CloudSuggestionRequest",
-	"ControllersCloudSuggestionRequestView":                "CloudSuggestionRequestView",
-	"ControllersCloudSuggestionSubmitResponse":             "CloudSuggestionSubmitResponse",
-	"ControllersCloudAdviceResponse":                       "CloudAdviceResponse",
-	"ControllersCloudSuggestionRequestsResponse":           "CloudSuggestionRequestsResponse",
-	"ControllersCloudSuggestionOutcomeRequest":             "CloudSuggestionOutcomeRequest",
 	"ControllersUpdateSessionInterfaceRequest":             "UpdateSessionInterfaceRequest",
 	"ControllersUpdateChatHibernationRequest":              "UpdateChatHibernationRequest",
 	"ControllersUpdateVersionRefreshRequest":               "UpdateVersionRefreshRequest",
@@ -500,18 +490,6 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersRenameSessionResponse":                    "RenameSessionResponse",
 	"ControllersRestoreSessionResponse":                   "RestoreSessionResponse",
 	"ControllersExitAgentResponse":                        "ExitAgentResponse",
-	"ControllersMovePreviewResponse":                      "MovePreviewResponse",
-	"ControllersMoveChange":                               "MoveChange",
-	"ControllersMoveExportRequest":                        "MoveExportRequest",
-	"ControllersMoveExportResponse":                       "MoveExportResponse",
-	"ControllersMoveImportRequest":                        "MoveImportRequest",
-	"ControllersMoveImportResponse":                       "MoveImportResponse",
-	"ControllersMoveAbandonRequest":                       "MoveAbandonRequest",
-	"ControllersMoveAbandonResponse":                      "MoveAbandonResponse",
-	"ControllersMoveCompleteRequest":                      "MoveCompleteRequest",
-	"ControllersMoveCompleteResponse":                     "MoveCompleteResponse",
-	"SessionMoveManifest":                                 "MoveManifest",
-	"DomainSessionMove":                                   "SessionMove",
 	"ControllersResumeAgentResponse":                      "ResumeAgentResponse",
 	"ControllersStartSessionInterfaceTransitionRequest":   "StartSessionInterfaceTransitionRequest",
 	"ControllersSessionInterfaceTransitionView":           "SessionInterfaceTransition",
@@ -1123,7 +1101,6 @@ func operations() []operation {
 	ops = append(ops, approvalOperations()...)
 	ops = append(ops, deviceOperations()...)
 	ops = append(ops, paneOperations()...)
-	ops = append(ops, cloudSuggestionOperations()...)
 	ops = append(ops, shellTerminalOperations()...)
 	ops = append(ops, botOperations()...)
 	ops = append(ops, botFolderOperations()...)
@@ -1671,65 +1648,6 @@ func paneOperations() []operation {
 	}
 }
 
-// cloudSuggestionOperations serve `ao cloud advise` and `ao cloud suggest`
-// to agents and the matching state and request routes to the desktop app.
-// They sit under /api/v1/desktop, which the mobile LAN listener never serves.
-func cloudSuggestionOperations() []operation {
-	agentErrors := []respUnit{
-		{http.StatusBadRequest, envelope.APIError{}},
-		{http.StatusForbidden, envelope.APIError{}},
-		{http.StatusNotFound, envelope.APIError{}},
-		{http.StatusConflict, envelope.APIError{}},
-		{http.StatusInternalServerError, envelope.APIError{}},
-		{http.StatusNotImplemented, envelope.APIError{}},
-	}
-	return []operation{
-		{
-			method: http.MethodGet, path: "/api/v1/desktop/cloud-suggestions/sessions/{sessionId}/advice", id: "getCloudSuggestionAdvice", tag: "sessions",
-			summary:    "Whether moving this session's work to Orchestrator Cloud would help, from the desktop app's latest view of this computer",
-			pathParams: []any{controllers.SessionIDParam{}, controllers.CloudAdviceQuery{}, controllers.BrowserCapabilityHeader{}},
-			resps:      append([]respUnit{{http.StatusOK, controllers.CloudAdviceResponse{}}}, agentErrors...),
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/desktop/cloud-suggestions/sessions/{sessionId}/requests", id: "requestCloudSuggestion", tag: "sessions",
-			summary:    "Ask the desktop app to suggest Orchestrator Cloud; it still applies every gate and cap",
-			pathParams: []any{controllers.SessionIDParam{}, controllers.BrowserCapabilityHeader{}},
-			reqBody:    controllers.CloudSuggestionRequest{},
-			resps:      append([]respUnit{{http.StatusAccepted, controllers.CloudSuggestionSubmitResponse{}}}, agentErrors...),
-		},
-		{
-			method: http.MethodPut, path: "/api/v1/desktop/cloud-suggestions/state", id: "reportCloudSuggestionState", tag: "sessions",
-			summary: "Report the desktop app's view of this computer and its suggestion verdicts",
-			reqBody: controllers.CloudSuggestionStateRequest{},
-			resps: []respUnit{
-				{http.StatusNoContent, nil},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodGet, path: "/api/v1/desktop/cloud-suggestions/requests", id: "listCloudSuggestionRequests", tag: "sessions",
-			summary: "List the cloud suggestion requests waiting for the desktop app",
-			resps: []respUnit{
-				{http.StatusOK, controllers.CloudSuggestionRequestsResponse{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/desktop/cloud-suggestions/requests/{requestId}/outcome", id: "resolveCloudSuggestionRequest", tag: "sessions",
-			summary:    "Record what became of a cloud suggestion request",
-			pathParams: []any{controllers.CloudSuggestionRequestIDParam{}},
-			reqBody:    controllers.CloudSuggestionOutcomeRequest{},
-			resps: []respUnit{
-				{http.StatusOK, controllers.CloudSuggestionRequestView{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-	}
-}
-
 func deviceOperations() []operation {
 	sessionErrors := []respUnit{
 		{http.StatusBadRequest, envelope.APIError{}},
@@ -2013,17 +1931,6 @@ func usageOperations() []operation {
 			method: http.MethodGet, path: "/api/v1/usage/report", id: "getUsageReport", tag: "usage",
 			summary:    "Read token and estimated cost usage over a window, by day or hour, for the usage page",
 			pathParams: []any{controllers.UsageReportQuery{}},
-			resps: []respUnit{
-				{http.StatusOK, controllers.UsageReportResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/usage/report/cloud", id: "getUsageCloudReport", tag: "usage",
-			summary: "Price and bucket Cloud usage read from the control plane like local usage, for the usage page",
-			reqBody: controllers.UsageCloudReportRequest{},
 			resps: []respUnit{
 				{http.StatusOK, controllers.UsageReportResponse{}},
 				{http.StatusBadRequest, envelope.APIError{}},
@@ -5517,91 +5424,6 @@ func sessionOperations() []operation {
 				{http.StatusConflict, envelope.APIError{}},
 				{http.StatusInternalServerError, envelope.APIError{}},
 				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodGet, path: "/api/v1/sessions/{sessionId}/move/preview", id: "previewSessionMove", tag: "sessions",
-			summary:    "List what a move to AO Cloud would push, or why it cannot move",
-			pathParams: []any{controllers.SessionIDParam{}},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MovePreviewResponse{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusConflict, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/move/export", id: "exportSessionMove", tag: "sessions",
-			summary:    "Push a stopped session's branch and return its settings and handoff note to move it to AO Cloud",
-			pathParams: []any{controllers.SessionIDParam{}},
-			reqBody:    controllers.MoveExportRequest{},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MoveExportResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusConflict, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodGet, path: "/api/v1/sessions/{sessionId}/move/transcript", id: "getSessionMoveTranscript", tag: "sessions",
-			summary:    "Read a stopped session's agent conversation, with its paths replaced for AO Cloud, so the move resumes it there",
-			pathParams: []any{controllers.SessionIDParam{}},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MoveTranscriptResponse{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusConflict, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodGet, path: "/api/v1/sessions/move/targets", id: "listSessionMoveTargets", tag: "sessions",
-			summary:    "List the projects here a session from Orchestrator Cloud could move into, and why one cannot",
-			pathParams: []any{controllers.MoveTargetsQuery{}},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MoveTargetsResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-				{http.StatusNotImplemented, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/sessions/move/import", id: "importSessionMove", tag: "sessions",
-			summary: "Start a session moved from AO Cloud",
-			reqBody: controllers.MoveImportRequest{},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MoveImportResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusConflict, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/move/abandon", id: "abandonSessionMove", tag: "sessions",
-			summary:    "End a move to AO Cloud that will not finish, leaving the agent stopped",
-			pathParams: []any{controllers.SessionIDParam{}},
-			reqBody:    controllers.MoveAbandonRequest{},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MoveAbandonResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusConflict, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
-			},
-		},
-		{
-			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/move/complete", id: "completeSessionMove", tag: "sessions",
-			summary:    "Mark a session as moved to AO Cloud and archive it here",
-			pathParams: []any{controllers.SessionIDParam{}},
-			reqBody:    controllers.MoveCompleteRequest{},
-			resps: []respUnit{
-				{http.StatusOK, controllers.MoveCompleteResponse{}},
-				{http.StatusBadRequest, envelope.APIError{}},
-				{http.StatusNotFound, envelope.APIError{}},
-				{http.StatusConflict, envelope.APIError{}},
-				{http.StatusInternalServerError, envelope.APIError{}},
 			},
 		},
 		{

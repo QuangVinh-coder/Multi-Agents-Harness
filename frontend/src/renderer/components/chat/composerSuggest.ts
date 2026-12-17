@@ -11,7 +11,6 @@
  * ordinary text for the agent.
  */
 
-import type { ComposerMention } from "../../lib/cloud-mentions";
 import type { ChatSkill } from "../../types/conversation";
 
 /** What kind of thing the caret is currently completing. */
@@ -141,8 +140,6 @@ export interface Suggestion {
 	badge?: string;
 	/** The @ menu's section this row opens or continues; a heading shows where it changes. */
 	section?: string;
-	/** A person or team: picking it makes a mention chip instead of inserting `value`. */
-	mention?: ComposerMention;
 }
 
 /**

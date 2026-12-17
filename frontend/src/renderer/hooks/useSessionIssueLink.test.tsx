@@ -48,7 +48,6 @@ describe("useSessionIssueLink", () => {
 		{ issueId: "Fix the redirect" },
 		{ issueId: "42" },
 		{ issueId: "#5" },
-		{ issueId: "team/app#5", cloud: { orgId: "org-1" } },
 		{ issueId: "team/app#5", workspaceId: STANDALONE_WORKSPACE_ID },
 	])("does not query a project for %j", (overrides) => {
 		renderIssueLink(overrides);

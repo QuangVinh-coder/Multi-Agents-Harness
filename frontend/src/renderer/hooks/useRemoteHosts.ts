@@ -2,9 +2,7 @@ import { listRemoteHosts } from "../lib/remote-host-list";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { aoBridge } from "../lib/bridge";
 import { connectHost, connectedHosts, disconnectHost } from "../lib/host-clients";
-import { useCloudSession } from "../lib/cloud-session";
 import { publishSavedRemoteHosts } from "../lib/saved-remote-hosts";
-import { useSettings } from "./useSettings";
 import { useUiStore } from "../stores/ui-store";
 
 const HOSTS_CHANGED_EVENT = "ao:remote-hosts-changed";
@@ -13,7 +11,6 @@ const RETRY_TICK_MS = 500;
 const RETRY_BASE_MS = 1_000;
 const RETRY_MAX_MS = 10_000;
 const HIDDEN_RETRY_MS = 30_000;
-const ACCOUNT_SYNC_MS = 30_000;
 const NO_HOSTS: RemoteHost[] = [];
 
 function isOfflineError(error: unknown): boolean {
@@ -88,23 +85,16 @@ type RefreshOptions = {
 
 /**
  * listed: hosts holds the saved list, not the empty one before the first read.
- * settled: the host-list attempt has concluded — disabled, signed out, or
- * listed. Consumers that must wait for remote workspace data (the session
- * deep-link gate) settle on this instead of restating the enable rule, so the
- * two can never drift apart.
+ * settled: the host-list attempt has concluded — disabled or listed.
+ * Consumers that must wait for remote workspace data (the session deep-link
+ * gate) settle on this instead of restating the enable rule, so the two can
+ * never drift apart.
  */
 export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settled: boolean; refresh: (options?: RefreshOptions) => Promise<void>; retryNow: () => Promise<void> } {
 	const remoteHostsEnabled = useUiStore((state) => state.remoteHosts);
-	const { status, session } = useCloudSession();
-	const accountId = session?.user.id ?? "";
-	const { settings } = useSettings();
-	const cloudBaseUrl = settings?.cloudControlPlaneUrl ?? "";
-	const enabled = remoteHostsEnabled && status === "authenticated" && Boolean(accountId);
+	const enabled = remoteHostsEnabled;
 	const enabledRef = useRef(enabled);
 	enabledRef.current = enabled;
-	const accountRef = useRef(accountId);
-	accountRef.current = accountId;
-	const previousAccount = useRef(accountId);
 	const [hosts, setHosts] = useState<RemoteHost[]>([]);
 	const [listed, setListed] = useState(false);
 	const hostsRef = useRef(hosts);
@@ -115,10 +105,10 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	const refreshGeneration = useRef(0);
 	const latestAttempt = useRef(new Map<string, number>());
 
-	const attempt = useCallback(async (saved: SavedHost, generation: number, account: string) => {
+	const attempt = useCallback(async (saved: SavedHost, generation: number) => {
 		const id = (latestAttempt.current.get(saved.hostId) ?? 0) + 1;
 		latestAttempt.current.set(saved.hostId, id);
-		const current = () => enabledRef.current && accountRef.current === account && refreshGeneration.current === generation
+		const current = () => enabledRef.current && refreshGeneration.current === generation
 			&& latestAttempt.current.get(saved.hostId) === id;
 		const shouldAdopt = () => current() && savedHostUrls.current.get(saved.hostId) === saved.url;
 		const settle = (change: Partial<RemoteHost>) => setHosts((list) => keepUnchangedHosts(list, list.map((host) =>
@@ -146,20 +136,14 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	const attemptOnce = useCallback((host: SavedHost) => {
 		if (inFlight.current.has(host.hostId)) return Promise.resolve();
 		inFlight.current.add(host.hostId);
-		return attempt(host, refreshGeneration.current, accountRef.current).finally(() => inFlight.current.delete(host.hostId));
+		return attempt(host, refreshGeneration.current).finally(() => inFlight.current.delete(host.hostId));
 	}, [attempt]);
 
 	const refresh = useCallback(async ({ quiet = false }: RefreshOptions = {}) => {
 		if (!enabledRef.current) return;
 		const generation = ++refreshGeneration.current;
-		const current = () => enabledRef.current && accountRef.current === accountId && refreshGeneration.current === generation;
-		let saved = await listRemoteHosts();
-		if (cloudBaseUrl) {
-			try {
-				await aoBridge.remotes.syncAccountHosts(accountId);
-				saved = await listRemoteHosts();
-			} catch { /* Cloud outage must not hide locally paired machines. */ }
-		}
+		const current = () => enabledRef.current && refreshGeneration.current === generation;
+		const saved = await listRemoteHosts();
 		if (!current()) return;
 		await Promise.all(connectedHosts().filter((hostId) => !saved.some((host) => host.hostId === hostId)).map(disconnectHost));
 		if (!current()) return;
@@ -173,8 +157,8 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 			}
 			return { ...host, status: "connecting" };
 		})));
-		await Promise.all(saved.map((host) => attempt(host, generation, accountId)));
-	}, [attempt, cloudBaseUrl, accountId]);
+		await Promise.all(saved.map((host) => attempt(host, generation)));
+	}, [attempt]);
 
 	const retryOfflineNow = useCallback(() => {
 		const due = hostsRef.current.filter((host) => host.status === "offline" && retries.current.has(host.hostId));
@@ -187,13 +171,6 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	}, [refresh]);
 
 	useEffect(() => {
-		if (previousAccount.current !== accountId) {
-			previousAccount.current = accountId;
-			refreshGeneration.current++;
-			setHosts([]);
-			setListed(false);
-			for (const hostId of connectedHosts()) void disconnectHost(hostId);
-		}
 		if (enabled) {
 			void refresh();
 			return;
@@ -238,11 +215,6 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 		window.addEventListener(HOSTS_CHANGED_EVENT, onChanged);
 		return () => window.removeEventListener(HOSTS_CHANGED_EVENT, onChanged);
 	}, [enabled, refresh]);
-	useEffect(() => {
-		if (!enabled || !cloudBaseUrl) return;
-		const timer = setInterval(() => { if (!document.hidden) void refresh({ quiet: true }); }, ACCOUNT_SYNC_MS);
-		return () => clearInterval(timer);
-	}, [enabled, cloudBaseUrl, refresh]);
 
 	const visible = enabled ? hosts : NO_HOSTS;
 	// Searching across machines reads which saved machines exist and which are
@@ -252,9 +224,7 @@ export function useRemoteHosts(): { hosts: RemoteHost[]; listed: boolean; settle
 	return {
 		hosts: visible,
 		listed: enabled && listed,
-		// Concluded, per the doc comment above. Deliberately mirrors the
-		// `enabled` computation's inputs so the two cannot drift.
-		settled: !remoteHostsEnabled || status === "unauthenticated" || listed,
+		settled: !remoteHostsEnabled || listed,
 		refresh,
 		retryNow,
 	};

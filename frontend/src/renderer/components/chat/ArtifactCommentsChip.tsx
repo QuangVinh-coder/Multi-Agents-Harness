@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { X } from "@/components/app-icons";
 import { formatArtifactCommentsWithMessage } from "../../../shared/artifact-comment-batch";
-import { CLOUD_CHAT_MESSAGE_BYTES } from "../../../shared/chat-excerpt";
+import { LOCAL_CHAT_MESSAGE_BYTES } from "../../../shared/chat-excerpt";
 import { ArtifactCommentIcon } from "../artifact-comments/ArtifactCommentIcon";
 import {
 	artifactCommentsSessionKey,
@@ -29,7 +29,7 @@ export type CarriedArtifactComments = { key: string; ids: readonly string[]; tex
  * reads them with what was typed, in the same turn. Comments that do not fit
  * wait for the next message. Null when there are none, or `typed` is a command.
  */
-export function takeFocusedArtifactComments(sessionId: string, typed: string, maxBytes = CLOUD_CHAT_MESSAGE_BYTES): CarriedArtifactComments | null {
+export function takeFocusedArtifactComments(sessionId: string, typed: string, maxBytes = LOCAL_CHAT_MESSAGE_BYTES): CarriedArtifactComments | null {
 	// A slash command must stay first in its message.
 	if (typed.trimStart().startsWith("/")) return null;
 	const state = useArtifactCommentsStore.getState();

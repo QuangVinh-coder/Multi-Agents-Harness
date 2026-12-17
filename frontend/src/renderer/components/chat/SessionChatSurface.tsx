@@ -1,4 +1,3 @@
-import { CloudSuggestionChatCard } from "../cloud-suggestions/CloudSuggestionCard";
 import { apiErrorException } from "../../lib/api-error-exception";
 import type { components } from "../../../api/schema";
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
@@ -288,11 +287,11 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// Set only when this task was started from the new chat page.
 	const queryClient = useQueryClient();
 	// Whether the project has a setup script, so a start lists that step only when it
-	// runs something. Remote and cloud projects are not read here and keep the step.
+	// runs something. Remote projects are not read here and keep the step.
 	const plansSetup = Boolean(session.provisionSteps?.some((step) => step.id === "setup"));
 	const projectScripts = useQuery({
 		queryKey: ["project", session.workspaceId],
-		enabled: plansSetup && !hostId && !session.cloud,
+		enabled: plansSetup && !hostId,
 		staleTime: 30_000,
 		queryFn: async () => {
 			const { data, error } = await apiClient.GET("/api/v1/projects/{id}", { params: { path: { id: session.workspaceId } } });
@@ -301,7 +300,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 		},
 	});
 	const projectConfig = projectScripts.data && "config" in projectScripts.data ? projectScripts.data.config : undefined;
-	const showSetupStep = Boolean(hostId || session.cloud) || !projectScripts.isSuccess ||
+	const showSetupStep = Boolean(hostId) || !projectScripts.isSuccess ||
 		(projectConfig?.postCreate ?? []).some((command: string) => command.trim() !== "");
 	const launchSettings = launchSettingsFor(queryClient, session.id, hostId);
 	const openingStartedAt = openingStartFor(queryClient, session.id, hostId);
@@ -503,10 +502,10 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const accountSwitch = useSessionAccountSwitch(session, hostId ?? session.hostId);
 	const account = accountSwitch.choice;
 	const agentSwitch = useMemo(
-		() => currentHarness && !session.cloud && !newWorkDisabled
+		() => currentHarness && !newWorkDisabled
 			? { projectId: session.workspaceId, hostId, pending: displayedSwitch, pendingPermissionModes, chatPermissionMode, onPendingChange: choosePendingSwitch, disabled: switchBlocked, ultracode, autoCompact, account }
 			: undefined,
-		[account, autoCompact, chatPermissionMode, choosePendingSwitch, currentHarness, displayedSwitch, hostId, newWorkDisabled, pendingPermissionModes, session.cloud, session.workspaceId, switchBlocked, ultracode],
+		[account, autoCompact, chatPermissionMode, choosePendingSwitch, currentHarness, displayedSwitch, hostId, newWorkDisabled, pendingPermissionModes, session.workspaceId, switchBlocked, ultracode],
 	);
 	useEffect(() => {
 		if (acceptedLocalTurnObserved && pendingAcceptedTurnId) {
@@ -584,8 +583,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// and so does this chat while its agent starts, wakes or reattaches.
 	const skillsHarness = snapshot?.harness ?? session.provider;
 	const rememberedSkills = useMemo(
-		() => session.cloud ? [] : readChatSkills(skillsHarness ?? "", hostId, session.workspaceId),
-		[hostId, session.cloud, session.workspaceId, skillsHarness],
+		() => readChatSkills(skillsHarness ?? "", hostId, session.workspaceId),
+		[hostId, session.workspaceId, skillsHarness],
 	);
 	const { skills, settled: skillsSettled, loading: skillsLoading } = useConversationSkills(
 		session.id,
@@ -1054,13 +1053,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				remoteHostId={hostId}
 				snapshot={itemFilter && shownSnapshot ? shownSnapshot : renderSnapshot}
 				promptSuggestion={promptSuggestion}
-				timelineEnd={
-					<>
-						{showApprovals ? <SessionChatApprovalCard sessionId={session.id} hostId={hostId} /> : null}
-						{/* An offer to run this session's work in Orchestrator Cloud, when the engine has one for it. */}
-						{hostId ? null : <CloudSuggestionChatCard sessionId={session.id} />}
-					</>
-				}
+				timelineEnd={showApprovals ? <SessionChatApprovalCard sessionId={session.id} hostId={hostId} /> : undefined}
 				newWorkDisabled={newWorkDisabled || savedCopy}
 				composerLockedPlaceholder={hostUnreachable && newWorkDisabled ? t("remote.offlineCopy") : showingSavedPage ? "Loading conversation…" : restoreInFlight ? t("shell.restoringSession") : undefined}
 				sendBlockedReason={hostUnreachable && !newWorkDisabled ? t("remote.sendWhenConnected") : undefined}

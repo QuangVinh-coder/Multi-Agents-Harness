@@ -1,4 +1,3 @@
-import type { ComposerMention, TimelineMention } from "../lib/cloud-mentions";
 import type { ChatExcerptSnapshot } from "../../shared/chat-excerpt";
 import type { ChatFileReference } from "../../shared/chat-file-reference";
 /**
@@ -13,8 +12,6 @@ import type { ChatFileReference } from "../../shared/chat-file-reference";
  * lifecycle decisions all belong to the daemon. Nothing here recomputes them.
  */
 
-import type { ScriptRun } from "../lib/cloud-script-runs";
-import type { CloudAttachment } from "../lib/cloud-attachments";
 import type { PullRequestAutomation } from "../../../../packages/shared/chat/pull-request-automation";
 
 /** Which controller currently owns the AO session. */
@@ -278,8 +275,6 @@ export interface ConversationContentSummary {
 
 export interface QueuedMessageEditOptions {
 	clientMessageId?: string;
-	/** The people and teams the edited message names, as its chips did. */
-	mentions?: ComposerMention[];
 	attachments?: { mimeType: string; data: string }[];
 	retainedContent?: number[];
 	expectedRevision?: number;
@@ -307,47 +302,14 @@ export interface ConversationMessage {
 	/** True while more deltas are expected. */
 	streaming: boolean;
 	delivery?: DeliveryState;
-	/** Set on a human message another participant in a shared session sent. */
-	authorName?: string;
-	/** The people and teams a human message in a shared Cloud session named, drawn as chips in its text. */
-	mentions?: TimelineMention[];
-	/** The aside a shared Cloud message that names people started: it draws as a dashed box. */
-	asideId?: string;
-	/**
-	 * A shared Cloud message "Also send to agent" sent: the comment thread as it
-	 * was sent, drawn as a "From a comment thread" card instead of its text.
-	 */
-	fromAside?: {
-		asideId: string;
-		quote?: string;
-		anchorExcerpt?: string;
-		/** What the agent was asked to do (the reply sent with the box ticked); shown first. */
-		requestText?: string;
-		/**
-		 * The control plane framed the send (comments apart from the request).
-		 * Without it (an older control plane) the request is the last comment.
-		 */
-		framed?: boolean;
-		/** Only the comments since the thread was last sent (previouslySentAt). */
-		sinceSent?: boolean;
-		previouslySentAt?: string;
-		/** How many comments the message covers, omitted ones included. */
-		commentCount?: number;
-		/** Comments the size limits left out of the middle. */
-		omittedComments?: number;
-		comments: Array<{ authorName: string; text: string }>;
-	};
 	/** Set when origin is a worker or automation, for the attribution line. */
 	senderLabel?: string;
 	senderSessionId?: string;
 	senderProjectId?: string;
 	senderDisplayName?: string;
-	/** The pull request event an automation message reports, when AO Cloud sent it with the message. */
 	pullRequestEvent?: PullRequestAutomation;
 	/** The sender's idempotency key. Lets the local echo and this row share one identity. */
 	clientMessageId?: string;
-	/** Files a cloud message carries, read back from the control plane. */
-	cloudAttachments?: CloudAttachment[];
 	createdAt: string;
 }
 
@@ -648,15 +610,8 @@ export interface SystemEventDetail {
 		| "media"
 		| "artifact"
 		| "workspace.setup"
-		| "workspace.script.run"
 		| "account.switched"
-		| "account.limit_handoff"
-		/** A Cloud turn ran a weaker approval mode than it asked for, which its model does not offer; the summary says which. */
-		| "approval_mode.substituted"
-		/** A Cloud session started on its agent's default because the account cannot run the project's model; the summary says which. */
-		| "session.model_unavailable";
-	/** workspace.script.run: one Setup or Cleanup run, grouped from its workspace.script.step events. */
-	scriptRun?: ScriptRun;
+		| "account.limit_handoff";
 	/** account.switched: the account a stopped turn's conversation continues on. */
 	accountId?: string;
 	retry?: "sent" | "skipped";
@@ -710,10 +665,6 @@ export interface SystemEventDetail {
 	clientMessageId?: string;
 	/** steer: the person deleted the queued message while the agent was taking it; it was delivered. */
 	deliveredBeforeDelete?: boolean;
-	/** steer: the people and teams it named in a shared Cloud session, drawn as chips. */
-	mentions?: TimelineMention[];
-	/** steer: the aside it started in a shared Cloud session, as on a message. */
-	asideId?: string;
 	/** steer: the queued turns whose messages this steer carried into the running turn. */
 	providerInputSourceTurnIds?: string[];
 	/** steer: complete provider-neutral content copied from a promoted queue item. */

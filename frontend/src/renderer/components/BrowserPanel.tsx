@@ -438,9 +438,9 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 	const { t } = useTranslation();
 	const prefersReducedMotion = useReducedMotion();
 	const browserUnavailable = sessionBrowserUnavailable(session);
-	// Approval mode belongs to this machine's daemon; Cloud sessions keep theirs,
-	// and a panel without a session (the Settings login browser) has none.
-	const approvalSessionId = session && !session.cloud ? session.id : undefined;
+	// Approval mode belongs to this machine's daemon; a panel without a session
+	// (the Settings login browser) has none.
+	const approvalSessionId = session ? session.id : undefined;
 	const {
 		viewId,
 		navState,

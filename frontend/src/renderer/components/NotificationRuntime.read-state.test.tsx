@@ -12,13 +12,6 @@ const { setBadge, show, inbox } = vi.hoisted(() => ({
 vi.mock("../hooks/useDesktopAttentionReporter", () => ({ useDesktopAttentionReporter: () => undefined }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn(), useParams: () => ({}) }));
 vi.mock("../lib/navigate-to-session", () => ({ useNavigateToSession: () => vi.fn() }));
-vi.mock("../hooks/useCloudNotifications", () => ({
-	useCloudNotifications: () => ({ items: [], unreadCount: 0 }),
-}));
-vi.mock("../hooks/useCloudCp", () => ({
-	useCloudCp: () => ({ userId: "user-1", baseUrl: "https://cloud.test", ready: false, client: {} }),
-}));
-vi.mock("../hooks/useCloudOrg", () => ({ useCloudOrg: () => ({ org: { id: "org-1" } }) }));
 vi.mock("../hooks/useRemoteNotifications", () => ({
 	useRemoteNotificationHosts: () => ({ hosts: [], totalUnreadCount: 0 }),
 	connectRemoteNotificationStreams: () => () => {},

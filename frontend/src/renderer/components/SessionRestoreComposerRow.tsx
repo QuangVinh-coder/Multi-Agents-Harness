@@ -3,13 +3,11 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, RotateCcw } from "@/components/app-icons";
-import { useCloudSessionStartRequestInFlight } from "../hooks/useCloudWorkspaceReady";
 import { conversationQueryKey, refreshRemoteConversation } from "../hooks/useConversation";
 import { useRestoreSession } from "../hooks/useRestoreSession";
 import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { cn } from "../lib/utils";
-import { useSessionContentExpired } from "../stores/content-expired-sessions-store";
 import { sessionIsActive, type WorkspaceSession } from "../types/workspace";
 import { RestoreUnavailableDialog } from "./RestoreUnavailableDialog";
 import { Button } from "./ui/button";
@@ -20,13 +18,12 @@ function restoreMutationKey(session: WorkspaceSession, hostId?: string) {
 }
 
 /**
- * Whether this archived session is being restored (Restore pressed, or a Cloud
- * start under way). The composer says so meanwhile, rather than still offering
- * "send a message to restore" for a restore already running.
+ * Whether this archived session is being restored. The composer says so
+ * meanwhile, rather than still offering "send a message to restore" for a
+ * restore already running.
  */
 export function useSessionRestoreInFlight(session: WorkspaceSession, hostId?: string): boolean {
-	const cloudRestoring = useCloudSessionStartRequestInFlight(session.cloud?.orgId, session.id);
-	return useIsMutating({ mutationKey: restoreMutationKey(session, hostId) }) > 0 || cloudRestoring;
+	return useIsMutating({ mutationKey: restoreMutationKey(session, hostId) }) > 0;
 }
 
 /**
@@ -51,14 +48,7 @@ export function SessionRestoreComposerRow({
 	const [restoreError, setRestoreError] = useState<string | undefined>();
 	const [restoreUnavailable, setRestoreUnavailable] = useState(false);
 
-	const contentExpired = useSessionContentExpired(session.cloud ? session.id : undefined);
-	const canRestore =
-		!readOnly &&
-		!sessionIsActive(session) &&
-		session.cloud?.shared !== true &&
-		!contentExpired &&
-		!session.movedTo &&
-		!session.cloud?.movedAway;
+	const canRestore = !readOnly && !sessionIsActive(session);
 
 	const sessionHostId = session.hostId ?? hostId;
 	const mutationKey = restoreMutationKey(session, hostId);
@@ -74,10 +64,8 @@ export function SessionRestoreComposerRow({
 				if (alreadyLive) {
 					await queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(sessionHostId) }).catch(() => {});
 				}
-				if (!session.cloud) {
-					if (sessionHostId) await refreshRemoteConversation(queryClient, session.id, sessionHostId).catch(() => {});
-					else await queryClient.invalidateQueries({ queryKey: conversationQueryKey(session.id) }).catch(() => {});
-				}
+				if (sessionHostId) await refreshRemoteConversation(queryClient, session.id, sessionHostId).catch(() => {});
+				else await queryClient.invalidateQueries({ queryKey: conversationQueryKey(session.id) }).catch(() => {});
 			}
 			return result;
 		},

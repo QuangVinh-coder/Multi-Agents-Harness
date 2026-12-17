@@ -1,14 +1,9 @@
 import { beforeEach, expect } from "vitest";
 import { resetAgentLoginLifecycle } from "../lib/agent-login-lifecycle";
-import { resetTileCopyBucketForTest } from "../lib/cloud-tile-bucket";
 
 // Login lifecycle state is module-wide; a retained disposal must not leak into
 // the next test.
 beforeEach(() => resetAgentLoginLifecycle());
-
-// The Add Project Cloud tile's copy is a per-install experiment drawn at random:
-// tests see the control copy unless one pins another bucket.
-beforeEach(() => resetTileCopyBucketForTest(99));
 
 // Guard: Node-environment tests have no DOM, so skip loading jest-dom,
 // i18n catalogs, and DOM stubs unless a window exists.
@@ -301,33 +296,6 @@ if (typeof window !== "undefined") {
 			fetch: async () => ({ bytes: new Uint8Array(), mimeType: "image/png" }),
 			save: async () => true,
 		},
-		sessionShareUrls: {
-			remember: async () => undefined,
-			recall: async () => ({}),
-			forget: async () => undefined,
-		},
-		cloudShare: {
-			available: async () => true,
-			inspect: async () => ({ name: "", size: 0, unsupported: false, fingerprint: "" }),
-			list: async () => ({ shares: [], limit: 3, used: 0, unlimited: false, privateLinks: false }),
-			hostLinks: async () => [],
-			publish: async () => ({ status: "cancelled" as const }),
-			cancel: async () => undefined,
-			unpublish: async () => undefined,
-			setAccess: async () => {
-				throw new Error("not stubbed");
-			},
-			grants: async () => ({ people: [], teams: [], workspaces: [] }),
-			invite: async () => ({ people: [], teams: [], workspaces: [] }),
-			removeGrant: async () => undefined,
-			onProgress: () => () => undefined,
-		},
-		cloudArtifact: {
-			fetch: async () => new Uint8Array(),
-			fetchShared: async () => ({ bytes: new Uint8Array(), name: "", contentType: "" }),
-			openFolder: async () => undefined,
-			onFrameNavigated: () => () => undefined,
-		},
 		artifactSnapshot: {
 			request: async () => false,
 		},
@@ -374,8 +342,6 @@ if (typeof window !== "undefined") {
 			getAnalyticsOptOut: async () => false,
 			setAnalyticsOptOut: async (optedOut: boolean) => optedOut,
 			onAnalyticsOptOut: () => () => undefined,
-			setCloudUser: async () => false,
-			setPlan: async () => false,
 			getGithubLogin: async () => null,
 			getLifetimeSessions: async () => null,
 			getDaemonVersion: async () => null,
@@ -582,9 +548,6 @@ if (typeof window !== "undefined") {
 			set: async () => undefined,
 			setMacDifferentialUpdates: async () => undefined,
 		},
-		systemLoad: {
-			read: async () => ({ memory: { usedPct: 40, source: "free" as const }, onBattery: false, readAt: 0 }),
-		},
 		uiSettings: {
 			get: async () => ({ ...DEFAULT_UI_SETTINGS }),
 			set: async (settings) => coerceUiSettings({ ...DEFAULT_UI_SETTINGS, ...settings }),
@@ -612,8 +575,6 @@ if (typeof window !== "undefined") {
 		},
 		remotes: {
 			list: async () => [],
-			syncAccountHosts: async () => undefined,
-			linkAccountHost: async () => undefined,
 			add: async () => "offline" as const,
 			update: async () => "offline" as const,
 			remove: async () => undefined,
@@ -629,39 +590,6 @@ if (typeof window !== "undefined") {
 		agentBrowserUrl: async () => "",
 			externalUrl: async (_hostId: string, url: string) => url,
 			loopbackReach: async () => false,
-		},
-		cloud: {
-			getSession: async () => null,
-			signIn: async () => undefined,
-			signOut: async () => undefined,
-			providerAuthAvailable: async () => false,
-			cancelProviderAuth: async () => undefined,
-			connectProviderAuth: async () => undefined,
-			localAuthAvailable: async () => false,
-			localRegister: async () => {
-				throw new Error("not available in tests");
-			},
-			localLogin: async () => {
-				throw new Error("not available in tests");
-			},
-			onSessionChanged: () => () => undefined,
-			onOpenShareLink: () => () => undefined,
-			takePendingShareLink: async () => null,
-			onOpenSharedArtifact: () => () => undefined,
-			takePendingSharedArtifact: async () => null,
-			openSharedArtifactWindow: async () => undefined,
-			pushFolderToRepository: async () => ({ status: "error", code: "invalid_request", message: "not available in tests" }),
-			previewFolderUpload: async () => ({ status: "ok", source: "import", leftOut: [] }),
-			takePendingSignIn: async () => null,
-		},
-		cloudCp: {
-			request: async () => ({ status: 401, headers: {}, body: "" }),
-			requestBinary: async () => ({ status: 401, headers: {}, body: new Uint8Array() }),
-			cancelBinary: () => undefined,
-			openStream: async () => ({ streamId: "stream_test" }),
-			closeStream: () => undefined,
-			onStreamEvent: () => () => undefined,
-			agentBrowserUrl: async () => "",
 		},
 	};
 } // end if (typeof window !== "undefined")

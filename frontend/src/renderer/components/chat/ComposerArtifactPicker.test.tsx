@@ -2,7 +2,6 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ArtifactGroup, ArtifactRow } from "../../lib/artifacts";
-import { SHARED_WITH_ME_GROUP_ID } from "../../lib/artifacts";
 import { recordArtifactOpened } from "../../lib/opened-artifacts";
 import { artifactKey } from "../../lib/artifacts";
 import { OptionMenu, OptionMenuContent, OptionMenuTrigger } from "../ui/option-menu";
@@ -18,9 +17,6 @@ const mocks = vi.hoisted(() => {
 vi.mock("../../hooks/useAllArtifacts", () => ({
 	useAllArtifacts: () => ({ groups: mocks.groups, workspaceQuery: { isLoading: false } }),
 }));
-vi.mock("../../hooks/useCloudCp", () => ({
-	useCloudCp: () => ({ client: {}, ready: false, baseUrl: "", userId: "" }),
-}));
 
 const now = Date.now();
 const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
@@ -31,14 +27,13 @@ function row(name: string, sessionId: string, hours: number, extra: Partial<Arti
 const pricing = row("pricing-analysis.html", "s1", 1);
 const churn = row("churn-q3.csv", "s2", 2);
 const deck = row("board-deck.pdf", "s3", 24 * 20, { projectId: "p2" });
-const roadmap = row("q4-roadmap.html", "shared:l1", 30, { projectId: undefined, sessionTitle: "Design team", shared: { linkId: "l1", access: "restricted" } });
+const roadmap = row("q4-roadmap.html", "s4", 30, { projectId: "p2", sessionTitle: "Design" });
 
 beforeEach(() => {
 	window.localStorage.clear();
 	mocks.groups = [
-		{ id: "p1", name: "acme-web", isScratchpad: false, cloud: false, rows: [pricing, churn] },
-		{ id: "p2", name: "billing", isScratchpad: false, cloud: false, rows: [deck] },
-		{ id: SHARED_WITH_ME_GROUP_ID, name: "Shared with you", isScratchpad: false, cloud: true, rows: [roadmap] },
+		{ id: "p1", name: "acme-web", isScratchpad: false, rows: [pricing, churn] },
+		{ id: "p2", name: "billing", isScratchpad: false, rows: [deck, roadmap] },
 	];
 	vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
 		const height = this.id === "artifact-browse-list" ? 600 : 44;
@@ -124,12 +119,9 @@ describe("ArtifactBrowseDialog", () => {
 		expect(onOpenChange).toHaveBeenCalledWith(false);
 	});
 
-	it("narrows to shared links and to a search", async () => {
+	it("narrows to a search", async () => {
 		render(<ArtifactBrowseDialog open onOpenChange={vi.fn()} sessionId="s1" room={8} onAdd={vi.fn()} />);
-		await userEvent.click(screen.getByRole("radio", { name: "Shared with me" }));
-		const list = screen.getByRole("listbox");
-		expect(within(list).getAllByRole("option")).toHaveLength(1);
-		await userEvent.click(screen.getByRole("radio", { name: "All" }));
+		const list = await screen.findByRole("listbox");
 		fireEvent.change(screen.getByRole("searchbox"), { target: { value: "deck" } });
 		expect(within(list).getAllByRole("option").map((option) => option.textContent)).toEqual([expect.stringContaining("board-deck.pdf")]);
 		expect(within(list).queryByText("Today")).not.toBeInTheDocument();
@@ -150,7 +142,8 @@ describe("ArtifactBrowseDialog", () => {
 	it("offers This project from the session's project even when the session has no artifacts", async () => {
 		render(<ArtifactBrowseDialog open onOpenChange={vi.fn()} sessionId="no-artifacts" projectId="p2" room={8} onAdd={vi.fn()} />);
 		await userEvent.click(await screen.findByRole("radio", { name: "This project" }));
-		expect(within(screen.getByRole("listbox")).getAllByRole("option").map((option) => option.textContent)).toEqual([expect.stringContaining("board-deck.pdf")]);
+		const options = within(screen.getByRole("listbox")).getAllByRole("option").map((option) => option.textContent);
+		expect(options).toEqual(expect.arrayContaining([expect.stringContaining("board-deck.pdf")]));
 	});
 
 	it("refuses more artifacts than the message has room for", async () => {

@@ -100,7 +100,7 @@ it("reports a broken onboarding action as an error titled by action and reason",
 		level: "error",
 		tags: { platform: "desktop", category: "onboarding", code: "gh_install:install_failed", severity: "P1", owner: "ours", flow: "onboarding", target: "gh" },
 	});
-	captureOnboardingFailureToSentry("cloud_sign_in", "request_failed");
+	captureOnboardingFailureToSentry("gh_sign_in", "request_failed");
 	expect(capture.mock.calls.at(-1)?.[0].tags).not.toHaveProperty("target");
 });
 

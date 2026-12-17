@@ -131,8 +131,7 @@ const themeSnapshot = () => `${document.documentElement.dataset.theme === "light
 
 /**
  * The job the hidden window renders for a card. Another host's artifact is read through its proxy's
- * artifact origin, the same read-only URL the live card frames, and its snapshot is kept with the
- * account's, cleared on sign-out.
+ * artifact origin, the same read-only URL the live card frames.
  */
 function snapshotJob(row: ArtifactRow, appearance: string, size: ArtifactSnapshotSize | undefined): ArtifactSnapshotJob {
 	const [theme, styleTheme] = appearance.split("|") as ["light" | "dark", string];
@@ -146,7 +145,6 @@ function snapshotJob(row: ArtifactRow, appearance: string, size: ArtifactSnapsho
 		rawUrl: row.rawUrl,
 		previewUrl: row.previewUrl,
 		sessionTitle: row.sessionTitle,
-		cloud: row.cloud ? { orgId: row.cloud.orgId } : undefined,
 		hostId: row.hostId,
 		theme,
 		styleTheme,
@@ -156,7 +154,7 @@ function snapshotJob(row: ArtifactRow, appearance: string, size: ArtifactSnapsho
 
 /** The artifact a live preview draws, whatever shape its cards are: one live card for it at a time. */
 function liveKey(job: ArtifactSnapshotJob): string {
-	return JSON.stringify([job.hostId ?? "", job.cloud?.orgId ?? "", job.sessionId, job.path, job.updatedAt, job.theme, job.styleTheme]);
+	return JSON.stringify([job.hostId ?? "", job.sessionId, job.path, job.updatedAt, job.theme, job.styleTheme]);
 }
 
 /**
@@ -278,10 +276,10 @@ function ArtifactIconPlaceholder({ row }: { row: ArtifactRow }) {
 /**
  * A chat turn's or the Summary's 5:4 artifact tile. A local HTML page shows its shared 5:4
  * snapshot, so every tile of it shows one picture and at most one runs the page; every other
- * kind, and a Cloud or another host's page, draws live as before.
+ * kind, and another host's page, draws live as before.
  */
 export function ArtifactTileThumbnail({ row, previewLive = true }: { row: ArtifactRow; previewLive?: boolean }) {
-	const local = !row.cloud && (!row.hostId || row.hostId === LOCAL_HOST);
+	const local = !row.hostId || row.hostId === LOCAL_HOST;
 	if (row.kind === "html" && local) return <ArtifactSnapshotThumbnail previewLive={previewLive} row={row} size="5:4" />;
 	return <ArtifactThumbnail pageHeight={artifactSnapshotDimensions({ size: "5:4" }).pageHeight} previewLive={previewLive} row={row} />;
 }

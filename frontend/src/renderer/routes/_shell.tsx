@@ -20,8 +20,6 @@ import { DaemonStartupLoader } from "../components/DaemonStartupLoader";
 import { NotificationRuntime } from "../components/NotificationCenter";
 import { HarnessUpdateNotice } from "../components/HarnessUpdateNotice";
 import { TrayRuntime } from "../components/TrayRuntime";
-import { SharedWithYouNotifier } from "../components/teams/SharedWithYouNotifier";
-import { CloudModelCatalogWarmer } from "../components/CloudModelCatalogWarmer";
 import { NewTaskNavigator } from "../components/NewTaskNavigator";
 import { FirstRunOnboarding } from "../components/onboarding/FirstRunOnboarding";
 import { ProjectClickOrchestratorNotice } from "../components/ProjectClickOrchestratorNotice";
@@ -32,8 +30,6 @@ import { ArchiveModalHost } from "../components/ArchiveModalHost";
 import { GlobalToast } from "../components/GlobalToast";
 import { GlobalApprovalCard } from "../components/approvals/ApprovalHost";
 import { SettingsPane, SettingsProvider, useSettingsPage } from "../components/SettingsDialog";
-import { ShareLinkHost } from "../components/OpenShareLinkDialog";
-import { SharedArtifactLinkHost } from "../components/SharedArtifactLinkHost";
 import { KeyboardShortcutsDialog } from "../components/KeyboardShortcutsDialog";
 import { QuitConfirmDialog } from "../components/QuitConfirmDialog";
 import { unsavedFileQuitGuard } from "../lib/unsaved-file-guard";
@@ -43,10 +39,6 @@ import { SessionTopbarProvider } from "../components/SessionTopbarPortal";
 import { OrchestratorReplacementDialog } from "../components/OrchestratorReplacementDialog";
 import { RestartToUpdateDialog } from "../components/RestartToUpdateDialog";
 import { SessionImportDialog } from "../components/SessionImportDialog";
-import { MoveSessionDialog } from "../components/MoveSessionDialog";
-import { CloudSuggestionsHost } from "../components/cloud-suggestions/CloudSuggestionsHost";
-import { LeaveShareDialog } from "../components/LeaveShareDialog";
-import { useFinishUnfinishedMoves } from "../lib/move-finish";
 import { Sidebar } from "../components/Sidebar";
 import type { CreateProjectInput } from "../components/CreateProjectFlow";
 import { useRemoteHosts } from "../hooks/useRemoteHosts";
@@ -66,19 +58,13 @@ import { useDaemonStatus } from "../hooks/useDaemonStatus";
 import { useOpenShellTerminal } from "../hooks/useShellTerminals";
 import { useDocumentFlag } from "../hooks/useElementFlag";
 import { useWindowFullScreen } from "../hooks/useWindowFullScreen";
-import { useCloudProjectsQuery, useCloudSessionsQuery, useRemoteWorkspaces, useWorkspacePolling, useWorkspaceQuery, useWorkspaceScope, workspaceQueryKey, toWorkspaceSession, workspaceQueryOptions } from "../hooks/useWorkspaceQuery";
-import { useCloudCp } from "../hooks/useCloudCp";
-import { useCloudOrg } from "../hooks/useCloudOrg";
-import { useCloudGate } from "../hooks/useCloudGate";
-import { CloudCpError } from "../lib/cloud-cp/errors";
+import { useRemoteWorkspaces, useWorkspacePolling, useWorkspaceQuery, workspaceQueryKey, toWorkspaceSession, workspaceQueryOptions } from "../hooks/useWorkspaceQuery";
 import { apiClient, apiErrorCode, apiErrorDetails, apiErrorMessage, apiErrorRequestId, hasTrustedApiBaseUrl } from "../lib/api-client";
-import { cachedCloudBillingMode } from "../lib/cloud-offering";
 import { resolveCssColorToHex } from "../lib/css-color";
 import { refreshDaemonStatus } from "../lib/daemon-status";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
 import { addRendererExceptionStep, captureRendererEvent, captureRendererException } from "../lib/telemetry";
 import { captureProjectAddFailed } from "../lib/project-lifecycle-telemetry";
-import { noteUpgradeSource } from "../lib/cloud-telemetry";
 import { reportOnboardingProjectAdded } from "../lib/onboarding-telemetry";
 import { ShellProvider } from "../lib/shell-context";
 import { restartProjectOrchestrator } from "../lib/restart-orchestrator";
@@ -99,18 +85,15 @@ import {
 } from "../lib/platform";
 import { sidebarIsVisible, sidebarOccupiesLayout, useUiStore } from "../stores/ui-store";
 import { useFollowSystemTheme } from "../hooks/useFollowSystemTheme";
-import { CLOUD_PROJECT_KIND, CLOUD_STANDALONE_WORKSPACE_ID, newestActiveOrchestrator, isScratchpadWorkspace, sessionIsActive, sessionLastMessageTimestamp, STANDALONE_WORKSPACE_ID, toProjectKind, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
+import { newestActiveOrchestrator, isScratchpadWorkspace, sessionIsActive, sessionLastMessageTimestamp, STANDALONE_WORKSPACE_ID, toProjectKind, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import type { components } from "../../api/schema";
 import { parseArtifactLink, parseSessionLink, resolveSessionLink } from "../lib/session-links";
 import { useAgentInventoryTelemetry, useSetupCheckedTelemetry } from "../hooks/useAgentInventoryTelemetry";
 import { useSessionSwitchSnap } from "../hooks/useSessionSwitchSnap";
 import { useHeldSession } from "../hooks/useHeldSession";
 import { useSwitchHistoryRead } from "../hooks/useSwitchHistoryRead";
-import { useLinkThisComputerOnSignIn } from "../hooks/useLinkThisComputerOnSignIn";
 import { remoteWorkspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { clientForHost } from "../lib/host-clients";
-import { useCloudSession } from "../lib/cloud-session";
-import { useCloudAccountSwitchReset } from "../hooks/useCloudAccountSwitchReset";
 import { openRemoteOrchestrator } from "../lib/remote-orchestrator";
 import { projectNavigateTarget, sessionNavigateTarget } from "../lib/navigate-to-session";
 import { sessionUiKey } from "../lib/hosts";
@@ -194,41 +177,12 @@ export const Route = createFileRoute("/_shell")({
 	component: ShellLayoutWithSettings,
 });
 
-/**
- * Whether the routed project (a project or session page, or New Chat's chosen
- * project) is a Cloud one, so agent management opened from it lands on the
- * Cloud agents rather than this computer's.
- */
-function useRoutedProjectIsCloud(): boolean {
-	const params = useParams({ strict: false }) as { hostId?: string; projectId?: string; sessionId?: string };
-	const search = useRouterState({ select: (state) => state.location.search as { project?: unknown; host?: unknown } });
-	const hostId = params.hostId ?? (typeof search.host === "string" ? search.host : undefined);
-	const projectId = params.projectId ?? (typeof search.project === "string" ? search.project : undefined);
-	const scope = useWorkspaceScope(projectId, params.sessionId, hostId);
-	// The scope shows Cloud records only once the local list has loaded, so a
-	// "Manage agents" opened before then would show Local and flip to Cloud.
-	// The Cloud lists the sidebar already keeps answer sooner, with no fetch of
-	// their own beyond what the scope reads.
-	const cloudProjects = useCloudProjectsQuery({ enabled: !hostId });
-	const cloudSessions = useCloudSessionsQuery({ enabled: !hostId });
-	if (hostId) return false;
-	if (projectId === CLOUD_STANDALONE_WORKSPACE_ID) return true;
-	// A project the scope resolved decides, so a local project keeps its
-	// precedence over a Cloud one that shares its id.
-	if (scope.data?.project) return scope.data.project.kind === CLOUD_PROJECT_KIND;
-	if (projectId && cloudProjects.data?.some((project) => project.id === projectId)) return true;
-	return Boolean(params.sessionId && cloudSessions.data?.some((session) => session.id === params.sessionId));
-}
-
 function ShellLayoutWithSettings() {
 	return (
-		<SettingsProvider useRoutedProjectIsCloud={useRoutedProjectIsCloud}>
+		<SettingsProvider>
 			<MemoShellLayout />
 			{/* Outside ShellLayout, so an open prompt survives the startup readiness swap. */}
 			<ExitFeedbackPrompt />
-			{/* Outside ShellLayout, so links it holds survive every route and the
-			    startup loader that replaces the shell while the daemon restarts. */}
-			<SharedArtifactLinkHost />
 		</SettingsProvider>
 	);
 }
@@ -249,7 +203,6 @@ function ShellOutlet({ startingChat }: { startingChat: ReactNode }) {
 				{startingChat}
 			</div>
 			<SettingsPane />
-			<ShareLinkHost />
 		</>
 	);
 }
@@ -276,16 +229,14 @@ function LocalSessionHost() {
 		shouldThrow: false,
 		select: (match) => match.params,
 	});
-	const { org } = useCloudOrg();
-	const cloudOrgId = org?.id;
 	const liveSessionId = projectSession?.sessionId ?? scratchpadSessionId;
 	const liveProjectId = projectSession?.projectId;
 	const historyPending = useSwitchHistoryRead(liveSessionId);
 	const { sessionId, projectId } = useHeldSession(liveSessionId, liveProjectId, historyPending);
 	useSessionOpenTiming(liveSessionId, sessionId);
 	const view = useMemo(
-		() => (sessionId ? <SessionView cloudOrgId={cloudOrgId} projectId={projectId} sessionId={sessionId} /> : null),
-		[cloudOrgId, projectId, sessionId],
+		() => (sessionId ? <SessionView projectId={projectId} sessionId={sessionId} /> : null),
+		[projectId, sessionId],
 	);
 	if (!sessionId) return null;
 	return (
@@ -352,9 +303,7 @@ const ShellCenter = memo(function ShellCenter({
 	isNewChatRoute,
 	selfFramedCenterPanel,
 	startingOrchestrator,
-	startingCloudOrchestrator,
 	startingSteps,
-	startingCoderWorkspaceUrl,
 	startingHarness,
 }: {
 	isSessionRoute: boolean;
@@ -362,16 +311,14 @@ const ShellCenter = memo(function ShellCenter({
 	isNewChatRoute: boolean;
 	selfFramedCenterPanel: boolean;
 	startingOrchestrator: boolean;
-	startingCloudOrchestrator: boolean;
 	startingSteps?: WorkspaceSession["provisionSteps"];
-	startingCoderWorkspaceUrl?: string;
 	startingHarness?: string;
 }) {
 	const panelClassName = isSessionRoute || startingOrchestrator ? "center-panel-shell--session" : undefined;
 	// Once the new chat page sends, it takes the session's top bar so the first
 	// message lands where the session will show it, and nothing moves at handoff.
 	const newChatSending = useUiStore((state) => state.newChatSending);
-	const startingChat = startingOrchestrator ? <LazyChunkBoundary><Suspense fallback={null}><OrchestratorStartingChat steps={startingSteps} cloud={startingCloudOrchestrator} coderWorkspaceUrl={startingCoderWorkspaceUrl} harness={startingHarness} /></Suspense></LazyChunkBoundary> : null;
+	const startingChat = startingOrchestrator ? <LazyChunkBoundary><Suspense fallback={null}><OrchestratorStartingChat steps={startingSteps} harness={startingHarness} /></Suspense></LazyChunkBoundary> : null;
 	// Settings is a self-framed route, so its starting chat gets its own panel.
 	const selfFramedOutlet = <>
 		<div className={startingOrchestrator ? "absolute inset-0 invisible pointer-events-none" : "contents"} inert={startingOrchestrator || undefined}><Outlet /></div>
@@ -409,7 +356,6 @@ function ShellLayout() {
 	useAgentInventoryTelemetry();
 	useSetupCheckedTelemetry();
 	useSessionSwitchSnap();
-	useLinkThisComputerOnSignIn();
 	const { t } = useTranslation();
 	const navigate = useNavigate();
 	const router = useRouter();
@@ -427,9 +373,6 @@ function ShellLayout() {
 			shellRouteKind(newDesktopUi ? (state.matches.at(-1)?.pathname ?? state.location.pathname) : (state.resolvedLocation ?? state.location).pathname),
 	});
 	const queryClient = useQueryClient();
-	const { client: cloudClient, ready: cloudReady } = useCloudCp();
-	const { org: cloudOrg, isLoading: cloudOrgLoading } = useCloudOrg();
-	const { loading: cloudGateLoading } = useCloudGate();
 	// The shell is on screen (even if only its startup loader), so a pending
 	// macOS update restart is done. Waiting for the workspace to load let a slow
 	// startup run past the update helper's budget and surface its window.
@@ -560,18 +503,9 @@ function ShellLayout() {
 	const routeParamsRef = useRef(routeParams);
 	routeParamsRef.current = routeParams;
 	const remoteHostsEnabled = useUiStore((state) => state.remoteHosts);
-	const { status: accountStatus, session: cloudAccount } = useCloudSession();
 	useEffect(() => {
-		if ((!remoteHostsEnabled || accountStatus === "unauthenticated") && routeParams.hostId) void navigate({ to: "/", replace: true });
-	}, [accountStatus, navigate, remoteHostsEnabled, routeParams.hostId]);
-	useCloudAccountSwitchReset({
-		userId: cloudAccount?.user.id ?? null,
-		ready: accountStatus !== "loading",
-		queryClient,
-		onLocalPage: !routeParams.projectId ||
-			workspaces.some((workspace) => workspace.id === routeParams.projectId && workspace.kind !== CLOUD_PROJECT_KIND),
-		leavePage: () => void navigate({ to: "/", replace: true }),
-	});
+		if (!remoteHostsEnabled && routeParams.hostId) void navigate({ to: "/", replace: true });
+	}, [navigate, remoteHostsEnabled, routeParams.hostId]);
 	const linkSession = (routeParams.hostId ? remoteWorkspaces ?? [] : workspaces)
 		.flatMap((workspace) => workspace.sessions)
 		.find((session) => session.id === routeParams.sessionId && session.hostId === routeParams.hostId);
@@ -1005,12 +939,11 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				if (failure.code === "PATH_ALREADY_REGISTERED") {
 					const existingProjectId = failure.details?.existingProjectId;
 					const findRegisteredWorkspace = (items: WorkspaceSummary[]) => {
-						const local = items.filter((workspace) => workspace.kind !== "cloud");
 						// The daemon resolves symlinks/canonical paths. Prefer its identity
 						// over renderer path spelling, but only open a known local project.
 						return typeof existingProjectId === "string" && existingProjectId !== ""
-							? local.find((workspace) => workspace.id === existingProjectId)
-							: findRegisteredWorkspaceByPath(local, input.path);
+							? items.find((workspace) => workspace.id === existingProjectId)
+							: findRegisteredWorkspaceByPath(items, input.path);
 					};
 					let registeredWorkspace = findRegisteredWorkspace(
 						queryClient.getQueryData<WorkspaceSummary[]>(workspaceQueryKey) ?? workspacesRef.current,
@@ -1191,9 +1124,9 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 
 	// Removal is optimistic: the project leaves every list on confirm and the
 	// daemon's teardown runs in the background (see useRemoveProject).
-	const findWorkspaceToRemove = useCallback((projectId: string, hostId?: string, cloud?: boolean) =>
+	const findWorkspaceToRemove = useCallback((projectId: string, hostId?: string) =>
 		(hostId ? remoteWorkspacesRef.current ?? [] : workspacesRef.current)
-			.find((workspace) => isRemoveTarget(workspace, projectId, hostId, cloud)), []);
+			.find((workspace) => isRemoveTarget(workspace, projectId, hostId)), []);
 	const isViewingProject = useCallback((workspace: WorkspaceSummary) => {
 		const route = routeParamsRef.current;
 		if (route.hostId !== workspace.hostId) return false;
@@ -1203,11 +1136,9 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 	const removeProjectById = useRemoveProject({
 		findWorkspace: findWorkspaceToRemove,
 		isViewing: isViewingProject,
-		cloud: { client: cloudClient, orgId: cloudOrg?.id },
 	});
-	// The flag tells a local project from a cloud project with the same id.
 	const removeProject = useCallback(
-		(projectId: string, cloud: boolean) => removeProjectById(projectId, undefined, cloud),
+		(projectId: string) => removeProjectById(projectId, undefined),
 		[removeProjectById],
 	);
 	const removeRemoteProjectFromSidebar = useCallback(
@@ -1529,7 +1460,6 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		const shell = openShellTerminal.open({
 			projectId: routeParams.hostId ? routeParams.projectId : scopedProjectId,
 			sessionId: routeParams.sessionId,
-			cloud: scopedSession?.cloud,
 		});
 		if (!shell) return;
 		setActiveShellTerminal(shell.handleId);
@@ -1537,22 +1467,17 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 		newShellTerminalNonce,
 		openShellTerminal,
 		scopedProjectId,
-		scopedSession?.cloud,
 		routeParams.sessionId,
 		routeParams.hostId,
 		routeParams.projectId,
 		setActiveShellTerminal,
 	]);
 
-	// ao-app://billing (Stripe's return page) opens Upgrade only for a
-	// self-serve org; any other org has no plans and lands on general settings.
 	useEffect(
-		() => aoBridge.app.onOpenSettingsShortcut((section) => {
-			const billing = section === "billing" && cachedCloudBillingMode(queryClient) === "self_serve";
-			if (billing) noteUpgradeSource("checkout_return");
-			useUiStore.getState().openGlobalSettings(billing ? "billing" : undefined);
+		() => aoBridge.app.onOpenSettingsShortcut(() => {
+			useUiStore.getState().openGlobalSettings();
 		}),
-		[queryClient],
+		[],
 	);
 
 	// ao-app://sessions/… deep links from external tools. The raw URL is
@@ -1581,12 +1506,9 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 			|| (remoteLoadedProjectHostIds.includes(hostId) && remoteLoadedSessionHostIds.includes(hostId))
 			|| remoteFailedHostIds.includes(hostId)));
 	const sessionDeepLinksReady = workspaceQuery.isSuccess && workspaceStartupState === "ready" && remoteWorkspaceLoadSettled;
-	const cloudLookupPending = cloudGateLoading || accountStatus === "loading" || cloudOrgLoading;
 	const pendingSessionDeepLinkRef = useRef<string | null>(null);
-	const sessionDeepLinkRequestRef = useRef(0);
 	const handleSessionDeepLink = useCallback(
 		(rawUrl: string) => {
-			const request = ++sessionDeepLinkRequestRef.current;
 			pendingSessionDeepLinkRef.current = null;
 			// Main hands over ao-app://sessions/… (ao:// links arrive in that form too).
 			const link = rawUrl.replace(/^ao(?:-app)?:\/\//i, "ao://");
@@ -1628,31 +1550,16 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				// "could not load", not "does not exist" (CodeRabbit round 4).
 				const missOnFailedHost = target !== undefined && remoteFailedHostIds.some((hostId) =>
 					remoteWorkspacesRef.current.some((entry) => entry.hostId === hostId && entry.id === target.projectId));
-				const showMiss = (unavailable: boolean) => useUiStore.getState().showGlobalToast(t(unavailable ? "deepLink.sessionHostUnavailable" : "deepLink.sessionNotFound"));
-				if (target && cloudLookupPending) {
-					pendingSessionDeepLinkRef.current = rawUrl;
-					return;
-				}
-				if (!target || !cloudReady) return showMiss(missOnFailedHost);
-				if (!cloudOrg) return showMiss(true);
-				void cloudClient.getSession(cloudOrg.id, target.sessionId).then(({ session }) => {
-					if (request !== sessionDeepLinkRequestRef.current) return;
-					if (session.projectId === target.projectId) open(session.projectId, session.id, session.isTerminated);
-					else showMiss(missOnFailedHost);
-				}, (error: unknown) => {
-					if (request !== sessionDeepLinkRequestRef.current) return;
-					showMiss(missOnFailedHost || !(error instanceof CloudCpError && error.status === 404));
-				});
+				useUiStore.getState().showGlobalToast(t(missOnFailedHost ? "deepLink.sessionHostUnavailable" : "deepLink.sessionNotFound"));
 				return;
 			}
 			open(resolved.projectId, resolved.sessionId, resolved.isTerminated, workspace.hostId);
 		},
-		[cloudClient, cloudLookupPending, cloudOrg, cloudReady, navigate, remoteFailedHostIds, t],
+		[navigate, remoteFailedHostIds, t],
 	);
 	useEffect(() => {
 		return aoBridge.app.onOpenSessionDeepLink((rawUrl) => {
 			if (!sessionDeepLinksReady) {
-				sessionDeepLinkRequestRef.current += 1;
 				pendingSessionDeepLinkRef.current = rawUrl;
 				return;
 			}
@@ -1745,9 +1652,6 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				<NotificationRuntime />
 				{firstRunOnboardingOpen ? null : <HarnessUpdateNotice enabled={daemonIsReady && harnessUpdateChecksDue} />}
 				<TrayRuntime />
-				<SharedWithYouNotifier />
-				{/* Logged-in Cloud harnesses' model lists, ready before any picker or the Models tab asks. */}
-				<CloudModelCatalogWarmer />
 				{isDragActive ? (
 					<div
 						aria-hidden="true"
@@ -1774,10 +1678,6 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 				{daemonStatus.state === "ready" ? <GlobalApprovalCard /> : null}
 				{onboardingCoversShell ? null : <RestartToUpdateDialog />}
 				<SessionImportDialog />
-				<MoveSessionDialog />
-				<CloudSuggestionsHost />
-				<LeaveShareDialog />
-				<UnfinishedMoves />
 				{quitConfirmDialog}
 				<KeyboardShortcutsDialog
 					open={isKeyboardShortcutsOpen}
@@ -1851,9 +1751,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 								isNewChatRoute={isNewChatRoute}
 								selfFramedCenterPanel={selfFramedCenterPanel}
 								startingOrchestrator={openingOrchestrator}
-								startingCloudOrchestrator={!routeParams.hostId && startingWorkspace?.kind === CLOUD_PROJECT_KIND}
 								startingSteps={startingSteps}
-								startingCoderWorkspaceUrl={startingOrchestratorSession?.cloud?.coderWorkspaceUrl}
 								startingHarness={startingWorkspace?.orchestratorAgent ?? startingOrchestratorSession?.provider}
 							/>
 							<SwipeNavigation containerRef={centerPaneRef} navigation={settingsPage?.navigation ?? {
@@ -1902,16 +1800,7 @@ const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 	);
 }
 
-// The shell takes no props. Without the memo, every render of its parent (which
-// reads the Cloud project and session lists to place the route) re-rendered the
-// whole app beneath it.
 const MemoShellLayout = memo(ShellLayout);
-
-/** Retries the last step of moves that failed after their session started elsewhere. */
-function UnfinishedMoves() {
-	useFinishUnfinishedMoves();
-	return null;
-}
 
 const SIDEBAR_PROVIDER_STYLE = {
 	"--sidebar-width": "var(--size-sidebar-default)",

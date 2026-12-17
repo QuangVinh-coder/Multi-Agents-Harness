@@ -7,10 +7,7 @@ import { sessionUiKey } from "../lib/hosts";
 import type { ProjectSettingsSection as ProjectFormSection } from "../components/ProjectSettingsForm";
 import type { TerminalTarget } from "../types/terminal";
 import type { TerminalClickMode } from "../lib/terminal-mouse";
-import type { WorkspaceSession } from "../types/workspace";
-import type { LeaveShareTarget } from "../lib/leave-share";
 import type { FilesSelection } from "../hooks/useSessionWorkspaceFiles";
-import type { CloudCpWorkspaceReviewScope } from "../lib/cloud-cp";
 import type { BackgroundTask } from "../hooks/useBackgroundTasks";
 import {
 	applyDocumentTheme,
@@ -40,13 +37,7 @@ export type GlobalSettingsSection =
 	| "harness"
 	| "roleRouting"
 	| "connectors"
-	| "teams"
-	| "notifications"
-	| "apiKeys"
-	| "billing"
 	| "remoteHosts"
-	| "coder"
-	| "compute"
 	| "mobile"
 	| "shortcuts"
 	| "browserProfiles"
@@ -56,7 +47,7 @@ export type GlobalSettingsSection =
 	| "help";
 
 /** Project settings pages. */
-export type ProjectSettingsSection = ProjectFormSection | "environment" | "scripts" | "repositories" | "instructions" | "sharing";
+export type ProjectSettingsSection = ProjectFormSection | "environment" | "scripts" | "repositories" | "instructions";
 
 /** Which failure a "Show diagnostics" shortcut is about: the job it produced,
  * if any, and the error the user saw. */
@@ -68,8 +59,6 @@ export type SettingsModal =
 			section?: GlobalSettingsSection;
 			focusAgentId?: string;
 			hostId?: string;
-			/** Which Harness page view (local or cloud logins) to open. */
-			harnessView?: "local" | "cloud";
 			/** Start focusAgentId's login flow as soon as the Harness page can. */
 			startLogin?: boolean;
 			/** Turn Connect Mobile on as the page opens: the user asked to pair a phone. */
@@ -87,7 +76,6 @@ export type SettingsModal =
 			hostId?: string;
 			/** Page to open on, so callers can deep-link a project setting. */
 			section?: ProjectSettingsSection;
-			cloudOrgId?: string;
 	};
 
 /** Worker detail view toggles — Changes (Git rail) is the default. */
@@ -138,19 +126,6 @@ function pruneTaskTabs(tabs: BackgroundTaskTab[], active: string | undefined, se
 	};
 }
 
-export type CloudReviewUiState = {
-	showChanges?: boolean;
-	filter?: string;
-	selectedPath?: string | null;
-	commitBrowserOpen?: boolean;
-	/** The branch (or PR) and changes under review; unset follows the checked-out branch. */
-	filesSelection?: FilesSelection;
-	pane?: {
-		selectionKey: string;
-		files: Record<string, { fingerprint: string; collapsed: boolean; loadedDeferred: boolean }>;
-	};
-};
-
 export type InspectorSessionState = {
 	isOpen: boolean;
 	view: InspectorView;
@@ -172,11 +147,6 @@ export type InspectorSessionState = {
 	filesChangedOnly?: boolean;
 	/** Files tab: the branch and changes under review, shared by the docked and maximized explorers. Unset follows the default. */
 	filesSelection?: FilesSelection;
-	/** Cloud Files: review targets per repository, shared by docked and maximized explorers. The main repository uses "". */
-	cloudReviewSelection?: Record<string, { scope: CloudCpWorkspaceReviewScope; commitSha?: string }>;
-	/** Cloud Files: selected repository across remounts; "" or unset selects the main repository. */
-	cloudReviewRepository?: string;
-	cloudReviewUi?: Record<string, CloudReviewUiState>;
 	/** Files: display mode picked per path in a centre tab, restored for the same open request after a remount. */
 	fileDisplayModes?: Record<string, RememberedFileDisplayMode>;
 	/** Artifacts: the view as it was left, put back when the tab or the session is shown again. In memory only, like the tab itself. */
@@ -387,9 +357,6 @@ export type UiState = {
 	onboardingReplayRequest: number;
 	requestOnboardingReplay: () => void;
 	projectCreationPending: boolean;
-	// Freestyle cloud projects just created, whose board starts the orchestrator
-	// on its own instead of waiting for the Orchestrator button.
-	autoStartOrchestratorProjectIds: ReadonlySet<string>;
 	orchestratorReplacementErrors: Record<string, OrchestratorReplacementFailure>;
 	orchestratorStartupErrors: Record<string, string>;
 	globalToasts: GlobalToast[];
@@ -413,8 +380,6 @@ export type UiState = {
 	// Bumps to ask the sidebar's create-project flow to open (the ⌘N fallback
 	// when no project is in scope).
 	createProjectNonce: number;
-	/** Bumped by requestCreateCloudProject; the sidebar's Add Project flow starts on Cloud. */
-	createCloudProjectNonce: number;
 	// Transient "a folder was dropped onto the app window — open the
 	// create-project flow for this path" signal, mirroring newTaskRequest: the
 	// nonce always bumps so dropping the same folder twice in a row still
@@ -469,19 +434,11 @@ export type UiState = {
 	setProjectAvatars: (enabled: boolean) => void;
 	/** True while the restart-to-update confirmation is open. */
 	updateInstallPromptOpen: boolean;
-	/** The session the Move dialog is open for; null when it is closed. */
-	moveSessionTarget: WorkspaceSession | null;
-	openMoveSession: (session: WorkspaceSession) => void;
-	closeMoveSession: () => void;
-	/** What the Leave project / Leave session confirmation is open for; null when it is closed. */
-	leaveShareTarget: LeaveShareTarget | null;
-	openLeaveShare: (target: LeaveShareTarget) => void;
-	closeLeaveShare: () => void;
 	openUpdateInstallPrompt: () => void;
 	closeUpdateInstallPrompt: () => void;
-	openGlobalSettings: (section?: GlobalSettingsSection, options?: { focusAgentId?: string; hostId?: string; harnessView?: "local" | "cloud"; startLogin?: boolean; loginAccountId?: string; startPairing?: boolean; showDiagnostics?: HarnessDiagnosticsRequest; preserveProject?: boolean; focusSetting?: string }) => void;
+	openGlobalSettings: (section?: GlobalSettingsSection, options?: { focusAgentId?: string; hostId?: string; startLogin?: boolean; loginAccountId?: string; startPairing?: boolean; showDiagnostics?: HarnessDiagnosticsRequest; preserveProject?: boolean; focusSetting?: string }) => void;
 	/** `options` as a string is the owning daemon's host ID (remote projects). */
-	openProjectSettings: (projectId: string, options?: string | { section?: ProjectSettingsSection; cloudOrgId?: string; hostId?: string }) => void;
+	openProjectSettings: (projectId: string, options?: string | { section?: ProjectSettingsSection; hostId?: string }) => void;
 	closeSettings: () => void;
 	loginReturn: LoginReturn | null;
 	/** Remember a chat whose agent refused its login while that login is fixed. */
@@ -538,9 +495,6 @@ export type UiState = {
 	setFilesSelection: (sessionId: string, selection: FilesSelection) => void;
 	/** Back to the checked-out branch and the default changes. */
 	resetFilesSelection: (sessionId: string) => void;
-	setCloudReviewSelection: (sessionId: string, repository: string | undefined, selection: { scope: CloudCpWorkspaceReviewScope; commitSha?: string }) => void;
-	setCloudReviewRepository: (sessionId: string, repository: string) => void;
-	setCloudReviewUi: (sessionId: string, repository: string | undefined, changes: CloudReviewUiState) => void;
 	setFileDisplayMode: (sessionId: string, path: string, mode: FileDisplayMode, requestKey: number) => void;
 	/** Remembers how the session's Artifacts view was left. */
 	setArtifactsView: (sessionId: string, view: RememberedArtifactsView) => void;
@@ -548,7 +502,6 @@ export type UiState = {
 	setNewChatSending: (sending: boolean) => void;
 	setProjectRestarting: (projectId: string, restarting: boolean, hostId?: string) => void;
 	setProjectProvisioning: (projectId: string, provisioning: boolean, hostId?: string) => void;
-	setAutoStartOrchestrator: (projectId: string, autoStart: boolean) => void;
 	setProjectCreationPending: (pending: boolean) => void;
 	setOrchestratorReplacementError: (projectId: string, failure: OrchestratorReplacementFailure | null) => void;
 	setOrchestratorStartupError: (projectId: string, message: string | null, hostId?: string) => void;
@@ -563,8 +516,6 @@ export type UiState = {
 	requestChatMessageFocus: (sessionId: string, messageId: string, text: string, reviewId?: string) => void;
 	clearChatMessageFocusRequest: (nonce: number) => void;
 	requestCreateProject: () => void;
-	/** Opens Add Project on its Cloud step (Try Cloud): sign-in and the first Cloud project are part of that flow. */
-	requestCreateCloudProject: () => void;
 	requestCreateProjectFromPath: (path: string) => void;
 	requestNewShellTerminal: () => void;
 	setActiveShellTerminal: (handleId: string | null) => void;
@@ -814,7 +765,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 	onboardingReplayRequest: 0,
 	requestOnboardingReplay: () => set((state) => ({ onboardingReplayRequest: state.onboardingReplayRequest + 1 })),
 	projectCreationPending: false,
-	autoStartOrchestratorProjectIds: new Set<string>(),
 	orchestratorReplacementErrors: {},
 	orchestratorStartupErrors: {},
 	globalToasts: [],
@@ -826,7 +776,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 	workspaceFileOpenRequest: null,
 	chatMessageFocusRequest: null,
 	createProjectNonce: 0,
-	createCloudProjectNonce: 0,
 	folderDropRequest: null,
 	newShellTerminalNonce: 0,
 	activeShellTerminalHandleId: null,
@@ -1009,12 +958,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 		set({ chatSendKeyMode });
 	},
 	updateInstallPromptOpen: false,
-	moveSessionTarget: null,
-	openMoveSession: (session) => set({ moveSessionTarget: session }),
-	closeMoveSession: () => set({ moveSessionTarget: null }),
-	leaveShareTarget: null,
-	openLeaveShare: (target) => set({ leaveShareTarget: target }),
-	closeLeaveShare: () => set({ leaveShareTarget: null }),
 	openUpdateInstallPrompt: () => set({ updateInstallPromptOpen: true }),
 	closeUpdateInstallPrompt: () => set({ updateInstallPromptOpen: false }),
 	openGlobalSettings: (section, options) => set((state) => ({
@@ -1024,7 +967,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 			section,
 			...(options?.focusAgentId ? { focusAgentId: options.focusAgentId } : {}),
 			...(options?.hostId && options.hostId !== "local" ? { hostId: options.hostId } : {}),
-			...(options?.harnessView ? { harnessView: options.harnessView } : {}),
 			...(options?.startLogin && options.focusAgentId ? { startLogin: true } : {}),
 			...(options?.startPairing && section === "mobile" ? { startPairing: true } : {}),
 			...(options?.showDiagnostics && options.focusAgentId ? { showDiagnostics: options.showDiagnostics } : {}),
@@ -1045,7 +987,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 				projectId,
 				...(hostId && hostId !== "local" ? { hostId } : {}),
 				...(typeof options === "object" && options.section ? { section: options.section } : {}),
-				...(typeof options === "object" && options.cloudOrgId !== undefined ? { cloudOrgId: options.cloudOrgId } : {}),
 			},
 		});
 	},
@@ -1421,51 +1362,11 @@ export const useUiStore = create<UiState>((set, get) => ({
 	resetFilesSelection: (sessionId) =>
 		set((state) => {
 			const current = state.inspectorSessions[sessionId];
-			if (!current || (!current.filesSelection && !current.cloudReviewSelection && current.cloudReviewRepository === undefined && !current.cloudReviewUi)) return state;
+			if (!current || !current.filesSelection) return state;
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
-					[sessionId]: { ...current, filesSelection: undefined, cloudReviewSelection: undefined, cloudReviewRepository: undefined, cloudReviewUi: undefined },
-				},
-			};
-		}),
-	setCloudReviewSelection: (sessionId, repository, selection) =>
-		set((state) => {
-			const current = inspectorState(state.inspectorSessions, sessionId);
-			const key = repository ?? "";
-			const previous = current.cloudReviewSelection?.[key];
-			if (previous?.scope === selection.scope && previous.commitSha === selection.commitSha) return state;
-			const cloudReviewUi = current.cloudReviewUi?.[key]?.pane
-				? { ...current.cloudReviewUi, [key]: { ...current.cloudReviewUi[key], pane: undefined } }
-				: current.cloudReviewUi;
-			return {
-				inspectorSessions: {
-					...state.inspectorSessions,
-					[sessionId]: { ...current, cloudReviewSelection: { ...current.cloudReviewSelection, [key]: selection }, cloudReviewUi },
-				},
-			};
-		}),
-	setCloudReviewRepository: (sessionId, cloudReviewRepository) =>
-		set((state) => {
-			const current = inspectorState(state.inspectorSessions, sessionId);
-			if ((current.cloudReviewRepository ?? "") === cloudReviewRepository) return state;
-			return {
-				inspectorSessions: {
-					...state.inspectorSessions,
-					[sessionId]: { ...current, cloudReviewRepository },
-				},
-			};
-		}),
-	setCloudReviewUi: (sessionId, repository, changes) =>
-		set((state) => {
-			const current = inspectorState(state.inspectorSessions, sessionId);
-			const key = repository ?? "";
-			const previous = current.cloudReviewUi?.[key];
-			if (previous && Object.entries(changes).every(([field, value]) => previous[field as keyof CloudReviewUiState] === value)) return state;
-			return {
-				inspectorSessions: {
-					...state.inspectorSessions,
-					[sessionId]: { ...current, cloudReviewUi: { ...current.cloudReviewUi, [key]: { ...previous, ...changes } } },
+					[sessionId]: { ...current, filesSelection: undefined },
 				},
 			};
 		}),
@@ -1501,14 +1402,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 			return { restartingProjectIds };
 		}),
 	setProjectCreationPending: (pending) => set({ projectCreationPending: pending }),
-	setAutoStartOrchestrator: (projectId, autoStart) =>
-		set((state) => {
-			if (state.autoStartOrchestratorProjectIds.has(projectId) === autoStart) return state;
-			const autoStartOrchestratorProjectIds = new Set(state.autoStartOrchestratorProjectIds);
-			if (autoStart) autoStartOrchestratorProjectIds.add(projectId);
-			else autoStartOrchestratorProjectIds.delete(projectId);
-			return { autoStartOrchestratorProjectIds };
-		}),
 	setProjectProvisioning: (projectId, provisioning, hostId) =>
 		set((state) => {
 			const provisioningProjectIds = new Set(state.provisioningProjectIds);
@@ -1612,7 +1505,6 @@ export const useUiStore = create<UiState>((set, get) => ({
 			? { chatMessageFocusRequest: null }
 			: state),
 	requestCreateProject: () => set((state) => ({ createProjectNonce: state.createProjectNonce + 1 })),
-	requestCreateCloudProject: () => set((state) => ({ createCloudProjectNonce: state.createCloudProjectNonce + 1 })),
 	requestCreateProjectFromPath: (path) =>
 		set((state) => ({ folderDropRequest: { path, nonce: (state.folderDropRequest?.nonce ?? 0) + 1 } })),
 	requestNewShellTerminal: () => set((state) => ({ newShellTerminalNonce: state.newShellTerminalNonce + 1 })),

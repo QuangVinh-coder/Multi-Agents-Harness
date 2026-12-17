@@ -15,12 +15,12 @@ const initialValues: ProjectSettingsDraft = {
 	autoReview: true, intakeEnabled: false, intakeRepo: "", intakeAssignee: "",
 };
 
-function setup(cloud: boolean, save = vi.fn().mockResolvedValue({}), values = initialValues, section: "general" | "agents" = "general", saveUnchanged = false) {
+function setup(save = vi.fn().mockResolvedValue({}), values = initialValues, section: "general" | "agents" = "general", saveUnchanged = false) {
 	const onSaveState = vi.fn();
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	const editor = (selectedSection: "general" | "agents") => <QueryClientProvider client={client}><TooltipProvider>
 		<ProjectSettingsEditor initialValues={values} section={selectedSection} saveUnchanged={saveUnchanged}
-			capabilities={{ workflow: true, sessionPrefix: !cloud, intake: !cloud, reviewer: true, requiredAgents: !cloud, requiredBranch: cloud, nameLimit: cloud ? 120 : 100, runtimeDefaults: cloud, attribution: true }}
+			capabilities={{ workflow: true, sessionPrefix: true, intake: true, reviewer: true, requiredAgents: true, requiredBranch: false, nameLimit: 100, attribution: true }}
 			details={[]} modelScope={() => ""} renderAgent={() => null} save={save} onSaveState={onSaveState} />
 	</TooltipProvider></QueryClientProvider>;
 	const view = render(editor(section));
@@ -33,11 +33,11 @@ async function edit(label: string, value: string) {
 	await userEvent.keyboard("{Enter}");
 }
 
-describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
+describe("ProjectSettingsEditor", () => {
 	it("keeps changed controls quiet during a successful autosave", async () => {
 		let finish!: (result: object) => void;
 		const save = vi.fn().mockReturnValue(new Promise<object>((resolve) => { finish = resolve; }));
-		const { onSaveState } = setup(cloud, save);
+		const { onSaveState } = setup(save);
 		await edit("Project name", "New name");
 		await userEvent.click(screen.getByRole("switch", { name: "Auto review PRs" }));
 		const nameRow = screen.getByTestId("setting-displayName");
@@ -54,7 +54,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 
 	it("does not mark a valid name invalid when a server failure uses validation wording", async () => {
 		const save = vi.fn().mockRejectedValue(new Error("Project name is required."));
-		const { onSaveState } = setup(cloud, save);
+		const { onSaveState } = setup(save);
 		await edit("Project name", "New name");
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Project name is required." })));
@@ -63,34 +63,9 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 		expect(screen.getByRole("textbox", { name: "Project name" })).not.toHaveAttribute("aria-invalid");
 	});
 
-	it("does not mark a valid branch invalid when a server failure uses validation wording", async () => {
-		if (!cloud) return;
-		const message = "Enter a project name of 1-120 characters and a default branch of 1-255 characters.";
-		const save = vi.fn().mockRejectedValue(new Error(message));
-		const { onSaveState } = setup(cloud, save);
-		await edit("Default branch", "develop");
-		fireEvent.submit(document.getElementById("project-settings-form")!);
-		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: message })));
-		await userEvent.click(screen.getByRole("button", { name: "Edit Default branch" }));
-		expect(screen.getByRole("textbox", { name: "Default branch" })).not.toHaveAttribute("aria-invalid");
-	});
-
-	it("marks a branch invalid when local validation rejects it", async () => {
-		if (!cloud) return;
-		const { save, onSaveState } = setup(cloud);
-		await edit("Default branch", "");
-		fireEvent.submit(document.getElementById("project-settings-form")!);
-		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Enter a project name of 1-120 characters and a default branch of 1-255 characters." })));
-		expect(save).not.toHaveBeenCalled();
-		await userEvent.click(screen.getByRole("button", { name: "Edit Default branch" }));
-		const branch = screen.getByRole("textbox", { name: "Default branch" });
-		expect(branch).toHaveAttribute("aria-invalid", "true");
-		expect(branch).toHaveAttribute("aria-describedby", "setting-defaultBranch-feedback");
-	});
-
 	it("marks changed controls unsaved after a refused write, then clears feedback on retry and reopen", async () => {
 		const save = vi.fn().mockRejectedValueOnce(new Error("Save rejected")).mockResolvedValue({});
-		const { onSaveState, unmount } = setup(cloud, save);
+		const { onSaveState, unmount } = setup(save);
 		await edit("Project name", "Draft name");
 		await userEvent.click(screen.getByRole("switch", { name: "Auto review PRs" }));
 		fireEvent.submit(document.getElementById("project-settings-form")!);
@@ -102,7 +77,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "saved", dirty: false, error: undefined })));
 		expect(screen.queryByText(/Unsaved changes.*Save rejected/)).not.toBeInTheDocument();
 		unmount();
-		setup(cloud, save, { ...initialValues, displayName: "Draft name", autoReview: false });
+		setup(save, { ...initialValues, displayName: "Draft name", autoReview: false });
 		expect(screen.getByText("Draft name")).toBeInTheDocument();
 		expect(screen.getByRole("switch", { name: "Auto review PRs" })).not.toBeChecked();
 		expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
@@ -110,7 +85,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 
 	it("marks a refused attribution toggle unsaved", async () => {
 		const save = vi.fn().mockRejectedValue(new Error("Save rejected"));
-		const { onSaveState } = setup(cloud, save);
+		const { onSaveState } = setup(save);
 		await userEvent.click(screen.getByRole("switch", { name: "Credit Orchestrator on commits" }));
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Save rejected" })));
@@ -121,21 +96,20 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 
 	it("reopens with saved values after a refused change", async () => {
 		const save = vi.fn().mockRejectedValue(new Error("Save rejected"));
-		const { onSaveState, unmount } = setup(cloud, save);
+		const { onSaveState, unmount } = setup(save);
 		await userEvent.click(screen.getByRole("switch", { name: "Auto review PRs" }));
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed" })));
 		expect(within(screen.getByTestId("setting-autoReview")).getByText(/Unsaved changes.*Save rejected/)).toBeInTheDocument();
 		unmount();
-		setup(cloud);
+		setup();
 		expect(screen.getByRole("switch", { name: "Auto review PRs" })).toBeChecked();
 		expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
 	});
 
 	it("lets an unrelated setting save when an existing local project has no orchestrator agent", async () => {
-		if (cloud) return;
 		const save = vi.fn().mockResolvedValue({});
-		const { onSaveState } = setup(cloud, save, { ...initialValues, orchestratorAgent: "" });
+		const { onSaveState } = setup(save, { ...initialValues, orchestratorAgent: "" });
 		await userEvent.click(screen.getByRole("switch", { name: "Auto review PRs" }));
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
@@ -143,18 +117,16 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 	});
 
 	it("still requires missing agents on an explicit Agents-page save", async () => {
-		if (cloud) return;
 		const save = vi.fn().mockResolvedValue({});
-		const { onSaveState } = setup(cloud, save, { ...initialValues, orchestratorAgent: "" }, "agents", true);
+		const { onSaveState } = setup(save, { ...initialValues, orchestratorAgent: "" }, "agents", true);
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Worker and orchestrator agents are required." })));
 		expect(save).not.toHaveBeenCalled();
 	});
 
 	it("retries a validation-refused draft when changing sections makes it valid", async () => {
-		if (cloud) return;
 		const save = vi.fn().mockResolvedValue({});
-		const { onSaveState, setSection } = setup(cloud, save, { ...initialValues, orchestratorAgent: "" }, "agents", true);
+		const { onSaveState, setSection } = setup(save, { ...initialValues, orchestratorAgent: "" }, "agents", true);
 		await userEvent.click(screen.getByRole("button", { name: "Worker approval" }));
 		await userEvent.click(screen.getByRole("menuitem", { name: "Accept edits" }));
 		fireEvent.submit(document.getElementById("project-settings-form")!);
@@ -167,7 +139,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 
 	it("retries a refused draft after another edit returns to the same value", async () => {
 		const save = vi.fn().mockRejectedValueOnce(new Error("Write failed")).mockResolvedValue({});
-		const { onSaveState } = setup(cloud, save);
+		const { onSaveState } = setup(save);
 		await edit("Project name", "Draft B");
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Write failed" })));
@@ -180,7 +152,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 
 	it("does not automatically retry a server-refused draft on another section", async () => {
 		const save = vi.fn().mockRejectedValue(new Error("Write failed"));
-		const { onSaveState, setSection } = setup(cloud, save);
+		const { onSaveState, setSection } = setup(save);
 		await edit("Project name", "Draft name");
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Write failed" })));
@@ -191,10 +163,10 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 	});
 
 	it("uses the same inline fields and autosave, with supported workflow fields", async () => {
-		const { save } = setup(cloud);
+		const { save } = setup();
 		expect(screen.getByRole("button", { name: "Edit Project name" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Default branch" })).toBeInTheDocument();
-		expect(Boolean(screen.queryByRole("button", { name: "Edit Session prefix" }))).toBe(!cloud);
+		expect(screen.getByRole("button", { name: "Edit Session prefix" })).toBeInTheDocument();
 		await edit("Project name", "Renamed project");
 		await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
 		expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ displayName: "Renamed project", defaultBranch: "main" }), initialValues);
@@ -204,7 +176,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 	});
 
 	it("validates a blank name and recovers after editing without a write", async () => {
-		const { save, onSaveState } = setup(cloud);
+		const { save, onSaveState } = setup();
 		await edit("Project name", "   ");
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(onSaveState).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "failed", error: "Project name is required." })));
@@ -225,7 +197,7 @@ describe.each([false, true])("shared settings page, Cloud=%s", (cloud) => {
 	it("waits for writes, retains failed drafts and retries without duplicate autosaves", async () => {
 		let reject!: (error: Error) => void;
 		const save = vi.fn().mockReturnValue(new Promise((_resolve, fail) => { reject = fail; }));
-		const { onSaveState } = setup(cloud, save);
+		const { onSaveState } = setup(save);
 		await edit("Project name", "Pending name");
 		fireEvent.submit(document.getElementById("project-settings-form")!);
 		await waitFor(() => expect(save).toHaveBeenCalledTimes(1));

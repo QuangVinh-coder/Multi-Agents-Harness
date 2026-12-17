@@ -2,8 +2,6 @@ import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { useRestoreFocusOnClose } from "../hooks/useRestoreFocusOnClose";
-import { describeCloudError, type CloudErrorCopy } from "../lib/cloud-error-copy";
-import { CloudErrorDetails } from "./CloudErrorDetails";
 import { Button } from "./ui/button";
 import {
 	Dialog,
@@ -25,7 +23,9 @@ const TITLE_KEY = {
 	quit: "files.quitDirtyTitle",
 } as const satisfies Record<DirtyFileIntent, string>;
 
-// Save, Discard or Cancel for edited Cloud files. Same frame as ConfirmDialog,
+export type DirtyFileSaveError = { summary: string; detail?: string; retryable?: boolean };
+
+// Save, Discard or Cancel for edited files. Same frame as ConfirmDialog,
 // with a third action. Cancel takes focus first, so a repeated ⌘W or Return
 // from the control that opened it can never throw the edits away.
 export function DirtyFileCloseDialog({ paths, intent = "close", onCancel, onDiscard, onSave }: {
@@ -35,11 +35,11 @@ export function DirtyFileCloseDialog({ paths, intent = "close", onCancel, onDisc
 	onCancel: () => void;
 	onDiscard: () => void;
 	/** Saves every file; resolves true, or the failure that kept a file unsaved. */
-	onSave: () => Promise<true | CloudErrorCopy>;
+	onSave: () => Promise<true | DirtyFileSaveError>;
 }) {
 	const { t } = useTranslation();
 	const [saving, setSaving] = useState(false);
-	const [failure, setFailure] = useState<CloudErrorCopy | null>(null);
+	const [failure, setFailure] = useState<DirtyFileSaveError | null>(null);
 	const savingRef = useRef(false);
 	const cancelRef = useRef<HTMLButtonElement>(null);
 	const restoreFocus = useRestoreFocusOnClose(true);
@@ -73,7 +73,14 @@ export function DirtyFileCloseDialog({ paths, intent = "close", onCancel, onDisc
 					{failure ? (
 						<div role="alert" className="flex flex-col gap-1 text-caption leading-4 text-error">
 							<p>{failure.summary}</p>
-							<CloudErrorDetails detail={failure.detail} />
+							{failure.detail ? (
+								<details className="w-full text-left text-xs text-muted-foreground">
+									<summary className="cursor-pointer select-none">{t("cloudError.details", { defaultValue: "Details" })}</summary>
+									<pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-2 font-mono text-xs select-text">
+										{failure.detail}
+									</pre>
+								</details>
+							) : null}
 						</div>
 					) : null}
 				</div>
@@ -90,7 +97,7 @@ export function DirtyFileCloseDialog({ paths, intent = "close", onCancel, onDisc
 						const result = await onSave();
 						if (result !== true) setFailure(result);
 					} catch (error) {
-						setFailure(describeCloudError(error, t, t("files.closeDirtySaveFailed")));
+						setFailure({ summary: error instanceof Error && error.message ? error.message : t("files.closeDirtySaveFailed") });
 					} finally {
 						savingRef.current = false;
 						setSaving(false);

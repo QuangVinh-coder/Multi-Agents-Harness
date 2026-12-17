@@ -1,9 +1,8 @@
 import type { ProjectSource } from "@aoagents/product-ui";
 import { useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
-import { AlertTriangle, Cloud, Folder, Folders, FolderOpen, GitFork, MessageSquarePlus, Star } from "@/components/app-icons";
+import { AlertTriangle, Folder, Folders, FolderOpen, GitFork, MessageSquarePlus, Star } from "@/components/app-icons";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useCloudGate } from "../hooks/useCloudGate";
 import { useSystemRequirementsGate } from "../hooks/useSystemRequirementsGate";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import { aoBridge } from "../lib/bridge";
@@ -31,7 +30,6 @@ import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
 import { useEdgeFadeRef } from "../hooks/useEdgeFade";
-import { ReengageNudge } from "./nudges/Nudges";
 
 /**
  * Home landing layout contracts (do not regress without explicit design sign-off):
@@ -39,9 +37,7 @@ import { ReengageNudge } from "./nudges/Nudges";
  * - "Star us" is a quiet text link with dashed underline on hover — NOT a
  *   filled button / accent pill / bordered card.
  * - Primary actions are always a 2×2 grid. The fourth cell is the
- *   standalone-agent action, or New cloud project when Developer Mode and
- *   Cloud are both enabled (standalone stays reachable from the sidebar's
- *   Scratchpad "+"). Never add a fifth row. Connect Mobile is settings-only.
+ *   standalone-agent action. Never add a fifth row. Connect Mobile is settings-only.
  * - Recent rows use shared {@link NavRowHighlight} (same as sidebar), not a
  *   flat `hover:bg-interactive-hover` wash.
  * - One heading ({@link HOME_SECTION_TITLE_CLASS}) above the grid: Get started
@@ -164,13 +160,12 @@ function HomePageContent() {
 	const { cloneProject, createProject, daemonStatus, initializeProjectRepository, workspaceStartupState } =
 		useShell();
 	const { blocked: requirementsBlocked } = useSystemRequirementsGate();
-	const { cloudEnabled } = useCloudGate();
 	const workspaceQuery = useWorkspaceQuery();
-	const [sourceSignal, setSourceSignal] = useState<{ source: ProjectSource | "cloud"; nonce: number } | null>(null);
+	const [sourceSignal, setSourceSignal] = useState<{ source: ProjectSource; nonce: number } | null>(null);
 	const projects = workspaceQuery.data ?? [];
 	const recentProjects = useMemo(
 		() =>
-			sortProjectsByActivity(projects.filter((project) => project.kind !== STANDALONE_PROJECT_KIND && !project.standaloneAgent)).slice(
+			sortProjectsByActivity(projects.filter((project) => project.kind !== STANDALONE_PROJECT_KIND)).slice(
 				0,
 				RECENT_PROJECT_LIMIT,
 			),
@@ -194,7 +189,7 @@ function HomePageContent() {
 	}, [showStartup]);
 	if (showStartup) return <DaemonStartupLoader />;
 
-	const requestSource = (source: ProjectSource | "cloud") => {
+	const requestSource = (source: ProjectSource) => {
 		setSourceSignal({ source, nonce: Date.now() });
 	};
 
@@ -249,23 +244,12 @@ function HomePageContent() {
 								label={t("createProject.addWorkspace")}
 								onClick={() => requestSource("workspace")}
 							/>
-							{/* Cloud is on for everyone a control plane is configured for. */}
-							{cloudEnabled ? (
-								<HomeActionCard
-									icon={<Cloud />}
-									label={t("createProject.cloudTitle")}
-									onClick={() => requestSource("cloud")}
-								/>
-							) : (
-								<HomeActionCard
-									icon={<MessageSquarePlus />}
-									label={t("home.newStandaloneAgent")}
-									onClick={() => requestNewTask(STANDALONE_WORKSPACE_ID)}
-								/>
-							)}
+							<HomeActionCard
+								icon={<MessageSquarePlus />}
+								label={t("home.newStandaloneAgent")}
+								onClick={() => requestNewTask(STANDALONE_WORKSPACE_ID)}
+							/>
 						</div>
-
-						<ReengageNudge />
 
 						{/* Same section as the grid so the gap matches the grid's gap-3. */}
 						{recentProjects.length > 0 && (

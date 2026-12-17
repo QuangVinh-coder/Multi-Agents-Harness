@@ -1,10 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { artifactFileIcon } from "./artifact-file-icon";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { isInlineArtifactUrl } from "../../shared/agent-page-url";
-import { cloudArtifactFileUrl, useCloudArtifactAccess, usePinnedArtifactUrl } from "../hooks/useCloudArtifacts";
-import { CLOUD_TEXT_ARTIFACT, CloudArtifactAccessError, sessionArtifactFileQueryOptions } from "../hooks/useSessionWorkspaceFiles";
+import { sessionArtifactFileQueryOptions } from "../hooks/useSessionWorkspaceFiles";
 import { artifactContentUrl } from "../lib/artifact-content-url";
 import { fileMediaKind, mediaCrossOrigin } from "../lib/file-media";
 import type { ArtifactRow } from "../lib/artifacts";
@@ -16,8 +15,7 @@ import { cn } from "../lib/utils";
 import { MarkdownFileView } from "./markdown/MarkdownFileView";
 import { PdfPreview } from "./PdfPreview";
 import { TableFileView } from "./TableFileView";
-import { CloudArtifactFrame } from "./CloudArtifactFrame";
-import { cloudCpFetch } from "../lib/cloud-cp/renderer-client";
+import { PanelMessage, RetryButton } from "./WorkspaceDiffView";
 import { useDownscaledImage } from "../lib/downscaled-image";
 import { LOCAL_HOST } from "../lib/hosts";
 
@@ -27,19 +25,71 @@ const MARKDOWN_PAGE_WIDTH = 700;
 
 const PLAIN_TEXT = /\.(?:txt|json|jsonl|yaml|yml|toml|ini|conf|log|xml|css|js|jsx|ts|tsx|sql|sh|py|go|rs|diff|patch)$/i;
 
-/** Gallery previews load near the viewport; local pages keep the isolated inline origin, Cloud and remote pages an opaque sandbox. */
+/**
+ * A remote host's HTML artifact, framed from that host's loopback proxy
+ * artifact origin, checked with a GET whose body is dropped. The proxy drops
+ * the host's own sandbox policy for its preview origins, so this frame's
+ * sandbox keeps the page in an opaque origin.
+ */
+export function HostArtifactFrame({ title, url, onThumbnailState, thumbnail, zoom = 1 }: {
+	title: string;
+	url: string;
+	/** A thumbnail's state: loading until the file's status is known and its page has loaded, failed while it shows the fallback, ready once the page is drawn. */
+	onThumbnailState?: (state: "loading" | "failed" | "ready") => void;
+	/** Scale only the page; gallery fallbacks keep the card's normal size. */
+	thumbnail?: { width: number; height?: number; fallback: ReactNode };
+	/** The artifact viewer's zoom, 1 at fit. */
+	zoom?: number;
+}) {
+	const { t } = useTranslation();
+	// The URL whose page has finished loading, so a new URL starts over.
+	const [loadedUrl, setLoadedUrl] = useState<string>();
+	const status = useQuery({
+		queryKey: ["host-artifact-status", url],
+		queryFn: async ({ signal }) => {
+			// A host's file route answers GET only (a HEAD gets 405): the body is dropped once the status is in.
+			const response = await fetch(url, { cache: "no-store", signal });
+			await response.body?.cancel().catch(() => undefined);
+			return response.status;
+		},
+		retry: false,
+	});
+	const thumbnailState = !thumbnail ? undefined : status.isPending ? "loading" : status.isError || (status.data !== undefined && status.data >= 400) ? "failed" : loadedUrl === url ? "ready" : "loading";
+	useEffect(() => {
+		if (thumbnailState) onThumbnailState?.(thumbnailState);
+	}, [thumbnailState, onThumbnailState]);
+	if (thumbnail && (status.isPending || status.isError || (status.data !== undefined && status.data >= 400))) return thumbnail.fallback;
+	if (status.isPending) return <PanelMessage>{t("files.loading")}</PanelMessage>;
+	if (status.data === 404) return <PanelMessage>{t("artifacts.unavailable")}</PanelMessage>;
+	if (status.isError || (status.data !== undefined && status.data >= 400)) {
+		return <PanelMessage action={<RetryButton onClick={() => void status.refetch()} />}>{t("artifacts.accessError")}</PanelMessage>;
+	}
+	return (
+		<iframe
+			className={thumbnail ? "absolute left-0 top-0 origin-top-left border-0 bg-white" : "block h-full w-full border-0 bg-white"}
+			style={thumbnail
+				? { width: 1000, height: thumbnail.height ?? 625, transform: `scale(${thumbnail.width / 1000})` }
+				: zoom !== 1 ? { width: `${100 / zoom}%`, height: `${100 / zoom}%`, transform: `scale(${zoom})`, transformOrigin: "0 0" } : undefined}
+			referrerPolicy="no-referrer"
+			sandbox="allow-scripts allow-forms"
+			src={url}
+			title={title}
+			onLoad={() => setLoadedUrl(url)}
+		/>
+	);
+}
+
+/** Gallery previews load near the viewport; local pages keep the isolated inline origin, remote pages an opaque sandbox. */
 export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_HEIGHT }: { row: ArtifactRow; previewLive?: boolean; /** Layout height of an HTML page, for tiles taller than 16:10. */ pageHeight?: number }) {
 	const { t } = useTranslation();
 	const container = useRef<HTMLSpanElement>(null);
 	const [visible, setVisible] = useState(false);
 	const [width, setWidth] = useState(0);
 	const [failed, setFailed] = useState(false);
-	// A Cloud page's frame, by the URL it reported for: a frame for another URL is still loading.
+	// A remote page's frame, by the URL it reported for: a frame for another URL is still loading.
 	const [frame, setFrame] = useState<{ url?: string; state: "loading" | "failed" | "ready" }>({ state: "loading" });
-	const cloud = Boolean(row.cloud);
-	// Another host's page has no inline origin here: it is framed, sandboxed, from its proxy's artifact origin, as a Cloud page is.
-	const remote = !cloud && Boolean(row.hostId && row.hostId !== LOCAL_HOST);
-	const framed = cloud || remote;
+	// Another host's page has no inline origin here: it is framed, sandboxed, from its proxy's artifact origin.
+	const remote = Boolean(row.hostId && row.hostId !== LOCAL_HOST);
 	const imagePath = isRasterImagePath(row.path) || isSvgPath(row.path);
 	const plainText = PLAIN_TEXT.test(row.path);
 	const table = isDelimitedTextPath(row.path);
@@ -47,19 +97,15 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 	const isMarkdown = row.kind === "markdown" || isMarkdownPreviewPath(row.path);
 	const textPreview = isMarkdown || plainText || table || mermaid;
 	const pdfPath = /\.pdf$/i.test(row.path);
-	const cloudPreviewable = imagePath || (row.kind === "html" || pdfPath ? previewLive : textPreview && CLOUD_TEXT_ARTIFACT.test(row.path));
-	const access = useCloudArtifactAccess({ id: row.sessionId, cloud: row.cloud }, cloud && visible && cloudPreviewable);
-	const rawUrl = cloud ? access.data ? cloudArtifactFileUrl(access.data, row.path, row.updatedAt) : undefined : row.rawUrl;
-	const contentUrl = artifactContentUrl(row.sessionId, row.path, rawUrl);
+	const contentUrl = artifactContentUrl(row.sessionId, row.path, row.rawUrl);
 	const page = previewLive && row.kind === "html"
-		? framed ? contentUrl : row.inlineUrl && isInlineArtifactUrl(row.inlineUrl) ? row.inlineUrl : undefined
+		? remote ? contentUrl : row.inlineUrl && isInlineArtifactUrl(row.inlineUrl) ? row.inlineUrl : undefined
 		: undefined;
 	const image = imagePath ? contentUrl : undefined;
 	// A local photo or screenshot shows a small copy: the original is decoded once, off the main
-	// thread, rather than in full by every card each time it scrolls into view. An SVG stays
-	// vector, and a Cloud image is shown as it is served.
-	const smallImage = useDownscaledImage(visible && !cloud && image && isRasterImagePath(row.path) ? image : undefined, row.updatedAt);
-	const downscaling = visible && !cloud && Boolean(image) && isRasterImagePath(row.path) && smallImage === undefined;
+	// thread, rather than in full by every card each time it scrolls into view. An SVG stays vector.
+	const smallImage = useDownscaledImage(visible && image && isRasterImagePath(row.path) ? image : undefined, row.updatedAt);
+	const downscaling = visible && Boolean(image) && isRasterImagePath(row.path) && smallImage === undefined;
 	const imageSrc = smallImage && smallImage !== "failed" ? smallImage : image;
 	// A cross-origin iframe fires load even for a 404 JSON response, so the readable artifact
 	// route is checked before the page is framed, without keeping the HTML. The answer is kept
@@ -75,23 +121,20 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 			if (response.status === 404 || response.status === 410) return false;
 			throw new Error(`artifact page check failed: ${response.status}`);
 		},
-		enabled: !framed && visible && Boolean(page) && Boolean(contentUrl),
+		enabled: !remote && visible && Boolean(page) && Boolean(contentUrl),
 		staleTime: Infinity,
 		gcTime: 10 * 60_000,
 		retry: false,
 	});
-	const pageAvailable = !framed && page && contentUrl ? (pageCheck.isError ? false : pageCheck.data) : undefined;
+	const pageAvailable = !remote && page && contentUrl ? (pageCheck.isError ? false : pageCheck.data) : undefined;
 	const onFrameState = useCallback((state: "loading" | "failed" | "ready") => setFrame({ url: page, state }), [page]);
-	const frameState = framed && page ? (frame.url === page ? frame.state : "loading") : undefined;
+	const frameState = remote && page ? (frame.url === page ? frame.state : "loading") : undefined;
 	// A local video shows the frame Chromium paints after a metadata preload,
 	// which reads only the ranges it needs rather than the whole file.
-	const video = !cloud && fileMediaKind(row.path) === "video" ? contentUrl : undefined;
-	// A cloud PDF card keeps the link it loaded with, so an access renewal does
-	// not download and parse the whole file again.
-	const pinnedPdf = usePinnedArtifactUrl(cloud && pdfPath ? access.data : undefined, cloud && pdfPath ? row.path : undefined, row.updatedAt);
-	const pdf = previewLive && pdfPath ? cloud ? pinnedPdf.url : contentUrl : undefined;
-	const readText = visible && Boolean(contentUrl) && textPreview && (!cloud || (cloudPreviewable && !imagePath));
-	const fileOptions = sessionArtifactFileQueryOptions(row.sessionId, row.path, rawUrl, undefined, cloud);
+	const video = fileMediaKind(row.path) === "video" ? contentUrl : undefined;
+	const pdf = previewLive && pdfPath ? contentUrl : undefined;
+	const readText = visible && Boolean(contentUrl) && textPreview;
+	const fileOptions = sessionArtifactFileQueryOptions(row.sessionId, row.path, row.rawUrl);
 	const file = useQuery({
 		...fileOptions,
 		queryKey: [...fileOptions.queryKey, row.updatedAt],
@@ -100,35 +143,6 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 		gcTime: 10 * 60_000,
 		retry: false,
 	});
-	const checkImage = cloud && visible && imagePath && Boolean(rawUrl);
-	const imageStatus = useQuery({
-		queryKey: ["cloud-artifact-status", rawUrl ?? ""],
-		queryFn: async () => (await cloudCpFetch(rawUrl ?? "", { method: "HEAD" })).status,
-		enabled: checkImage,
-		staleTime: Infinity,
-		retry: false,
-	});
-	const refusalKey = JSON.stringify([row.cloud?.orgId, row.sessionId, row.path, row.updatedAt]);
-	const refusal = useRef({ key: refusalKey, refreshed: false });
-	const refreshAccess = useCallback(() => {
-		if (refusal.current.key !== refusalKey) refusal.current = { key: refusalKey, refreshed: false };
-		if (refusal.current.refreshed) return;
-		refusal.current.refreshed = true;
-		void access.refetch({ cancelRefetch: false });
-	}, [access.refetch, refusalKey]);
-	const accessGranted = useCallback(() => {
-		refusal.current = { key: refusalKey, refreshed: false };
-	}, [refusalKey]);
-	useEffect(() => {
-		if (!readText) return;
-		if (file.error instanceof CloudArtifactAccessError) refreshAccess();
-		else if (file.isSuccess) accessGranted();
-	}, [readText, file.error, file.isSuccess, file.dataUpdatedAt, refreshAccess, accessGranted]);
-	useEffect(() => {
-		if (!checkImage) return;
-		if (imageStatus.data === 401 || imageStatus.data === 403) refreshAccess();
-		else if (imageStatus.data !== undefined && imageStatus.data >= 200 && imageStatus.data < 400) accessGranted();
-	}, [checkImage, imageStatus.data, imageStatus.dataUpdatedAt, refreshAccess, accessGranted]);
 	useEffect(() => setFailed(false), [contentUrl, pdf]);
 	useLayoutEffect(() => {
 		const element = container.current;
@@ -157,16 +171,14 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 	const preview = isMarkdown ? stripMarkdownFrontmatter(content) : content;
 	const text = plainText && content.trim() ? content.slice(0, 4000) : "";
 	const Icon = artifactFileIcon(row);
-	const accessPending = cloud && cloudPreviewable && !access.data && access.fetchStatus === "fetching";
-	const imagePending = checkImage && imageStatus.isPending;
-	const unavailable = failed || access.isError || (readText && file.isError) || (checkImage && (imageStatus.isError || (imageStatus.data !== undefined && imageStatus.data >= 400)))
-		|| (cloud && !cloudPreviewable) || pageAvailable === false || (page && !contentUrl) || (textPreview && !contentUrl)
+	const unavailable = failed || (readText && file.isError)
+		|| pageAvailable === false || (page && !contentUrl) || (textPreview && !contentUrl)
 		|| (!page && !image && !video && !pdf && !textPreview)
 		|| (file.isSuccess && textPreview && !preview.trim());
-	// A preview that failed to load for a reason that may pass (the network, an expired access link, a read error).
-	const loadFailed = failed || access.isError || (!framed && Boolean(page) && pageCheck.isError) || (readText && file.isError) || (checkImage && (imageStatus.isError || (imageStatus.data !== undefined && imageStatus.data >= 400))) || frameState === "failed";
+	// A preview that failed to load for a reason that may pass (the network, a read error).
+	const loadFailed = failed || (!remote && Boolean(page) && pageCheck.isError) || (readText && file.isError) || frameState === "failed";
 	// What a snapshot of this card may wait for: the preview drawn, nothing worth drawing for good, or a failure to try again later.
-	const previewState = accessPending || imagePending || downscaling || !visible || (readText && file.isPending) || (page && !framed && pageAvailable === undefined) || frameState === "loading"
+	const previewState = downscaling || !visible || (readText && file.isPending) || (page && !remote && pageAvailable === undefined) || frameState === "loading"
 		? "loading"
 		: loadFailed ? "error" : unavailable ? "unavailable" : "content";
 	const placeholder = (
@@ -176,17 +188,14 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 	);
 	return (
 		<span inert ref={container} data-preview-state={previewState} className={cn("pointer-events-none absolute inset-0 block overflow-hidden", isMarkdown || plainText ? "ao-document-surface" : "bg-[var(--solid-muted,var(--muted))]")} aria-hidden="true">
-			{accessPending || imagePending || unavailable ? placeholder : !visible || downscaling ? null : image ? (
+			{unavailable ? placeholder : !visible || downscaling ? null : image ? (
 				<img src={imageSrc} alt="" decoding="async" loading="lazy" onError={() => setFailed(true)} className="h-full w-full object-cover object-top" />
 			) : video ? (
 				<video crossOrigin={mediaCrossOrigin(video)} muted onError={() => setFailed(true)} playsInline preload="metadata" src={video} tabIndex={-1} className="h-full w-full object-cover object-top" />
 			) : page ? (
-				framed ? (
-					<CloudArtifactFrame
-						onAccessGranted={cloud ? accessGranted : undefined}
-						onAccessRefused={cloud ? refreshAccess : undefined}
+				remote ? (
+					<HostArtifactFrame
 						onThumbnailState={onFrameState}
-						source={cloud ? "cloud" : "host"}
 						thumbnail={{ width, height: pageHeight, fallback: placeholder }}
 						title={row.name}
 						url={page}
@@ -204,13 +213,7 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 				) : null
 			) : pdf ? (
 				<div className="flex h-full min-h-0 flex-col overflow-hidden">
-					{/* A cloud file's URL already carries its version. */}
-					<PdfPreview cloud={cloud} firstPageOnly onError={() => {
-						setFailed(true);
-						if (!cloud) return;
-						pinnedPdf.repin();
-						refreshAccess();
-					}} path={row.path} src={cloud ? pdf : `${pdf}${pdf.includes("?") ? "&" : "?"}v=${encodeURIComponent(row.updatedAt)}`} />
+					<PdfPreview firstPageOnly onError={() => setFailed(true)} path={row.path} src={`${pdf}${pdf.includes("?") ? "&" : "?"}v=${encodeURIComponent(row.updatedAt)}`} />
 				</div>
 			) : table ? (
 				<TableFileView content={content.slice(0, 4000)} path={row.path} />
@@ -224,7 +227,7 @@ export function ArtifactThumbnail({ row, previewLive = true, pageHeight = PAGE_H
 					style={{ width: MARKDOWN_PAGE_WIDTH, height: PAGE_HEIGHT, transform: `scale(${width / MARKDOWN_PAGE_WIDTH})` }}
 				>
 					<MarkdownFileView
-						artifactOrigin={cloud ? access.data?.replace(/\/+$/, "") : contentUrl ? new URL(rawUrl ?? contentUrl).origin : undefined}
+						artifactOrigin={contentUrl ? new URL(row.rawUrl ?? contentUrl).origin : undefined}
 						content={content}
 						filePath={row.path}
 						presentation="thumbnail"

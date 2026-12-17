@@ -7,11 +7,9 @@ import { ChatLinkProvider, ChatMarkdown } from "./ChatMarkdown";
 import { MarkdownFrontmatterPreview } from "./MarkdownFrontmatterPreview";
 import type { MarkdownFilePreviewSource } from "../../lib/markdown-file-preview";
 
-const { getMock, hostGet, cloudGet, cloudState } = vi.hoisted(() => ({
+const { getMock, hostGet } = vi.hoisted(() => ({
 	getMock: vi.fn(),
 	hostGet: vi.fn(),
-	cloudGet: vi.fn(),
-	cloudState: { ready: true, baseUrl: "https://cloud.example.test" },
 }));
 
 vi.mock("../../lib/api-client", () => ({
@@ -21,15 +19,6 @@ vi.mock("../../lib/api-client", () => ({
 
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: (hostId?: string) => ({ GET: hostId ? hostGet : getMock }),
-}));
-
-vi.mock("../../hooks/useCloudCp", () => ({
-	useCloudCp: () => ({
-		client: { getWorkspaceReviewFile: cloudGet },
-		ready: cloudState.ready,
-		baseUrl: cloudState.baseUrl,
-		userId: "user-1",
-	}),
 }));
 
 function renderWithQuery(children: ReactNode) {
@@ -55,9 +44,6 @@ describe("MarkdownFrontmatterPreview", () => {
 	beforeEach(() => {
 		getMock.mockReset();
 		hostGet.mockReset();
-		cloudGet.mockReset();
-		cloudState.ready = true;
-		cloudState.baseUrl = "https://cloud.example.test";
 	});
 
 	it("shows name and description as text and does not render metadata HTML", async () => {
@@ -76,20 +62,6 @@ describe("MarkdownFrontmatterPreview", () => {
 		renderCard("docs/check.md", { kind: "workspace", sessionId: "sess-1", hostId: "host-a" });
 		expect(await screen.findByText("Deployment checklist")).toBeInTheDocument();
 		expect(hostGet).toHaveBeenCalled();
-		expect(getMock).not.toHaveBeenCalled();
-		expect(cloudGet).not.toHaveBeenCalled();
-	});
-
-	it("routes a cloud read through the cloud workspace file", async () => {
-		cloudGet.mockResolvedValue({ content: doc, binary: false, deleted: false });
-		renderCard("docs/check.md", { kind: "cloud", orgId: "org-1", sessionId: "sess-1" });
-		expect(await screen.findByText("Steps to verify a build before deployment.")).toBeInTheDocument();
-		expect(cloudGet).toHaveBeenCalledWith(
-			"org-1",
-			"sess-1",
-			{ path: "docs/check.md", scope: "combined" },
-			expect.objectContaining({ signal: expect.any(AbortSignal) }),
-		);
 		expect(getMock).not.toHaveBeenCalled();
 	});
 
@@ -122,26 +94,6 @@ describe("MarkdownFrontmatterPreview", () => {
 		renderCard("/home/user/.ao/artifacts/sess-1/report.md", { kind: "workspace", sessionId: "sess-1" });
 		expect(await screen.findByText("Unable to load this file.")).toBeInTheDocument();
 		expect(getMock).not.toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/workspace/file", expect.anything());
-	});
-
-	it("reads a cloud sibling repository through a scoped client", async () => {
-		cloudGet.mockResolvedValue({ content: doc, binary: false, deleted: false });
-		renderCard("../second-repo/docs/check.md", { kind: "cloud", orgId: "org-1", sessionId: "sess-1" });
-		expect(await screen.findByText("Deployment checklist")).toBeInTheDocument();
-		expect(cloudGet).toHaveBeenCalledWith(
-			"org-1",
-			"sess-1",
-			{ path: "docs/check.md", scope: "combined" },
-			expect.objectContaining({ repository: "second-repo" }),
-		);
-	});
-
-	it("does not fetch and shows loading while cloud is not ready", () => {
-		cloudState.ready = false;
-		renderCard("docs/check.md", { kind: "cloud", orgId: "org-1", sessionId: "sess-1" });
-		expect(screen.getByLabelText("Loading file preview")).toBeInTheDocument();
-		expect(screen.queryByText("Unable to load this file.")).not.toBeInTheDocument();
-		expect(cloudGet).not.toHaveBeenCalled();
 	});
 
 	it("shows a file failure without another file's metadata", async () => {
@@ -267,8 +219,6 @@ describe("markdown link hover", () => {
 	beforeEach(() => {
 		getMock.mockReset();
 		hostGet.mockReset();
-		cloudGet.mockReset();
-		cloudState.ready = true;
 	});
 
 	function renderLinks(text: string, source?: MarkdownFilePreviewSource) {

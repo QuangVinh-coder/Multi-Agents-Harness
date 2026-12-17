@@ -93,7 +93,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 	const fullAutoQuery = useHarnessFullAuto(projectId);
 	const { start, stop } = useHarnessFullAutoMutations(projectId);
 	const roleConfigsQuery = useHarnessRoleConfigs({ enabled: Boolean(projectId) });
-	const workspaceQuery = useWorkspaceQuery({ includeCloud: false, enabled: Boolean(projectId) });
+	const workspaceQuery = useWorkspaceQuery({ enabled: Boolean(projectId) });
 	const grantsQuery = useHarnessGrants(Boolean(projectId));
 
 	const projectSessions = useMemo(() => {

@@ -46,8 +46,8 @@ export function useDiffThreads({ enabled, hostId, session, showResolved, target 
 	showResolved: boolean;
 	target: ReviewTarget;
 }): DiffThreads {
-	const on = enabled && session !== undefined && !session.cloud;
-	const query = useSessionScmSummary(session?.id, on, undefined, false, hostId);
+	const on = enabled && session !== undefined;
+	const query = useSessionScmSummary(session?.id, on, hostId);
 	const prs = on ? query.data?.prs : undefined;
 	const [resolvedHere, setResolvedHere] = useState<ReadonlySet<string>>(() => new Set());
 	const [added, setAdded] = useState<ReadonlySet<string>>(() => new Set());

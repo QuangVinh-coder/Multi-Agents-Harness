@@ -1,7 +1,7 @@
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { OrchestratorStartingChat } from "./chat/OrchestratorStartingChat";
 import { HarnessFullAutoButton } from "./HarnessFullAutoButton";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -11,9 +11,8 @@ import {
 	largestSession,
 	type ChipTone,
 } from "@aoagents/product-ui";
-import { AlertTriangle, Archive, LogOut, RotateCw } from "@/components/app-icons";
+import { AlertTriangle, Archive, RotateCw } from "@/components/app-icons";
 import {
-	CLOUD_PROJECT_KIND,
 	isScratchpadWorkspace,
 	STANDALONE_WORKSPACE_ID,
 	type WorkspaceSession,
@@ -33,13 +32,7 @@ import {
 import { useSessionMenuAvailable } from "../hooks/useAppMenuCommand";
 import { isSettingsPageOpen, useAppShortcut, useSessionShortcut } from "../hooks/useAppShortcut";
 import { useTerminateSession } from "../hooks/useTerminateSession";
-import { useCloudCp } from "../hooks/useCloudCp";
-import { useSessionParticipants } from "../hooks/useSessionParticipants";
-import { useCloudProjectsQuery, useRemoteProjectQuery, useWorkspaceQuery, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
-import { useCloudOffering } from "../hooks/useCloudOffering";
-import { FREESTYLE_PROVIDER, projectSandboxProvider, SHARE_FEATURE } from "../lib/cloud-offering";
-import { useTeamsEnabled } from "../hooks/useTeamsEnabled";
-import { ShareSessionDialog } from "./ShareSessionDialog";
+import { useRemoteProjectQuery, useWorkspaceQuery, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { BoardWelcome, ProjectBoardEmpty } from "./BoardEmptyStates";
 import { ProjectImportOffer } from "./ProjectImportOffer";
 import { PageTopbar, PageTopbarTitle } from "./PageTopbar";
@@ -48,7 +41,6 @@ import { restartProjectOrchestrator } from "../lib/restart-orchestrator";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
 import { demoBoardSessions } from "../lib/demo-board-sessions";
 import { useUiStore } from "../stores/ui-store";
-import { useLeaveShareSupported } from "../lib/leave-share";
 import { DaemonStartupLoader } from "./DaemonStartupLoader";
 import { useBoardPresentation } from "../hooks/useBoardPresentation";
 import { useProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAction";
@@ -107,17 +99,6 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		? remoteProjectQuery.data ? [remoteProjectQuery.data] : []
 		: projectId ? all.filter((candidate) => candidate.id === projectId) : all;
 	const workspace = projectId ? workspaces[0] : undefined;
-	// A Freestyle cloud project's orchestrator starts in place (see
-	// OrchestratorStartingChat); its session does not exist yet, so the
-	// project's provider decides, as the control plane's does.
-	// Only this machine's cloud projects start in place: a remote host's board
-	// never reads this machine's cloud settings (as useCloudCp below).
-	const localCloudBoard = !hostId && workspace?.kind === CLOUD_PROJECT_KIND;
-	const cloudProjects = useCloudProjectsQuery({ enabled: localCloudBoard });
-	const offering = useCloudOffering(localCloudBoard);
-	const cloudProject = cloudProjects.data?.find((candidate) => candidate.id === projectId);
-	const startsInPlace = localCloudBoard && cloudProject !== undefined &&
-		projectSandboxProvider(cloudProject.config, offering) === FREESTYLE_PROVIDER;
 	// Board chrome stays route-oriented; project context remains in the sidebar.
 	const boardLabel = t("shell.board");
 	const liveSessions = workspaces.flatMap((workspace) => withoutBotSessions(workerSessions(workspace.sessions))).filter((session) => !session.needsResume || isArchivedSession(session));
@@ -134,89 +115,24 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		hostId,
 	});
 	const { isProjectRestarting, isProvisioning } = projectActions;
-	// A Freestyle cloud project just created starts its orchestrator on its own
-	// (only those are flagged, see CreateProjectFlow), so it opens on the
-	// orchestrator starting in place rather than on an empty board.
-	const autoStartFlagged = useUiStore((state) => !hostId && projectId !== undefined && state.autoStartOrchestratorProjectIds.has(projectId));
-	const autoStartPending = autoStartFlagged && !orchestrator;
-	const { openOrchestrator } = projectActions;
-	useEffect(() => {
-		if (!autoStartFlagged || !projectId) return;
-		if (orchestrator) {
-			useUiStore.getState().setAutoStartOrchestrator(projectId, false);
-			return;
-		}
-		if (workspace?.kind !== CLOUD_PROJECT_KIND || !startsInPlace) return;
-		// Read the store, not this render: the flag is consumed exactly once.
-		const ui = useUiStore.getState();
-		if (!ui.autoStartOrchestratorProjectIds.has(projectId)) return;
-		ui.setAutoStartOrchestrator(projectId, false);
-		openOrchestrator();
-	}, [autoStartFlagged, openOrchestrator, orchestrator, projectId, startsInPlace, workspace?.kind]);
-	// A Cloud standalone agent has no board: its one session is the agent.
-	// Arriving on its project route leaves for Home.
-	useEffect(() => {
-		if (workspace?.standaloneAgent) void navigate({ to: "/", replace: true });
-	}, [navigate, workspace?.standaloneAgent]);
 	useSessionShortcut("open-orchestrator", () => {
-		if (!projectId || projectId === STANDALONE_WORKSPACE_ID || isScratchpadWorkspace(workspace) || workspace?.shared) return;
+		if (!projectId || projectId === STANDALONE_WORKSPACE_ID || isScratchpadWorkspace(workspace)) return;
 		projectActions.openOrchestrator();
 	}, Boolean(projectId) && !projectActions.isSpawning && !isProvisioning);
 	useSessionMenuAvailable(
 		"open-orchestrator",
-		Boolean(projectId) && projectId !== STANDALONE_WORKSPACE_ID && !isScratchpadWorkspace(workspace) && !workspace?.shared && !projectActions.isSpawning && !isProvisioning,
+		Boolean(projectId) && projectId !== STANDALONE_WORKSPACE_ID && !isScratchpadWorkspace(workspace) && !projectActions.isSpawning && !isProvisioning,
 	);
 	const setProjectRestarting = useUiStore((state) => state.setProjectRestarting);
 	const setOrchestratorReplacementError = useUiStore((state) => state.setOrchestratorReplacementError);
 	const setOrchestratorStartupError = useUiStore((state) => state.setOrchestratorStartupError);
 	const health = workspace ? orchestratorHealth(workspace, isProjectRestarting) : { state: "ok" as const };
-	// Someone this project was shared with works through what was shared and
-	// the owner's orchestrator: they can't start tasks or an orchestrator
-	// here, so the board offers neither and doesn't ask them to.
-	const guest = Boolean(workspace?.shared);
-	// A guest can leave a project shared with them as a whole, from its header
-	// as from its sidebar row.
-	const leaveSupported = useLeaveShareSupported();
-	const leaveOrgId = !hostId && workspace?.shared?.wholeProject && leaveSupported ? workspace.cloudOrgId : undefined;
-	const leaveButton = leaveOrgId && workspace ? (
-		<Button
-			type="button"
-			size="sm"
-			variant="quiet"
-			onClick={() => useUiStore.getState().openLeaveShare({
-				kind: "project", orgId: leaveOrgId, projectId: workspace.id, name: workspace.name,
-			})}
-		>
-			<LogOut className="size-icon-md" aria-hidden="true" />
-			<span data-compact-label="">{t("share.leaveProject")}</span>
-		</Button>
-	) : null;
 	// The archive itself is the shell's modal; the board only shows its count.
 	const archivedCount = sessions.filter(isArchivedSession).length;
 	const activeSessions = useMemo(
 		() => sessions.filter((candidate) => !isArchivedSession(candidate)),
 		[sessions],
 	);
-	// Who is in each shared cloud session, read without joining any of them.
-	const participantsBySession = useSessionParticipants(activeSessions, !hostId);
-	const cloudBoard = !hostId && activeSessions.some((session) => Boolean(session.cloud));
-	const { userId: cloudUserId } = useCloudCp(cloudBoard);
-	// Share on a card, as the session header has it: only the session's own
-	// organization shares it, once WorkOS enables sharing for that organization,
-	// and a standalone agent shared with this person stays its owner's to share.
-	const shareOffering = useCloudOffering(cloudBoard);
-	const teams = useTeamsEnabled();
-	const sharingEnabled = cloudBoard && shareOffering.features?.includes(SHARE_FEATURE) === true;
-	const canShareSession = (session: WorkspaceSession): boolean => {
-		if (!sharingEnabled || !session.cloud || session.isTerminated === true || isOrchestratorSession(session)) return false;
-		if (session.cloud.orgId !== shareOffering.org?.id) return false;
-		const owner = workspaces.find((candidate) => candidate.id === session.workspaceId);
-		return !(owner?.standaloneAgent && owner.shared);
-	};
-	// The card the share dialog is for, kept while it closes so its content stays put.
-	const [shareTarget, setShareTarget] = useState<WorkspaceSession | null>(null);
-	const [shareOpen, setShareOpen] = useState(false);
-	const shareTargetWorkspace = shareTarget ? workspaces.find((candidate) => candidate.id === shareTarget.workspaceId) : undefined;
 	const harnessGrants = useHarnessGrants(!hostId).data;
 	const activeSessionIds = useMemo(() => activeSessions.map((session) => session.id), [activeSessions]);
 	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
@@ -393,8 +309,8 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
-			{!guest ? <HarnessFullAutoButton projectId={projectId} /> : null}
-			{guest ? leaveButton : <ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} cloud={workspace?.kind === CLOUD_PROJECT_KIND} />}
+			<HarnessFullAutoButton projectId={projectId} />
+			<ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} />
 		</>
 	) : hostOffline ? (
 		<>
@@ -408,12 +324,9 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 		</>
 	);
 
-	useTelemetrySurface("board", !(projectId && (isProvisioning || projectActions.isSpawning || autoStartPending)));
-	if (projectId && (isProvisioning || projectActions.isSpawning || autoStartPending)) {
+	useTelemetrySurface("board", !(projectId && (isProvisioning || projectActions.isSpawning)));
+	if (projectId && (isProvisioning || projectActions.isSpawning)) {
 		return <OrchestratorStartingChat
-			cloud={workspace?.kind === CLOUD_PROJECT_KIND || autoStartPending}
-			freestyle={startsInPlace || autoStartPending}
-			coderWorkspaceUrl={workspace?.sessions.find((session) => session.kind === "orchestrator")?.cloud?.coderWorkspaceUrl}
 			harness={workspace?.orchestratorAgent ?? workspace?.sessions.find((session) => session.kind === "orchestrator")?.provider}
 		/>;
 	}
@@ -435,7 +348,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}
 
 			<div className={cn("min-h-0 flex-1 overflow-hidden", hostOffline && workspace && "opacity-75")} data-host-offline={hostOffline && workspace ? "" : undefined}>
-				{projectId && !guest && health.state !== "ok" && (!hostId || connected) ? (
+				{projectId && health.state !== "ok" && (!hostId || connected) ? (
 					<div className="mx-3 my-3 flex items-center gap-3 rounded-md border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">
 						<AlertTriangle className="size-icon-base shrink-0 text-warning" aria-hidden="true" />
 						<span className="min-w-0 flex-1">{health.message}</span>
@@ -482,7 +395,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				<BoardWelcome />
 				) : showProjectEmpty ? (
 					<ProjectBoardEmpty
-						actions={guest ? null : <ProjectBoardActions actions={projectActions} placement="empty" />}
+						actions={<ProjectBoardActions actions={projectActions} placement="empty" />}
 						offer={projectId && !hostId ? <ProjectImportOffer className="mt-8 w-full text-left" projectId={projectId} /> : null}
 					/>
 				) : searchMissed ? (
@@ -503,18 +416,12 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 							<BoardSessionCardAdapter
 								harnessGrant={harnessGrants?.get(session.id)}
 								harnessReview={harnessReviews.get(session.id)}
-								participants={participantsBySession.get(session.id)}
-								me={cloudUserId}
 								memory={memoryBySession?.get(session.id)}
 								memoryTone={chipToneOf(session)}
 								onOpen={() => openSession(session)}
 								onOpenArtifact={(path) => openSessionArtifact(session, path)}
 								onOpenArtifacts={() => openSessionArtifacts(session)}
 								onTerminate={!hostId || connected ? ({ deleteArtifacts }) => terminateSession.mutate({ ...session, deleteArtifacts }) : undefined}
-								onShare={canShareSession(session) ? () => {
-									setShareTarget(session);
-									setShareOpen(true);
-								} : undefined}
 								session={session}
 							/>
 						)}
@@ -546,20 +453,6 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				</div>
 			) : null}
 			{showStartup ? <DaemonStartupLoader /> : null}
-			{shareTarget?.cloud ? (
-				<ShareSessionDialog
-					open={shareOpen}
-					onOpenChange={setShareOpen}
-					orgId={shareTarget.cloud.orgId}
-					projectId={shareTarget.workspaceId}
-					sessionId={shareTarget.id}
-					sessionName={shareTarget.title}
-					projectName={shareTargetWorkspace?.name}
-					people={teams}
-					standaloneAgent={shareTargetWorkspace?.standaloneAgent}
-					viewOnly={Boolean(shareTarget.cloud.automationRunId)}
-				/>
-			) : null}
 		</div>
 	);
 }

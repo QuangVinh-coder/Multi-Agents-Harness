@@ -19,7 +19,7 @@ import { CHAT_FIRST_EXPERIMENT, assignOnboardingVariant, recordOnboardingExposur
 import type { OnboardingProjectEntry } from "../../lib/onboarding-telemetry-schema";
 import { captureRendererEvent, experimentCohort, onboardingChatKillSwitchOff } from "../../lib/telemetry";
 import { useUiStore } from "../../stores/ui-store";
-import { CLOUD_PROJECT_KIND, STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../../types/workspace";
+import { STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../../types/workspace";
 
 // After setup the app is on its own: Home with Add Project open, then the new
 // project's orchestrator chat. There is no tour to walk the person through it;
@@ -270,7 +270,7 @@ export function FirstTaskFunnel() {
 	// A project added since the start ends the first step (Add Project can land
 	// on its board a beat later).
 	const localProjectIds = workspaces
-		?.filter((project) => project.kind !== STANDALONE_PROJECT_KIND && project.kind !== CLOUD_PROJECT_KIND)
+		?.filter((project) => project.kind !== STANDALONE_PROJECT_KIND)
 		.map((project) => project.id);
 	const listKey = localProjectIds?.join("\n");
 	useEffect(() => {

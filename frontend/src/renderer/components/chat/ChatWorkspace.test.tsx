@@ -1,4 +1,3 @@
-import { cloudAttachmentReference } from "../../lib/cloud-attachments";
 import { formatArtifactCommentsWithMessage, parseArtifactCommentMessage } from "../../../shared/artifact-comment-batch";
 import { artifactCommentsKey, artifactCommentsSessionKey, useArtifactCommentsStore } from "../../stores/artifact-comments-store";
 import { isMacPlatform } from "../../lib/platform";
@@ -2036,37 +2035,6 @@ describe("ChatWorkspace timeline", () => {
 		);
 		expect(screen.queryByText("Thinking")).toBeNull();
 		expect(screen.getByTestId("live-working-timer")).toBeInTheDocument();
-	});
-
-	it("names a Cloud turn no agent has taken yet by how far its session got, in place of Thinking", () => {
-		const turnId = "cloud-turn-waiting";
-		const at = new Date().toISOString();
-		const prompt = {
-			kind: "message" as const, id: "prompt", turnId, sequence: 1, revision: 0,
-			role: "user" as const, origin: "human" as const, text: "Fix the build",
-			streaming: false, createdAt: at,
-		};
-		const snapshot = (agentPending: boolean): ConversationSnapshot => ({
-			...chatFixtureEmpty,
-			controller: { state: "busy" },
-			latestSequence: 1,
-			turns: [{ id: turnId, state: "running", requestedAt: at, startedAt: at, ...(agentPending ? { agentPending } : {}) }],
-			items: [prompt],
-		});
-		const cloudSession = (runtimeConnected: boolean) => ({
-			...chatSession, kind: "worker" as const, mode: "chat" as const, runtimeConnected,
-			cloud: { orgId: "org-1", sandboxProvider: "freestyle", desiredState: "running", observedState: runtimeConnected ? "running" : "bootstrapping" },
-		});
-		// Its worker is still connecting.
-		const view = render(<ChatWorkspace sessionRole="worker" snapshot={snapshot(true)} session={cloudSession(false)} />);
-		expect(screen.getByTestId("live-working-task")).toHaveTextContent(/^Starting session$/);
-		// Connected, and still checking out the project and starting the agent.
-		view.rerender(<ChatWorkspace sessionRole="worker" snapshot={snapshot(true)} session={cloudSession(true)} />);
-		expect(screen.getByTestId("live-working-task")).toHaveTextContent(/^Setting up project$/);
-		expect(screen.queryByText("Thinking")).toBeNull();
-		// The agent opened the turn.
-		view.rerender(<ChatWorkspace sessionRole="worker" snapshot={snapshot(false)} session={cloudSession(true)} />);
-		expect(screen.getByTestId("live-working-task")).toHaveTextContent(/^Thinking$/);
 	});
 
 	it("keeps the live row's label mounted when a step it can open takes over from Thinking", () => {
@@ -4277,50 +4245,6 @@ describe("ChatWorkspace timeline", () => {
 		expect(await screen.findByText("Describe a task, or several at once")).toBeInTheDocument();
 	});
 
-	it("shimmers the composer and queues messages while a Freestyle Chat session starts or wakes", () => {
-		const cloudSession = (role: "orchestrator" | "worker", observedState: string, sandboxProvider = "freestyle") => ({
-			...chatSession, kind: role, mode: "chat" as const, runtimeConnected: false,
-			cloud: { orgId: "org-1", sandboxProvider, desiredState: "running", observedState },
-		});
-		for (const [role, observedState] of [["orchestrator", "provisioning"], ["worker", "bootstrapping"], ["worker", "stopped"]] as const) {
-			const view = render(<ChatWorkspace sessionRole={role} snapshot={chatFixtureEmpty} session={cloudSession(role, observedState)} />);
-			const composer = screen.getByRole("combobox", { name: "Message the agent" });
-			expect(composer.closest("form")).toHaveAttribute("data-starting", "true");
-			expect(composer).toHaveAttribute("contenteditable", "true");
-			expect(screen.getByText(/Queue a follow-up while .* gets ready/)).toBeInTheDocument();
-			// No startup checklist in the conversation: the composer carries the start.
-			expect(screen.queryByText("Preparing your workspace")).not.toBeInTheDocument();
-			view.unmount();
-		}
-		// Once its worker connects the composer settles.
-		const connected = render(<ChatWorkspace sessionRole="worker" snapshot={chatFixtureEmpty} session={{ ...cloudSession("worker", "running"), runtimeConnected: true }} />);
-		expect(screen.getByRole("combobox", { name: "Message the agent" }).closest("form")).not.toHaveAttribute("data-starting");
-		connected.unmount();
-		// A Coder orchestrator still opens its composer only once it is up.
-		render(<ChatWorkspace sessionRole="orchestrator" snapshot={{ ...chatFixtureEmpty, controller: { state: "connecting" } }} session={cloudSession("orchestrator", "provisioning", "coder")} />);
-		expect(screen.getByRole("combobox", { name: "Message the agent" })).toHaveAttribute("contenteditable", "false");
-	});
-
-	it("says the session is starting under the brief a Freestyle session was started with, until its worker connects", () => {
-		const startedAt = new Date().toISOString();
-		const cloudSession = (observedState: string, runtimeConnected = false, sandboxProvider = "freestyle") => ({
-			...chatSession, kind: "worker" as const, mode: "chat" as const, runtimeConnected,
-			cloud: { orgId: "org-1", sandboxProvider, desiredState: "running", observedState },
-		});
-		const echo = [{ clientMessageId: "req-1", text: "Fix the login bug", createdAt: startedAt, opening: true }];
-		const view = render(<ChatWorkspace sessionRole="worker" snapshot={chatFixtureEmpty} session={cloudSession("provisioning")} localEchos={echo} openingStartedAt={startedAt} />);
-		expect(screen.getByText("Fix the login bug")).toBeInTheDocument();
-		expect(screen.getByText("Starting session")).toBeInTheDocument();
-		// Connected: the row under the brief goes back to timing the reply.
-		view.rerender(<ChatWorkspace sessionRole="worker" snapshot={chatFixtureEmpty} session={cloudSession("running", true)} localEchos={echo} openingStartedAt={startedAt} />);
-		expect(screen.queryByText("Starting session")).not.toBeInTheDocument();
-		expect(screen.getByText("Fix the login bug")).toBeInTheDocument();
-		view.unmount();
-		// A Coder session starts behind its own startup screen: the chat names no session start.
-		render(<ChatWorkspace sessionRole="worker" snapshot={chatFixtureEmpty} session={cloudSession("provisioning", false, "coder")} localEchos={echo} openingStartedAt={startedAt} />);
-		expect(screen.queryByText("Starting session")).not.toBeInTheDocument();
-	});
-
 	it("keeps one placeholder through every step of an orchestrator start", () => {
 		const view = render(<ChatWorkspace snapshot={{ ...chatFixtureEmpty, controller: { state: "connecting" } }} sessionRole="orchestrator" />);
 		expect(screen.getByText("Starting your orchestrator")).toBeInTheDocument();
@@ -4600,34 +4524,6 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.queryByText("The agent controller stopped")).not.toBeInTheDocument();
 		await user.click(screen.getByRole("button", { name: "Retry start" }));
 		expect(resume).toHaveBeenCalledOnce();
-	});
-
-	it("shows a failed Cloud checkout's git output as printed under its message", () => {
-		const detail = "configure repository tooling: the session branch could not be checked out: switch to ao/abc: fatal: Unable to create '/workspace/repository/.git/index.lock': File exists.\n\nRepository state:\n/workspace/repository: on main at abc1234\n  lock file .git/index.lock (3m0s old)";
-		render(
-			<ChatWorkspace
-				snapshot={{ ...startingSnapshot("queued"), controller: { state: "stopped" } }}
-				session={{
-					...chatSession,
-					provisionState: "failed",
-					provisionError: "A git lock file was left behind by an interrupted git command, and AO couldn't remove it.",
-					provisionErrorDetail: detail,
-					provisionSteps: startingSteps("running").map((step) =>
-						step.id === "worktree" ? { ...step, status: "running", endedAt: undefined }
-							: step.id === "agent" ? { id: "agent", status: "pending" } : step,
-					),
-				}}
-				onResumeAgent={vi.fn()}
-			/>,
-		);
-		const startup = screen.getByTestId("session-startup");
-		expect(startup).toHaveTextContent("A git lock file was left behind");
-		const output = screen.getByTestId("session-startup-detail");
-		expect(startup).toContainElement(output);
-		expect(output.tagName).toBe("PRE");
-		expect(output.className).toContain("font-mono");
-		// As printed: one line per line git wrote.
-		expect(output.textContent).toBe(detail);
 	});
 
 	it("shows connecting during the controller gap, then restores the composer when ready", async () => {
@@ -8399,10 +8295,10 @@ describe("ChatWorkspace shell tabs", () => {
 		expect(onSelectChat).toHaveBeenCalledOnce();
 	});
 
-	it("reveals the selected Cloud chat tab when the header strip narrows, scrolling only the strip", async () => {
+	it("reveals the selected chat tab when the header strip narrows, scrolling only the strip", async () => {
 		const observers = captureResizeObservers();
 		try {
-			render(<ChatWorkspace snapshot={idleSnapshot()} session={{ ...chatSession, cloud: { orgId: "org-1" } }} />);
+			render(<ChatWorkspace snapshot={idleSnapshot()} session={chatSession} />);
 			const tab = screen.getByRole("tab", { selected: true });
 			const strip = tab.closest<HTMLElement>("[data-tab-scroll-region]")!;
 			let width = 600;
@@ -8524,19 +8420,6 @@ describe("ChatWorkspace shell tabs", () => {
 	});
 });
 
-describe("Cloud error disclosure", () => {
-	it("keeps focus on the disclosure instead of redirecting to the editor", () => {
-		render(<ChatWorkspace snapshot={chatFixtureEmpty} onSend={vi.fn()} commandError="Cloud failed" commandErrorDetail="raw request: req-1" />);
-		const summary = screen.getByText("Details");
-		summary.focus();
-		fireEvent.click(summary);
-		expect(summary).toHaveFocus();
-		fireEvent.mouseDown(screen.getByText("raw request: req-1"), { button: 0 });
-		fireEvent.click(screen.getByText("raw request: req-1"));
-		expect(screen.getByLabelText("Message the agent")).not.toHaveFocus();
-	});
-});
-
 describe("durable queued edits", () => {
 	function queuedSnapshot(): ConversationSnapshot {
 		return {
@@ -8549,16 +8432,6 @@ describe("durable queued edits", () => {
 			items: [{ kind: "message", id: "queued-message", turnId: "queued", role: "user", origin: "human", streaming: false, text: "queued text", sequence: 1, revision: 0, createdAt: "2026-09-07T00:00:00Z" }],
 		};
 	}
-
-	it("hides unrelated Cloud detail when an edited queue entry disappears", async () => {
-		const snapshot = queuedSnapshot();
-		const props = { onSend: vi.fn(), onEditQueuedTurn: vi.fn(), commandError: "Cloud failed", commandErrorDetail: "raw request: unrelated" };
-		const view = render(<ChatWorkspace snapshot={snapshot} {...props} />);
-		await userEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
-		view.rerender(<ChatWorkspace snapshot={{ ...snapshot, turns: snapshot.turns.filter((turn) => turn.id !== "queued"), items: [] }} {...props} />);
-		expect(screen.getByRole("alert")).toHaveTextContent(appI18n.t("chat.draft.queueMissing"));
-		expect(screen.queryByText("raw request: unrelated")).not.toBeInTheDocument();
-	});
 
 	it("keeps the sharing notice directly above the locked form and below the queue", () => {
 		render(<ChatWorkspace snapshot={queuedSnapshot()} onSend={vi.fn()} composerLockedPlaceholder="" composerNotice={<div data-composer-notice>Live draft stays visible</div>} />);
@@ -8594,26 +8467,8 @@ describe("durable queued edits", () => {
 		expect(screen.getByLabelText("Message the agent")).toHaveTextContent("independent prompt");
 	});
 
-	// A Cloud message's files are kept by their reference, so the saved edit
-	// lists them as a send lists staged Cloud files.
-	it("keeps a Cloud message's files when its queued edit is saved", async () => {
-		const snapshot = queuedSnapshot();
-		const file = { id: "file-1", fileName: "shot.png", contentType: "image/png", size: 3 };
-		const queued = { ...snapshot, items: snapshot.items.map((item) => ({ ...item, cloudAttachments: [file] })) };
-		const save = vi.fn().mockResolvedValue(undefined);
-		render(<ChatWorkspace snapshot={queued} onSend={vi.fn()} onEditQueuedTurn={save} />);
-		await userEvent.click(screen.getByRole("button", { name: "Edit queued message" }));
-		await typeInLexicalEditor(screen.getByLabelText("Message the agent"), " updated");
-		await userEvent.click(screen.getByRole("button", { name: "Send message" }));
-		await waitFor(() => expect(save).toHaveBeenCalledOnce());
-		const [turnId, text] = save.mock.calls[0]!;
-		expect(turnId).toBe("queued");
-		expect(text).toContain("queued text updated");
-		expect(text).toContain(cloudAttachmentReference(file));
-	});
-
-	// A refusal that proves the edit was not applied (a Cloud control plane's
-	// own) hands it back: the text stays, and it can be saved again or cancelled.
+	// A refusal that proves the edit was not applied hands it back: the text
+	// stays, and it can be saved again or cancelled.
 	it("hands a refused queued edit back to its editor instead of holding it for recovery", async () => {
 		const snapshot = queuedSnapshot();
 		const save = vi.fn().mockRejectedValue(Object.assign(new Error("text must be at most 65536 bytes"), { code: "CHAT_QUEUED_EDIT_REFUSED" }));

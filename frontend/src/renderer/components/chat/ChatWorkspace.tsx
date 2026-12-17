@@ -17,8 +17,6 @@ import { TurnWorkSummary } from "./TurnWorkSummary";
 import { HistoryAnchorSnapshot } from "./HistoryAnchorSnapshot";
 import { TurnSettleSnapshot } from "./TurnSettleSnapshot";
 import { useChatDraftTranslation } from "../../lib/chat-draft-messages";
-import { cloudAttachmentReference } from "../../lib/cloud-attachments";
-import { cloudChatStartingInPlace } from "../../lib/cloud-lifecycle";
 import { notifyComposerSent } from "../../lib/guided-tour-signals";
 import { isSettingsPageOpen, onDedicatedShortcut } from "../../hooks/useAppShortcut";
 import { tabShortcutsTargetInspector, useTabShortcutsTargetInspector } from "../../lib/inspector-shortcut-scope";
@@ -67,7 +65,6 @@ import { AnimatePresence, motion, Reorder, usePresence, useReducedMotion } from 
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { ChatSelectionActions } from "./ChatSelectionActions";
-import { COMMENT_COLUMN_CLASS, COMMENT_EMPTY_COLUMN_CLASS, CommentMarkersContext, CommentTarget } from "./AsideMarker";
 import { ChatAnnotationMarkers, DraftAnnotationMarkers, numberedReferences } from "./ChatAnnotationMarkers";
 import { selectionRangesEqual } from "../../lib/selection-toolbar";
 import { useScrollFollow } from "../../hooks/useScrollFollow";
@@ -229,8 +226,7 @@ import { ChatImageSourceProvider } from "./chat-image-source";
 import type { AgentSwitchProps } from "./AgentSwitchPicker";
 import type { ComposerPromptSuggestion } from "./ComposerEditor";
 import { ChatTokenSkills } from "./sentComposerTokens";
-import { ChatComposer, type ChatComposerHandle, type ComposerMentionSource, type StoredComposerAttachment } from "./ChatComposer";
-import type { ComposerMention } from "../../lib/cloud-mentions";
+import { ChatComposer, type ChatComposerHandle, type StoredComposerAttachment } from "./ChatComposer";
 import { ContextMeter } from "./ContextMeter";
 import { stagedAttachmentParts, attachmentName } from "./messageAttachments";
 import type { QueuedMessageEditOptions } from "../../types/conversation";
@@ -537,12 +533,6 @@ export interface ChatWorkspaceProps {
 	agentInputDisabled?: boolean;
 	/** Fence new agent work without blocking decisions required by the current turn. */
 	newWorkDisabled?: boolean;
-	/**
-	 * A Freestyle cloud orchestrator being created, before its session exists:
-	 * drawn as that session's in-place start (prompt suggestions and the queue
-	 * placeholder) so the handoff to it changes nothing on screen.
-	 */
-	pendingInPlaceStart?: boolean;
 	reviewerTerminal?: { handleId: string; harness: string };
 	onOpenReviewerTerminal?: (target: { handleId: string; harness: string }) => void;
 	reviewerChat?: { reviewId: string; harness: string };
@@ -574,17 +564,11 @@ export interface ChatWorkspaceProps {
 		fileReferences?: ChatFileReference[],
 		/** With text delivery, the message as typed, before its file captures were inlined into `text`. */
 		displayText?: string,
-		/** The people and teams the message mentions. */
-		mentions?: ComposerMention[],
 	) => void | Promise<unknown>;
-	/** People and teams in the composer's @ menu (a shared Cloud session). */
-	composerMentions?: ComposerMentionSource;
-	/** Shown beside the conversation, under the tabs: a shared Cloud chat's open aside. */
-	sidePane?: ReactNode;
 	/**
-	 * Open the chat at this message: scroll to it and give it a brief glow
-	 * (opening a mention). A new key asks again; onFocusMessageDone reports
-	 * that it was shown, or could not be.
+	 * Open the chat at this message: scroll to it and give it a brief glow.
+	 * A new key asks again; onFocusMessageDone reports that it was shown, or
+	 * could not be.
 	 */
 	focusMessage?: { messageId: string; key: string | number };
 	onFocusMessageDone?: (key: string | number) => void;
@@ -604,8 +588,6 @@ export interface ChatWorkspaceProps {
 	 */
 	onContinueTurn?: () => Promise<unknown> | void;
 	commandError?: string;
-	/** The raw failure behind commandError, shown folded under it. */
-	commandErrorDetail?: string;
 	onResumeAgent?: () => void | Promise<unknown>;
 	connectorsMenu?: ReactNode;
 	connectorDock?: ReactNode;
@@ -765,8 +747,6 @@ export interface ChatWorkspaceProps {
 	onStageAttachments?: (attachments: OutgoingAttachment[], signal?: AbortSignal) => Promise<string[]>;
 	/** Releases or renews the leases of files staged for the draft; see ChatComposer. */
 	onUpdateAttachmentLeases?: UpdateAttachmentLeases;
-	/** Staged files are uploaded to AO Cloud, up to maxBytes each; see ChatComposer. */
-	cloudAttachments?: { maxBytes: number };
 	/** The provider negotiated native image prompt blocks. */
 	nativeImages?: boolean;
 	/**
@@ -780,10 +760,7 @@ export interface ChatWorkspaceProps {
 		attachments?: { mimeType: string; data: string }[],
 		clientMessageId?: string,
 		recoverOnly?: boolean,
-		/** The people and teams the steer mentions. */
-		mentions?: ComposerMention[],
 	) => Promise<ChatSteerOutcome | void>;
-	showSteerButton?: boolean;
 	sendPending?: boolean;
 	steerPending?: boolean;
 	/** Why the last steer was refused, from the daemon's typed answer. */
@@ -974,7 +951,6 @@ function ChatWorkspaceContent({
 	unconfirmedModelLabel,
 	agentInputDisabled = false,
 	newWorkDisabled = false,
-	pendingInPlaceStart = false,
 	reviewerTerminal,
 	onOpenReviewerTerminal,
 	reviewerChat,
@@ -1009,7 +985,6 @@ function ChatWorkspaceContent({
 	stoppingTurn,
 	onContinueTurn,
 	commandError,
-	commandErrorDetail,
 	onResumeAgent,
 	connectorsMenu,
 	connectorDock,
@@ -1034,8 +1009,6 @@ function ChatWorkspaceContent({
 	importBlock,
 	settingsLocked = false,
 	onComposerInput,
-	composerMentions,
-	sidePane,
 	focusMessage,
 	onFocusMessageDone,
 	onChooseSettings,
@@ -1082,10 +1055,8 @@ function ChatWorkspaceContent({
 	sendAwaitingTurn = false,
 	onStageAttachments,
 	onUpdateAttachmentLeases,
-	cloudAttachments,
 	nativeImages,
 	onSteer,
-	showSteerButton,
 	sendPending,
 	steerPending,
 	steerRefusal,
@@ -1148,7 +1119,6 @@ function ChatWorkspaceContent({
 		retryable: retryableTurns,
 		retryControl,
 		hostId: activeRemoteHostId,
-		cloud: Boolean(session?.cloud),
 		newWorkDisabled: Boolean(newWorkDisabled),
 	});
 	const limitedTurn = latestSettledTurn?.state === "failed" && latestSettledTurn.usageLimit &&
@@ -1187,7 +1157,7 @@ function ChatWorkspaceContent({
 	// A running turn cannot be running without a controller: it settles instead of
 	// spinning forever (#6064).
 	const turn = activeTurn(snapshot, { controllerStopped });
-	const signInRequired = needsReauth(snapshot) && agentAccountProviderFor(snapshot.harness) !== null && !activeRemoteHostId && !session?.cloud;
+	const signInRequired = needsReauth(snapshot) && agentAccountProviderFor(snapshot.harness) !== null && !activeRemoteHostId;
 	const startupState =
 		session?.provisionState === "provisioning" || session?.provisionState === "failed"
 			? session.provisionState
@@ -1212,7 +1182,6 @@ function ChatWorkspaceContent({
 		? snapshot.turns[0]?.id
 		: undefined;
 	const provisionError = session?.provisionError;
-	const provisionErrorDetail = session?.provisionErrorDetail;
 	const { branch: sessionBranch, naming: namingBranch } = sessionBranchPresentation(session);
 	const startup = useMemo(
 		() =>
@@ -1221,7 +1190,6 @@ function ChatWorkspaceContent({
 						failed: startupState === "failed",
 						steps: provisionSteps ?? [],
 						error: provisionError,
-						errorDetail: provisionErrorDetail,
 						agentName: agentLabel(snapshot.harness),
 						branch: sessionBranch,
 						namingBranch,
@@ -1238,7 +1206,6 @@ function ChatWorkspaceContent({
 			onResumeAgent,
 			openingTurnId,
 			provisionError,
-			provisionErrorDetail,
 			provisionSteps,
 			resumeError,
 			resumingAgent,
@@ -1626,7 +1593,6 @@ function ChatWorkspaceContent({
 			excerpts?: ChatDraftExcerptReference[],
 			fileReferences?: ChatFileReference[],
 			displayText?: string,
-			mentions?: ComposerMention[],
 		) => {
 			if (capturedQueueEdit) {
 				if (!onEditQueuedTurn) {
@@ -1650,14 +1616,12 @@ function ChatWorkspaceContent({
 					await onEditQueuedTurn(capturedQueueEdit.turnId, text, {
 						clientMessageId: prepared.draft.queuedEdit.clientMessageId,
 						...(attachments?.length ? { attachments } : {}),
-						...(mentions?.length ? { mentions } : {}),
 						retainedContent: capturedQueueEdit.attachments === undefined ? undefined : retainedContent,
 						expectedRevision: capturedQueueEdit.expectedRevision,
 					});
 				} catch (error) {
 					// These outcomes follow the daemon's atomic receipt lookup, so even
-					// a recovered retry proves this exact edit was never accepted. A
-					// Cloud control plane's refusal of the edit proves it too.
+					// a recovered retry proves this exact edit was never accepted.
 					if ([
 						"CHAT_TURN_NOT_QUEUED",
 						"CHAT_QUEUED_EDIT_CONFLICT",
@@ -1692,7 +1656,7 @@ function ChatWorkspaceContent({
 			let sent: unknown;
 			try {
 				// A refused send throws past the count.
-				sent = await onSend?.(carried ? carried.text : text, attachments, clientMessageId, excerpts, fileReferences, carried && displayText !== undefined ? prefix + displayText : displayText, mentions);
+				sent = await onSend?.(carried ? carried.text : text, attachments, clientMessageId, excerpts, fileReferences, carried && displayText !== undefined ? prefix + displayText : displayText);
 			} catch (error) {
 				if (carried) settleCarried(clientMessageId, carried, "unknown");
 				throw error;
@@ -1713,8 +1677,7 @@ function ChatWorkspaceContent({
 			excerpts?: ChatDraftExcerptReference[],
 			fileReferences?: ChatFileReference[],
 			displayText?: string,
-			mentions?: ComposerMention[],
-		) => sendWithRoute(queueEdit, text, attachments, clientMessageId, retainedContent, excerpts, fileReferences, displayText, mentions),
+		) => sendWithRoute(queueEdit, text, attachments, clientMessageId, retainedContent, excerpts, fileReferences, displayText),
 		[queueEdit, sendWithRoute],
 	);
 	const stableInterrupt = useStableCallback(onInterrupt);
@@ -1733,12 +1696,6 @@ function ChatWorkspaceContent({
 			(message.content ?? []).forEach((item, index) => {
 				attachments.push({ id: `content-${index}`, contentIndex: index, contentType: item.type,
 					name: item.name || (item.type === "image" ? `Image ${index + 1}` : item.uri || "Attachment") });
-			});
-			// A cloud message's files are kept by their reference, as the composer
-			// stages a new one, so saving lists them with any file added.
-			(message.cloudAttachments ?? []).forEach((attachment) => {
-				const path = cloudAttachmentReference(attachment);
-				attachments.push({ id: path, name: attachment.fileName, path });
 			});
 			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, expectedRevision: message.revision, attachments, stagedAttachments: [] });
 		},
@@ -1779,7 +1736,6 @@ function ChatWorkspaceContent({
 			attachments?: { mimeType: string; data: string }[],
 			clientMessageId?: string,
 			recoverOnly?: boolean,
-			mentions?: ComposerMention[],
 		) => {
 			const id = clientMessageId ?? crypto.randomUUID();
 			const sessionId = steerSessionId();
@@ -1801,7 +1757,7 @@ function ChatWorkspaceContent({
 			}
 			const dropEcho = () => setSteerEchoes((current) => current.filter((echo) => echo.clientMessageId !== id));
 			try {
-				const outcome = await stableSteer(steerText, attachments, id, recoverOnly, mentions);
+				const outcome = await stableSteer(steerText, attachments, id, recoverOnly);
 				if (carried) settleCarried(id, carried, outcome?.status === "accepted" ? "accepted" : outcome?.status === "not-accepted" ? "refused" : "unknown");
 				// A refused steer stays in the composer, so its echo goes.
 				if (outcome?.status === "not-accepted") dropEcho();
@@ -2140,7 +2096,7 @@ function ChatWorkspaceContent({
 					rememberPermissionsError={rememberPermissionsError}
 					rememberedPermissionMode={rememberedPermissionMode}
 					harness={snapshot.harness}
-					showApprovalMode={showApprovalMode ?? !session?.cloud}
+					showApprovalMode={showApprovalMode ?? true}
 					approvalModes={approvalModes}
 					approvalModeLimits={approvalModeLimits}
 					reroute={stableModelReroute}
@@ -2191,7 +2147,6 @@ function ChatWorkspaceContent({
 			showApprovalMode,
 			approvalModes,
 			approvalModeLimits,
-			session?.cloud,
 			snapshot.controller.state,
 			hasVisibleItems,
 			turn,
@@ -2332,12 +2287,8 @@ function ChatWorkspaceContent({
 		startupState === "provisioning" || agentResuming ||
 		(!loadingQuietly && (snapshot.controller.state === "connecting" || snapshot.controller.state === "recovering"))
 	);
-	// A Freestyle Chat session starting or waking stays on its conversation:
-	// the composer shimmers and its messages wait in the control plane's turn
-	// queue until the worker connects (cloudChatStartingInPlace).
-	const cloudStarting = cloudChatStartingInPlace(session);
-	// A local or other-provider orchestrator opens its composer once it is up.
-	const startupQueues = cloudStarting || (session?.provisionState === "provisioning" && sessionRole !== "orchestrator");
+	// A local orchestrator opens its composer once it is up.
+	const startupQueues = session?.provisionState === "provisioning" && sessionRole !== "orchestrator";
 	const orchestratorBlocksComposer = orchestratorStarting && !startupQueues;
 	// A message the user sent whose turn the snapshot does not hold yet: still on
 	// its way, or accepted before the next read lands. A next message waits behind
@@ -2404,8 +2355,6 @@ function ChatWorkspaceContent({
 	// say): the chat is not new, so it stays docked with its earlier messages to load.
 	const openedDocked = settledDocked !== false || Boolean(hasOlder);
 	const conversationEmpty = !openedDocked && !arrivingWithHistory && !hasVisibleItems && !turn && (localEchos?.length ?? 0) === 0 && (!hasStartup || sessionRole === "orchestrator");
-	// With comments, the composer keeps the messages' column (the Timeline's), whose margin holds their icons.
-	const commentColumn = Boolean(useContext(CommentMarkersContext));
 	const welcomeKind: WelcomeKind = artifactSession ? "artifact" : sessionRole === "orchestrator" ? "orchestrator" : "chat";
 	// An orchestrator's empty chat asks in orchestration terms; its surface says
 	// "first task" instead while the project has no workers (welcomeHeading).
@@ -2537,8 +2486,8 @@ function ChatWorkspaceContent({
 	}, [conversationEmpty]);
 
 	const markdownFileSource = useMemo(
-		() => markdownFilePreviewSource(snapshot.sessionId, activeRemoteHostId, session?.cloud?.orgId),
-		[snapshot.sessionId, activeRemoteHostId, session?.cloud?.orgId],
+		() => markdownFilePreviewSource(snapshot.sessionId, activeRemoteHostId),
+		[snapshot.sessionId, activeRemoteHostId],
 	);
 
 	const controllerInput: ControllerNoticeInput = {
@@ -2686,7 +2635,6 @@ function ChatWorkspaceContent({
 						</div>
 					</div>
 				) : null}
-				{/* The conversation, and beside it the pane a shared Cloud chat opens an aside in. */}
 				<div className="flex min-h-0 min-w-0 flex-1" data-chat-conversation-row="" hidden={reviewerActive || shellActive}>
 				<div
 					aria-hidden={reviewerActive || shellActive}
@@ -2705,7 +2653,7 @@ function ChatWorkspaceContent({
 					{/* The band on the chat box already offers the login; the banner would say it twice. */}
 					{snapshot.account && !chatLogin.band ? (
 						<ReauthBanner key={`${snapshot.sessionId}:${snapshot.conversationId}`} account={snapshot.account} harness={snapshot.harness} sessionId={snapshot.sessionId}
-							hostId={activeRemoteHostId} cloud={Boolean(session?.cloud)} onLogIn={chatLogin.logIn} />
+							hostId={activeRemoteHostId} onLogIn={chatLogin.logIn} />
 					) : null}
 					{!draftPersistenceAvailable ? (
 						<div role="status" className="flex shrink-0 items-center gap-2 border-b border-border bg-surface px-4 py-2 text-xs text-muted-foreground">
@@ -2731,11 +2679,10 @@ function ChatWorkspaceContent({
 							remoteHost={Boolean(activeRemoteHostId)}
 							hostLocalLinks={hostLocalLinks}
 							sessionLinkHostId={activeRemoteHostId}
-							sessionLinkSourceKind={session?.cloud ? "cloud" : undefined}
 							markdownFileSource={markdownFileSource}
 							workspacePaths={filePaths}
 						>
-							<ChatImageSourceProvider sessionId={assetSessionId ?? snapshot.sessionId} assetBaseUrl={assetBaseUrl} remoteHost={Boolean(activeRemoteHostId)} hostId={activeRemoteHostId} artifacts={session?.artifactFiles} artifactsLoaded={Boolean(session)} cloud={session?.cloud}>
+							<ChatImageSourceProvider sessionId={assetSessionId ?? snapshot.sessionId} assetBaseUrl={assetBaseUrl} remoteHost={Boolean(activeRemoteHostId)} hostId={activeRemoteHostId} artifacts={session?.artifactFiles} artifactsLoaded={Boolean(session)}>
 							<ChatHostId.Provider value={activeRemoteHostId}>
 							<ChatTokenSkills.Provider value={skills ?? NO_SKILLS}>
 							<ChatReviewerProvider onOpenReviewer={openReviewerTab}>
@@ -2758,7 +2705,6 @@ function ChatWorkspaceContent({
 									controllerStopped={controllerStopped}
 									assetBaseUrl={assetBaseUrl}
 									remoteHost={Boolean(activeRemoteHostId)}
-									findUnavailable={Boolean(session?.cloud)}
 									loginLines={chatLogin.lines}
 									retryableTurns={retryableTurns}
 									draftScope={draftScope}
@@ -2803,13 +2749,6 @@ function ChatWorkspaceContent({
 											}
 									}
 									openingStartedAt={openingStartedAt}
-									// A Freestyle Chat session started from this device: the row under its
-									// brief says the session is still starting until its worker connects.
-									openingStartupLabel={cloudStarting && openingStartedAt ? t("chat.startup.startingSession") : undefined}
-									// A Cloud turn no agent has taken yet: the session is starting until its
-									// worker connects, then setting up the project (checkout, Setup, the
-									// agent's start) until the agent opens the turn.
-									pendingTurnLabel={session?.cloud ? t(session.runtimeConnected ? "chat.startup.settingUpProject" : "chat.startup.startingSession") : undefined}
 									arriving={arrivingInChat}
 								/>
 							</ChatReviewerProvider>
@@ -2833,7 +2772,7 @@ function ChatWorkspaceContent({
 							<div
 								data-empty={conversationEmpty || undefined}
 								data-chat-column="composer"
-								className={cn("mx-auto flex w-full max-w-3xl flex-col gap-2 transition-[max-width] duration-slow ease-out data-[empty]:max-w-2xl", commentColumn && [COMMENT_COLUMN_CLASS, COMMENT_EMPTY_COLUMN_CLASS])}
+								className="mx-auto flex w-full max-w-3xl flex-col gap-2 transition-[max-width] duration-slow ease-out data-[empty]:max-w-2xl"
 							>
 								{discarded > 0 ? <RolledBackNotice count={discarded} /> : null}
 								{limitedTurn?.usageLimit && retryControl ? (
@@ -2867,10 +2806,10 @@ function ChatWorkspaceContent({
 											pageHeading={!hideHeader && primarySessionSurface}
 											// While an orchestrator starts the prompts stay put, disabled, so they don't
 											// pop in at the handoff. Other fenced chats keep them hidden.
-											promptsOpen={composerEmpty && (!newWorkDisabled || pendingInPlaceStart || orchestratorStarting)}
+											promptsOpen={composerEmpty && (!newWorkDisabled || orchestratorStarting)}
 											kind={welcomeKind}
-											unavailable={newWorkDisabled || pendingInPlaceStart}
-											onPick={(text) => { if (!newWorkDisabled && !pendingInPlaceStart) composerFocusRef.current?.setDraft(text); }}
+											unavailable={newWorkDisabled}
+											onPick={(text) => { if (!newWorkDisabled) composerFocusRef.current?.setDraft(text); }}
 											onRoom={setWelcomeRoom}
 										/>
 									) : null}
@@ -2910,7 +2849,6 @@ function ChatWorkspaceContent({
 										approval={composerApproval}
 										elicitation={composerElicitation}
 										onSend={handleComposerSend}
-										mentions={composerMentions}
 						fileReferencesEnabled={fileReferencesEnabled && Boolean(snapshot.supportsFileReferences)}
 						fileReferenceDelivery={fileReferenceDelivery}
 						messageByteLimit={messageByteLimit}
@@ -2939,7 +2877,6 @@ function ChatWorkspaceContent({
 										stopping={stoppingTurn}
 										onContinue={canContinue && !queueEdit && !openingStarting ? stableContinueTurn : undefined}
 										commandError={queueDraftError ?? (queueEdit && !queueEdit.clientMessageId && !queuedMessages.some((entry) => entry.turnId === queueEdit.turnId) ? "chat.draft.queueMissing" : commandError)}
-										commandErrorDetail={queueDraftError != null || (queueEdit && !queueEdit.clientMessageId && !queuedMessages.some((entry) => entry.turnId === queueEdit.turnId)) ? undefined : commandErrorDetail}
 										settings={composerSettingsSlot}
 										addMenuItems={composerAddMenuItems}
 										artifactPicker
@@ -2947,11 +2884,11 @@ function ChatWorkspaceContent({
 										busy={busy}
 										willQueue={Boolean(turn) || sentTurnPending || startupQueues || accountMoveQueues}
 										queuePlaceholder={
-											session?.provisionState === "provisioning" || cloudStarting || accountMoveQueues
+											session?.provisionState === "provisioning" || accountMoveQueues
 												? t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
 												: undefined
 										}
-										starting={orchestratorStarting || arrivingInChat || cloudStarting || composerStarting || restoring}
+										starting={orchestratorStarting || arrivingInChat || composerStarting || restoring}
 										restoring={restoring}
 										disabled={composerDisabled}
 										sendBlockedReason={sendBlockedReason}
@@ -2965,7 +2902,7 @@ function ChatWorkspaceContent({
 												? sendBlockedReason
 												: arrivingInChat
 												? arrivingPlaceholder
-												: (openingStarting && !session) || pendingInPlaceStart
+												: openingStarting && !session
 												// Same words the session shows once it can queue, so nothing changes on handoff.
 												? t("chat.startup.queuePlaceholder", { agent: agentLabel(snapshot.harness) })
 												: orchestratorBlocksComposer
@@ -2995,7 +2932,6 @@ function ChatWorkspaceContent({
 										onFileQuery={onFileQuery}
 										onStageAttachments={newWorkDisabled ? undefined : onStageAttachments}
 										onUpdateAttachmentLeases={onUpdateAttachmentLeases}
-										cloudAttachments={cloudAttachments}
 										holdAttachments={newWorkDisabled ? undefined : holdAttachments}
 										onHeldAttachmentsChange={onHeldAttachmentsChange}
 										attachmentsRefusal={attachmentsRefusal}
@@ -3005,7 +2941,6 @@ function ChatWorkspaceContent({
 										// Steering is only meaningful into a turn that is running. A queued turn
 										// has not reached the provider, so there is nothing to steer.
 										onSteer={newWorkDisabled ? undefined : steer}
-										showSteerButton={showSteerButton}
 										canSteer={Boolean(onSteer) && turn?.state === "running" && !stoppingTurn}
 										sendPending={sendPending || agentResuming}
 										steerPending={steerPending}
@@ -3042,7 +2977,6 @@ function ChatWorkspaceContent({
 					</div>
 				</HoldWhileHidden>
 				</div>
-				{reviewerActive || shellActive ? null : sidePane}
 				</div>
 			</div>
 
@@ -4089,8 +4023,6 @@ export function Timeline({
 		edgeFadeRef(node);
 	}, [edgeFadeRef]);
 	const scrollContent = useRef<HTMLDivElement>(null);
-	// A shared Cloud session with comments: the composer's column, with room beside it for their icons.
-	const commentColumn = Boolean(useContext(CommentMarkersContext));
 	const virtualContent = useRef<HTMLDivElement>(null);
 	const [virtualScrollMargin, setVirtualScrollMargin] = useState(20);
 	const measuredVirtualGroups = useRef(new WeakSet<TimelineGroup>());
@@ -6763,7 +6695,7 @@ export function Timeline({
 				{/* Before the settle snapshot: its restore reads how far this one moved the view. */}
 				<HistoryAnchorSnapshot historyKey={`${oldestRow}:${hasOlder ? 1 : 0}`} capture={captureHistoryAnchor} restore={restoreHistoryAnchor} />
 				<TurnSettleSnapshot liveKey={groups.find((group) => group.live)?.key} capture={captureSettle} restore={restoreSettle} />
-				<div ref={scrollContent} data-chat-column="messages" className={cn("mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4.5", commentColumn && COMMENT_COLUMN_CLASS, revealTranscript && "chat-transcript-reveal")}>
+				<div ref={scrollContent} data-chat-column="messages" className={cn("mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4.5", revealTranscript && "chat-transcript-reveal")}>
 					{annotationNavigationError ? <p role="status" className="text-xs text-muted-foreground">{annotationNavigationError}</p> : null}
 					{hasOlder ? (
 						<div className="flex justify-center pb-1">
@@ -7735,7 +7667,7 @@ const TurnGroup = memo(function TurnGroup({
 					error={group.outcome.error}
 					failureCode={group.outcome.failureCode}
 					onConfigure={harness === "deepseek-harness" && group.outcome.failureCode === "provider_key_missing"
-						? () => useUiStore.getState().openGlobalSettings("harness", { focusAgentId: harness, ...(hostId ? { hostId } : {}), harnessView: "local", preserveProject: true, startLogin: true })
+						? () => useUiStore.getState().openGlobalSettings("harness", { focusAgentId: harness, ...(hostId ? { hostId } : {}), preserveProject: true, startLogin: true })
 						: undefined}
 					login={login}
 					usageLimit={group.outcome.usageLimit}
@@ -7849,17 +7781,15 @@ const TimelineItem = memo(function TimelineItem({
 	if (item.kind === "message") {
 		if (item.role === "assistant") {
 			return (
-				<CommentTarget finished={!item.streaming && !live} kind="agent_message" sequence={item.sequence} text={item.text}>
-					<AssistantMessage
-						message={item}
-						showCopy={showCopy}
-						live={live}
-						onRollback={onRollback}
-						rollbackDisabled={rollbackDisabled}
-						beforeActions={beforeActions}
-						retry={retry}
-					/>
-				</CommentTarget>
+				<AssistantMessage
+					message={item}
+					showCopy={showCopy}
+					live={live}
+					onRollback={onRollback}
+					rollbackDisabled={rollbackDisabled}
+					beforeActions={beforeActions}
+					retry={retry}
+				/>
 			);
 		}
 		// A continue after a stop reaches the agent as a message, but the user did
@@ -7874,14 +7804,6 @@ const TimelineItem = memo(function TimelineItem({
 			);
 			const editing = Boolean(item.turnId && messageEdit?.turnId === item.turnId);
 			return (
-				<CommentTarget
-					asideId={item.asideId}
-					authorName={item.authorName}
-					finished={!queued && !editing && (item.delivery === undefined || item.delivery === "accepted")}
-					kind="user_message"
-					sequence={item.sequence}
-					text={item.text}
-				>
 				<HumanMessage
 					message={item}
 					sessionId={sessionId}
@@ -7910,7 +7832,6 @@ const TimelineItem = memo(function TimelineItem({
 					onSelectAnnotation={onSelectAnnotation}
 					status={status}
 				/>
-				</CommentTarget>
 			);
 		}
 		// An earlier message of its PR feedback burst draws this one.
@@ -7952,9 +7873,7 @@ const TimelineItem = memo(function TimelineItem({
 				) : item.detail?.pullRequestEvent && item.detail.origin === "automation" && !item.detail.senderSessionId ? (
 					<SteeredPullRequestEvent activity={item} />
 				) : (
-					<CommentTarget asideId={item.detail?.asideId} finished kind="steer" sequence={item.sequence} text={item.detail?.text ?? ""}>
-						<SteerMessage activity={item} sessionId={sessionId} apiBaseUrl={apiBaseUrl} onSelectAnnotation={onSelectAnnotation} />
-					</CommentTarget>
+					<SteerMessage activity={item} sessionId={sessionId} apiBaseUrl={apiBaseUrl} onSelectAnnotation={onSelectAnnotation} />
 				)}
 			</FromAgent>
 		);
@@ -8601,13 +8520,12 @@ function retryableFailedTurns(snapshot: ConversationSnapshot, consumed: Readonly
  * refused the same way and becomes the latest, so it is the one sent again after
  * the login: that is how it queues.
  */
-function useChatLogin({ snapshot, retryable, retryControl, hostId, cloud, newWorkDisabled }: {
+function useChatLogin({ snapshot, retryable, retryControl, hostId, newWorkDisabled }: {
 	snapshot: ConversationSnapshot;
 	/** The snapshot's failed turns a retry can pick up. */
 	retryable: ReadonlyMap<string, ConversationTurn>;
 	retryControl?: ChatRetryControl;
 	hostId?: string;
-	cloud: boolean;
 	newWorkDisabled: boolean;
 }): { band?: ChatLoginBandProps; lines: ReadonlyMap<string, TurnOutcomeLogin>; locked: boolean; logIn: () => void } {
 	const workedTurnIds = useMemo(() => turnsThatDidWork(snapshot), [snapshot]);
@@ -8631,13 +8549,12 @@ function useChatLogin({ snapshot, retryable, retryControl, hostId, cloud, newWor
 	const refusedId = refused?.id;
 	const resendable = Boolean(refusedId && retryControl && retryable.has(refusedId));
 	// A message that ran no tool and changed nothing can be sent again on its own
-	// once the login takes: there is nothing it could do twice. Any other, and every
-	// cloud one (the cloud connection's login is not watched from here), is the
+	// once the login takes: there is nothing it could do twice. Any other is the
 	// user's to send again. So is one whose start paging left out: its work may not
 	// be loaded.
 	const historyLoaded = !snapshot.hasMoreBefore || snapshot.items.some((item) =>
 		item.kind === "message" && item.role === "user" && item.turnId === refusedId);
-	const queued = resendable && !cloud && historyLoaded && !workedTurnIds.has(refusedId!);
+	const queued = resendable && historyLoaded && !workedTurnIds.has(refusedId!);
 	// The daemon found this session's login working again after the refusal, however
 	// it came back (a login in a terminal, a token that refreshed): the user is in.
 	const account = snapshot.account;
@@ -8678,8 +8595,8 @@ function useChatLogin({ snapshot, retryable, retryControl, hostId, cloud, newWor
 	});
 	// The account this session runs on, read as soon as a login is on offer, so Log
 	// in signs in that account rather than this computer's CLI login. A remote
-	// host's accounts are not readable from here, and the cloud's login is its own.
-	const readsAccount = Boolean(provider && !hostId && !cloud && (refused || needsReauth(snapshot)));
+	// host's accounts are not readable from here.
+	const readsAccount = Boolean(provider && !hostId && (refused || needsReauth(snapshot)));
 	const [sessionAccount, setSessionAccount] = useState<{ sessionId: string; provider: string; accountId?: string }>();
 	useEffect(() => {
 		if (!readsAccount || !provider) return;
@@ -8735,7 +8652,6 @@ function useChatLogin({ snapshot, retryable, retryControl, hostId, cloud, newWor
 		ui.openGlobalSettings("harness", {
 			focusAgentId: snapshot.harness,
 			...(hostId ? { hostId } : {}),
-			harnessView: cloud ? "cloud" : "local",
 			...(accountId ? { loginAccountId: accountId } : { startLogin: true }),
 			preserveProject: true,
 		});
@@ -8797,11 +8713,9 @@ function useChatLogin({ snapshot, retryable, retryControl, hostId, cloud, newWor
 		// Until the login takes, the daemon finds it working again, or the chat moves to
 		// another agent, nothing new can be sent: the agent would refuse it the same way.
 		// Only when the message can be sent again: the waiting band offers that, so a
-		// login finished where this chat does not look always has a way on. A cloud
-		// chat reads as refused only while its agent's Cloud connection is missing or
-		// invalid (the Cloud surface marks it), so it stays shut until that works.
-		locked: Boolean(refused) && (cloud || (resendable &&
-			(state === "signedOut" || state === "waiting" || (state === "failed" && !loggedIn)))),
+		// login finished where this chat does not look always has a way on.
+		locked: Boolean(refused) && resendable &&
+			(state === "signedOut" || state === "waiting" || (state === "failed" && !loggedIn)),
 		...(refused ? {
 			band: {
 				harness: snapshot.harness,

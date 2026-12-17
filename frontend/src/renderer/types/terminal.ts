@@ -5,7 +5,7 @@ export type TerminalTarget =
 			handleId: string;
 			harness: string;
 			sessionId: string;
-			/** Durable Cloud review state for this exact dedicated terminal. */
+			/** Durable review state for this dedicated terminal. */
 			reviewStatus?: "running" | "complete" | "delivered" | "failed" | "cancelled";
 	  }
 	// A standalone shell the user opened by hand — no agent session behind it,

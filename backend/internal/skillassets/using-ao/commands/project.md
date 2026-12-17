@@ -32,7 +32,7 @@ ao project add [flags]
 | `--id string` | Project id | Derived by the daemon from the path |
 | `--name string` | Display name | - |
 | `--orchestrator-agent string` | Default orchestrator session agent | - |
-| `--path string` | Path to the local git repo, relative to the current directory; with `--host`, a path on that machine | Required |
+| `--path string` | Path to the local git repo, relative to the current directory | Required |
 | `--worker-agent string` | Default worker session agent | - |
 
 **Examples:**
@@ -136,7 +136,7 @@ ao project rm agent-orchestrator -y
 
 Update a project's saved configuration. Orchestrator reads these settings when it spawns a session. Flags change only the fields they name and keep the rest of the saved config; a repeatable flag replaces that whole list or map. `--config-json` replaces the full object, and `--clear` removes all configuration.
 
-**Warning:** `--config-json` replaces the whole config. The CLI silently ignores unknown keys in it, so a typo can leave the replacement empty. See the [full-config warning](https://docs.orchestrator.inc/configuration/projects/#update-from-the-cli) before updating project settings from the CLI.
+**Warning:** `--config-json` replaces the whole config. The CLI silently ignores unknown keys in it, so a typo can leave the replacement empty.
 
 **Syntax:**
 ```

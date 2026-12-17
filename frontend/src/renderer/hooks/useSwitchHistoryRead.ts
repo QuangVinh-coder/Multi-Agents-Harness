@@ -20,7 +20,7 @@ function readsChatHistory(queryClient: QueryClient, sessionId: string): boolean 
 		?.flatMap((workspace) => workspace.sessions)
 		.find((candidate) => candidate.id === sessionId);
 	// An imported chat has no conversation to read until it resumes on open.
-	return session?.mode === "chat" && !session.cloud && !session.needsResume;
+	return session?.mode === "chat" && !session.needsResume;
 }
 
 /**

@@ -93,7 +93,6 @@ import (
 	awakesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/awake"
 	browsersvc "github.com/aoagents/agent-orchestrator/backend/internal/service/browser"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
-	"github.com/aoagents/agent-orchestrator/backend/internal/service/cloudsuggest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/computeruse"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/connectors"
 	devimportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/devimport"
@@ -760,7 +759,6 @@ func Run(buildVersion string) (retErr error) {
 	// pass (ReconcileRuntime, after Chat reviewer recovery) settles runs a
 	// previous daemon left in progress.
 	lcStack.runtimeReaper.BindReviewers(reviewSvc.ReviewerObserver())
-	sessionSvc.SetMoveNoter(chatSvc)
 	if usage != nil {
 		sessionSvc.SetUsageArchiveFlush(func(context.Context) { usage.requestArchiveFlush() })
 	}
@@ -1480,12 +1478,6 @@ func Run(buildVersion string) (retErr error) {
 	managedTunnel := func(res mobilebridge.CloudflaredResolution) controllers.TunnelController {
 		log.Info("mobile remote access available", "cloudflared", res.Path, "source", res.Source)
 		deps := mobilebridge.ManagedTunnelDeps{Binary: res.Path, PIDPath: tunnelPID, Log: log}
-		// A machine a signed-in device links gets a fixed address from AO
-		// Cloud; it needs the host identity that AO Cloud registered.
-		if cfg.CloudControlPlaneURL != "" && hostIdentity.HostID != "" {
-			deps.Fixed = mobilebridge.NewFixedTunnelSource(cfg.CloudControlPlaneURL, cfg.DataDir)
-			deps.HostID = hostIdentity.HostID
-		}
 		return mobilebridge.NewManagedTunnel(deps)
 	}
 	// Looked up again whenever the bridge is enabled, so a cloudflared installed
@@ -1588,7 +1580,6 @@ func Run(buildVersion string) (retErr error) {
 		Installer:          systemInstall,
 		ComputerUse:        computerUse,
 		Sessions:           sessionSvc,
-		SessionMoves:       sessionSvc,
 		Automations:        automationSvc,
 		DesktopWorkspaces:  sessionSvc,
 		PRs:                prActions,
@@ -1676,7 +1667,6 @@ func Run(buildVersion string) (retErr error) {
 		BrowserChrome:            browserChrome,
 		Approvals:                approvals,
 		Panes:                    paneBroker,
-		CloudSuggestions:         cloudsuggest.NewBroker(),
 		LinkPreview:              linkpreviewsvc.New(nil),
 		PRPreview:                prPreview,
 		SessionSearch:            sessionSearchSvc,
@@ -1774,10 +1764,6 @@ func Run(buildVersion string) (retErr error) {
 	if err := restoreMobileOnBoot(mobilebridge.Path(cfg.DataDir), bs); err != nil {
 		log.Warn("restore mobile and awake settings on boot failed", "err", err)
 	}
-	go func() {
-		defer sentryobs.RecoverBackground()
-		runRemoteHostAddressPublisher(ctx, bs, cfg.CloudControlPlaneURL, log)
-	}()
 
 	if usagePipeline != nil {
 		usageDone = usagePipeline.Start(ctx)

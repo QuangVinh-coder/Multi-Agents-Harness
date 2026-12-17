@@ -19,7 +19,6 @@ import {
 	Package,
 	Settings2,
 } from "@/components/app-icons";
-import { useCloudCp } from "../hooks/useCloudCp";
 import { useCanvasEnabled, useSessionCanvas } from "../hooks/useSessionCanvas";
 import {
 	isChangedWorkspaceFile,
@@ -93,27 +92,12 @@ export type SessionQuickDetailsProps = {
 };
 
 function useSessionDiffStats(session: WorkspaceSession, orchestrator: boolean, hostId?: string) {
-	const localEnabled = !orchestrator && !session.cloud && !session.needsResume && sessionWorkspaceReady(session);
+	const localEnabled = !orchestrator && !session.needsResume && sessionWorkspaceReady(session);
 	const localQuery = useQuery({
 		...sessionWorkspaceFilesQueryOptions(session.id, undefined, hostId),
 		enabled: localEnabled,
 		refetchInterval: false,
 	});
-	const { client: cloudClient, ready: cloudReady, baseUrl: cloudBaseUrl } = useCloudCp(Boolean(session.cloud));
-	const cloudOrgId = session.cloud?.orgId;
-	const cloudQuery = useQuery({
-		queryKey: ["cloud-workspace-review", cloudBaseUrl, cloudOrgId ?? "", session.id, "summary"],
-		enabled: !orchestrator && cloudReady && Boolean(session.cloud) && Boolean(cloudOrgId) && session.runtimeConnected === true,
-		refetchInterval: 5_000,
-		queryFn: () => cloudClient.getWorkspaceReview(cloudOrgId!, session.id),
-	});
-
-	if (session.cloud) {
-		const summary = cloudQuery.data?.summary;
-		return summary
-			? { files: summary.files, additions: summary.additions, deletions: summary.deletions, loaded: true }
-			: { files: 0, additions: 0, deletions: 0, loaded: false };
-	}
 
 	const data: WorkspaceFilesResponse | undefined = localQuery.data;
 	if (!data) {
@@ -165,7 +149,7 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 
 	const diff = useSessionDiffStats(session, orchestrator, hostId);
 	// The design canvas lives on this computer's daemon, so only a local session has one.
-	const canvasAvailable = useCanvasEnabled(!hostId) && !session.cloud && !hostId;
+	const canvasAvailable = useCanvasEnabled(!hostId) && !hostId;
 	// The inspector beside this card keeps the canvas current; no second stream.
 	const designFrames = useSessionCanvas(session.id, canvasAvailable, false).data?.frames.length ?? 0;
 	const { branch } = sessionBranchPresentation(session);
@@ -179,8 +163,6 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 	const scmSummary = useSessionScmSummary(
 		session.id,
 		prs.length > 0,
-		session.cloud?.orgId,
-		session.cloud ? session.autoInjectCI === true : false,
 		hostId,
 	);
 	const prSummary = (url: string) => scmSummary.data?.prs.find((summary) => samePRUrl(summary.url, url));
@@ -190,7 +172,7 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 	const artifacts = deliverables.length > 0 ? deliverables : (session.artifactFiles ?? []);
 	const artifactCount = artifacts.length;
 	const artifactPreviews = artifacts.slice(0, artifactsExpanded ? BOARD_ARTIFACT_EXPANDED_LIMIT : BOARD_ARTIFACT_LIMIT);
-	const showReviews = !orchestrator && (Boolean(session.cloud) || prs.some((p) => p.state === "open" || p.state === "draft"));
+	const showReviews = !orchestrator && prs.some((p) => p.state === "open" || p.state === "draft");
 	const showChanges = !orchestrator && (!session.needsResume || diff.files > 0);
 	const title =
 		session.workspaceId === STANDALONE_WORKSPACE_ID
@@ -201,13 +183,11 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 		onOpenInspectorView(view);
 	};
 
-	// A local session's PR opens in the right sidebar's PR tab; a Cloud one, which
-	// has no PR view there, on its provider.
-	// ⌘-click (Ctrl-click off macOS) opens it on its provider instead, as a link would.
+	// Open in the right sidebar's PR tab; ⌘-click (Ctrl-click off macOS) opens on its provider.
 	const openPR = (url: string, event?: { metaKey: boolean; ctrlKey: boolean }, browserUrl = url) => {
 		if (!url) return;
 		const inBrowser = Boolean(event && (isMacPlatform() ? event.metaKey : event.ctrlKey));
-		if (!session.cloud && !inBrowser) {
+		if (!inBrowser) {
 			openPRInSession(uiSessionId, url);
 			return;
 		}
@@ -464,7 +444,6 @@ function QuickArtifactPreviewTile({
 		...artifact,
 		sessionId: session.id,
 		sessionTitle: session.title ?? "",
-		cloud: session.cloud,
 		hostId,
 	};
 	return (
@@ -479,7 +458,7 @@ function QuickArtifactPreviewTile({
 				{/* A local page shows its cached snapshot, like the gallery's cards: a live
 				    preview here kept the page running, about 10% CPU and a frame drawn
 				    every vsync for a card 129 px wide. */}
-				{row.kind === "html" && !row.cloud && (!row.hostId || row.hostId === LOCAL_HOST)
+				{row.kind === "html" && (!row.hostId || row.hostId === LOCAL_HOST)
 					? <ArtifactSnapshotThumbnail key={`${row.rawUrl}:${row.inlineUrl}:${row.updatedAt}`} previewLive={previewLive} row={row} size="16:10" />
 					: <ArtifactThumbnail key={`${row.rawUrl}:${row.inlineUrl}:${row.updatedAt}`} previewLive={previewLive} row={row} />}
 			</span>

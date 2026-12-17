@@ -29,13 +29,10 @@ const routeMocks = vi.hoisted(() => ({
 	markAutoLoginOffered: vi.fn(),
 	closeTerminal: vi.fn(),
 	createProject: vi.fn(),
-	cloudEnabled: false,
 	captureRendererEvent: vi.fn().mockResolvedValue(true),
 }));
 
 vi.mock("../lib/telemetry", () => ({ captureRendererEvent: routeMocks.captureRendererEvent }));
-// The quiet-cloud reminder reads the org's billing; its own tests cover it (components/nudges).
-vi.mock("../components/nudges/Nudges", () => ({ ReengageNudge: () => null }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -44,10 +41,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: routeMocks.workspaces, isSuccess: true }),
-}));
-
-vi.mock("../hooks/useCloudGate", () => ({
-	useCloudGate: () => ({ cloudEnabled: routeMocks.cloudEnabled }),
 }));
 
 vi.mock("../hooks/useSystemRequirementsGate", () => ({
@@ -112,7 +105,6 @@ beforeEach(() => {
 	routeMocks.markAutoLoginOffered.mockReset();
 	routeMocks.closeTerminal.mockReset();
 	routeMocks.createProject.mockReset().mockResolvedValue(undefined);
-	routeMocks.cloudEnabled = false;
 	routeMocks.captureRendererEvent.mockClear();
 	vi.spyOn(aoBridge.appState, "getExperimentCohort").mockResolvedValue(0);
 	vi.spyOn(aoBridge.appState, "claimFirstRunExperimentExposure").mockResolvedValue(true);
@@ -139,20 +131,8 @@ describe("shell index route", () => {
 		expect(routeMocks.createProjectFlowProps?.sourceSignal?.source).toBe("clone");
 	});
 
-	// Cloud is on for everyone: Developer Mode does not decide it.
-	it.each([{ developerMode: false }, { developerMode: true }])("swaps standalone for cloud project creation whenever Cloud is on: %j", ({ developerMode }) => {
+	it.each([{ developerMode: false }, { developerMode: true }])("always offers standalone agent creation on the 4th card: %j", ({ developerMode }) => {
 		useUiStore.setState({ developerMode });
-		routeMocks.cloudEnabled = true;
-		render(<HomePage />);
-
-		fireEvent.click(screen.getByRole("button", { name: "New cloud project" }));
-		expect(routeMocks.createProjectFlowProps?.sourceSignal?.source).toBe("cloud");
-		expect(screen.queryByRole("button", { name: "Start a standalone agent" })).not.toBeInTheDocument();
-	});
-
-	it.each([{ developerMode: false }, { developerMode: true }])("keeps standalone creation while Cloud is off: %j", ({ developerMode }) => {
-		useUiStore.setState({ developerMode });
-		routeMocks.cloudEnabled = false;
 		render(<HomePage />);
 
 		fireEvent.click(screen.getByRole("button", { name: "Start a standalone agent" }));
@@ -160,24 +140,8 @@ describe("shell index route", () => {
 		expect(screen.queryByRole("button", { name: "New cloud project" })).not.toBeInTheDocument();
 	});
 
-	it("shows cloud creation when standalone sessions exist without a registered project", () => {
-		routeMocks.cloudEnabled = true;
-		routeMocks.workspaces = [{
-			id: STANDALONE_WORKSPACE_ID,
-			name: "Scratchpad",
-			kind: STANDALONE_PROJECT_KIND,
-			path: "Not attached to a project",
-			sessions: [standaloneSession({})],
-		}];
-		render(<HomePage />);
-
-		fireEvent.click(screen.getByRole("button", { name: "New cloud project" }));
-		expect(routeMocks.createProjectFlowProps?.sourceSignal?.source).toBe("cloud");
-	});
-
 	it("renders the home page instead of redirecting to a scratch board when projects exist", async () => {
 		useUiStore.setState({ developerMode: true });
-		routeMocks.cloudEnabled = true;
 		routeMocks.workspaces = [
 			{
 				id: "scratch",
@@ -191,8 +155,8 @@ describe("shell index route", () => {
 		render(<HomePage />);
 
 		expect(screen.getByText("Jump back right in")).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "New cloud project" })).toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Start a standalone agent" })).not.toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Start a standalone agent" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "New cloud project" })).not.toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Connect mobile" })).not.toBeInTheDocument();
 		expect(routeMocks.navigate).not.toHaveBeenCalled();
 	});

@@ -20,7 +20,7 @@ export function usePRCommentWrites(pr: SessionPRSummary, session: WorkspaceSessi
 		queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(hostId) }),
 	]);
 	return {
-		canWrite: !session.cloud && !usePreviewData && pr.provider === "github" && Boolean(pr.url),
+		canWrite: !usePreviewData && pr.provider === "github" && Boolean(pr.url),
 		refresh,
 		postComment: async ({ body, threadId, files = [] }: { body: string; threadId?: string; files?: File[] }) => {
 			// The files travel with the comment: the daemon stores them only now.

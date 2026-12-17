@@ -76,7 +76,7 @@ func newArtifactCommand(ctx *commandContext) *cobra.Command {
 			"under its own name in the current folder unless -o names another file; -o - writes it\n" +
 			"to standard output.",
 		Example: `  ao artifact get ao-12 report.html
-  ao artifact get ao-12 charts/q3.png -o q3.png --host cloud`,
+  ao artifact get ao-12 charts/q3.png -o q3.png`,
 		Args: usageArgs(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return ctx.artifactGet(cmd.Context(), cmd.OutOrStdout(), strings.TrimSpace(args[0]), args[1], output)

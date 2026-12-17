@@ -26,7 +26,7 @@ function taskSummary(tasks: BackgroundTask[], t: TFunction): string | null {
 }
 
 export function supportsBackgroundTasks(session: WorkspaceSession) {
-	return session.mode === "chat" && !session.isTerminated && !session.cloud;
+	return session.mode === "chat" && !session.isTerminated;
 }
 
 /** The board supplies its shared batch reading; cards never create a poller. Plain text: it opens nothing. */

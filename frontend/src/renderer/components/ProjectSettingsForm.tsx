@@ -23,7 +23,6 @@ import { RequiredAgentField } from "./CreateProjectAgentSheet";
 import { buildIntake } from "./IntakeFields";
 import { ReviewerSelect, reviewerTrustWarning } from "./ReviewerSelect";
 import { ProjectSettingsEditor, type ProjectAgentPickerProps, type ProjectSettingsDraft } from "./ProjectSettingsEditor";
-import { CloudProjectSettingsAdapter } from "./CloudProjectSettingsForm";
 import { SettingsRow } from "./settings/SettingsRow";
 import { Button } from "./ui/button";
 
@@ -35,8 +34,7 @@ const DEFAULT_BRANCH_AUTO = "auto";
 
 const projectQueryKey = (id: string, hostId?: string) => hostId ? ["project", hostId, id] as const : ["project", id] as const;
 
-/** "sandbox" exists only for Cloud projects. */
-export type ProjectSettingsSection = "general" | "agents" | "sandbox";
+export type ProjectSettingsSection = "general" | "agents";
 export type ProjectSettingsSaveState = {
 	phase: "idle" | "pending" | "saving" | "saved" | "failed";
 	dirty?: boolean;
@@ -52,15 +50,12 @@ type ProjectSettingsFormProps = {
 	projectId: string;
 	/** Installation ID of the self-hosted daemon that owns this project. */
 	hostId?: string;
-	cloudOrgId?: string;
 	section?: ProjectSettingsSection;
 	onSaveState?: (state: ProjectSettingsSaveState) => void;
 };
 
 export function ProjectSettingsForm(props: ProjectSettingsFormProps) {
-	return props.cloudOrgId !== undefined
-		? <CloudProjectSettingsAdapter {...props} cloudOrgId={props.cloudOrgId} />
-		: <LocalProjectSettingsAdapter {...props} />;
+	return <LocalProjectSettingsAdapter {...props} />;
 }
 
 function LocalProjectSettingsAdapter({

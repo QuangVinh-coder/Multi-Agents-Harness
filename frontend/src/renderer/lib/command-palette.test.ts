@@ -23,7 +23,6 @@ import {
 } from "./command-palette";
 import type { PRReviewState } from "./session-reviews";
 import {
-	CLOUD_PROJECT_KIND,
 	STANDALONE_PROJECT_KIND,
 	STANDALONE_WORKSPACE_ID,
 	type PullRequestFacts,
@@ -102,8 +101,6 @@ describe("session import commands", () => {
 
 	it.each([
 		["Scratch", { id: STANDALONE_WORKSPACE_ID, kind: STANDALONE_PROJECT_KIND }],
-		["Cloud", { kind: CLOUD_PROJECT_KIND }],
-		["shared", { shared: {} }],
 		["connected host", { hostId: "host-a" }],
 	] satisfies [string, Partial<WorkspaceSummary>][])("omits project import for %s", (_name, overrides) => {
 		const workspace = { ...workspaces()[0]!, ...overrides };
@@ -1010,13 +1007,6 @@ describe("the blank palette", () => {
 		expect(items.get("global-automations")?.action).toEqual({ kind: "navigate", target: { to: "/automations" } });
 		expect(items.get("global-artifacts")?.action).toEqual({ kind: "navigate", target: { to: "/artifacts" } });
 	});
-
-	it("marks Cloud sessions and projects", () => {
-		const cloud = { ...workspaces()[0]!, id: "cloud-1", name: "web", kind: CLOUD_PROJECT_KIND, sessions: [session({ id: "c1", workspaceId: "cloud-1" })] } as WorkspaceSummary;
-		const items = byId(buildCommands({ workspaces: [cloud] }));
-		expect(items.get("project:cloud-1")?.subtitle).toBe("Cloud");
-		expect(items.get("session:c1")?.subtitle).toBe("web · Cloud");
-	});
 });
 
 describe("project actions", () => {
@@ -1038,15 +1028,8 @@ describe("project actions", () => {
 		expect(byId(items).get("project-action:archive")?.state).toBe("1");
 	});
 
-	it("names Cloud project removal as a delete, like the sidebar", () => {
-		const cloud = { ...workspaces()[0]!, kind: CLOUD_PROJECT_KIND } as WorkspaceSummary;
-		expect(byId(buildProjectActions(cloud, ctx)).get("project-action:remove")?.title).toBe("Delete project");
+	it("names project removal as Remove project, like the sidebar", () => {
 		expect(byId(buildProjectActions(workspaces()[0]!, ctx)).get("project-action:remove")?.title).toBe("Remove project");
-	});
-
-	it("leaves out remove for a project shared from another organization", () => {
-		const shared = { ...workspaces()[0]!, kind: CLOUD_PROJECT_KIND, shared: { byName: "Acme" } } as WorkspaceSummary;
-		expect(buildProjectActions(shared, ctx).map((item) => item.id)).not.toContain("project-action:remove");
 	});
 
 	it("leaves out board, settings and remove for Scratchpad, and pin when it can't pin", () => {

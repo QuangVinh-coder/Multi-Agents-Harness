@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { cloudSessionsQueryKey, sharedCloudWorkspacesQueryKey } from "../../hooks/useWorkspaceQuery";
 import { subscribeArtifactFileChanges } from "../../lib/artifact-file-events";
 import type { ReportedArtifact } from "../../lib/render-frame";
 import { cn } from "../../lib/utils";
@@ -31,9 +30,6 @@ const ROW_CLASS = "flex h-8 min-w-0 max-w-full items-center gap-1.5 text-xs";
  * it; the end-of-turn card previews it and the Artifacts tab shows it.
  *
  * - Listed by the session: the row opens it in the Artifacts tab, where it is now.
- * - A cloud session's file not listed yet: the row still opens it. The click
- *   rereads the session list once, and the Artifacts tab shows the file as soon
- *   as the list has it, as a file link in a cloud chat does. Nothing polls.
  * - Otherwise (deleted, never registered, or on a remote host's list): the row
  *   is muted and says the file is not in the session's artifacts. A local chat
  *   follows the directory meanwhile, so a file reported moments ago becomes
@@ -41,7 +37,6 @@ const ROW_CLASS = "flex h-8 min-w-0 max-w-full items-center gap-1.5 text-xs";
  */
 export function ReportedArtifactRow({ artifact }: { artifact: ReportedArtifact }) {
 	const { t } = useTranslation();
-	const queryClient = useQueryClient();
 	const links = useChatArtifactLinks(artifact.path);
 	const chatArtifacts = useChatArtifactFiles();
 	// Read even when it holds nothing: the daemon leaves an empty list out.
@@ -49,13 +44,11 @@ export function ReportedArtifactRow({ artifact }: { artifact: ReportedArtifact }
 	const remoteHost = useChatRemoteHost();
 	const requestWorkspaceFileOpen = useUiStore((state) => state.requestWorkspaceFileOpen);
 	const Icon = artifactFileIcon({ kind: "html", path: artifact.path });
-	const cloud = chatArtifacts?.cloud;
-	const openable = Boolean(links) || Boolean(cloud && chatArtifacts);
 
-	if (!openable) {
+	if (!links) {
 		// Before the session's list has loaded, the file is not known to be gone.
 		const unavailable = artifactsLoaded ? t("chat.artifact.unavailable") : undefined;
-		const follows = chatArtifacts && !cloud && !remoteHost;
+		const follows = chatArtifacts && !remoteHost;
 		return (
 			<div className={ROW_CLASS} data-testid="reported-artifact-row" title={unavailable}>
 				<Icon aria-hidden="true" className="size-3.5 shrink-0 text-passive" />
@@ -73,15 +66,7 @@ export function ReportedArtifactRow({ artifact }: { artifact: ReportedArtifact }
 	}
 
 	const open = () => {
-		if (links) {
-			requestWorkspaceFileOpen(links.sessionId, links.path, links.hostId, "artifact");
-			return;
-		}
-		// A cloud session's list can lag the chat; read it again now rather than
-		// at its next refresh, and open the path for the tab to show once listed.
-		if (!chatArtifacts) return;
-		void queryClient.invalidateQueries({ queryKey: cloud?.shared ? sharedCloudWorkspacesQueryKey : cloudSessionsQueryKey });
-		requestWorkspaceFileOpen(chatArtifacts.sessionId, artifact.path, undefined, "artifact");
+		requestWorkspaceFileOpen(links.sessionId, links.path, links.hostId, "artifact");
 	};
 	// The button's name is its visible text, "Artifact <name>", so voice control
 	// and screen readers name it as it reads on screen.
@@ -90,7 +75,7 @@ export function ReportedArtifactRow({ artifact }: { artifact: ReportedArtifact }
 			className={cn("group rounded-md focus-visible:ring-1 focus-visible:ring-ring", ROW_CLASS)}
 			data-testid="reported-artifact-row"
 			onClick={open}
-			title={links?.path ?? artifact.path}
+			title={links.path}
 		>
 			<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			<span className="shrink-0 font-medium text-foreground">{t("chat.artifact.label")}</span>

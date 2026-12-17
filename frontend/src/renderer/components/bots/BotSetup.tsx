@@ -17,7 +17,7 @@ import {
 } from "../../lib/bot-setup";
 import { botColorVar } from "../../lib/bot-palette";
 import { cn } from "../../lib/utils";
-import { CLOUD_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../../types/workspace";
+import { STANDALONE_WORKSPACE_ID } from "../../types/workspace";
 import { formatMessageTimestamp } from "../chat/ChatTimelineItems";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -405,7 +405,7 @@ export function BotSetup({ bot, record, onRecord }: {
 
 	const projects = useMemo(
 		() => workspaces
-			.filter((workspace) => !workspace.hostId && workspace.kind !== CLOUD_PROJECT_KIND && workspace.id !== STANDALONE_WORKSPACE_ID && !workspace.standaloneAgent && workspace.path)
+			.filter((workspace) => !workspace.hostId && workspace.id !== STANDALONE_WORKSPACE_ID && workspace.path)
 			.map((workspace) => ({ path: workspace.path, name: workspace.name })),
 		[workspaces],
 	);

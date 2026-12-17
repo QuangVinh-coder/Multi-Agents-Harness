@@ -2,7 +2,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { useContentExpiredSessionsStore } from "../stores/content-expired-sessions-store";
 import type { WorkspaceSession } from "../types/workspace";
 import { SessionRestoreComposerRow, useSessionRestoreInFlight } from "./SessionRestoreComposerRow";
 
@@ -18,7 +17,6 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 
 vi.mock("../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceScope: () => ({ data: { project: undefined }, isLoading: false }),
-	cloudSessionsQueryKey: ["cloud-sessions"],
 	workspaceQueryKey: ["workspaces"],
 	workspaceQueryKeyForHost: (hostId?: string) => (hostId ? ["remote-workspaces", hostId] : ["workspaces"]),
 }));
@@ -63,7 +61,6 @@ describe("SessionRestoreComposerRow", () => {
 	beforeEach(() => {
 		navigateMock.mockReset();
 		postMock.mockReset();
-		useContentExpiredSessionsStore.setState({ ids: {} });
 	});
 
 	it("renders nothing for an active session", () => {
@@ -120,30 +117,6 @@ describe("SessionRestoreComposerRow", () => {
 		await waitFor(() => expect(screen.getByTestId("composer")).toHaveTextContent("Restoring session"));
 		finishRestore({ data: { sessionId: "sess-1" }, error: undefined });
 		await waitFor(() => expect(screen.getByTestId("composer")).toHaveTextContent("Send a message to restore this session"));
-	});
-
-	it.each<[string, WorkspaceSession]>([
-		[
-			"a shared cloud session",
-			{ ...baseSession, isTerminated: true, status: "terminated", cloud: { orgId: "org-1", shared: true } },
-		],
-		[
-			"a session moved to cloud",
-			{ ...baseSession, isTerminated: true, status: "terminated", movedTo: { orgId: "org-1", sessionId: "cloud-1" } },
-		],
-		[
-			"a cloud session moved away",
-			{ ...baseSession, isTerminated: true, status: "terminated", cloud: { orgId: "org-1", movedAway: true } },
-		],
-	])("renders nothing for %s", (_label, session) => {
-		const { container } = renderRow(session);
-		expect(container).toBeEmptyDOMElement();
-	});
-
-	it("renders nothing for a cloud session with expired content", () => {
-		useContentExpiredSessionsStore.getState().mark("sess-1");
-		const { container } = renderRow({ ...baseSession, isTerminated: true, status: "terminated", cloud: { orgId: "org-1" } });
-		expect(container).toBeEmptyDOMElement();
 	});
 
 	it("renders nothing when readOnly is true", () => {

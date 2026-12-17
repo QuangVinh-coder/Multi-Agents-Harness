@@ -56,10 +56,6 @@ vi.mock("../lib/bridge", () => ({
 	},
 }));
 
-vi.mock("../hooks/useCloudCp", () => ({
-	useCloudCp: () => ({ client: {}, ready: false, baseUrl: "" }),
-}));
-
 function makeSession(overrides: Partial<WorkspaceSession> = {}): WorkspaceSession {
 	return {
 		id: "sess-1",
@@ -541,34 +537,6 @@ describe("SessionQuickDetailsPanel", () => {
 		const row = screen.getByTestId("quick-details-pr-row");
 		fireEvent.click(row, { metaKey: true, ctrlKey: true });
 		expect(openExternalMock).toHaveBeenLastCalledWith("https://github.com/org/repo/pull/42");
-		expect(useUiStore.getState().inspectorSessions["sess-1"]?.isOpen).not.toBe(true);
-	});
-
-	it("opens a Cloud session's PR on its provider, which has no sidebar PR view", () => {
-		useUiStore.setState({ developerMode: true, modularSidebar: true });
-		const session = makeSession({
-			cloud: { orgId: "org-1" } as WorkspaceSession["cloud"],
-			prs: [{
-				url: "https://github.com/org/repo/pull/141",
-				number: 141,
-				state: "open",
-				ci: "failing",
-				review: "none",
-				mergeability: "unstable",
-				reviewComments: false,
-				updatedAt: "2026-11-23T08:15:00Z",
-			}],
-		});
-		renderWithProviders(
-			<SessionQuickDetailsPanel
-				onOpenInspectorView={vi.fn()}
-				orchestrator={false}
-				session={session}
-				subagentsAvailable={false}
-			/>,
-		);
-		fireEvent.click(screen.getByTestId("quick-details-pr-row"));
-		expect(openExternalMock).toHaveBeenLastCalledWith("https://github.com/org/repo/pull/141");
 		expect(useUiStore.getState().inspectorSessions["sess-1"]?.isOpen).not.toBe(true);
 	});
 

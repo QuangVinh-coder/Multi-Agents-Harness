@@ -8,7 +8,6 @@ export const ONBOARDING_ACTIONS = [
 	"gh_sign_in",
 	"agent_install",
 	"agent_sign_in",
-	"cloud_sign_in",
 ] as const;
 export type OnboardingAction = (typeof ONBOARDING_ACTIONS)[number];
 

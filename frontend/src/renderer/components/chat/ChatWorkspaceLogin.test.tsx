@@ -14,7 +14,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { chatFixture } from "../../lib/chat-fixture";
 import type { ConversationSnapshot } from "../../types/conversation";
-import type { WorkspaceSession } from "../../types/workspace";
 import { renderChat as render } from "../../test/render-chat";
 import { useUiStore } from "../../stores/ui-store";
 import { apiClient } from "../../lib/api-client";
@@ -94,7 +93,7 @@ describe("ChatWorkspace refused login", () => {
 
 		await userEvent.click(within(band()).getByRole("button", { name: "Log in" }));
 		expect(useUiStore.getState().settingsModal).toMatchObject({
-			scope: "global", section: "harness", focusAgentId: "claude-code", harnessView: "local", startLogin: true,
+			scope: "global", section: "harness", focusAgentId: "claude-code", startLogin: true,
 		});
 		// Back in the chat before the login took, the band says what is pending.
 			expect(band()).toHaveTextContent("Finish logging in on the Agents page · your message is waiting");
@@ -588,21 +587,6 @@ describe("ChatWorkspace refused login", () => {
 		await userEvent.click(within(band()).getByRole("button", { name: "Send again" }));
 		expect(retry).toHaveBeenCalledOnce();
 		expect(retry).toHaveBeenCalledWith("turn-1");
-	});
-
-	it("holds a cloud chat's composer while its agent's Cloud login is refused, and offers the login", async () => {
-		const session = {
-			id: chatFixture.sessionId, workspaceId: "project-1", workspaceName: "agent-orchestrator", title: "Cloud chat",
-			provider: "claude-code", kind: "worker", mode: "chat", status: "working", updatedAt: "2026-08-15T00:00:00Z",
-			activity: { state: "active", lastActivityAt: "2026-08-15T00:00:00Z" }, prs: [], runtimeConnected: true,
-			cloud: { orgId: "org-1", sandboxProvider: "freestyle", desiredState: "running", observedState: "running" },
-		} satisfies WorkspaceSession;
-		render(<ChatWorkspace snapshot={signedOutSnapshot({ didWork: false })} session={session} retryControl={{ retry: vi.fn() }} />);
-
-		expect(band()).toHaveTextContent("Claude Code is signed out · send your message again once you’re in");
-		expect(screen.getByLabelText("Message the agent")).toHaveAttribute("aria-readonly", "true");
-		await userEvent.click(within(band()).getByRole("button", { name: "Log in" }));
-		expect(useUiStore.getState().settingsModal).toMatchObject({ harnessView: "cloud", focusAgentId: "claude-code" });
 	});
 
 	it("waits for the login on the session's own host", async () => {

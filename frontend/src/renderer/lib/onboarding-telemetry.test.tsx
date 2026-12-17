@@ -398,12 +398,12 @@ describe("onboarding action telemetry", () => {
 	it("ends attempts still running as left when onboarding ends without the tour", () => {
 		beginOnboardingRun("first_run", "tools");
 		startOnboardingAction("gh_install", { target: "gh", step: "tools" });
-		startOnboardingAction("cloud_sign_in", { step: "sign_in" });
+		startOnboardingAction("gh_sign_in", { step: "github_auth" });
 		completeOnboardingRun("skipped_setup");
 		const finished = capture.mock.calls.filter((call) => call[0] === "ao.onboarding.action_finished").map((call) => call[1]);
 		expect(finished).toEqual([
 			expect.objectContaining({ action: "gh_install", target: "gh", step: "tools", attempt: 1, outcome: "left" }),
-			expect.objectContaining({ action: "cloud_sign_in", step: "sign_in", attempt: 1, outcome: "left" }),
+			expect.objectContaining({ action: "gh_sign_in", step: "github_auth", attempt: 1, outcome: "left" }),
 		]);
 		// Its own end, arriving later, has nothing left to report.
 		expect(finishOnboardingAction("gh_install", "succeeded", { target: "gh" })).toBe(false);

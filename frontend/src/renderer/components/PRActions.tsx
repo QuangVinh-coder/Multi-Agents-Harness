@@ -1,6 +1,6 @@
 import { apiErrorException } from "../lib/api-error-exception";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownUp, ArrowUpFromLine, ArrowUpRight, ChevronDown, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListEnd, ListX, Loader2, RefreshCw, type LucideIcon } from "lucide-react";
+import { ArrowDownUp, ArrowUpFromLine, ChevronDown, GitCommitHorizontal, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, ListEnd, ListX, Loader2, RefreshCw, type LucideIcon } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { prStackQueryKey, usePRStack } from "../hooks/usePRStack";
@@ -8,14 +8,13 @@ import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
 import { sessionScmSummaryQueryKey } from "../hooks/useSessionScmSummary";
 import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { clientForSessionHost } from "../lib/host-clients";
-import { prBrowserUrl, prMergeQueueDetail, prMergeQueueEntry, prSummaryBlockReason, type PRBlockReason, type PRMergeQueueEntry, type PRMergeRoute } from "../lib/pr-display";
+import { prMergeQueueDetail, prMergeQueueEntry, prSummaryBlockReason, type PRBlockReason, type PRMergeQueueEntry } from "../lib/pr-display";
 import { stackBlocker, stackLayersToLand, type StackBlockReason } from "../lib/pr-stack";
 import { usesPreviewWorkspaceData as usePreviewData } from "../lib/preview-mode";
 import { cn } from "../lib/utils";
 import type { SessionGitActionKind } from "../stores/session-git-action-store";
 import type { BranchGitStep } from "./SessionBranchSummary";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ProductExternalLink } from "./ProductExternalLink";
 import { prStateIcon } from "./PRPills";
 import { Button } from "./ui/button";
 import {
@@ -51,84 +50,6 @@ const gitIcon: Record<SessionGitActionKind, LucideIcon> = {
 	createPR: GitPullRequest,
 	createDraftPR: GitPullRequestDraft,
 };
-
-/**
- * A Cloud PR card's git step: the control plane merges from the card itself,
- * so the step stands alone rather than sharing PRActionButton, whose merge,
- * close and stack actions go to the local daemon.
- */
-export function CloudPRGitStepButton({ git }: { git: BranchGitStep }) {
-	const primary = git.primary;
-	if (!git.pending && !primary) return null;
-	const Icon = git.pending ? Loader2 : gitIcon[primary!.kind];
-	const label = git.pending ?? primary!.label;
-	return (
-		<div className="flex min-w-0 flex-col items-stretch gap-1" data-testid="pr-git-step">
-			<Button
-				aria-busy={git.pending ? "true" : undefined}
-				className="min-w-0 gap-1 px-2 text-xs"
-				disabled={Boolean(git.pending)}
-				onClick={() => primary && git.run(primary.kind)}
-				size="sm"
-				type="button"
-				variant="secondary"
-			>
-				<Icon aria-hidden="true" className={cn("size-icon-sm", git.pending && "animate-spin")} />
-				<span className="truncate">{label}</span>
-			</Button>
-			{git.error ? <p className="m-0 text-xs leading-normal text-error" role="status">{git.error}</p> : null}
-		</div>
-	);
-}
-
-/**
- * What a Cloud PR card shows in place of Merge when AO can't merge it as the
- * person: "Merge on GitHub" when AO can't write to the repository as them
- * (its GitHub App isn't installed there, or the session's owner hasn't
- * connected GitHub; the control plane doesn't say which), or "Waiting for a
- * maintainer to merge" when they don't have write access. Either way the PR
- * opens on GitHub; its next status read shows the merge.
- */
-export function PRMergeOutsideAO({ pr, route }: { pr: SessionPRSummary; route: Exclude<PRMergeRoute, "ao"> }) {
-	const { t } = useTranslation();
-	const repository = pr.repo || prBrowserUrl(pr);
-	if (route === "github") {
-		return (
-			<Button asChild className="gap-1 px-2" size="sm" variant="secondary">
-				<ProductExternalLink
-					ariaLabel={t("pr.merge.onGitHubFor", { number: pr.number })}
-					href={prBrowserUrl(pr)}
-					title={t("pr.merge.githubOnly", { repository })}
-				>
-					<GitMerge aria-hidden="true" className="size-icon-sm" />
-					{t("pr.merge.onGitHub")}
-					<ArrowUpRight aria-hidden="true" className="size-icon-xs" />
-				</ProductExternalLink>
-			</Button>
-		);
-	}
-	// As compact as Merge, so the status beside it keeps its width; why the
-	// person can't merge it is PRMaintainerMergeNotice, under the status.
-	return (
-		<Button asChild className="gap-1 px-2" data-testid="pr-merge-maintainer-open" size="sm" variant="secondary">
-			<ProductExternalLink ariaLabel={t("inspector.openPR", { number: pr.number })} href={prBrowserUrl(pr)} title={t("pr.merge.noWriteAccess", { repository })}>
-				{t("pr.merge.openOnGitHub")}
-				<ArrowUpRight aria-hidden="true" className="size-icon-xs" />
-			</ProductExternalLink>
-		</Button>
-	);
-}
-
-/** Under an open PR's merge status: a maintainer has to merge it, since the person has no write access. */
-export function PRMaintainerMergeNotice({ pr }: { pr: SessionPRSummary }) {
-	const { t } = useTranslation();
-	return (
-		// pl-4 lines it up with the merge status's own text above it.
-		<p className="mt-1 pl-4 text-xs leading-normal text-muted-foreground" data-testid="pr-merge-maintainer" title={t("pr.merge.noWriteAccess", { repository: pr.repo || prBrowserUrl(pr) })}>
-			{t("pr.merge.waitingForMaintainer")}
-		</p>
-	);
-}
 
 /** Refreshes what the inspector shows of the PR after a write to the provider. */
 function useRefreshPR(sessionId: string, hostId?: string) {

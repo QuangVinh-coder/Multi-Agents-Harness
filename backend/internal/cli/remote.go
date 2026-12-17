@@ -15,14 +15,10 @@ import (
 // remoteHostStatus mirrors the small part of the loopback mobile status API
 // needed to pair another client with a headless daemon.
 type remoteHostStatus struct {
-	Enabled        bool `json:"enabled"`
-	LoopbackOnly   bool `json:"loopbackOnly"`
-	NoPublicTunnel bool `json:"noPublicTunnel"`
-	UseTailscale   bool `json:"useTailscale"`
-	AccountLinked  bool `json:"accountLinked"`
-	// AccountLinkRefused: AO Cloud refused the machine's address under its
-	// account token, so the account's devices may not list it.
-	AccountLinkRefused       bool       `json:"accountLinkRefused"`
+	Enabled                  bool       `json:"enabled"`
+	LoopbackOnly             bool       `json:"loopbackOnly"`
+	NoPublicTunnel           bool       `json:"noPublicTunnel"`
+	UseTailscale             bool       `json:"useTailscale"`
 	HostID                   string     `json:"hostId"`
 	Password                 string     `json:"password"`
 	RequireDeviceCredentials bool       `json:"requireDeviceCredentials"`
@@ -43,13 +39,11 @@ type remoteHostStatus struct {
 }
 
 type remoteOnOptions struct {
-	lan, lanOnly, tunnelOnly, noLink, noQR bool
-	label                                  string
+	lan, lanOnly, tunnelOnly bool
 }
 
 type remoteStatusView struct {
-	on, tunnel, linked, showPassword bool
-	name                             string
+	on, tunnel, showPassword bool
 }
 
 func newRemoteCommand(ctx *commandContext) *cobra.Command {
@@ -58,7 +52,7 @@ func newRemoteCommand(ctx *commandContext) *cobra.Command {
 		Use:   "remote",
 		Short: "Let your other devices reach this machine",
 		Long: "Show how your other devices reach this machine.\n\n" +
-			"`ao remote on` turns remote access on and adds this machine to your Orchestrator account, signing you in first when needed. `ao remote off` turns it off.",
+			"`ao remote on` turns remote access on for this machine. `ao remote off` turns it off.",
 		Args: noArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return ctx.runRemoteStatus(cmd, showPassword) },
 	}
@@ -66,15 +60,12 @@ func newRemoteCommand(ctx *commandContext) *cobra.Command {
 	var opts remoteOnOptions
 	on := &cobra.Command{
 		Use: "on", Args: noArgs,
-		Short: "Turn remote access on and add this machine to your Orchestrator account",
+		Short: "Turn remote access on for this machine",
 		RunE:  func(cmd *cobra.Command, _ []string) error { return ctx.runRemoteOn(cmd, opts) },
 	}
 	on.Flags().BoolVar(&opts.lan, "lan", false, "Also open this machine on the local network")
-	on.Flags().BoolVar(&opts.lanOnly, "lan-only", false, "Open this machine on the local network only; needs no account")
-	on.Flags().StringVar(&opts.label, "label", "", "Name your devices show for this machine (default: the name your account has for it, else the hostname)")
-	on.Flags().BoolVar(&opts.noQR, "no-qr", false, "Do not print a QR code for the sign-in link")
+	on.Flags().BoolVar(&opts.lanOnly, "lan-only", false, "Open this machine on the local network only")
 	on.MarkFlagsMutuallyExclusive("lan", "lan-only")
-	on.MarkFlagsMutuallyExclusive("lan-only", "label")
 	off := &cobra.Command{
 		Use: "off", Args: noArgs,
 		Short: "Turn remote access off",
@@ -121,9 +112,9 @@ func newRemoteHostAliasCommand(ctx *commandContext) *cobra.Command {
 			opts, now := remoteOnOptions{lanOnly: true}, "ao remote on --lan-only"
 			switch {
 			case tunnel:
-				opts, now = remoteOnOptions{lan: true, noLink: true}, "ao remote on --lan"
+				opts, now = remoteOnOptions{lan: true}, "ao remote on --lan"
 			case tunnelOnly:
-				opts, now = remoteOnOptions{tunnelOnly: true, noLink: true}, "ao remote on"
+				opts, now = remoteOnOptions{tunnelOnly: true}, "ao remote on"
 			}
 			noteRenamed(cmd, now)
 			return ctx.runRemoteOn(cmd, opts)
@@ -140,18 +131,7 @@ func newRemoteHostAliasCommand(ctx *commandContext) *cobra.Command {
 			return ctx.runRemoteOff(cmd)
 		},
 	}
-	var linkOpts remoteOnOptions
-	link := &cobra.Command{
-		Use: "link", Args: noArgs,
-		Short: "Link this machine to your Orchestrator account by signing in from another device",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			noteRenamed(cmd, "ao remote on")
-			return ctx.runRemoteOn(cmd, linkOpts)
-		},
-	}
-	link.Flags().StringVar(&linkOpts.label, "label", "", "Name shown on your devices (default: the name your account has for it, else the hostname)")
-	link.Flags().BoolVar(&linkOpts.noQR, "no-qr", false, "Do not print a QR code for the sign-in link")
-	root.AddCommand(status, enable, disable, link,
+	root.AddCommand(status, enable, disable,
 		renameTree(newRemotePairCommand(ctx)), renameTree(newRemoteDevicesCommand(ctx)),
 		newRemoteHostRequireCredentialsCommand(ctx))
 	return root
@@ -166,7 +146,7 @@ func (c *commandContext) runRemoteStatus(cmd *cobra.Command, showPassword bool) 
 }
 
 func (c *commandContext) runRemoteOn(cmd *cobra.Command, opts remoteOnOptions) error {
-	ctx, out := cmd.Context(), cmd.OutOrStdout()
+	ctx := cmd.Context()
 	var status remoteHostStatus
 	if opts.lanOnly {
 		if err := c.doJSON(ctx, http.MethodPost, "mobile/enable-lan-only", nil, &status); err != nil {
@@ -179,23 +159,6 @@ func (c *commandContext) runRemoteOn(cmd *cobra.Command, opts remoteOnOptions) e
 	}
 	if opts.lan && status.Enabled && status.LoopbackOnly {
 		return errors.New("listener is loopback-only; run `ao remote off` before enabling LAN and tunnel access")
-	}
-	var account accountLink
-	link := false
-	if !opts.noLink {
-		var err error
-		account, err = c.savedAccount(ctx)
-		link = err == nil
-		if errors.Is(err, errNotSignedIn) || errors.Is(err, errSignInExpired) {
-			err = nil
-			if !status.Enabled || !status.AccountLinked || status.AccountLinkRefused || opts.label != "" {
-				account, err = c.signIn(ctx, out, !opts.noQR)
-				link = err == nil
-			}
-		}
-		if err != nil {
-			return err
-		}
 	}
 	path := "mobile/enable-tunnel-only"
 	switch {
@@ -210,18 +173,7 @@ func (c *commandContext) runRemoteOn(cmd *cobra.Command, opts remoteOnOptions) e
 	if err := c.doJSON(ctx, http.MethodPost, path, nil, &status); err != nil {
 		return remoteHostDaemonError(err)
 	}
-	view := remoteStatusView{on: true, tunnel: true}
-	if link {
-		name, err := c.linkThisMachine(ctx, out, account, opts.label)
-		if err != nil {
-			return err
-		}
-		if err := c.doJSON(ctx, http.MethodGet, "mobile/status", nil, &status); err != nil {
-			return remoteHostDaemonError(err)
-		}
-		view.linked, view.name = true, name
-	}
-	return c.printRemoteStatus(cmd, status, view)
+	return c.printRemoteStatus(cmd, status, remoteStatusView{on: true, tunnel: true})
 }
 
 func (c *commandContext) runRemoteOff(cmd *cobra.Command) error {
@@ -229,15 +181,8 @@ func (c *commandContext) runRemoteOff(cmd *cobra.Command) error {
 	if err := c.doJSON(cmd.Context(), http.MethodPost, "mobile/disable", nil, &status); err != nil {
 		return remoteHostDaemonError(err)
 	}
-	out := cmd.OutOrStdout()
-	if _, err := fmt.Fprintln(out, "Remote access is off."); err != nil {
-		return err
-	}
-	if login, err := readCLILogin(); err == nil && login != nil {
-		_, err := fmt.Fprintln(out, "You are still signed in. `ao logout` signs out.")
-		return err
-	}
-	return nil
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), "Remote access is off.")
+	return err
 }
 
 func (c *commandContext) printRemoteStatus(cmd *cobra.Command, status remoteHostStatus, view remoteStatusView) error {
@@ -246,21 +191,8 @@ func (c *commandContext) printRemoteStatus(cmd *cobra.Command, status remoteHost
 		_, err := fmt.Fprintln(out, "Remote access is off.")
 		return err
 	}
-	heading := "Remote access is on."
-	if view.name != "" {
-		heading = fmt.Sprintf("Remote access is on (%s).", view.name)
-	}
-	if _, err := fmt.Fprintf(out, "%s\nHost ID: %s\n", heading, status.HostID); err != nil {
+	if _, err := fmt.Fprintf(out, "Remote access is on.\nHost ID: %s\n", status.HostID); err != nil {
 		return err
-	}
-	if status.AccountLinked && !view.linked {
-		message := "Linked to an Orchestrator account: its signed-in devices list this machine."
-		if status.AccountLinkRefused {
-			message = "Orchestrator Cloud refuses this machine's account link, so your devices may not list it. Run `ao remote on` again."
-		}
-		if _, err := fmt.Fprintln(out, message); err != nil {
-			return err
-		}
 	}
 	publicAddress := false
 	for _, endpoint := range status.Endpoints {
@@ -279,9 +211,6 @@ func (c *commandContext) printRemoteStatus(cmd *cobra.Command, status remoteHost
 		message := "Fixed address: it stays the same after restarts."
 		if !status.Tunnel.Fixed {
 			message = "Quick tunnel: the address changes on restart and has no uptime guarantee."
-			if (!status.AccountLinked || status.AccountLinkRefused) && !view.linked {
-				message += " Run `ao remote on` to add this machine to your Orchestrator account, which gives it a fixed address when the account has one free."
-			}
 		}
 		if _, err := fmt.Fprintln(out, message); err != nil {
 			return err

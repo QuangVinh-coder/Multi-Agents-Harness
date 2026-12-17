@@ -10,9 +10,6 @@ const mocks = vi.hoisted(() => ({ groups: [] as ArtifactGroup[] }));
 vi.mock("../../hooks/useAllArtifacts", () => ({
 	useAllArtifacts: () => ({ groups: mocks.groups, workspaceQuery: { isLoading: false } }),
 }));
-vi.mock("../../hooks/useCloudCp", () => ({
-	useCloudCp: () => ({ client: {}, ready: false, baseUrl: "", userId: "" }),
-}));
 
 beforeEach(() => {
 	window.localStorage.clear();
@@ -20,7 +17,6 @@ beforeEach(() => {
 		id: "p1",
 		name: "acme-web",
 		isScratchpad: false,
-		cloud: false,
 		rows: [{ path: "out/notes.md", name: "notes.md", kind: "markdown", updatedAt: new Date().toISOString(), sessionId: "s9", sessionTitle: "Docs", projectId: "p1", rawUrl: "http://127.0.0.1:1/raw/notes.md" }],
 	}];
 	vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("# hello", { headers: { "content-type": "text/markdown" } }));

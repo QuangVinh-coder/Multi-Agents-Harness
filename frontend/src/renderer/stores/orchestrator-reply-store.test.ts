@@ -183,15 +183,6 @@ describe("useOrchestratorReplyState", () => {
 		expect(hook.result.current).toBe("unread");
 	});
 
-	it("keeps a Cloud chat orchestrator on its activity", async () => {
-		const cloud = (state: "active" | "idle", at: string) => ({ ...orchestrator(state, at), lastUserMessageAt: undefined, cloud: { orgId: "org-1" } }) as unknown as WorkspaceSession;
-		const hook = setup(cloud("active", "2026-11-08T10:00:00Z"));
-		expect(hook.result.current).toBe("working");
-		hook.rerender({ orchestrator: cloud("idle", "2026-11-08T10:00:05Z"), viewing: false, projectId: "project-a" });
-		expect(hook.result.current).toBe("unread");
-		expect(fetchRecentConversation).not.toHaveBeenCalled();
-	});
-
 	it("leaves a queued annotation pending like a queued message", async () => {
 		const quiet = workerTurn("Noted.");
 		fetchRecentConversation.mockResolvedValue({

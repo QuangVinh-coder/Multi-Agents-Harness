@@ -63,9 +63,7 @@ of the directory. If one of those is a deliverable, register it too.
 such as `.app` cannot be downloaded. It saves the file under its own name in the
 current folder, and stops if a file with that name is already there. `-o FILE`
 saves it to FILE and replaces FILE if it exists; `-o -` writes it to standard
-output. Both work for another machine's session with `--host NAME`, and for an
-Orchestrator Cloud session with `--host cloud`. `ao artifact add` runs only on
-this machine.
+output. `ao artifact add` runs only on this machine.
 
 `ao report --artifact` does not register a file. Neither does keeping a render
 with `ao render --artifact` or `artifact: true` in `html_render`: run

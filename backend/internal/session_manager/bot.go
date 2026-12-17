@@ -313,8 +313,8 @@ func (m *Manager) resolveBotSpawn(ctx context.Context, cfg ports.SpawnConfig) (b
 	if cfg.BotID == "" {
 		return botSpawn{}, errors.Errorf("%w: no bot named", ErrBotSpawnInvalid)
 	}
-	if cfg.TaskPreparation != "" || cfg.Fork != nil || cfg.Transfer != nil || cfg.AutomationRunID != nil {
-		return botSpawn{}, errors.Errorf("%w: prepared, forked, moved and scheduled sessions are not bot sessions yet", ErrBotSpawnInvalid)
+	if cfg.TaskPreparation != "" || cfg.Fork != nil || cfg.AutomationRunID != nil {
+		return botSpawn{}, errors.Errorf("%w: prepared, forked and scheduled sessions are not bot sessions yet", ErrBotSpawnInvalid)
 	}
 	if strings.TrimSpace(cfg.Branch) != "" {
 		return botSpawn{}, errors.Errorf("%w: a bot session's branch is chosen by the bot", ErrBotSpawnInvalid)

@@ -8,7 +8,7 @@ import { useRemoteWorkspaces, useWorkspaceQuery } from "../hooks/useWorkspaceQue
 import { labelForHost } from "../lib/host-clients";
 import { ProjectIcon } from "./ProjectIcon";
 import { TaskComposer } from "./TaskComposer";
-import { CLOUD_PROJECT_KIND, isScratchpadWorkspace, STANDALONE_WORKSPACE_ID } from "../types/workspace";
+import { isScratchpadWorkspace, STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { SettingsOptionMenu } from "./settings/SettingsOptionMenu";
 
 type NewTaskDialogProps = {
@@ -27,10 +27,7 @@ export function NewTaskDialog({ open, projectId, hostId, onProjectChange, onCrea
 	const localWorkspaces = useWorkspaceQuery({ subscribed: open }).data ?? [];
 	const remoteWorkspaces = useRemoteWorkspaces({ subscribed: open }).data ?? [];
 	const workspaces = hostId ? remoteWorkspaces.filter((workspace) => workspace.hostId === hostId) : localWorkspaces;
-	// This dialog serves cloud projects only for now; every other project starts
-	// from the new chat page.
-	// Cloud standalone agents are the Scratchpad's, not projects to start a task in.
-	const projects = useMemo(() => workspaces.filter((workspace) => workspace.kind === CLOUD_PROJECT_KIND && !isScratchpadWorkspace(workspace)), [workspaces]);
+	const projects = useMemo(() => workspaces.filter((workspace) => !isScratchpadWorkspace(workspace)), [workspaces]);
 	// The same icon the sidebar draws for each project.
 	const projectAvatars = useProjectAvatars(projects);
 	const selectedProjectId = projectId ?? STANDALONE_WORKSPACE_ID;

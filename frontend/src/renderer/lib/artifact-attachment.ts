@@ -1,19 +1,11 @@
 import { artifactContentUrl } from "./artifact-content-url";
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import type { ArtifactRow } from "./artifacts";
-import type { CloudCpArtifactAccessResponse } from "./cloud-cp/types";
 
-/** What reading an artifact's bytes needs, injected so it is testable without the bridge or a control plane. */
+/** What reading an artifact's bytes needs, injected so it is testable without a daemon. */
 export type ArtifactReadDeps = {
 	/** Reads a URL this renderer may read itself: a local or remote-host daemon's artifact route. */
 	fetch: (url: string, init?: RequestInit) => Promise<Response>;
-	/** Reads a cloud session's artifact file through the main process (aoBridge.cloudArtifact.fetch). */
-	fetchCloudFile: (url: string) => Promise<Uint8Array>;
-	/** Reads the file of a link shared with this person, by link, through the main process (aoBridge.cloudArtifact.fetchShared). */
-	fetchSharedFile: (linkId: string) => Promise<{ bytes: Uint8Array; name: string; contentType: string }>;
-	/** The control plane's base URL, for a cloud session's file root. */
-	cloudBaseUrl: string;
-	createSessionArtifactAccess?: (orgId: string, sessionId: string, options?: { signal?: AbortSignal }) => Promise<CloudCpArtifactAccessResponse>;
 	signal?: AbortSignal;
 };
 
@@ -60,28 +52,10 @@ function attachmentName(row: Pick<ArtifactRow, "name" | "path">): string {
 
 /**
  * Reads an artifact's current bytes as a File, to attach like a file picked
- * from disk. A local or remote-host session's file comes from its daemon; a
- * cloud session's through a fresh file root; a link shared with this person
- * through the main process, which views the link afresh, so one no longer
- * shared with them is refused rather than sent.
+ * from disk. A local or remote-host session's file comes from its daemon.
  */
 export async function readArtifactAsFile(row: ArtifactRow, deps: ArtifactReadDeps): Promise<File> {
 	const name = attachmentName(row);
-	if (row.shared) {
-		// The main process views the link afresh, so one no longer shared with this person is refused.
-		const shared = await deps.fetchSharedFile(row.shared.linkId);
-		const sharedName = shared.name.trim() || name;
-		return new File([shared.bytes as BlobPart], sharedName, { type: artifactMimeType(sharedName, shared.contentType) });
-	}
-	if (row.cloud) {
-		const orgId = row.cloud.orgId;
-		if (!orgId || !deps.createSessionArtifactAccess || !deps.cloudBaseUrl) throw new AoError("ARTIFACT_ATTACH_CLOUD_SIGNED_OUT", "Sign in to Cloud to add this artifact.");
-		const access = await deps.createSessionArtifactAccess(orgId, row.sessionId, { signal: deps.signal });
-		const root = `${deps.cloudBaseUrl.replace(/\/+$/, "")}${access.filesPrefix}`;
-		const url = root + row.path.split("/").map(encodeURIComponent).join("/");
-		const bytes = await deps.fetchCloudFile(url);
-		return new File([bytes as BlobPart], name, { type: artifactMimeType(name) });
-	}
 	const url = artifactContentUrl(row.sessionId, row.path, row.rawUrl, undefined, row.hostId);
 	if (!url) throw new AoError("ARTIFACT_ATTACH_UNREADABLE", "This artifact can't be read.");
 	const response = await deps.fetch(url, { signal: deps.signal, cache: "no-store" });

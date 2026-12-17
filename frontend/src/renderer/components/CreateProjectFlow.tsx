@@ -2,72 +2,37 @@ import type { FirstRunPromptAction } from "../lib/experiments";
 import { apiErrorException } from "../lib/api-error-exception";
 import { AppLink } from "./AppLink";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useQueryClient } from "@tanstack/react-query";
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 import {
 	CheckCircle2,
 	CircleDashed,
 	ChevronRight,
-	Cloud,
 	Folder,
 	FolderClosed,
 	Folders,
 	GitBranch,
 	GitFork,
 	Globe,
-	Laptop,
 	LoaderCircle,
 	Lock,
 	MessageSquarePlus,
 	XCircle,
 } from "@/components/app-icons";
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { components } from "../../api/schema";
 import type { ImportFolderScan } from "../../preload";
-import { useCloudCp } from "../hooks/useCloudCp";
-import { useCloudOffering } from "../hooks/useCloudOffering";
-import { SearchablePicker } from "./SearchablePicker";
-import { CloudAdditionalReposEditor } from "./CloudAdditionalReposEditor";
-import {
-	CloudAgentSetupStep,
-	CloudCoderSetupFields,
-	CloudCreateKindTabs,
-	CloudGitHubConnectCard,
-	CloudGitHubConnectionStatus,
-	type CloudCreateKind,
-	useCloudCoderSetup,
-	useCloudGitHubAppConnection,
-	useFinishCloudProjectCreate,
-	useReportBusy,
-} from "./CloudProjectSetup";
-import { CloudWorkspaceCard } from "./CloudWorkspaceCard";
-import { additionalReposProblem, canonicalGitHubUrl, sameRepository } from "../lib/cloud-project-repos";
-import { useCloudGate } from "../hooks/useCloudGate";
-import { useCloudOrg } from "../hooks/useCloudOrg";
 import { useProjectAgentDefaults } from "../hooks/useAgentReadinessQuery";
 import { useSettings } from "../hooks/useSettings";
 import type { ProjectAgentDefaults } from "../lib/agent-select-options";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { type CloneProgress, usePreparedClone } from "../hooks/usePreparedClone";
 import { clientForSessionHost } from "../lib/host-clients";
-import { cloudProjectsQueryKey } from "../hooks/useWorkspaceQuery";
 import { apiClient, apiErrorCode, apiErrorMessage } from "../lib/api-client";
 import { aoBridge } from "../lib/bridge";
-import { CloudCpError } from "../lib/cloud-cp";
-import { CODER_PROVIDER } from "../lib/cloud-offering";
-import { useCloudSession } from "../lib/cloud-session";
-import { cloudOfferBadgeLabel, useCloudOffer } from "../lib/cloud-free";
-import { reportProjectPlacementBackedOut, reportProjectPlacementChosen, reportProjectPlacementShown } from "../lib/cloud-telemetry";
-import { placementCloudCopy, useCloudTileCopyVariant } from "../lib/cloud-tile-experiment";
 import { useUiStore } from "../stores/ui-store";
-import { useShellMaybe } from "../lib/shell-context";
 import {
-	onboardingFieldHintClass,
-	onboardingFooterActionsClass,
-	onboardingFormLabelClass,
-	onboardingPanelBodyClass,
 	onboardingPanelClass,
 	onboardingPanelDescriptionClass,
 	onboardingPanelTitleClass,
@@ -80,7 +45,6 @@ import { GitHubSetupPanel, WithGitHubState } from "./FirstRunSteps";
 import { GitHubIcon } from "./GitHubIcon";
 import CloneRepositoryDialog, { type CloneRepositoryDetails, type CloneRepositorySelection } from "./CloneRepositoryDialog";
 import { PathRow } from "./PathRow";
-import { Badge } from "./ui/badge";
 import { Button } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import { Checkbox } from "./ui/checkbox";
@@ -128,9 +92,6 @@ type GitHubRepositoryAvailability = { state: "idle" | "checking" | "available" |
 
 type CreateProjectFlowMode = ProjectKind | "choose";
 type ProjectSource = "clone" | "local" | "workspace";
-
-/** Where the new project should live: on this machine or in AO Cloud. */
-type ProjectOffering = "local" | "cloud";
 type RemoteBrowseRequest = { kind: ProjectKind; preserveCurrentDialog: boolean } | { kind: "clone_destination" };
 
 function initialCloneDetails(hostId?: string): CloneRepositoryDetails {
@@ -208,7 +169,7 @@ export function CreateProjectFlow({
 	// create-project flow instead of a separate delegating component.
 	openSignal?: number;
 	// Home-page action cards: each new nonce jumps straight to its source.
-	sourceSignal?: { source: ProjectSource | "cloud"; nonce: number } | null;
+	sourceSignal?: { source: ProjectSource; nonce: number } | null;
 }) {
 	const { t } = useTranslation();
 	const resolvedIdleLabel = idleLabel ?? t("createProject.newProject");
@@ -237,9 +198,6 @@ export function CreateProjectFlow({
 	const [projectImportShake, setProjectImportShake] = useState(false);
 	const [isChoosingPath, setIsChoosingPath] = useState(false);
 	const [isCreating, setIsCreating] = useState(false);
-	// A cloud card is creating (a workspace may be uploading folders for
-	// minutes); its dialog stays open until it ends.
-	const [cloudCreating, setCloudCreating] = useState(false);
 	const [isInitializing, setIsInitializing] = useState(false);
 	const [isPreparingGit, setIsPreparingGit] = useState(false);
 	const [repositorySetup, setRepositorySetup] = useState<"NOT_A_GIT_REPO" | "PROJECT_UNBORN" | null>(null);
@@ -248,21 +206,11 @@ export function CreateProjectFlow({
 	// Workspace vs Project. Consumed exactly once by openFolderStep.
 	const [pendingDropPath, setPendingDropPath] = useState<string | null>(null);
 
-	// Cloud is exposed as another project source. Creating one still requires
-	// authentication, but discovery stays alongside clone/folder/workspace.
-	const { cloudEnabled, loading: cloudGateLoading } = useCloudGate();
-	const { status: cloudSessionStatus, signIn: cloudSignIn } = useCloudSession();
-	const cloudAvailable = cloudEnabled && cloudSessionStatus === "authenticated";
-	const [offering, setOffering] = useState<ProjectOffering>("local");
-	// Whether the user already answered "Local or Cloud?" by picking Local.
-	// Lives here so backing out of a local sub-step returns to the local list.
-	const [localChosen, setLocalChosen] = useState(false);
-
 	const hasModePicker = mode === "choose";
 	const projectImportOpen = projectImportStep !== null && projectValidation !== null;
 	const folderDialogOpen = folderPickerOpen && validationScan !== null;
 	const isBusy = isChoosingPath || isCreating || isInitializing || isPreparingGit || preparedClone.isCleaning;
-	const flowActive = activeView !== null || selectedPath !== null || childTransitioning || isBusy || cloudCreating || remoteBrowse !== null || repositorySetup !== null;
+	const flowActive = activeView !== null || selectedPath !== null || childTransitioning || isBusy || remoteBrowse !== null || repositorySetup !== null;
 	useEffect(() => {
 		onActiveChange?.(flowActive);
 	}, [flowActive, onActiveChange]);
@@ -483,10 +431,8 @@ export function CreateProjectFlow({
 		}
 	};
 
-	const startFlow = (presetPath?: string, initialOffering: ProjectOffering = "local") => {
+	const startFlow = (presetPath?: string) => {
 		setPendingDropPath(presetPath ?? null);
-		setOffering(initialOffering);
-		setLocalChosen(false);
 		resetProjectImportState();
 		setCloneDetails(initialCloneDetails(hostId));
 		if (hasModePicker) {
@@ -496,17 +442,6 @@ export function CreateProjectFlow({
 			return;
 		}
 		void chooseDirectory(mode, presetPath);
-	};
-
-	// Cloud create finished: the list refetch is already invalidated by the
-	// form; just close the picker and fall back to the default Local choice.
-	// Like a local project, a new cloud project opens straight onto its board.
-	const shell = useShellMaybe();
-	const onCloudProjectCreated = (projectId: string) => {
-		setModePickerOpen(false);
-		setOffering("local");
-		setLocalChosen(false);
-		shell?.openProject?.(projectId);
 	};
 
 	// Seed with the current value so we never open on mount; open when it changes.
@@ -532,10 +467,6 @@ export function CreateProjectFlow({
 		if (!sourceSignal || sourceSignal.nonce === lastSourceNonce.current) return;
 		lastSourceNonce.current = sourceSignal.nonce;
 		if (isBusy || modePickerOpen || cloneDialogOpen || folderPickerOpen || selectedPath !== null) return;
-		if (sourceSignal.source === "cloud") {
-			if (cloudEnabled) startFlow(undefined, "cloud");
-			return;
-		}
 		void selectSource(sourceSignal.source);
 	}, [sourceSignal]);
 
@@ -844,15 +775,7 @@ export function CreateProjectFlow({
 			{!isCreating && !isInitializing ? <CreateProjectFlowBackdrop open={!settingsOpen && (modePickerOpen || cloneDialogOpen || folderDialogOpen || selectedPath !== null || childTransitioning || projectImportOpen || remoteBrowse !== null)} /> : null}
 			{hasModePicker && embedded && !modePickerOpen && !cloneDialogOpen && selectedPath === null && (
 				<div className="flex w-full flex-col items-center gap-3">
-					{!hostId && cloudEnabled && offering === "cloud" ? (
-						cloudAvailable ? (
-							<CloudCreateCard onAuthRequired={cloudSignIn} onBack={() => setOffering("local")} onCreated={onCloudProjectCreated} />
-						) : (
-							<CloudSignInPanel disabled={isBusy} onBack={() => setOffering("local")} onSignIn={cloudSignIn} />
-						)
-					) : (
-						<ImportSourcePicker cloudEnabled={cloudEnabled} cloudGateLoading={cloudGateLoading} localChosen={localChosen} onLocalChosenChange={setLocalChosen} disabled={isBusy || !connected} onCloudSelect={() => setOffering("cloud")} onSelect={selectSource} onCreateStandaloneAgent={onCreateStandaloneAgent} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} />
-					)}
+					<ImportSourcePicker disabled={isBusy || !connected} onSelect={selectSource} onCreateStandaloneAgent={onCreateStandaloneAgent} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} />
 					{error && !folderPickerOpen && selectedPath === null && (
 						<p className="text-caption leading-body text-error" role="status">
 							{error}
@@ -864,36 +787,20 @@ export function CreateProjectFlow({
 				<>
 					<CreateProjectSourceDialog
 						childOpen={childTransitioning || cloneDialogOpen || folderDialogOpen || projectImportOpen || selectedPath !== null || remoteBrowse !== null}
-						cloudAvailable={cloudAvailable}
-						cloudEnabled={cloudEnabled}
-						cloudGateLoading={cloudGateLoading}
 						closeDisabled={isBusy}
 						disabled={isBusy || !connected}
 						hostLabel={hostLabel}
 						hostId={hostId}
 						remoteHosts={remoteHosts}
-						offering={offering}
-						localChosen={localChosen}
-						onLocalChosenChange={setLocalChosen}
-						onCloudCreated={onCloudProjectCreated}
-						onCloudBusyChange={setCloudCreating}
-						onCloudSelect={() => setOffering("cloud")}
-						onCloudBack={() => setOffering("local")}
-						onSignIn={cloudSignIn}
 						onCreateStandaloneAgent={onCreateStandaloneAgent}
 						open={modePickerOpen && !settingsOpen}
 						onOpenChange={(open) => {
-							// Escape or an outside click while a cloud create runs: the
-							// upload cannot be cancelled, so the dialog stays.
-							if (isBusy || cloudCreating) return;
+							if (isBusy) return;
 							setModePickerOpen(open);
 							// Dismissed without picking a kind — don't let a stale dropped
-							// path hijack the next manual "New Project" click, and reopen
-							// on the default Local choice.
+							// path hijack the next manual "New Project" click.
 							if (!open) {
 								setPendingDropPath(null);
-								setOffering("local");
-								setLocalChosen(false);
 								onDismiss?.();
 							}
 						}}
@@ -1283,21 +1190,10 @@ function CreateProjectFlowBackdrop({ open }: { open: boolean }) {
 function CreateProjectSourceDialog({
 	childOpen,
 	closeDisabled,
-	cloudAvailable,
-	cloudEnabled,
-	cloudGateLoading,
 	disabled,
 	hostLabel,
 	hostId,
 	remoteHosts,
-	offering,
-	localChosen,
-	onLocalChosenChange,
-	onCloudCreated,
-	onCloudBusyChange,
-	onCloudSelect,
-	onCloudBack,
-	onSignIn,
 	onOpenChange,
 	onCreateStandaloneAgent,
 	onSelect,
@@ -1306,22 +1202,10 @@ function CreateProjectSourceDialog({
 }: {
 	childOpen: boolean;
 	closeDisabled: boolean;
-	cloudAvailable: boolean;
-	cloudEnabled: boolean;
-	cloudGateLoading: boolean;
 	disabled: boolean;
 	hostLabel?: string;
 	hostId?: string;
 	remoteHosts: readonly RemoteHost[];
-	offering: ProjectOffering;
-	localChosen: boolean;
-	onLocalChosenChange: (chosen: boolean) => void;
-	onCloudCreated: (projectId: string) => void;
-	/** Whether the cloud card is creating; the dialog ignores close requests meanwhile. */
-	onCloudBusyChange?: (busy: boolean) => void;
-	onSignIn: () => void;
-	onCloudSelect: () => void;
-	onCloudBack: () => void;
 	onOpenChange: (open: boolean) => void;
 	onCreateStandaloneAgent?: () => void;
 	onSelect: (source: ProjectSource) => void;
@@ -1344,15 +1228,7 @@ function CreateProjectSourceDialog({
 					<Dialog.Title className="sr-only">{hostLabel ? t("remote.addProjectOn", { label: hostLabel, defaultValue: "New project on {{label}}" }) : t("createProject.addCodeTitle")}</Dialog.Title>
 					<Dialog.Description className="sr-only">{t("createProject.addCodeDescription")}</Dialog.Description>
 					<div className="flex w-full flex-col items-center gap-3">
-						{!hostId && cloudEnabled && offering === "cloud" ? (
-							cloudAvailable ? (
-								<CloudCreateCard dialog onAuthRequired={onSignIn} onBack={onCloudBack} onClose={() => onOpenChange(false)} onCreated={onCloudCreated} onBusyChange={onCloudBusyChange} />
-							) : (
-								<CloudSignInPanel dialog disabled={disabled} onBack={onCloudBack} onSignIn={onSignIn} />
-							)
-						) : (
-							<ImportSourcePicker cloudEnabled={cloudEnabled} cloudGateLoading={cloudGateLoading} localChosen={localChosen} onLocalChosenChange={onLocalChosenChange} closeDisabled={closeDisabled} disabled={disabled} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} onCloudSelect={onCloudSelect} onClose={() => onOpenChange(false)} onSelect={onSelect} onCreateStandaloneAgent={onCreateStandaloneAgent} dialog />
-						)}
+						<ImportSourcePicker closeDisabled={closeDisabled} disabled={disabled} hostId={hostId} hostLabel={hostLabel} remoteHosts={remoteHosts} onSelectHost={onSelectHost} onClose={() => onOpenChange(false)} onSelect={onSelect} onCreateStandaloneAgent={onCreateStandaloneAgent} dialog />
 					</div>
 				</Dialog.Content>
 			</Dialog.Portal>
@@ -1360,571 +1236,48 @@ function CreateProjectSourceDialog({
 	);
 }
 
-/**
- * Shown when the user picks Cloud but is not signed in yet. Keeps the Cloud
- * option discoverable and actionable from the create-project flow instead of
- * silently hiding it: a single button starts the WorkOS sign-in.
- */
-function CloudSignInPanel({
-	disabled,
-	onBack,
-	onSignIn,
-}: {
-	dialog?: boolean;
-	disabled: boolean;
-	onBack: () => void;
-	onSignIn: () => void;
-}) {
-	const { t } = useTranslation();
-	return (
-		<div className={cn(onboardingPanelClass, "flex flex-col items-center gap-4 px-4 py-6 text-center")}>
-			<Button type="button" variant="secondary" size="icon" className="absolute left-3 top-3" aria-label={t("createProject.backToSource")} onClick={onBack}>
-				<ChevronRight className="size-4 rotate-180" aria-hidden="true" />
-			</Button>
-			<Cloud className="size-6 text-foreground" aria-hidden="true" />
-			<p className="text-control leading-5 text-muted-foreground">{t("createProject.cloudSignInPrompt")}</p>
-			<Button disabled={disabled} onClick={onSignIn} type="button" variant="primary">
-				{t("shell.signInToAOCloud")}
-			</Button>
-		</div>
-	);
-}
-
-// Cloud project creation goes straight to the control plane
-// (client.createGitHubProject) instead of the daemon POST the local flow uses;
-// the repository is cloned in a cloud sandbox, so no folder picker.
-
-/**
- * The cloud side of project creation: a project (one main repository, more
- * beside it, or none) or a workspace (repositories and local folders side by
- * side, like a local workspace).
- */
-function CloudCreateCard(props: {
-	dialog?: boolean;
-	onAuthRequired: () => void;
-	onBack: () => void;
-	onClose?: () => void;
-	onCreated: (projectId: string) => void;
-	onBusyChange?: (busy: boolean) => void;
-}) {
-	const [kind, setKind] = useState<CloudCreateKind>("project");
-	return kind === "workspace"
-		? <CloudWorkspaceCard {...props} onKindChange={setKind} />
-		: <CloudProjectCard {...props} onKindChange={setKind} />;
-}
-
-function CloudProjectCard({
-	dialog = false,
-	onAuthRequired,
-	onBack,
-	onClose,
-	onCreated,
-	onKindChange,
-	onBusyChange,
-}: {
-	dialog?: boolean;
-	onAuthRequired: () => void;
-	onBack: () => void;
-	onClose?: () => void;
-	onCreated: (projectId: string) => void;
-	/** Switches the card to a cloud workspace. */
-	onKindChange?: (kind: CloudCreateKind) => void;
-	onBusyChange?: (busy: boolean) => void;
-}) {
-	const { t } = useTranslation();
-	const { client } = useCloudCp();
-	const { org } = useCloudOrg();
-	const queryClient = useQueryClient();
-	// The org's offering decides where the project's sessions run: the org's
-	// default provider, chosen in Settings. With more than one provider the
-	// project records it (config.sandboxProvider), so changing the default later
-	// moves no existing project. The coder template picker, size and workspace
-	// prefix appear only when that provider is coder.
-	const offering = useCloudOffering();
-	const offersSandboxChoice = offering.offersProviderChoice;
-	const effectiveSandboxProvider = offering.defaultProvider;
-	const usesCoder = effectiveSandboxProvider === CODER_PROVIDER;
-	// A project is either made from repositories (one main repository plus any
-	// additional ones every session clones beside it) or standalone: no
-	// repository at all, so its sessions start in an empty folder (the cloud
-	// counterpart of a local standalone agent).
-	const [projectSource, setProjectSource] = useState<"repositories" | "standalone">("repositories");
-	const standalone = projectSource === "standalone";
-	const chooseProjectSource = (source: "repositories" | "standalone") => {
-		setProjectSource(source);
-		setSubmitError(null);
-	};
-	const [standaloneName, setStandaloneName] = useState("");
-	const standaloneNameTrimmed = standaloneName.trim();
-	const standaloneNameInvalid = standalone && (standaloneNameTrimmed === "" || [...standaloneNameTrimmed].length > 120);
-	const [extraRepoUrls, setExtraRepoUrls] = useState<string[]>([]);
-	const coderSetup = useCloudCoderSetup(org?.id, usesCoder, offering.hasCoder);
-	const coderTemplateMissing = coderSetup.templateMissing;
-	const coderWorkspaceNamePrefixInvalid = coderSetup.workspaceNamePrefixInvalid;
-
-	const [submitError, setSubmitError] = useState<string | null>(null);
-	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
-	const [isCreating, setIsCreating] = useState(false);
-	useReportBusy(isCreating, onBusyChange);
-	const finishCreate = useFinishCloudProjectCreate();
-	// Repositories come from the GitHub App installation and are selected by
-	// their numeric id (create goes through POST /github/projects). The project
-	// takes the repository's name; there is no separate name to configure.
-	const [selectedRepoId, setSelectedRepoId] = useState("");
-	const github = useCloudGitHubAppConnection(onAuthRequired);
-	const { appConnected, appRepositoriesReady, noRepositoriesShared, busy: githubOAuthBusy } = github;
-	const githubAppRepos = github.repositories;
-	const connectGitHub = github.connect;
-	const selectedRepo = githubAppRepos.data?.find((repo) => repo.githubRepositoryId === selectedRepoId);
-	const mainRepoUrl = selectedRepo ? canonicalGitHubUrl(selectedRepo.fullName) : undefined;
-	const extraReposInvalid = !standalone && additionalReposProblem(mainRepoUrl, extraRepoUrls) !== undefined;
-	const selectMainRepo = (nextId: string) => {
-		setSelectedRepoId(nextId);
-		setSubmitError(null);
-		// The new main repository is no longer an additional one.
-		const next = githubAppRepos.data?.find((repo) => repo.githubRepositoryId === nextId);
-		if (next) setExtraRepoUrls((current) => current.filter((url) => !sameRepository(url, canonicalGitHubUrl(next.fullName))));
-	};
-	// "Make main" swaps an additional repository with the main one.
-	const makeMainRepo = (url: string) => {
-		const next = githubAppRepos.data?.find((repo) => sameRepository(canonicalGitHubUrl(repo.fullName), url));
-		if (!next) return;
-		setExtraRepoUrls((current) => current.map((item) => (sameRepository(item, url) ? mainRepoUrl ?? "" : item)).filter((item) => item !== ""));
-		setSelectedRepoId(next.githubRepositoryId);
-		setSubmitError(null);
-	};
-
-	// If the selected repository disappears from the installation (access revoked,
-	// archived, or removed from the App's repo list), drop the stale selection so
-	// we never submit a githubRepositoryId the installation no longer grants.
-	useEffect(() => {
-		if (!appConnected || selectedRepoId === "" || githubAppRepos.data === undefined) return;
-		if (!githubAppRepos.data.some((repo) => repo.githubRepositoryId === selectedRepoId)) setSelectedRepoId("");
-	}, [appConnected, selectedRepoId, githubAppRepos.data]);
-
-	const createProject = async (selection: { workerAgent: string; orchestratorAgent: string }) => {
-		if (isCreating || org === undefined || (!standalone && selectedRepo === undefined)) return;
-		setSubmitError(null);
-		setIsCreating(true);
-		try {
-			const coder = coderSetup.coderConfig();
-			if (coderTemplateMissing) {
-				setSubmitError(t("createProject.coderTemplateRequired", { defaultValue: "Select a Coder template before creating this project." }));
-				setIsCreating(false);
-				return;
-			}
-			// The fields show their own errors; create stays blocked until they are valid.
-			if (coderWorkspaceNamePrefixInvalid || extraReposInvalid || standaloneNameInvalid) {
-				setIsCreating(false);
-				return;
-			}
-			const additionalRepos = standalone ? [] : extraRepoUrls.filter((url) => url !== "");
-			const config = {
-				worker: { agent: selection.workerAgent },
-				orchestrator: { agent: selection.orchestratorAgent },
-				...(coder ? { coder } : {}),
-				...(offersSandboxChoice && effectiveSandboxProvider ? { sandboxProvider: effectiveSandboxProvider } : {}),
-				// Every session clones these beside the main repository.
-				...(additionalRepos.length > 0 ? { repos: additionalRepos.map((url) => ({ url })) } : {}),
-			};
-			// The App path authorizes by repository id and derives the default
-			// branch server-side. Coder config nests under `config.coder`, which
-			// the control plane reads for the dev-kit template. A standalone
-			// project has no repository to authorize.
-			const { project } = standalone || selectedRepo === undefined
-				? await client.createStandaloneProject(org.id, { displayName: standaloneNameTrimmed, config })
-				: await client.createGitHubProject(org.id, {
-					githubRepositoryId: selectedRepo.githubRepositoryId,
-					displayName: selectedRepo.name,
-					config,
-				});
-			await finishCreate(project, offering);
-			onCreated(project.id);
-		} catch (err) {
-			// A repository backs at most one active project per workspace; the
-			// control plane rejects a duplicate with `project_repository_exists`.
-			// The project they asked for already exists, so open it and say so:
-			// opening it silently reads as if a new project was created. If it
-			// cannot be located, say where to find it instead.
-			if (
-				err instanceof CloudCpError &&
-				err.code === "project_repository_exists" &&
-				!standalone &&
-				org !== undefined &&
-				selectedRepo !== undefined
-			) {
-				const repoId = selectedRepo.githubRepositoryId;
-				const repoFullName = selectedRepo.fullName.toLowerCase();
-				try {
-					let cursor: string | undefined;
-					let existingId: string | undefined;
-					for (let page = 0; page < 20 && existingId === undefined; page += 1) {
-						const { items, page: info } = await client.listProjects(org.id, { limit: 100, cursor });
-						const match =
-							items.find((candidate) => candidate.githubRepositoryId === repoId) ??
-							// Fallback for legacy projects stored without a repository id: match
-							// the full `owner/name` path segment (not a loose substring, which
-							// would let `acme/repo` match a sibling `acme/repo-two`).
-							items.find((candidate) =>
-								candidate.repositoryUrl.toLowerCase().replace(/\.git$/, "").endsWith(`/${repoFullName}`),
-							);
-						existingId = match?.id;
-						if (!info.hasMore || info.nextCursor === undefined || info.nextCursor === cursor) break;
-						cursor = info.nextCursor;
-					}
-					await queryClient.invalidateQueries({ queryKey: cloudProjectsQueryKey });
-					if (existingId !== undefined) {
-						showGlobalToast(t("createProject.cloudProjectExistsTitle"), t("createProject.cloudProjectExistsBody"));
-						onCreated(existingId);
-						return;
-					}
-				} catch {
-					// Lookup failed: fall through to the message below.
-				}
-				setSubmitError(t("createProject.cloudProjectExistsNotFound"));
-				setIsCreating(false);
-				return;
-			}
-			setSubmitError(err instanceof Error ? err.message : t("createProject.couldNotAdd"));
-			setIsCreating(false);
-		}
-	};
-
-	return (
-		<div className={onboardingPanelClass}>
-			{dialog ? (
-				<>
-					<Dialog.Title className={cn(onboardingPanelTitleClass, onClose && "pr-12")}>{t("createProject.cloudCreate")}</Dialog.Title>
-					<Dialog.Description className="sr-only">{t("createProject.cloudDescription")}</Dialog.Description>
-				</>
-			) : (
-				<h2 className={onboardingPanelTitleClass}>{t("createProject.cloudCreate")}</h2>
-			)}
-			{dialog && onClose ? (
-				<CloseButton
-					className="absolute right-3 top-3 z-10"
-					aria-label={t("createProject.closeDialog")}
-					disabled={isCreating}
-					onClick={onClose}
-				/>
-			) : null}
-
-			<div className={cn(onboardingPanelBodyClass, "pt-4")}>
-				{onKindChange ? <CloudCreateKindTabs value="project" onChange={onKindChange} disabled={isCreating} /> : null}
-				{standalone ? (
-					<div className="flex flex-col gap-2 text-sm">
-						<Label htmlFor="cloudStandaloneName" className={onboardingFormLabelClass}>
-							{t("createProject.projectName", { defaultValue: "Project name" })}
-						</Label>
-						<Input
-							id="cloudStandaloneName"
-							value={standaloneName}
-							onChange={(event) => {
-								setStandaloneName(event.target.value);
-								setSubmitError(null);
-							}}
-							maxLength={120}
-							disabled={isCreating}
-							autoComplete="off"
-							aria-describedby="cloudStandaloneNameHint"
-						/>
-						<p id="cloudStandaloneNameHint" className={onboardingFieldHintClass}>
-							{t("createProject.cloudStandaloneHint", {
-								defaultValue: "Sessions start in an empty folder",
-							})}
-						</p>
-						<Button
-							type="button"
-							variant="link"
-							className="self-start text-label font-medium text-muted-foreground decoration-dotted decoration-muted-foreground/60 underline-offset-4 hover:decoration-foreground"
-							disabled={isCreating}
-							onClick={() => chooseProjectSource("repositories")}
-						>
-							{t("createProject.cloudUseRepositories", { defaultValue: "Use a repo instead" })}
-						</Button>
-					</div>
-				) : (
-				<div className="space-y-2">
-					<Label className={onboardingFormLabelClass}>
-						{t("createProject.cloudMainRepository", { defaultValue: "Main repository" })}
-					</Label>
-
-					{!appConnected || noRepositoriesShared ? (
-						<CloudGitHubConnectCard connection={github} disabled={isCreating} />
-					) : (
-						<SearchablePicker
-							ariaLabel={t("createProject.selectRepository", { defaultValue: "Select a repository" })}
-							fixedScroll
-							placeholder={!appRepositoriesReady || githubAppRepos.isLoading
-								? t("createProject.githubReposLoading", { defaultValue: "Loading repositories..." })
-								: t("createProject.selectRepository", { defaultValue: "Select a repository" })}
-							searchPlaceholder={t("createProject.searchRepositories", { defaultValue: "Search repositories" })}
-							disabled={isCreating || !appRepositoriesReady || githubAppRepos.isLoading}
-							value={selectedRepoId}
-							options={(githubAppRepos.data ?? []).map((repo) => ({ value: repo.githubRepositoryId, label: repo.fullName, private: repo.isPrivate }))}
-							onChange={selectMainRepo}
-							action={{
-								label: t("createProject.connectMoreRepositories", { defaultValue: "Connect more repositories" }),
-								disabled: isCreating || githubOAuthBusy,
-								onSelect: () => void connectGitHub(),
-							}}
-						/>
-					)}
-					<div className="flex items-center justify-between gap-3">
-						<Button
-							type="button"
-							variant="link"
-							className="text-label font-medium text-muted-foreground decoration-dotted decoration-muted-foreground/60 underline-offset-4 hover:decoration-foreground"
-							disabled={isCreating}
-							onClick={() => chooseProjectSource("standalone")}
-						>
-							{t("createProject.cloudStartWithoutRepository", { defaultValue: "Start without a repo" })}
-						</Button>
-						{appConnected && (githubAppRepos.data?.length ?? 0) > 0 ? (
-							<Button
-								type="button"
-								variant="link"
-								className="text-label font-medium text-muted-foreground decoration-dotted decoration-muted-foreground/60 underline-offset-4 hover:decoration-foreground"
-								disabled={isCreating || githubOAuthBusy}
-								onClick={() => void connectGitHub()}
-							>
-								{t("createProject.reconnectGitHub", { defaultValue: "Reconnect GitHub" })}
-							</Button>
-						) : null}
-					</div>
-
-					<CloudGitHubConnectionStatus connection={github} />
-
-					{/* More repositories every session clones beside the main one. */}
-					{selectedRepo !== undefined ? (
-						<div className="space-y-2 pt-2">
-							<Label className={onboardingFormLabelClass}>
-								{t("createProject.cloudAdditionalRepositories", { defaultValue: "Additional repositories" })}
-							</Label>
-							<p className={onboardingFieldHintClass}>
-								{t("createProject.cloudAdditionalRepositoriesHint", {
-									defaultValue: "Each session clones these beside the main repository, on the same branch, so one task can change them together. The agent starts in the main repository.",
-								})}
-							</p>
-							<CloudAdditionalReposEditor
-								available={githubAppRepos.data ?? []}
-								mainUrl={mainRepoUrl}
-								value={extraRepoUrls}
-								onChange={(next) => {
-									setExtraRepoUrls(next);
-									setSubmitError(null);
-								}}
-								onMakeMain={makeMainRepo}
-								disabled={isCreating}
-								loading={githubAppRepos.isLoading}
-							/>
-						</div>
-					) : null}
-				</div>
-				)}
-
-				{/* Coder template and size are inherited by every session. */}
-				{usesCoder && (standalone || selectedRepo !== undefined) ? (
-					<CloudCoderSetupFields
-						setup={coderSetup}
-						disabled={isCreating}
-						projectName={standalone ? standaloneNameTrimmed : selectedRepo?.name ?? ""}
-						repositoryUrls={standalone || !mainRepoUrl ? [] : [mainRepoUrl, ...extraRepoUrls]}
-					/>
-				) : null}
-
-				{/* Agents, once a repository is chosen (a standalone project needs none). */}
-				{(standalone || selectedRepo !== undefined) && org !== undefined ? (
-					<CloudAgentSetupStep
-						onBack={onBack}
-						onCreate={(selection) => void createProject(selection)}
-						isCreating={isCreating}
-						createError={submitError}
-						templateMissing={coderTemplateMissing}
-						createBlocked={coderWorkspaceNamePrefixInvalid || extraReposInvalid || standaloneNameInvalid}
-					/>
-				) : null}
-
-				{/* The agent step carries its own Back; show one here until it appears. */}
-				{!standalone && selectedRepo === undefined ? (
-					<div className={onboardingFooterActionsClass}>
-						<Button type="button" variant="secondary" onClick={onBack} disabled={isCreating}>
-							{t("createProject.back", { defaultValue: "Back" })}
-						</Button>
-					</div>
-				) : null}
-			</div>
-		</div>
-	);
-}
-
-type PlacementTile = (key: string, icon: ReactNode, label: string, hint: string, onClick?: () => void, badge?: string, data?: Record<`data-${string}`, string>) => ReactNode;
-
-/**
- * The placement step's two tiles: On this computer, and the cloud tile, whose
- * copy is an experiment (cloud-tile-experiment.ts). Mounted for one showing of
- * the step: it reports the step shown once its price badge is known, the
- * choice, or backing out when the flow closes on it without one. Each event
- * carries the copy variant and the badge it showed.
- */
-function PlacementTiles({ tile, hasRemoteHosts, onLocal, onCloud }: { tile: PlacementTile; hasRemoteHosts: boolean; onLocal: () => void; onCloud?: () => void }) {
-	const { t } = useTranslation();
-	const variant = useCloudTileCopyVariant();
-	const offer = useCloudOffer();
-	const copy = placementCloudCopy(variant, offer.badge);
-	const context = { variant, badge: copy.badge?.kind ?? "none", signedIn: offer.signedIn } as const;
-	const contextRef = useRef(context);
-	contextRef.current = context;
-	const showing = useRef<"pending" | "shown" | "chosen">("pending");
-	useEffect(() => {
-		if (showing.current !== "pending" || !offer.ready) return;
-		showing.current = "shown";
-		reportProjectPlacementShown(contextRef.current);
-	}, [offer.ready]);
-	useEffect(() => () => {
-		if (showing.current === "shown") reportProjectPlacementBackedOut(contextRef.current);
-	}, []);
-	const choose = (placement: "local" | "cloud") => {
-		if (showing.current === "shown") reportProjectPlacementChosen(contextRef.current, placement);
-		showing.current = "chosen";
-		if (placement === "local") onLocal();
-		else onCloud?.();
-	};
-	return (
-		<>
-			{tile(
-				"local",
-				<Laptop className="size-6" aria-hidden="true" />,
-				// With remote machines connected, the machine picker lives behind this tile.
-				hasRemoteHosts ? t("createProject.placementMachines") : t("createProject.placementLocal"),
-				hasRemoteHosts ? t("createProject.placementMachinesDesc") : t("createProject.placementLocalDesc"),
-				() => choose("local"),
-			)}
-			{tile(
-				"cloud",
-				<Cloud className="size-6" aria-hidden="true" />,
-				t(copy.title),
-				t(copy.hint),
-				() => choose("cloud"),
-				copy.badge ? cloudOfferBadgeLabel(copy.badge, t) : undefined,
-				{ "data-cloud-tile-variant": variant, "data-testid": "placement-cloud" },
-			)}
-		</>
-	);
-}
-
 /** Shared source chooser for first-run and subsequent project creation. */
 function ImportSourcePicker({
-	cloudEnabled = false,
-	cloudGateLoading = false,
 	closeDisabled,
 	dialog = false,
 	disabled,
 	hostLabel,
 	hostId,
-	localChosen,
 	remoteHosts = [],
-	onCloudSelect,
 	onClose,
 	onCreateStandaloneAgent,
-	onLocalChosenChange,
 	onSelect,
 	onSelectHost,
 }: {
-	cloudEnabled?: boolean;
-	cloudGateLoading?: boolean;
-	localChosen: boolean;
-	onLocalChosenChange: (chosen: boolean) => void;
 	closeDisabled?: boolean;
 	dialog?: boolean;
 	disabled: boolean;
 	hostLabel?: string;
 	hostId?: string;
 	remoteHosts?: readonly RemoteHost[];
-	onCloudSelect?: () => void;
 	onClose?: () => void;
 	onCreateStandaloneAgent?: () => void;
 	onSelect: (source: ProjectSource) => void;
 	onSelectHost?: (hostId?: string) => void;
 }) {
 	const { t } = useTranslation();
-	// With Cloud available, ask "Local or Cloud?" first so cloud and local
-	// sources never share one list. Cloud never runs on a remote machine, so a
-	// preselected host skips the question.
-	const cloudOffered = cloudEnabled && Boolean(onCloudSelect);
-	const askPlacement = cloudOffered && !hostId && !localChosen;
-	const reduceMotion = useReducedMotion();
-	// Until the cloud gate is known, render no step: showing the local list and
-	// then swapping in the Local/Cloud tiles reads as a glitch. A daemon that is
-	// still booting retries for a while, so stop waiting after a beat.
-	const [gateWaitOver, setGateWaitOver] = useState(false);
-	useEffect(() => {
-		if (!cloudGateLoading) return;
-		const timer = window.setTimeout(() => setGateWaitOver(true), 500);
-		return () => window.clearTimeout(timer);
-	}, [cloudGateLoading]);
-	const gateKnown = !cloudGateLoading || gateWaitOver;
-	// Switching steps only resizes the panel: it springs to the new content's
-	// height while the two steps cross-fade in place (popLayout overlaps them).
-	const bodyRef = useRef<HTMLDivElement>(null);
-	const [bodyHeight, setBodyHeight] = useState<number | "auto">("auto");
-	useLayoutEffect(() => {
-		const body = bodyRef.current;
-		if (!body || typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(() => setBodyHeight(body.offsetHeight));
-		observer.observe(body);
-		return () => observer.disconnect();
-	}, []);
-	// The outgoing step overlaps the incoming one while it fades, so it stops
-	// taking clicks at once: a quick double-click must not hit the next step.
-	const fade = {
-		initial: { opacity: 0 },
-		animate: { opacity: 1 },
-		exit: { opacity: 0, pointerEvents: "none" as const },
-		transition: { duration: reduceMotion ? 0 : MOTION_S.fast, ease: EASE_OUT },
-	};
-	// The focused tile unmounts when the step changes; hand focus to the new
-	// step's first control so keyboard users are not dropped to the top.
-	const step = !gateKnown ? "none" : askPlacement ? "placement" : "sources";
-	const previousStep = useRef(step);
-	useEffect(() => {
-		const previous = previousStep.current;
-		previousStep.current = step;
-		if (previous === "none" || previous === step) return;
-		bodyRef.current?.querySelector<HTMLElement>(`[data-step="${step}"] button:not(:disabled)`)?.focus({ preventScroll: true });
-	}, [step]);
-	const showBack = cloudOffered && !askPlacement;
 	const hasRemoteHosts = remoteHosts.length > 0 && Boolean(onSelectHost);
-	// Each return to the placement step is a new showing for its events, even
-	// when the step's fading-out tiles are brought back instead of remounted.
-	const placementShowing = useRef({ step, count: 0 });
-	if (placementShowing.current.step !== step) {
-		placementShowing.current = { step, count: placementShowing.current.count + (step === "placement" ? 1 : 0) };
-	}
-	const backToPlacement = () => {
-		if (hostId) onSelectHost?.(undefined);
-		onLocalChosenChange(false);
-	};
 	const createStandaloneAgent = () => {
 		onClose?.();
 		onCreateStandaloneAgent?.();
 	};
-	// Both steps use the same tile so they read as one family. A badge (the
-	// Cloud tile's price) sits after the label and is read with it.
-	const tile = (key: string, icon: ReactNode, label: string, hint: string, onClick?: () => void, badge?: string, data?: Record<`data-${string}`, string>) => (
+	const tile = (key: string, icon: ReactNode, label: string, hint: string, onClick?: () => void) => (
 		<Pressable
 			key={key}
 			className="group flex flex-col items-start gap-5 rounded-lg bg-interactive-hover p-4 hover:bg-interactive-active disabled:pointer-events-none disabled:opacity-50"
-			aria-label={badge ? `${label}, ${badge}` : label}
+			aria-label={label}
 			disabled={disabled}
 			onClick={onClick}
-			{...data}
 		>
 			<span className="flex shrink-0 text-muted-foreground group-hover:text-foreground">{icon}</span>
 			<span className="min-w-0">
 				<span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-body font-medium text-foreground">
 					{label}
-					{badge ? <Badge variant="outline" className="h-4 px-1.5 text-2xs font-medium" data-testid="cloud-offer-badge">{badge}</Badge> : null}
 				</span>
 				<span className="mt-1 block text-pretty text-label leading-5 text-muted-foreground">{hint}</span>
 			</span>
@@ -1951,51 +1304,23 @@ function ImportSourcePicker({
 		},
 	];
 	const title = hostLabel ? t("remote.addProjectOn", { label: hostLabel, defaultValue: "New project on {{label}}" }) : t("createProject.addCodeTitle");
-	// A non-breaking space keeps the subtitle's line while the step is unknown.
-	const description = !gateKnown
-		? "\u00a0"
-		: askPlacement
-		? t("createProject.placementQuestion")
-		: hostLabel
-			? t("remote.projectPathHint", { label: hostLabel, defaultValue: "How do you want to start on {{label}}?" })
-			: t("createProject.addCodeDescription");
+	const description = hostLabel
+		? t("remote.projectPathHint", { label: hostLabel, defaultValue: "How do you want to start on {{label}}?" })
+		: t("createProject.addCodeDescription");
 	return (
 		<div className={onboardingPanelClass}>
-			{showBack ? (
-				<Button type="button" variant="ghost" size="icon" className="absolute left-2.5 top-2.5" aria-label={t("createProject.backToPlacement")} disabled={disabled} onClick={backToPlacement}>
-					<ChevronRight className="size-4 rotate-180" aria-hidden="true" />
-				</Button>
-			) : null}
 			{dialog ? (
-				<Dialog.Title className={cn(onboardingPanelTitleClass, showBack && "pl-12")}>{title}</Dialog.Title>
+				<Dialog.Title className={onboardingPanelTitleClass}>{title}</Dialog.Title>
 			) : (
-				<h2 className={cn(onboardingPanelTitleClass, showBack && "pl-12")}>{title}</h2>
+				<h2 className={onboardingPanelTitleClass}>{title}</h2>
 			)}
 			{dialog ? (
-				<Dialog.Description className={cn(onboardingPanelDescriptionClass, showBack && "pl-12")}>{description}</Dialog.Description>
+				<Dialog.Description className={onboardingPanelDescriptionClass}>{description}</Dialog.Description>
 			) : (
-				<p className={cn(onboardingPanelDescriptionClass, showBack && "pl-12")}>{description}</p>
+				<p className={onboardingPanelDescriptionClass}>{description}</p>
 			)}
-			<motion.div
-				className="relative overflow-hidden"
-				initial={false}
-				animate={{ height: bodyHeight }}
-				transition={reduceMotion ? { duration: 0 } : { type: "spring", duration: MOTION_S.slow, bounce: 0 }}
-			>
-			<div ref={bodyRef} className="flow-root">
-			<AnimatePresence mode="popLayout" initial={false}>
-			{!gateKnown ? null : askPlacement ? (
-				<motion.div key="placement" data-step="placement" {...fade} className="grid grid-cols-2 gap-3 px-4 pb-4">
-					<PlacementTiles
-						key={placementShowing.current.count}
-						tile={tile}
-						hasRemoteHosts={hasRemoteHosts}
-						onLocal={() => onLocalChosenChange(true)}
-						onCloud={onCloudSelect}
-					/>
-				</motion.div>
-			) : (
-				<motion.div key="sources" data-step="sources" {...fade}>
+			<div className="flow-root">
+				<div data-step="sources">
 					{hasRemoteHosts && onSelectHost && <div className="mx-4 mb-4 flex items-center justify-between gap-3">
 						<Label htmlFor="create-project-machine">{t("createProject.machine")}</Label>
 						<Select value={hostId ?? "__local__"} onValueChange={(value) => onSelectHost(value === "__local__" ? undefined : value)}>
@@ -2012,11 +1337,8 @@ function ImportSourcePicker({
 							? tile("standalone", <MessageSquarePlus className="size-6" aria-hidden="true" />, t("home.newStandaloneAgent"), t("createProject.standaloneDesc"), createStandaloneAgent)
 							: null}
 					</div>
-				</motion.div>
-			)}
-			</AnimatePresence>
+				</div>
 			</div>
-			</motion.div>
 			{dialog && onClose ? (
 				<CloseButton
 					className="absolute right-3 top-3"

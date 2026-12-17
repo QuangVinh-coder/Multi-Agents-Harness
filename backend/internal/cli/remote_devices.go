@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"text/tabwriter"
 	"time"
@@ -138,18 +137,7 @@ func newRemoteDevicesCommand(ctx *commandContext) *cobra.Command {
 				if err := ctx.doJSON(cmd.Context(), http.MethodPost, "mobile/regenerate", nil, &status); err != nil {
 					return remoteHostDaemonError(err)
 				}
-				out := cmd.OutOrStdout()
-				if status.Enabled && !status.NoPublicTunnel {
-					account, err := ctx.savedAccount(cmd.Context())
-					if err == nil && slices.ContainsFunc(account.directory.Hosts, func(h accountHost) bool { return h.HostID == status.HostID }) {
-						if _, err := fmt.Fprintln(out, "Revoked every device. Pair again with `ao remote pair`."); err != nil {
-							return err
-						}
-						_, err := ctx.linkThisMachine(cmd.Context(), out, account, "")
-						return err
-					}
-				}
-				_, err := fmt.Fprintln(out, "Revoked every device and unlinked the account. Pair again with `ao remote pair`, or run `ao remote on` for the account.")
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "Revoked every device. Pair again with `ao remote pair`.")
 				return err
 			}
 			devices, err := listRemoteHostDevices(ctx, cmd)

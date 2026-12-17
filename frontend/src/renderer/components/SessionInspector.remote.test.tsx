@@ -25,7 +25,9 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	...await importOriginal<typeof import("@tanstack/react-router")>(),
 	useNavigate: () => vi.fn(),
 }));
-vi.mock("../hooks/useCloudCp", () => ({ useCloudCp: () => ({ ready: false, baseUrl: "", client: {} }) }));
+// HarnessGrantPanel targets the local daemon's workspace/harness endpoints; keep
+// this remote-host isolation test focused on remote inspector mutations.
+vi.mock("./HarnessGrantPanel", () => ({ HarnessGrantPanel: () => null }));
 
 function session(hostId: string): WorkspaceSession {
 	return {

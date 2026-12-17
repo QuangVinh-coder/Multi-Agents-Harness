@@ -37,12 +37,8 @@ export const UI_SURFACES = [
 	"toast",
 	"settings_general",
 	"settings_agents",
-	"settings_teams",
-	"settings_billing",
 	"settings_browser",
 	"settings_computer_use",
-	"settings_coder",
-	"settings_compute",
 	"settings_remote_hosts",
 	"settings_mobile",
 	"settings_shortcuts",
@@ -83,18 +79,10 @@ export function settingsSurface(section: string): UiSurface {
 		case "harness":
 		case "roleRouting":
 			return "settings_agents";
-		case "teams":
-			return "settings_teams";
-		case "billing":
-			return "settings_billing";
 		case "browserProfiles":
 			return "settings_browser";
 		case "computerUse":
 			return "settings_computer_use";
-		case "coder":
-			return "settings_coder";
-		case "compute":
-			return "settings_compute";
 		case "remoteHosts":
 			return "settings_remote_hosts";
 		case "mobile":

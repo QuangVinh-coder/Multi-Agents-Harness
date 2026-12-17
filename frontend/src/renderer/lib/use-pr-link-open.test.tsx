@@ -81,9 +81,4 @@ describe("usePullRequestLinkOpen", () => {
 		expect(centerTabs("s1").open).toEqual([]);
 		expect(useUiStore.getState().inspectorSessions).toEqual({});
 	});
-
-	it("offers nothing for a Cloud chat", () => {
-		const current = session("s1", [own], { cloud: { orgId: "org" } as WorkspaceSession["cloud"] });
-		expect(renderOpen(current, [current])).toBeUndefined();
-	});
 });

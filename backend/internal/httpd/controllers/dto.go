@@ -2519,30 +2519,6 @@ type UsageLimitWindowsResponse struct {
 	Logins         []domain.UsageLimitLogin `json:"logins"`
 }
 
-// UsageCloudReportRequest is Cloud usage read from the control plane, to price and bucket like local usage.
-type UsageCloudReportRequest struct {
-	Days     int              `json:"days" minimum:"1" maximum:"90" description:"Days to read, today included. 1 reads the last 24 hours by hour. Defaults to 7."`
-	Offset   int              `json:"offset,omitempty" minimum:"0" description:"Whole windows to step back. Defaults to 0."`
-	TimeZone string           `json:"timeZone,omitempty" description:"IANA time zone that days and hours are bucketed in. Defaults to UTC."`
-	Hours    []UsageCloudHour `json:"hours" required:"true" description:"The control plane's hourly rows (GET /me/token-usage/hours). Rows outside the window are left out."`
-}
-
-// UsageCloudHour is one hour of one Cloud session's usage of one model, as the control plane counts it.
-type UsageCloudHour struct {
-	Hour                     time.Time `json:"hour" required:"true"`
-	SessionID                string    `json:"sessionId" required:"true"`
-	SessionTitle             string    `json:"sessionTitle,omitempty"`
-	Harness                  string    `json:"harness,omitempty"`
-	ProjectID                string    `json:"projectId,omitempty"`
-	Upstream                 string    `json:"upstream" required:"true" description:"The model API: anthropic, openai, chatgpt, openrouter or opencode."`
-	Model                    string    `json:"model" required:"true"`
-	Requests                 int64     `json:"requests" minimum:"0"`
-	InputTokens              int64     `json:"inputTokens" minimum:"0" description:"Uncached input."`
-	CacheCreationInputTokens int64     `json:"cacheCreationInputTokens" minimum:"0"`
-	CacheReadInputTokens     int64     `json:"cacheReadInputTokens" minimum:"0"`
-	OutputTokens             int64     `json:"outputTokens" minimum:"0"`
-}
-
 // UsageReportResponse is token and estimated-cost usage over a window, by day or by hour in the requested time zone.
 type UsageReportResponse struct {
 	Days       int                          `json:"days"`
@@ -4968,13 +4944,6 @@ type SettingsResponse struct {
 	BotsExperience bool `json:"botsExperience" description:"The app shows bots: creating them, their chats and their sessions. Off by default. The bot API and CLI work either way, and bots are kept while it is off."`
 	// SessionRetentionDays is how long an archived session is kept.
 	SessionRetentionDays int `json:"sessionRetentionDays" description:"Days an archived session whose worktree is released is kept before the daemon deletes it permanently; 0 keeps it."`
-	// CloudEnabled reports whether the cloud offering is available: on for
-	// everyone unless AO_CLOUD_OFFERING switches it off, given a configured
-	// control plane.
-	CloudEnabled bool `json:"cloudEnabled"`
-	// CloudControlPlaneURL is the cloud control plane base URL; empty when no
-	// control plane is configured.
-	CloudControlPlaneURL string `json:"cloudControlPlaneUrl"`
 	// TrackerIntakeEnabled reports the AO_TRACKER_INTAKE gate, so a client can
 	// avoid offering a per-project intake control the daemon will ignore.
 	TrackerIntakeEnabled bool `json:"trackerIntakeEnabled"`
@@ -5697,140 +5666,6 @@ type BrowserRemoteCommandResponse struct {
 	Output string            `json:"output"`
 	Error  string            `json:"error,omitempty"`
 	Files  map[string]string `json:"files,omitempty" description:"Files the command wrote, by path, base64."`
-}
-
-// MovePreviewResponse is what a move to AO Cloud would push now: the branch
-// and the uncommitted paths its WIP commit would carry.
-type MovePreviewResponse struct {
-	Branch        string             `json:"branch"`
-	DefaultBranch string             `json:"defaultBranch,omitempty" description:"The repository's default branch: the project's configured one, else origin's. Absent when neither is known."`
-	Changes       []MoveChange       `json:"changes"`
-	Withheld      []string           `json:"withheld,omitempty" description:"Secret environment files (.env, .env.<name>, not .env.example) with changes the move leaves out. They stay on this computer and never reach origin or Orchestrator Cloud."`
-	Transcript    MoveTranscriptInfo `json:"transcript"`
-}
-
-// MoveTranscriptInfo says whether a move would carry the agent's conversation
-// to AO Cloud, which resumes it, or only the handoff note.
-type MoveTranscriptInfo struct {
-	Bytes              int64  `json:"bytes" description:"The transcript and the subagent transcripts and saved tool output that move with it."`
-	Subagents          int    `json:"subagents,omitempty" description:"Subagent transcripts that move with the conversation."`
-	Unavailable        string `json:"unavailable,omitempty" enum:"unsupported,not_found,too_large" description:"Why the conversation would not move: an agent AO Cloud cannot resume, no saved conversation, or over 64 MiB (or AO Cloud's 32 MiB upload limit once gzipped)."`
-	SidecarUnavailable string `json:"sidecarUnavailable,omitempty" enum:"too_large" description:"The sidecar folder is over AO Cloud's limits, so the transcript moves without it."`
-}
-
-// MoveTranscriptResponse is a stopped session's agent conversation for AO Cloud.
-type MoveTranscriptResponse struct {
-	AgentSessionID string `json:"agentSessionId"`
-	TranscriptGzip []byte `json:"transcriptGzip" description:"The transcript, gzipped and base64-encoded, with this machine's working directory (and Claude Code's project folder) replaced by placeholders AO Cloud's worker fills in."`
-	SidecarGzip    []byte `json:"sidecarGzip,omitempty" description:"The transcript's sidecar folder (subagent transcripts, saved tool output) as a gzipped tar, base64-encoded, paths replaced the same way. Absent when there is none or it is over 64 MiB."`
-	SidecarOmitted string `json:"sidecarOmitted,omitempty" enum:"too_large,unreadable" description:"Why the conversation's sidecar folder stays on this computer, when it does."`
-}
-
-// MoveChange is one uncommitted path a move would push.
-type MoveChange struct {
-	Path   string `json:"path"`
-	Status string `json:"status" enum:"added,modified,deleted"`
-	// Untracked marks an added file git did not track, which the user may not
-	// expect the move to commit and push.
-	Untracked bool `json:"untracked,omitempty"`
-}
-
-// MoveExportRequest asks this machine to push a stopped session for a move to
-// AO Cloud.
-type MoveExportRequest struct {
-	// MoveID identifies one move across every call; the app reuses it on retry.
-	MoveID string `json:"moveId" minLength:"1" maxLength:"64" pattern:"^[A-Za-z0-9._-]+$"`
-	// SourceLabel is this machine's name as the user knows it, for the note
-	// and the WIP commit.
-	SourceLabel string `json:"sourceLabel,omitempty" maxLength:"100"`
-}
-
-// MoveExportResponse is the pushed session: the manifest and handoff note
-// AO Cloud starts it from.
-type MoveExportResponse struct {
-	Manifest    sessionsvc.MoveManifest `json:"manifest"`
-	HandoffNote string                  `json:"handoffNote"`
-	Changes     int                     `json:"changes"`
-	Submodules  []string                `json:"submodules,omitempty"`
-}
-
-// MoveImportRequest starts a session AO Cloud pushed in one of this machine's
-// projects. Its body is the control plane's move/export response plus the
-// project and move id.
-type MoveImportRequest struct {
-	ProjectID   string                  `json:"projectId" minLength:"1"`
-	MoveID      string                  `json:"moveId" minLength:"1" maxLength:"64" pattern:"^[A-Za-z0-9._-]+$"`
-	Manifest    sessionsvc.MoveManifest `json:"manifest"`
-	HandoffNote string                  `json:"handoffNote,omitempty"`
-	// Transcript is the agent's conversation from Orchestrator Cloud's
-	// move/export; the session resumes it instead of the note.
-	Transcript *MoveImportTranscript `json:"transcript,omitempty"`
-}
-
-// MoveImportTranscript is an agent conversation an Orchestrator Cloud sandbox kept.
-type MoveImportTranscript struct {
-	AgentSessionID string `json:"agentSessionId" minLength:"1" maxLength:"80" pattern:"^[A-Za-z0-9_-]+$"`
-	ProjectDir     string `json:"projectDir" minLength:"1" description:"The folder the transcript was in on Orchestrator Cloud. For Claude Code its paths, and the sandbox's working directory, become this machine's."`
-	TranscriptGzip []byte `json:"transcriptGzip" description:"The transcript, gzipped and base64-encoded."`
-	SidecarGzip    []byte `json:"sidecarGzip,omitempty" description:"The transcript's sidecar folder as a gzipped tar, base64-encoded."`
-}
-
-// MoveTargetsQuery names the repository and branch a session from
-// Orchestrator Cloud would move into.
-type MoveTargetsQuery struct {
-	RepoKey string `query:"repoKey" required:"true" description:"The repository's key, lower-case github.com/<owner>/<name>."`
-	Branch  string `query:"branch" required:"true" description:"The branch the session continues on."`
-}
-
-// MoveTargetsResponse lists the projects here a session from Orchestrator
-// Cloud could move into.
-type MoveTargetsResponse struct {
-	Targets []MoveTargetView `json:"targets"`
-}
-
-// MoveTargetView is one project; refusal says why the session cannot move into it.
-type MoveTargetView struct {
-	ProjectID string       `json:"projectId"`
-	Name      string       `json:"name"`
-	Path      string       `json:"path"`
-	Refusal   *MoveRefusal `json:"refusal,omitempty"`
-}
-
-// MoveRefusal is why a move cannot happen, as the dialog shows it.
-type MoveRefusal struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-// MoveImportResponse is the new session. Warnings list what did not carry
-// over, such as a pull request this machine could not claim.
-type MoveImportResponse struct {
-	Session                SessionView `json:"session"`
-	Warnings               []string    `json:"warnings,omitempty"`
-	ConversationIncomplete bool        `json:"conversationIncomplete,omitempty" description:"The conversation, or its subagent transcripts and saved tool output, came with the move but was not placed here. The source holds the only full copy, so keep it."`
-}
-
-// MoveCompleteRequest records the AO Cloud session the session moved to.
-type MoveCompleteRequest struct {
-	MoveID    string `json:"moveId" minLength:"1" maxLength:"64"`
-	OrgID     string `json:"orgId" minLength:"1"`
-	SessionID string `json:"sessionId" minLength:"1"`
-}
-
-// MoveAbandonRequest ends a move to AO Cloud that this machine will not
-// finish, without starting the agent.
-type MoveAbandonRequest struct {
-	MoveID string `json:"moveId" minLength:"1" maxLength:"64"`
-}
-
-// MoveAbandonResponse says whether the move was still in progress here.
-type MoveAbandonResponse struct {
-	Ended bool `json:"ended" description:"True when the move was in progress and is now over; false when it had already ended or another move is in progress."`
-}
-
-// MoveCompleteResponse is the archived source session with its movedTo set.
-type MoveCompleteResponse struct {
-	Session SessionView `json:"session"`
 }
 
 // DevicePlatformStatus says whether this machine can run a platform's

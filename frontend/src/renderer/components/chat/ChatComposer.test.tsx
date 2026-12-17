@@ -1,6 +1,5 @@
 import { upgradeExcerpt } from "../../lib/chat-excerpt-snapshot";
 import { claimArtifactFind, registerArtifactFindRoot } from "../../lib/artifact-find-focus";
-import { CLOUD_CHAT_MESSAGE_BYTES } from "../../../shared/chat-excerpt";
 import { appI18n } from "../../i18n/instance";
 import { purgeFileAttachmentsForSession } from "../../hooks/useFileAttachments";
 import { act, cleanup, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
@@ -265,28 +264,6 @@ describe("send keys", () => {
 		expect((await screen.findByRole("button", { name: "Remove shot.png" })).closest("li")).toHaveClass("size-14");
 		expect(screen.getByRole("button", { name: "Remove notes.txt" }).closest("li")).toHaveClass("w-50");
 	});
-	it("cancels a Cloud upload from its chip, never holds the page for it, and lets the message go", async () => {
-		const sessionId = "composer-cloud-cancel";
-		const signals: AbortSignal[] = [];
-		const stage = vi.fn((_payloads: unknown, signal?: AbortSignal) => new Promise<string[]>((_resolve, reject) => {
-			signals.push(signal!);
-			signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
-		}));
-		const { onSend, field } = renderComposer({ draftSessionId: sessionId, onStageAttachments: stage, cloudAttachments: { maxBytes: 25 * 1024 * 1024 } });
-		fireEvent.paste(field, { clipboardData: clipboardData([textFile("stalled.txt")]) });
-		expect(await screen.findByRole("status", { name: "Attaching stalled.txt" })).toBeInTheDocument();
-		await waitFor(() => expect(stage).toHaveBeenCalled());
-		// Main carries the upload: a reload must not raise a confirmation that blocks it.
-		expect(getChatDraftBoundaries(sessionId)).not.toContain("pending-attachments");
-		await userEvent.click(screen.getByRole("button", { name: "Cancel attaching stalled.txt" }));
-		expect(signals[0]?.aborted).toBe(true);
-		await waitFor(() => expect(screen.queryByRole("status", { name: "Attaching stalled.txt" })).not.toBeInTheDocument());
-		expect(screen.queryByRole("button", { name: "Remove stalled.txt" })).not.toBeInTheDocument();
-		await typeInComposer(field, "without the file");
-		await waitFor(() => expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled());
-		fireEvent.keyDown(field, { key: "Enter" });
-		await waitFor(() => expect(onSend).toHaveBeenCalledWith("without the file", undefined, expect.any(String)));
-	});
 	it("still asks before leaving while a local file is staged", async () => {
 		const sessionId = "composer-local-pending";
 		const stage = vi.fn(() => new Promise<string[]>(() => undefined));
@@ -294,25 +271,6 @@ describe("send keys", () => {
 		fireEvent.paste(field, { clipboardData: clipboardData([textFile("slow.txt")]) });
 		await waitFor(() => expect(getChatDraftBoundaries(sessionId)).toContain("pending-attachments"));
 		expect(screen.getByRole("button", { name: "Cancel attaching slow.txt" })).toBeInTheDocument();
-	});
-	it("shows the control plane's reason a Cloud file was not attached", async () => {
-		const stage = vi.fn(async (payloads: { name?: string }[]) => {
-			if (payloads[0]?.name === "gone.txt") throw new Error("This session was deleted. Restore it to continue.");
-			return ["ao-cloud-attachment:6f1c2a8e-0b1d-4c3e-9f5a-2d7e8b9c0a11/kept.txt"];
-		});
-		const { field } = renderComposer({ draftSessionId: "composer-cloud-reason", onStageAttachments: stage, cloudAttachments: { maxBytes: 25 * 1024 * 1024 } });
-		fireEvent.paste(field, { clipboardData: clipboardData([textFile("gone.txt"), textFile("kept.txt")]) });
-		expect(await screen.findByText("Couldn’t attach gone.txt: This session was deleted. Restore it to continue.")).toBeInTheDocument();
-		expect(screen.getByRole("button", { name: "Remove kept.txt" })).toBeInTheDocument();
-		expect(screen.queryByText(/Nothing was attached/)).not.toBeInTheDocument();
-	});
-	it("refuses a file over AO Cloud's limit before it uploads", async () => {
-		const stage = vi.fn().mockResolvedValue(["ao-cloud-attachment:a/big.bin"]);
-		const { field } = renderComposer({ draftSessionId: "composer-cloud-limit", onStageAttachments: stage, cloudAttachments: { maxBytes: 25 * 1024 * 1024 } });
-		const big = new File([new Uint8Array(25 * 1024 * 1024 + 1)], "big.bin", { type: "application/octet-stream" });
-		fireEvent.paste(field, { clipboardData: clipboardData([big]) });
-		expect(await screen.findByText("Each file must be under 25 MB.")).toBeInTheDocument();
-		expect(stage).not.toHaveBeenCalled();
 	});
 	it("stages a file far over the old 50 MB cap without reading it", async () => {
 		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-x.mov"]);
@@ -400,14 +358,6 @@ describe("send keys", () => {
 		fail(new Error("disk full"));
 		expect(await screen.findByText(/Nothing was attached/)).toBeInTheDocument();
 		expect(composerWireText(field)).toBe("");
-	});
-	it("puts a long paste over a Cloud chat's file limit in the box", async () => {
-		const stage = vi.fn();
-		const { field } = renderComposer({ draftSessionId: "composer-cloud-cap", onStageAttachments: stage, cloudAttachments: { maxBytes: 6000 } });
-		fireEvent.paste(field, { clipboardData: textClipboard("x".repeat(7000)) });
-		expect(await screen.findByText(/Each file must be under/)).toBeInTheDocument();
-		await waitFor(() => expect(composerWireText(field)).toBe("x".repeat(7000)));
-		expect(stage).not.toHaveBeenCalled();
 	});
 	it("attaches a long text that comes with an image as a file beside the image", async () => {
 		const stage = vi.fn().mockResolvedValue([".ao/attachments/attachment-a.png", ".ao/attachments/attachment-b.txt"]);
@@ -1581,40 +1531,6 @@ describe("send keys", () => {
 		expect(onSend.mock.calls[1]?.[1]).toBeUndefined();
 	});
 
-	it("leaves Cloud disclosure mouse events and focus alone", () => {
-		const { field } = renderComposer({ commandError: "Cloud failed", commandErrorDetail: "raw request: req-1" });
-		const summary = screen.getByText("Details");
-		summary.focus();
-		expect(fireEvent.mouseDown(summary, { button: 0 })).toBe(true);
-		expect(summary).toHaveFocus();
-		expect(fireEvent.mouseDown(screen.getByText("raw request: req-1"), { button: 0 })).toBe(true);
-		expect(field).not.toHaveFocus();
-		fireEvent.mouseDown(field.closest("form")!, { button: 0 });
-		expect(field).toHaveFocus();
-	});
-
-	it("keeps focus on a Cloud error disclosure when the window regains focus", () => {
-		const { field } = renderComposer({ autoFocus: true, commandError: "Cloud failed", commandErrorDetail: "raw request: req-1" });
-		const summary = screen.getByText("Details");
-		summary.focus();
-		act(() => window.dispatchEvent(new Event("focus")));
-		expect(summary).toHaveFocus();
-		expect(field).not.toHaveFocus();
-	});
-
-	it("shows one alert: a newer local send failure takes the Cloud failure's place, details included", async () => {
-		const send = vi.fn().mockRejectedValue(new Error("local send failed"));
-		const { field } = renderComposer({ onSend: send, commandError: "Cloud failed", commandErrorDetail: "raw request: req-1" });
-		expect(screen.getByText("Cloud failed")).toBeInTheDocument();
-		expect(screen.getByText("raw request: req-1")).toBeInTheDocument();
-		await typeInComposer(field, "hello");
-		fireEvent.keyDown(field, { key: "Enter" });
-		await waitFor(() => expect(send).toHaveBeenCalled());
-		await waitFor(() => expect(screen.queryByText("Cloud failed")).not.toBeInTheDocument());
-		expect(screen.queryByText("raw request: req-1")).not.toBeInTheDocument();
-		expect(screen.getAllByRole("alert")).toHaveLength(1);
-	});
-
 	it("hides the drawn placeholder while describing the editor", () => {
 		const { field } = renderComposer({ emptyPlaceholder: "Write a message", promptSuggestion: { id: "a11y", text: "Explain the fix." } });
 		expect(field).toHaveAttribute("aria-description", "Write a message");
@@ -2032,14 +1948,6 @@ describe("steering", () => {
 		await typeInComposer(field, "  change course  ");
 		await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
 
-		await waitFor(() => expect(onSteer).toHaveBeenCalledWith("change course"));
-		expect(onSend).not.toHaveBeenCalled();
-	});
-
-	it("offers an explicit steer action for a running Cloud turn", async () => {
-		const { onSend, onSteer, field } = renderSteerable({ showSteerButton: true });
-		await typeInComposer(field, "change course");
-		await userEvent.click(screen.getByRole("button", { name: "Steer into running turn" }));
 		await waitFor(() => expect(onSteer).toHaveBeenCalledWith("change course"));
 		expect(onSend).not.toHaveBeenCalled();
 	});
@@ -3920,9 +3828,11 @@ it.each([
 	expect(props.onStageAttachments).toHaveBeenCalledOnce();
 });
 
+const SMALL_CHAT_MESSAGE_BYTES = 64 * 1024;
+
 it.each([
 	{ destination: "local", messageByteLimit: undefined, accepts: true },
-	{ destination: "cloud", messageByteLimit: CLOUD_CHAT_MESSAGE_BYTES, accepts: false },
+	{ destination: "capped", messageByteLimit: SMALL_CHAT_MESSAGE_BYTES, accepts: false },
 ].flatMap(destination => ["excerpt", "file"].map(annotation => ({ ...destination, annotation }))))(
 	"uses the $destination budget for a 70 KiB question with a captured $annotation", async ({ destination, messageByteLimit, accepts, annotation }) => {
 		const sessionId = `budget-${destination}-${annotation}`;
@@ -3952,7 +3862,7 @@ it("keeps a frozen retry unchanged after the destination budget is lowered", asy
 	prepareChatComposerDelivery(sessionId, { kind: "send", composerText: text, requestText: text, attachments: [], excerpts: EXCERPTS, clientMessageId: "frozen-budget-receipt" });
 	const onSend = vi.fn().mockResolvedValue(undefined);
 	const frozen = structuredClone(readChatSessionDraft(sessionId).composer.delivery);
-	render(<ChatComposer parkUnsentSends={false} draftSessionId={sessionId} onSend={onSend} messageByteLimit={CLOUD_CHAT_MESSAGE_BYTES} />);
+	render(<ChatComposer parkUnsentSends={false} draftSessionId={sessionId} onSend={onSend} messageByteLimit={SMALL_CHAT_MESSAGE_BYTES} />);
 	await userEvent.click(await screen.findByRole("button", { name: "Retry message safely" }));
 	await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
 	expect(onSend.mock.calls[0][0]).toBe(frozen!.requestText);

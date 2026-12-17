@@ -10,9 +10,9 @@ import { createContext, useContext, useMemo, useState, useSyncExternalStore, typ
 import { getApiBaseUrl, subscribeApiBaseUrl } from "../../lib/api-client";
 import { isAbsoluteMarkdownAssetSrc, resolveMarkdownAssetPath, resolveMarkdownImageSrc } from "../../lib/markdown-image-resolver";
 import { attachmentURL } from "./messageAttachments";
-import type { SessionArtifact, WorkspaceSession } from "../../types/workspace";
+import type { SessionArtifact } from "../../types/workspace";
 
-type ChatImageSource = { sessionId: string; version: number; baseUrl?: string; remoteHost: boolean; hostId?: string; artifacts?: SessionArtifact[]; artifactsLoaded: boolean; cloud?: WorkspaceSession["cloud"] };
+type ChatImageSource = { sessionId: string; version: number; baseUrl?: string; remoteHost: boolean; hostId?: string; artifacts?: SessionArtifact[]; artifactsLoaded: boolean };
 
 const ChatImageSourceContext = createContext<ChatImageSource | undefined>(undefined);
 
@@ -22,14 +22,14 @@ const ChatImageSourceContext = createContext<ChatImageSource | undefined>(undefi
  * session with no artifacts and one not read yet look the same otherwise. It
  * defaults to whether `artifacts` is set.
  */
-export function ChatImageSourceProvider({ sessionId, assetBaseUrl, remoteHost = false, hostId, artifacts, artifactsLoaded, cloud, children }: { sessionId: string; assetBaseUrl?: string; remoteHost?: boolean; hostId?: string; artifacts?: SessionArtifact[]; artifactsLoaded?: boolean; cloud?: WorkspaceSession["cloud"]; children: ReactNode }) {
+export function ChatImageSourceProvider({ sessionId, assetBaseUrl, remoteHost = false, hostId, artifacts, artifactsLoaded, children }: { sessionId: string; assetBaseUrl?: string; remoteHost?: boolean; hostId?: string; artifacts?: SessionArtifact[]; artifactsLoaded?: boolean; children: ReactNode }) {
 	// The blob route is no-store, so a mount-specific version makes rewritten
 	// workspace images reload when the chat is reopened.
 	const [version] = useState(() => Date.now());
 	const localBaseUrl = useSyncExternalStore(subscribeApiBaseUrl, getApiBaseUrl, getApiBaseUrl);
 	const baseUrl = remoteHost ? assetBaseUrl : assetBaseUrl ?? localBaseUrl;
 	const loaded = artifactsLoaded ?? artifacts !== undefined;
-	const value = useMemo(() => ({ sessionId, version, baseUrl, remoteHost, hostId, artifacts, artifactsLoaded: loaded, cloud }), [sessionId, version, baseUrl, remoteHost, hostId, artifacts, loaded, cloud]);
+	const value = useMemo(() => ({ sessionId, version, baseUrl, remoteHost, hostId, artifacts, artifactsLoaded: loaded }), [sessionId, version, baseUrl, remoteHost, hostId, artifacts, loaded]);
 	return <ChatImageSourceContext.Provider value={value}>{children}</ChatImageSourceContext.Provider>;
 }
 
@@ -62,10 +62,10 @@ export function useChatSessionId(): string | undefined {
 }
 
 /** The open chat's session and the artifact files it lists, or undefined outside one. */
-export function useChatArtifactFiles(): { sessionId: string; artifacts?: SessionArtifact[]; cloud?: WorkspaceSession["cloud"] } | undefined {
+export function useChatArtifactFiles(): { sessionId: string; artifacts?: SessionArtifact[] } | undefined {
 	const source = useContext(ChatImageSourceContext);
 	return useMemo(
-		() => (source ? { sessionId: source.sessionId, artifacts: source.artifacts, cloud: source.cloud } : undefined),
+		() => (source ? { sessionId: source.sessionId, artifacts: source.artifacts } : undefined),
 		[source],
 	);
 }

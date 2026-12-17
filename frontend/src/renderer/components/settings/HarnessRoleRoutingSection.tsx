@@ -335,7 +335,7 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 	const setSelectedProjectId = useUiStore((state) => state.setHarnessRoleProjectId);
 	const [drafts, setDrafts] = useState<Record<string, HarnessRoleConfig>>({});
 
-	const workspaces = useWorkspaceQuery({ includeCloud: false });
+	const workspaces = useWorkspaceQuery();
 	const projects = workspaces.data ?? [];
 	const effectiveProjectId =
 		selectedProjectId && projects.some((p) => p.id === selectedProjectId)

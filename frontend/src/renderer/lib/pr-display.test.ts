@@ -16,7 +16,6 @@ import {
 	prDetailsStatusMessage,
 	prDiffSummary,
 	prHasNoChecks,
-	prMergeRoute,
 	prMergeQueueDetail,
 	prMergeQueueEntry,
 	noChecksSettlesAt,
@@ -1396,53 +1395,6 @@ describe("a PR nothing checks", () => {
 	});
 });
 
-describe("prMergeRoute", () => {
-	it.each([
-		[undefined, "ao"],
-		[{ permission: "write", via: "ao" }, "ao"],
-		[{ permission: "write", via: "github" }, "github"],
-		[{ permission: "read", via: "none" }, "maintainer"],
-		// An unknown permission follows where AO says a merge can happen: AO
-		// can't merge as the person on a repository it can't write to (no App,
-		// no token of theirs), so that one merges on GitHub.
-		[{ permission: "unknown", via: "github" }, "github"],
-		[{ permission: "unknown", via: "ao" }, "ao"],
-		[{ permission: "unknown", via: "none" }, "maintainer"],
-	] as const)("maps %j to %s", (mergeAccess, route) => {
-		expect(prMergeRoute({ mergeAccess })).toBe(route);
-	});
-
-	// A newer control plane may name a permission or route this app does not
-	// know: it keeps Merge, as for an older control plane that says nothing,
-	// and the control plane still refuses a merge GitHub would refuse.
-	it.each([
-		{ permission: "admin", via: "ao" },
-		{ permission: "write", via: "queue" },
-		{ permission: "maintain", via: "elsewhere" },
-	])("keeps Merge for an unknown mergeAccess %j", (mergeAccess) => {
-		expect(prMergeRoute({ mergeAccess } as unknown as Parameters<typeof prMergeRoute>[0])).toBe("ao");
-	});
-});
-
-describe("a ready PR only a maintainer can merge", () => {
-	it("is ready for a maintainer, not ready to merge, on the card", () => {
-		const presentation = prCardPresentation(summary({ mergeAccess: { permission: "read", via: "none" } }));
-		expect(presentation.primary.label).toBe("Ready for a maintainer");
-		expect(presentation.primary.tone).toBe("neutral");
-	});
-
-	it("stays ready to merge for anyone who can merge it, here or on GitHub", () => {
-		expect(prCardPresentation(summary({ mergeAccess: { permission: "write", via: "ao" } })).primary.label).toBe("Ready to merge");
-		expect(prCardPresentation(summary({ mergeAccess: { permission: "write", via: "github" } })).primary.label).toBe("Ready to merge");
-		expect(prCardPresentation(summary()).primary.label).toBe("Ready to merge");
-	});
-
-	it("still names what blocks it first", () => {
-		const presentation = prCardPresentation(summary({ mergeAccess: { permission: "read", via: "none" }, ci: { autoInjectCI: true, state: "failing", failingChecks: [], checks: [] } }));
-		expect(presentation.primary.label).toBe("Checks failing");
-	});
-});
-
 describe("merge queue", () => {
 	const blocked = { state: "blocked" as const, reasons: ["blocked_by_provider"], prUrl: "", conflictFiles: [] };
 
@@ -1569,18 +1521,17 @@ describe("prDisplayTitle", () => {
 
 describe("prDetailsStatus", () => {
 	it("says nothing once details are stored", () => {
-		expect(prDetailsStatus(summary({ detailsObservedAt: "2026-06-16T00:00:00Z" }), { cloud: true, failed: true })).toBeUndefined();
+		expect(prDetailsStatus(summary({ detailsObservedAt: "2026-06-16T00:00:00Z" }), { failed: true })).toBeUndefined();
 	});
 
-	it("waits for a local GitHub PR's details, and says so once their reads failed", () => {
-		expect(prDetailsStatus(summary(), { cloud: false })).toBe("pending");
-		expect(prDetailsStatus(summary(), { cloud: false, failed: true })).toBe("unavailable");
+	it("waits for a GitHub PR's details, and says so once their reads failed", () => {
+		expect(prDetailsStatus(summary())).toBe("pending");
+		expect(prDetailsStatus(summary(), { failed: true })).toBe("unavailable");
 	});
 
-	// Only the local daemon reads details, and only from GitHub: elsewhere they never come.
-	it("doesn't wait for details that never come to an AO Cloud session or another provider", () => {
-		expect(prDetailsStatus(summary(), { cloud: true })).toBe("unsupported");
-		expect(prDetailsStatus(summary({ provider: "gitlab" }), { cloud: false })).toBe("unsupported");
+	// Only GitHub provides PR details: elsewhere they never come.
+	it("doesn't wait for details that never come to another provider", () => {
+		expect(prDetailsStatus(summary({ provider: "gitlab" }))).toBe("unsupported");
 	});
 
 	it("names a sentence for every status", () => {

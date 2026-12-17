@@ -2,16 +2,15 @@ import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import { renameReadStarted, resetOptimisticRenamesForTest } from "../hooks/optimistic-renames";
-import { applyOptimisticCloudSessionTitles, applyOptimisticSessionViewTitles } from "../hooks/optimistic-session-titles";
-import { cloudSessionsQueryKey, remoteSessionsQueryKey, remoteWorkspaceQueryKey } from "../hooks/useWorkspaceQuery";
+import { applyOptimisticSessionViewTitles } from "../hooks/optimistic-session-titles";
+import { remoteSessionsQueryKey, remoteWorkspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSummary } from "../types/workspace";
-import type { CloudCpSession } from "./cloud-cp";
 
 type SessionView = components["schemas"]["ControllersSessionView"];
 
-const h = vi.hoisted(() => ({ renameSession: vi.fn(), renameCloudSession: vi.fn() }));
-vi.mock("./rename-session", () => ({ renameSession: h.renameSession, renameCloudSession: h.renameCloudSession }));
+const h = vi.hoisted(() => ({ renameSession: vi.fn() }));
+vi.mock("./rename-session", () => ({ renameSession: h.renameSession }));
 
 import { commitSessionRename } from "./commit-session-rename";
 
@@ -30,7 +29,6 @@ beforeEach(() => {
 	resetOptimisticRenamesForTest();
 	useUiStore.getState().clearGlobalToast();
 	h.renameSession.mockReset();
-	h.renameCloudSession.mockReset();
 });
 
 describe("renaming a session on a remote host", () => {
@@ -144,75 +142,5 @@ describe("renaming without a query cache", () => {
 
 		expect(h.renameSession).toHaveBeenCalledWith("s-1", "New");
 		expect(refresh).toHaveBeenCalledTimes(1);
-	});
-});
-
-describe("renaming a Cloud session", () => {
-	const cloud = { orgId: "org-1" };
-	const target = { id: "c-1", title: "Old", cloud };
-	const listKey = [...cloudSessionsQueryKey, "https://cp.test", "org-1"];
-	const lookupKey = ["cloud-session", "https://cp.test", "org-1", "c-1"];
-	const sessions = [{ id: "c-1", displayName: "Old" }, { id: "c-2", displayName: "Other" }] as CloudCpSession[];
-	const cloudClient = () => {
-		const queryClient = new QueryClient();
-		queryClient.setQueryData(listKey, sessions);
-		queryClient.setQueryData(lookupKey, sessions[0]);
-		return queryClient;
-	};
-	const shownIn = (queryClient: QueryClient) => ({
-		list: queryClient.getQueryData<CloudCpSession[]>(listKey)?.map((session) => session.displayName),
-		lookup: queryClient.getQueryData<CloudCpSession>(lookupKey)?.displayName,
-	});
-
-	it("writes the new name to the control plane's lists at once, then the stored name, and reads them again", async () => {
-		const answer = deferred<string>();
-		h.renameCloudSession.mockReturnValue(answer.promise);
-		const queryClient = cloudClient();
-		const invalidate = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
-
-		const done = commitSessionRename(queryClient, target, "New");
-		expect(h.renameCloudSession).toHaveBeenCalledWith(queryClient, { id: "c-1", cloud }, "New");
-		expect(shownIn(queryClient)).toEqual({ list: ["New", "Other"], lookup: "New" });
-
-		const staleRead = renameReadStarted();
-		answer.resolve("New (stored)");
-		await expect(done).resolves.toBe(true);
-		expect(shownIn(queryClient)).toEqual({ list: ["New (stored)", "Other"], lookup: "New (stored)" });
-		expect(invalidate).toHaveBeenCalledWith({ queryKey: cloudSessionsQueryKey });
-		// A read begun before the answer shows the stored name, not the one sent.
-		expect(applyOptimisticCloudSessionTitles(sessions, staleRead).map((session) => session.displayName)).toEqual(["New (stored)", "Other"]);
-	});
-
-	it("rolls a failed rename back and says so", async () => {
-		h.renameCloudSession.mockRejectedValue(new Error("Forbidden"));
-		const queryClient = cloudClient();
-		vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
-
-		await expect(commitSessionRename(queryClient, target, "New")).resolves.toBe(false);
-
-		expect(shownIn(queryClient)).toEqual({ list: ["Old", "Other"], lookup: "Old" });
-		expect(useUiStore.getState().globalToasts).toEqual([
-			expect.objectContaining({ title: "Couldn't rename to New", body: "Forbidden", tone: "error" }),
-		]);
-	});
-
-	it("rolls a failure back to no given name when the title was the session id", async () => {
-		h.renameCloudSession.mockRejectedValue(new Error("Forbidden"));
-		const queryClient = new QueryClient();
-		queryClient.setQueryData(listKey, [{ id: "c-1", displayName: "" }] as CloudCpSession[]);
-		vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue();
-
-		await expect(commitSessionRename(queryClient, { ...target, title: "c-1" }, "New")).resolves.toBe(false);
-
-		expect(queryClient.getQueryData<CloudCpSession[]>(listKey)?.[0]?.displayName).toBe("");
-	});
-
-	it("shows an in-flight rename over a control-plane read", () => {
-		h.renameCloudSession.mockReturnValue(new Promise(() => {}));
-		const read = renameReadStarted();
-		void commitSessionRename(cloudClient(), target, "New");
-
-		expect(applyOptimisticCloudSessionTitles(sessions, read).map((session) => session.displayName)).toEqual(["New", "Other"]);
-		expect(applyOptimisticCloudSessionTitles(sessions).map((session) => session.displayName)).toEqual(["New", "Other"]);
 	});
 });

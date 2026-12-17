@@ -13,8 +13,8 @@ import { projectAvatarKey, useProjectAvatars } from "./useProjectAvatars";
 
 const idAvatar = "https://avatars.githubusercontent.com/u/310302959?v=4";
 
-function cloudProject(id: string, repo?: string): WorkspaceSummary {
-	return { id, name: id, kind: "cloud", cloudOrgId: "org-1", path: "", sessions: [], ...(repo ? { repo } : {}) };
+function localProject(id: string, extra: Partial<WorkspaceSummary> = {}): WorkspaceSummary {
+	return { id, name: id, path: `/src/${id}`, sessions: [], ...extra };
 }
 
 function renderAvatars(workspaces: WorkspaceSummary[]) {
@@ -23,49 +23,50 @@ function renderAvatars(workspaces: WorkspaceSummary[]) {
 	return { client, ...renderHook(() => useProjectAvatars(workspaces), { wrapper }) };
 }
 
-describe("useProjectAvatars for Cloud projects", () => {
+describe("useProjectAvatars", () => {
 	beforeEach(() => {
 		GET.mockReset();
 		hostGET.mockReset();
 		window.localStorage.clear();
 	});
 
-	it("draws a github.com owner with the id-based avatar the daemon resolves, as for a local project", async () => {
-		GET.mockResolvedValue({ data: { repo: "OrchestratorInc/agent-orchestrator", ownerAvatarUrl: idAvatar } });
-		const { result } = renderAvatars([cloudProject("p-1", "https://github.com/Untrivial-ai/agent-orchestrator")]);
+	it("draws a github.com owner with the canonical avatar the daemon resolves", async () => {
+		GET.mockResolvedValue({
+			data: {
+				status: "ok",
+				project: {
+					id: "p-1",
+					repo: "https://github.com/Untrivial-ai/agent-orchestrator",
+					canonicalRepo: "OrchestratorInc/agent-orchestrator",
+					canonicalOwnerAvatarUrl: idAvatar,
+				},
+			},
+		});
+		const { result } = renderAvatars([localProject("p-1")]);
 		await waitFor(() => expect(result.current.get("p-1")).toBe("https://avatars.githubusercontent.com/u/310302959?v=4&s=64"));
-		expect(GET).toHaveBeenCalledWith("/api/v1/github/repository", { params: { query: { url: "https://github.com/Untrivial-ai/agent-orchestrator" } } });
+		expect(GET).toHaveBeenCalledWith("/api/v1/projects/{id}", { params: { path: { id: "p-1" } } });
 	});
 
-	it("uses a workspace's first repository and needs no lookup off GitHub", () => {
-		const workspace = { ...cloudProject("p-2"), workspaceRepos: [{ name: "app", relativePath: "app", repo: "https://gitlab.com/acme/app" }] };
+	it("falls back to a workspace's first repository when the project detail has no repo", async () => {
+		GET.mockResolvedValue({ data: { status: "ok", project: { id: "p-2" } } });
+		const workspace = localProject("p-2", { workspaceRepos: [{ name: "app", relativePath: "app", repo: "https://gitlab.com/acme/app" }] });
 		const { result } = renderAvatars([workspace]);
-		expect(result.current.get("p-2")).toBe("https://gitlab.com/-/avatar?username=acme");
-		expect(GET).not.toHaveBeenCalled();
+		await waitFor(() => expect(result.current.get("p-2")).toBe("https://gitlab.com/-/avatar?username=acme"));
 	});
 
-	it("keeps the last avatar while GitHub cannot be reached", async () => {
+	it("keeps the last avatar while the daemon cannot be reached", async () => {
 		window.localStorage.setItem("ao.projectAvatarUrls", JSON.stringify({ "p-3": "https://avatars.githubusercontent.com/u/1?s=64" }));
-		GET.mockResolvedValue({ error: { code: "GITHUB_REPOSITORY_UNAVAILABLE", message: "offline" } });
-		const { result } = renderAvatars([cloudProject("p-3", "https://github.com/acme/widgets")]);
+		GET.mockResolvedValue({ error: { code: "UNAVAILABLE", message: "offline" } });
+		const { result } = renderAvatars([localProject("p-3")]);
 		await waitFor(() => expect(GET).toHaveBeenCalled());
 		expect(result.current.get("p-3")).toBe("https://avatars.githubusercontent.com/u/1?s=64");
 	});
 
-	it("keeps an avatar it resolved this launch when a later refetch fails", async () => {
-		GET.mockResolvedValue({ data: { repo: "acme/widgets", ownerAvatarUrl: "https://avatars.githubusercontent.com/u/7?v=4" } });
-		const { client, result } = renderAvatars([cloudProject("p-5", "https://github.com/acme/widgets")]);
-		await waitFor(() => expect(result.current.get("p-5")).toBe("https://avatars.githubusercontent.com/u/7?v=4&s=64"));
-		GET.mockResolvedValue({ error: { code: "GITHUB_REPOSITORY_UNAVAILABLE", message: "offline" } });
-		await client.refetchQueries({ queryKey: ["github-repository"] });
-		await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
-		expect(result.current.get("p-5")).toBe("https://avatars.githubusercontent.com/u/7?v=4&s=64");
-	});
-
-	it("leaves a project without a repository to the letter tile or folder", () => {
-		const { result } = renderAvatars([cloudProject("p-4")]);
+	it("leaves a project without a repository to the letter tile or folder", async () => {
+		GET.mockResolvedValue({ data: { status: "ok", project: { id: "p-4" } } });
+		const { result } = renderAvatars([localProject("p-4")]);
+		await waitFor(() => expect(GET).toHaveBeenCalled());
 		expect(result.current.has("p-4")).toBe(false);
-		expect(GET).not.toHaveBeenCalled();
 	});
 
 	it("keeps a remote host's project apart from a local project with the same id", async () => {

@@ -30,8 +30,8 @@ export type ShellContextValue = {
 	remoteHosts?: RemoteHost[];
 	retryRemoteHosts?: () => void;
 	/** Removes a project the way the sidebar's Remove project does, after its confirm. */
-	removeProject?: (projectId: string, cloud: boolean) => void;
-	/** Navigate to a project's board, e.g. a cloud project just created. */
+	removeProject?: (projectId: string, hostId?: string) => void;
+	/** Navigate to a project's board. */
 	openProject?: (projectId: string) => void;
 	validateImport?: (input: {
 		path: string;

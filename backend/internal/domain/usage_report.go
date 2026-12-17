@@ -67,21 +67,3 @@ type UsageReportSession struct {
 	CostNanos    int64
 	LastUsedAt   time.Time
 }
-
-// CloudUsageHour is one hour of one Cloud session's usage of one model, as
-// the control plane counts it: InputTokens is uncached input, so it, the
-// cache counts and OutputTokens do not overlap.
-type CloudUsageHour struct {
-	Hour                     time.Time
-	SessionID                SessionID
-	SessionTitle             string
-	Harness                  AgentHarness
-	ProjectID                ProjectID
-	Upstream                 string
-	Model                    string
-	Requests                 int64
-	InputTokens              int64
-	CacheCreationInputTokens int64
-	CacheReadInputTokens     int64
-	OutputTokens             int64
-}

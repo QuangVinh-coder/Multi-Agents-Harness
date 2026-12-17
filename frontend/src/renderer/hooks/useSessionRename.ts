@@ -5,7 +5,7 @@ import type { WorkspaceSession } from "../types/workspace";
 
 export const MAX_SESSION_DISPLAY_NAME_LEN = 100;
 
-type RenameableSession = Pick<WorkspaceSession, "id" | "title" | "hostId" | "cloud">;
+type RenameableSession = Pick<WorkspaceSession, "id" | "title" | "hostId">;
 
 export function useSessionRename(session?: RenameableSession, onRenamed?: () => void | Promise<void>) {
   // The cache carries the new title to every list; a tab outside a query

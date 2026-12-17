@@ -343,9 +343,7 @@ func (c *SettingsController) response(snapshot settingssvc.Snapshot) SettingsRes
 		Canvas:                 snapshot.Canvas,
 		BotsExperience:         snapshot.BotsExperience,
 		SessionRetentionDays:   snapshot.SessionRetentionDays,
-		CloudEnabled:           offering.CloudEnabled(),
 		AccountHandoff:         snapshot.AccountHandoff,
-		CloudControlPlaneURL:   offering.CloudControlPlaneURL,
 		TrackerIntakeEnabled:   offering.TrackerIntakeEnabled,
 	}
 }

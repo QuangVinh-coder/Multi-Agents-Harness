@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -27,11 +27,6 @@ const {
 	getMock,
 	patchMock,
 	workspaceQueryMock,
-	cloudProjectsMock,
-	spawnCloudOrchestratorMock,
-	offeringMock,
-	participantsMock,
-	shareDialogMock,
 	routerListeners,
 	fakeRouter,
 } = vi.hoisted(() => {
@@ -55,28 +50,8 @@ const {
 		getMock: vi.fn(),
 		patchMock: vi.fn(),
 		workspaceQueryMock: vi.fn(),
-		cloudProjectsMock: vi.fn((): { id: string; config?: object }[] | undefined => undefined),
-		spawnCloudOrchestratorMock: vi.fn(),
-		offeringMock: vi.fn((): Record<string, unknown> => ({ defaultProvider: "coder" })),
-		participantsMock: vi.fn((): ReadonlyMap<string, unknown[]> => new Map()),
-		shareDialogMock: vi.fn(),
 	};
 });
-
-vi.mock("../lib/cloud-orchestrator", () => ({ spawnCloudOrchestrator: spawnCloudOrchestratorMock }));
-
-vi.mock("../hooks/useCloudOffering", () => ({ useCloudOffering: () => offeringMock() }));
-vi.mock("../hooks/useSessionParticipants", () => ({ useSessionParticipants: () => participantsMock() }));
-vi.mock("../hooks/useTeamsEnabled", () => ({ useTeamsEnabled: () => true }));
-vi.mock("./ShareSessionDialog", () => ({
-	ShareSessionDialog: (props: { open: boolean; sessionId?: string; sessionName?: string; projectName?: string; orgId: string; projectId: string; viewOnly?: boolean }) => {
-		shareDialogMock(props);
-		return props.open ? (
-			<div role="dialog" aria-label="Share dialog" data-session={props.sessionId ?? ""} data-session-name={props.sessionName ?? ""} data-project-name={props.projectName ?? ""} data-org={props.orgId} data-project={props.projectId} data-view-only={String(Boolean(props.viewOnly))} />
-		) : null;
-	},
-}));
-
 
 vi.mock("@tanstack/react-router", () => ({
 	useNavigate: () => navigateMock,
@@ -87,11 +62,9 @@ vi.mock("../hooks/useWorkspaceQuery", () => ({
 	workspaceQueryKey: ["workspaces"],
 	remoteWorkspaceQueryKey: (hostId: string) => ["remote-workspaces", hostId],
 	workspaceQueryKeyForHost: (hostId?: string) => hostId ? ["remote-workspaces", hostId] : ["workspaces"],
-	cloudSessionsQueryKey: ["cloud-sessions"],
 	useWorkspaceQuery: workspaceQueryMock,
 	useRemoteProjectQuery: () => ({ data: undefined, isError: false, isSuccess: false }),
 	useRemoteHostWorkspacesQuery: () => ({ data: undefined, isError: false, isSuccess: false }),
-	useCloudProjectsQuery: () => ({ data: cloudProjectsMock() }),
 	useWorkspaceScope: (projectId?: string) => {
 		const query = workspaceQueryMock();
 		return {
@@ -135,12 +108,6 @@ vi.mock("../lib/bridge", () => ({
 			onPreviousTabShortcut: () => () => {},
 			onNextTabShortcut: () => () => {},
 			setCloseShellTerminalShortcutEnabled: () => {},
-		},
-		cloud: {
-			getSession: vi.fn().mockResolvedValue(null),
-			onSessionChanged: vi.fn(() => () => {}),
-			signIn: vi.fn().mockResolvedValue(undefined),
-			signOut: vi.fn().mockResolvedValue(undefined),
 		},
 		clipboard: {
 			writeText: vi.fn(),
@@ -206,117 +173,9 @@ beforeEach(() => {
 	workspaceQueryMock.mockReset().mockReturnValue({ data: [], isError: false });
 	appMemoryMock.mockReset().mockReturnValue({ data: undefined, isError: false });
 	sessionMemoryMock.mockReset().mockReturnValue({ data: undefined, isError: false });
-	offeringMock.mockReset().mockReturnValue({ defaultProvider: "coder" });
-	participantsMock.mockReset().mockReturnValue(new Map());
-	shareDialogMock.mockReset();
 });
 
 describe("SessionsBoard", () => {
-	it("leaves a Cloud standalone agent's project for Home: it has no board", async () => {
-		workspaceQueryMock.mockReturnValue({
-			data: [{ id: "agent-1", name: "Fix the flake", kind: "cloud", standaloneAgent: true, path: "", sessions: [] }],
-			isSuccess: true,
-		});
-		renderBoard("agent-1");
-		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith({ to: "/", replace: true }));
-	});
-
-	it("shows the Cloud loader instead of Chat while a cloud orchestrator is starting", () => {
-		workspaceQueryMock.mockReturnValue({ data: [{ id: "p1", name: "Cloud project", kind: "cloud", path: "", sessions: [] }], isSuccess: true });
-		useUiStore.getState().setProjectProvisioning("p1", true);
-		try {
-			renderBoard("p1");
-			expect(screen.getByTestId("cloud-session-loader-screen")).toBeInTheDocument();
-			expect(screen.queryByLabelText("Message the agent")).not.toBeInTheDocument();
-		} finally {
-			useUiStore.getState().setProjectProvisioning("p1", false);
-		}
-	});
-
-	it("starts a Freestyle cloud orchestrator in place, on its conversation, and keeps the loader for Coder", () => {
-		workspaceQueryMock.mockReturnValue({ data: [{ id: "p1", name: "Cloud project", kind: "cloud", path: "", sessions: [] }], isSuccess: true });
-		useUiStore.getState().setProjectProvisioning("p1", true);
-		try {
-			cloudProjectsMock.mockReturnValue([{ id: "p1", config: { sandboxProvider: "freestyle" } }]);
-			renderBoard("p1");
-			expect(screen.queryByTestId("cloud-session-loader-screen")).not.toBeInTheDocument();
-			const composer = screen.getByRole("combobox", { name: "Message the agent" });
-			expect(composer.closest("form")).toHaveAttribute("data-starting", "true");
-			cleanup();
-			// The org default applies to a project with no provider of its own (Coder here).
-			cloudProjectsMock.mockReturnValue([{ id: "p1", config: {} }]);
-			renderBoard("p1");
-			expect(screen.getByTestId("cloud-session-loader-screen")).toBeInTheDocument();
-			expect(screen.queryByRole("combobox", { name: "Message the agent" })).not.toBeInTheDocument();
-		} finally {
-			cloudProjectsMock.mockReturnValue(undefined);
-			useUiStore.getState().setProjectProvisioning("p1", false);
-		}
-	});
-
-	it("starts a just-created Freestyle project's orchestrator once, without showing the empty board", async () => {
-		workspaceQueryMock.mockReturnValue({ data: [{ id: "p1", name: "Cloud project", kind: "cloud", path: "", sessions: [] }], isSuccess: true });
-		cloudProjectsMock.mockReturnValue([{ id: "p1", config: { sandboxProvider: "freestyle" } }]);
-		spawnCloudOrchestratorMock.mockReset().mockReturnValue(new Promise(() => {}));
-		useUiStore.getState().setAutoStartOrchestrator("p1", true);
-		try {
-			renderBoard("p1");
-			expect(screen.queryByTestId("board")).not.toBeInTheDocument();
-			expect(screen.getByRole("combobox", { name: "Message the agent" }).closest("form")).toHaveAttribute("data-starting", "true");
-			await waitFor(() => expect(spawnCloudOrchestratorMock).toHaveBeenCalledTimes(1));
-			expect(useUiStore.getState().autoStartOrchestratorProjectIds.has("p1")).toBe(false);
-		} finally {
-			cloudProjectsMock.mockReturnValue(undefined);
-			useUiStore.getState().setAutoStartOrchestrator("p1", false);
-		}
-	});
-
-	it("offers a guest of a shared project no Task, orchestrator or missing-orchestrator notice", () => {
-		const worker = boardSession({ id: "s1", title: "Upgrade to React 20", status: "working", cloud: { orgId: "org-elsewhere", shared: true } });
-		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions([worker]), kind: "cloud", cloudOrgId: "org-elsewhere", shared: { byName: "Asha" } }], isSuccess: true });
-		renderBoard("p1");
-		expect(screen.queryByRole("button", { name: /^(Task|New task)$/ })).toBeNull();
-		expect(screen.queryByText("No orchestrator is running for this project.")).toBeNull();
-	});
-
-	it("offers a guest Leave project in the header of a project shared as a whole, and the owner none", () => {
-		useUiStore.setState({ leaveShareTarget: null });
-		const worker = boardSession({ id: "s1", title: "Upgrade to React 20", status: "working", cloud: { orgId: "org-elsewhere", shared: true } });
-		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions([worker]), kind: "cloud", cloudOrgId: "org-elsewhere", shared: { byName: "Asha", wholeProject: { byName: "Asha" }, sessions: {} } }], isSuccess: true });
-		renderBoard("p1");
-		fireEvent.click(screen.getByRole("button", { name: "Leave project" }));
-		expect(useUiStore.getState().leaveShareTarget).toMatchObject({ kind: "project", orgId: "org-elsewhere", projectId: "p1" });
-		cleanup();
-		// Only some sessions shared: nothing to leave from the project's header.
-		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions([worker]), kind: "cloud", cloudOrgId: "org-elsewhere", shared: { byName: "Asha", sessions: { s1: {} } } }], isSuccess: true });
-		renderBoard("p1");
-		expect(screen.queryByRole("button", { name: "Leave project" })).toBeNull();
-		cleanup();
-		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions([worker]), kind: "cloud", cloudOrgId: "org-mine" }], isSuccess: true });
-		renderBoard("p1");
-		expect(screen.queryByRole("button", { name: "Leave project" })).toBeNull();
-	});
-
-	it("keeps Task and the missing-orchestrator notice on the owner's own project", () => {
-		const worker = boardSession({ id: "s1", title: "Upgrade to React 20", status: "working", cloud: { orgId: "org-mine" } });
-		workspaceQueryMock.mockReturnValue({ data: [{ ...workspaceWithSessions([worker]), kind: "cloud", cloudOrgId: "org-mine" }], isSuccess: true });
-		renderBoard("p1");
-		expect(screen.getAllByRole("button", { name: /^(Task|New task)$/ }).length).toBeGreaterThan(0);
-	});
-
-	it("leaves an unflagged cloud project on its board", () => {
-		workspaceQueryMock.mockReturnValue({ data: [{ id: "p1", name: "Cloud project", kind: "cloud", path: "", sessions: [] }], isSuccess: true });
-		cloudProjectsMock.mockReturnValue([{ id: "p1", config: { sandboxProvider: "freestyle" } }]);
-		spawnCloudOrchestratorMock.mockReset();
-		try {
-			renderBoard("p1");
-			expect(screen.getByTestId("board")).toBeInTheDocument();
-			expect(spawnCloudOrchestratorMock).not.toHaveBeenCalled();
-		} finally {
-			cloudProjectsMock.mockReturnValue(undefined);
-		}
-	});
-
 	it("shows the orchestrator launch surface immediately after project setup", () => {
 		workspaceQueryMock.mockReturnValue({ data: [{ id: "p1", name: "New project", path: "/tmp/new-project", sessions: [] }], isSuccess: true });
 		useUiStore.getState().setProjectProvisioning("p1", true);
@@ -353,69 +212,15 @@ describe("SessionsBoard", () => {
 		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
-	describe("sharing from a card", () => {
-		const shareName = (title: string) => `Share “${title}”`;
-		function cloudBoard(sessions: WorkspaceSession[], project: Partial<WorkspaceSummary> = {}) {
-			offeringMock.mockReturnValue({ defaultProvider: "coder", features: ["share"], org: { id: "org-mine" } });
-			workspaceQueryMock.mockReturnValue({
-				data: [{ ...workspaceWithSessions(sessions), name: "acme/web", kind: "cloud", cloudOrgId: "org-mine", ...project }],
-				isSuccess: true, isError: false,
-			});
-		}
-
-		it("opens the session's share dialog from its card, without opening the session", async () => {
-			cloudBoard([boardSession({ id: "s1", title: "Fix login", status: "working", cloud: { orgId: "org-mine" } })]);
-			renderBoard("p1");
-			expect(screen.queryByRole("dialog", { name: "Share dialog" })).toBeNull();
-			await userEvent.click(await screen.findByRole("button", { name: shareName("Fix login") }));
-			const dialog = await screen.findByRole("dialog", { name: "Share dialog" });
-			expect(dialog.dataset).toMatchObject({ session: "s1", sessionName: "Fix login", projectName: "acme/web", org: "org-mine", project: "p1", viewOnly: "false" });
-			expect(navigateMock).not.toHaveBeenCalled();
-		});
-
-		it("shares an AO Cloud automation run's session from its card only to watch", async () => {
-			cloudBoard([
-				boardSession({ id: "s1", title: "Nightly debt", status: "working", cloud: { orgId: "org-mine", automationRunId: "run-1" } }),
-				boardSession({ id: "s2", title: "Fix login", status: "working", cloud: { orgId: "org-mine" } }),
-			]);
-			renderBoard("p1");
-			await userEvent.click(await screen.findByRole("button", { name: shareName("Nightly debt") }));
-			expect((await screen.findByRole("dialog", { name: "Share dialog" })).dataset.viewOnly).toBe("true");
-		});
-
-		it("opens the same dialog from the people circles on an already shared session", async () => {
-			cloudBoard([boardSession({ id: "s1", title: "Fix login", status: "working", cloud: { orgId: "org-mine" } })]);
-			participantsMock.mockReturnValue(new Map([["s1", [{ userId: "v", name: "Vaanya", present: true, state: "idle" }]]]));
-			renderBoard("p1");
-			const circles = await screen.findByRole("button", { name: /Vaanya/ });
-			await userEvent.click(circles);
-			expect((await screen.findByRole("dialog", { name: "Share dialog" })).dataset.session).toBe("s1");
-			expect(navigateMock).not.toHaveBeenCalled();
-		});
-
-		it.each([
-			["a local session", boardSession({ id: "s1", title: "Fix login", status: "working" }), {}, { features: ["share"], org: { id: "org-mine" } }],
-			["a session shared from another organization", boardSession({ id: "s1", title: "Fix login", status: "working", cloud: { orgId: "org-elsewhere", shared: true } }), {}, { features: ["share"], org: { id: "org-mine" } }],
-			["an organization without sharing", boardSession({ id: "s1", title: "Fix login", status: "working", cloud: { orgId: "org-mine" } }), {}, { features: [], org: { id: "org-mine" } }],
-			["a terminated session", boardSession({ id: "s1", title: "Fix login", status: "working", isTerminated: true, cloud: { orgId: "org-mine" } }), {}, { features: ["share"], org: { id: "org-mine" } }],
-		])("offers no Share on %s", async (_name, session, project, offering) => {
-			cloudBoard([session, boardSession({ id: "s2", title: "Other task", status: "working" })], project);
-			offeringMock.mockReturnValue({ defaultProvider: "coder", ...offering });
-			renderBoard("p1");
-			await screen.findByText("Other task");
-			expect(screen.queryByRole("button", { name: shareName("Fix login") })).toBeNull();
-			expect(document.querySelector("[data-board-share-session]")).toBeNull();
-		});
-	});
-
 	it("says a session's status could not be verified, without offering a retry", () => {
 		workspaceQueryMock.mockReturnValue({
 			data: [workspaceWithSessions([boardSession({ id: "unverified", title: "Unverified task", status: "unknown", displayStatus: "Working", statusReadiness: "unavailable" })])],
 			isSuccess: true, isError: false,
 		});
 		renderBoard("p1");
-		expect(screen.queryByText("Working")).not.toBeInTheDocument();
-		expect(screen.getByText("Unable to verify")).toBeInTheDocument();
+		const card = screen.getByText("Unverified task").closest('[data-testid="board-session-card"]') as HTMLElement;
+		expect(within(card).queryByText("Working")).not.toBeInTheDocument();
+		expect(within(card).getByText("Unable to verify")).toBeInTheDocument();
 		expect(screen.queryByRole("button", { name: "Retry status check" })).not.toBeInTheDocument();
 		expect(postMock).not.toHaveBeenCalled();
 		expect(navigateMock).not.toHaveBeenCalled();
@@ -1064,7 +869,7 @@ describe("SessionsBoard", () => {
 
 		// Lanes follow the daemon's column: a worker with no PR is still building,
 		// whatever its runtime status. The card keeps its Exited badge.
-		const buildingColumn = screen.getByLabelText("Building sessions");
+		const buildingColumn = screen.getByLabelText("Working sessions");
 		expect(within(buildingColumn).getByText("agent-exited-task")).toBeInTheDocument();
 		expect(within(buildingColumn).getByText("Exited").parentElement).toHaveAttribute(
 			"data-kanban-column",
@@ -1143,7 +948,7 @@ describe("SessionsBoard", () => {
 		});
 		const view = renderBoardWithClient(queryClient, "p1");
 
-		const p1Lane = screen.getByRole("region", { name: "Building sessions" });
+		const p1Lane = screen.getByRole("region", { name: "Working sessions" });
 		expect(p1Lane).toHaveTextContent("p1 idle");
 		expect(p1Lane).toHaveTextContent("p1 active");
 
@@ -1155,7 +960,7 @@ describe("SessionsBoard", () => {
 			</QueryClientProvider>,
 		);
 
-		const p2Lane = screen.getByRole("region", { name: "Building sessions" });
+		const p2Lane = screen.getByRole("region", { name: "Working sessions" });
 		expect(screen.queryByText("p1 idle")).not.toBeInTheDocument();
 		expect(p2Lane).toHaveTextContent("p2 idle");
 		expect(p2Lane).toHaveTextContent("p2 active");
@@ -1829,9 +1634,9 @@ describe("SessionsBoard", () => {
 		renderBoard("p1");
 
 		const lane = (label: string) => screen.getByLabelText(label);
-		expect(within(lane("Building sessions")).getByText("building worker")).toBeInTheDocument();
+		expect(within(lane("Working sessions")).getByText("building worker")).toBeInTheDocument();
 		expect(within(lane("Validating sessions")).getByText("validating worker")).toBeInTheDocument();
-		expect(within(lane("In review sessions")).getByText("in review worker")).toBeInTheDocument();
+		expect(within(lane("Needs you sessions")).getByText("in review worker")).toBeInTheDocument();
 		expect(within(lane("Ready sessions")).queryByText("in review worker")).toBeNull();
 	});
 
@@ -1926,9 +1731,9 @@ describe("SessionsBoard", () => {
 		renderBoard("p1");
 
 		const lane = (label: string) => screen.getByLabelText(label);
-		expect(within(lane("Building sessions")).getByText("legacy working worker")).toBeInTheDocument();
+		expect(within(lane("Working sessions")).getByText("legacy working worker")).toBeInTheDocument();
 		expect(within(lane("Validating sessions")).getByText("legacy review worker")).toBeInTheDocument();
-		expect(within(lane("In review sessions")).getByText("legacy action worker")).toBeInTheDocument();
+		expect(within(lane("Needs you sessions")).getByText("legacy action worker")).toBeInTheDocument();
 		expect(within(lane("Ready sessions")).getByText("legacy ready worker")).toBeInTheDocument();
 	});
 

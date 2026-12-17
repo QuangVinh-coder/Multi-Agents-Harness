@@ -30,17 +30,13 @@ export function FileMediaPreview({ active = true, hostId, kind, path, sessionId,
 	const commentQueue = useContext(LocalMediaCommentsContext);
 	const { baseUrl: remoteBaseUrl } = useHostConnection(hostId);
 	const [failedSrc, setFailedSrc] = useState<string | null>(null);
-	// The file version a fresh cloud link was already taken for.
-	const [refreshedFor, setRefreshedFor] = useState<string | null>(null);
 	const base = hostId ? remoteBaseUrl : getApiBaseUrl();
 	// Use the streamed preview route: the image-diff blob route buffers whole
 	// revisions and caps them at 16 MiB, which is too small for recordings.
 	const rawUrl = source.kind === "snapshot" ? base === undefined ? undefined : snapshotBlobUrl(base,sessionId,path,source,side) : source.kind === "artifact" ? artifactContentUrl(sessionId, path, source.rawUrl, source.savedVersion) : base === undefined ? undefined
 		: `${base}/api/v1/sessions/${encodeURIComponent(sessionId)}/preview/files/${path.split("/").map(encodeURIComponent).join("/")}?raw=true&v=${encodeURIComponent(version)}`;
-	// A cloud file's URL already carries its version.
-	const src = source.kind === "artifact" && rawUrl && !source.cloud ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}` : rawUrl;
-	// Only the daemon needs the renderer Origin; the control plane sends no CORS headers, so a cross-origin request to it would fail on a localhost control plane.
-	const crossOrigin = src === undefined || (source.kind === "artifact" && source.cloud) ? undefined : mediaCrossOrigin(src);
+	const src = source.kind === "artifact" && rawUrl ? `${rawUrl}${rawUrl.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}` : rawUrl;
+	const crossOrigin = src === undefined ? undefined : mediaCrossOrigin(src);
 	// An artifact's current image or video: its comment workspace shows this same file, where it was.
 	const positionKey = source.kind === "artifact" && source.savedVersion === undefined ? mediaPlaybackKey(sessionId, path, hostId) : undefined;
 	// The comment view's image stays fitted, so its pins line up; it is no zoom target.
@@ -52,25 +48,11 @@ export function FileMediaPreview({ active = true, hostId, kind, path, sessionId,
 		if (positionKey && usable && (kind === "image" || kind === "video")) rememberMediaSource(positionKey, src, crossOrigin);
 	}, [crossOrigin, kind, positionKey, src, usable]);
 	if (!src || !usable) {
-		const retry = () => {
-			setFailedSrc(null);
-			setRefreshedFor(null);
-		};
+		const retry = () => setFailedSrc(null);
 		return <PanelMessage action={src ? <RetryButton onClick={retry} /> : undefined}>{t("files.error.loadFile")}</PanelMessage>;
 	}
-	// A cloud file's link may have expired: take a fresh one, once per file
-	// version, which changes src and loads again. A file that fails with a
-	// fresh link too, such as a corrupt one, shows the failure.
-	const refreshLink = source.kind === "artifact" && source.cloud ? source.onAccessRefused : undefined;
-	const fileVersion = `${path}\n${version}`;
-	const onError = () => {
-		setFailedSrc(src);
-		if (refreshLink && refreshedFor !== fileVersion) {
-			setRefreshedFor(fileVersion);
-			refreshLink();
-		}
-	};
-	if (kind === "pdf") return <PdfPreview cloud={source.kind === "artifact" && source.cloud} key={src} onError={onError} path={path} src={src} />;
+	const onError = () => setFailedSrc(src);
+	if (kind === "pdf") return <PdfPreview key={src} onError={onError} path={path} src={src} />;
 	if (commentQueue && takesComments && (kind === "image" || kind === "video")) {
 		return (
 			<div className="grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] overflow-hidden p-3">

@@ -419,12 +419,12 @@ describe("useFileAttachments", () => {
 		expect(small.result.current.attachments.map((attachment) => attachment.name)).toEqual(["fits.txt"]);
 	});
 
-	it("uploads each file on its own: one that fails says why in the control plane's words, the rest attach", async () => {
+	it("uploads each file on its own: one that fails says why, the rest attach", async () => {
 		const prepareAttachments = vi.fn(async ([attachment]: FileAttachment[]) => {
 			if (attachment!.name !== "fits.txt") throw new Error("A session can hold at most 200 attachments.");
-			return [{ ...attachment!, stagedPath: `ao-cloud-attachment:${attachment!.id}/fits.txt` }];
+			return [{ ...attachment!, stagedPath: `.ao/attachments/${attachment!.id}/fits.txt` }];
 		});
-		const { result } = renderHook(() => useFileAttachments({ initialKey: "cloud-each", prepareAttachments, prepareEach: true }));
+		const { result } = renderHook(() => useFileAttachments({ initialKey: "prepare-each", prepareAttachments, prepareEach: true }));
 		await act(async () => {
 			await result.current.addFiles([file("fits.txt"), file("second.txt"), file("third.txt")]);
 		});
@@ -442,10 +442,10 @@ describe("useFileAttachments", () => {
 			signals.set(attachment!.name, signal);
 			return new Promise<FileAttachment[]>((resolve, reject) => {
 				signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
-				releases.set(attachment!.name, () => resolve([{ ...attachment!, stagedPath: `ao-cloud-attachment:${attachment!.id}/${attachment!.name}` }]));
+				releases.set(attachment!.name, () => resolve([{ ...attachment!, stagedPath: `.ao/attachments/${attachment!.id}/${attachment!.name}` }]));
 			});
 		});
-		const { result } = renderHook(() => useFileAttachments({ initialKey: "cloud-cancel", prepareAttachments, prepareEach: true }));
+		const { result } = renderHook(() => useFileAttachments({ initialKey: "prepare-cancel", prepareAttachments, prepareEach: true }));
 		let pending!: Promise<unknown>;
 		act(() => {
 			pending = result.current.addFiles([file("stalled.bin"), file("kept.txt")]);
@@ -470,9 +470,9 @@ describe("useFileAttachments", () => {
 		const releases: Array<() => void> = [];
 		const prepareAttachments = vi.fn(([attachment]: FileAttachment[]) => new Promise<FileAttachment[]>((resolve) => {
 			// A preparer that ignores the signal, as a stalled request would.
-			releases.push(() => resolve([{ ...attachment!, stagedPath: "ao-cloud-attachment:x/late.bin" }]));
+			releases.push(() => resolve([{ ...attachment!, stagedPath: ".ao/attachments/x/late.bin" }]));
 		}));
-		const { result } = renderHook(() => useFileAttachments({ initialKey: "cloud-cancel-all", prepareAttachments, prepareEach: true }));
+		const { result } = renderHook(() => useFileAttachments({ initialKey: "prepare-cancel-all", prepareAttachments, prepareEach: true }));
 		let pending!: Promise<unknown>;
 		act(() => {
 			pending = result.current.addFiles([file("late.bin")]);

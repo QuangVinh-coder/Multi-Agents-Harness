@@ -8,7 +8,7 @@ import { usePRNoChecksClock } from "../hooks/usePRNoChecksClock";
 import { usePRStack } from "../hooks/usePRStack";
 import { useSessionScmSummary, type SessionPRSummary } from "../hooks/useSessionScmSummary";
 import { formatTimeCompact } from "../lib/format-time";
-import { prBrowserUrl, prCanMerge, prCommitCount, prDetailsStatus, prDetailsStatusMessage, prHasNoChecks, prMergeQueueEntry, prMergeRoute, prNounKeys, prReviewers, prSummaryBlockReason, samePRUrl, sessionPRDisplaySummaries, type PRDetailsStatus, type PRReviewer } from "../lib/pr-display";
+import { prBrowserUrl, prCanMerge, prCommitCount, prDetailsStatus, prDetailsStatusMessage, prHasNoChecks, prMergeQueueEntry, prNounKeys, prReviewers, prSummaryBlockReason, samePRUrl, sessionPRDisplaySummaries, type PRDetailsStatus, type PRReviewer } from "../lib/pr-display";
 import { stackBlocker, stackLayersToLand } from "../lib/pr-stack";
 import { notePRTabSection, type PRTabSection } from "../lib/pr-tabs";
 import { sessionUiKey } from "../lib/hosts";
@@ -33,7 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
  * that its tab would only have the session's bare PR facts.
  */
 export function useSessionPR(session: WorkspaceSession | undefined, url: string, hostId?: string): SessionPRSummary | undefined {
-	const query = useSessionScmSummary(session?.id, Boolean(session), session?.cloud?.orgId, session?.cloud ? session.autoInjectCI === true : false, hostId);
+	const query = useSessionScmSummary(session?.id, Boolean(session), hostId);
 	if (!session) return undefined;
 	// The summary keeps its provider's spelling of the URL, which a tab opened
 	// from elsewhere may not share (issues/N, a query or fragment).
@@ -142,11 +142,11 @@ const SideLoading = () => <Skeleton aria-hidden="true" className="my-1 h-4 w-32 
  */
 function PRTabSide({ detailsFailed, hostId, pr, session, sidebar = false }: { detailsFailed: boolean; hostId?: string; pr: SessionPRSummary; session: WorkspaceSession; sidebar?: boolean }) {
 	const { t } = useTranslation();
-	const stack = usePRStack(pr, hostId, !session.cloud).data;
-	const stackSection = usePRStackSection(pr, session, stack);
+	const stack = usePRStack(pr, hostId, true).data;
+	const stackSection = usePRStackSection(pr, stack);
 	const loaded = Boolean(pr.detailsObservedAt);
 	// Details that are not coming say so; only a read still on its way is a shape.
-	const detailsStatus = prDetailsStatus(pr, { cloud: Boolean(session.cloud), failed: detailsFailed });
+	const detailsStatus = prDetailsStatus(pr, { failed: detailsFailed });
 	const notLoaded = (status: PRDetailsStatus | undefined) =>
 		status === "pending" || status === undefined ? <SideLoading /> : <SideEmpty>{t(prDetailsStatusMessage[status])}</SideEmpty>;
 	const reviewers = prReviewers(pr);
@@ -175,8 +175,7 @@ function PRTabSide({ detailsFailed, hostId, pr, session, sidebar = false }: { de
 		: pr.mergeability.state === "conflicting" ? { state: "failed", label: t("pr.card.mergeConflict") }
 			: pr.state === "draft" || pr.mergeability.state === "unknown" ? undefined
 				: lowerBlock ? { ...(lowerBlock.reason === "rebase" ? undefined : blockMark[lowerBlock.reason]), label: t("pr.stack.blocked", { number: lowerBlock.number, reason: t(stackBlockReasonLabel[lowerBlock.reason]) }) }
-					// Ready, but only a maintainer can merge it: no pass mark, and not "Ready to merge".
-					: prCanMerge(pr, { noChecks: prHasNoChecks(pr) }) ? (prMergeRoute(pr) === "maintainer" ? { label: t("pr.card.readyForMaintainer") } : { state: "passed", label: t("pr.card.readyToMerge") })
+					: prCanMerge(pr, { noChecks: prHasNoChecks(pr) }) ? { state: "passed", label: t("pr.card.readyToMerge") }
 						: { ...(blockReason ? blockMark[blockReason] : undefined), label: blockReason === "checks" && failedChecks(checks) > 0 ? t("pr.blocker.checksFailing", { count: failedChecks(checks) }) : t(blockReason ? blockReasonLabel[blockReason] : "pr.card.mergeBlocked") };
 	const stackGroup = stackSection ? (
 		<SideGroup label={stackSection.label}>
@@ -246,11 +245,9 @@ function PRTabSide({ detailsFailed, hostId, pr, session, sidebar = false }: { de
 	);
 }
 
-/** Who opened the PR: the person when AO's GitHub App opened it for them, otherwise its author. */
+/** Who opened the PR. */
 function PRAuthor({ pr }: { pr: SessionPRSummary }) {
-	const { t } = useTranslation();
-	const opener = pr.openedBy;
-	const login = opener?.githubLogin?.replace(/^@/, "").trim() || opener?.name.trim() || pr.author.replace(/^@/, "");
+	const login = pr.author.replace(/^@/, "");
 	if (!login) return null;
 	const person = <><PRAvatar name={login} size="lg" /><span className="truncate text-foreground">{login}</span></>;
 	return (
@@ -258,7 +255,6 @@ function PRAuthor({ pr }: { pr: SessionPRSummary }) {
 			{pr.provider === "github" && /^[\w-]+$/.test(login) ? (
 				<ProductExternalLink className="inline-flex min-w-0 items-center gap-2 underline-offset-2 hover:underline" href={`https://github.com/${encodeURIComponent(login)}`}>{person}</ProductExternalLink>
 			) : person}
-			{opener ? <span className="shrink-0 text-passive">{t("pr.openedVia")}</span> : null}
 		</span>
 	);
 }
@@ -292,7 +288,7 @@ export function PRTabPane({ active = true, hostId, onViewInDiff, request, sessio
 	const sidebar = variant === "sidebar";
 	useTelemetrySurface("pr_tab", active);
 	const pr = useSessionPR(session, url, hostId);
-	const detailsFailed = usePRDetailsLoad(pr, session.id, hostId, !session.cloud);
+	const detailsFailed = usePRDetailsLoad(pr, session.id, hostId, true);
 	usePRNoChecksClock([pr]);
 	const [section, setSection] = useState<PRTabSection>(request?.section ?? "summary");
 	const scrollerRef = useRef<HTMLDivElement>(null);
@@ -372,7 +368,7 @@ export function PRTabPane({ active = true, hostId, onViewInDiff, request, sessio
 						</div>
 						<div className="flex min-w-0 flex-col items-start gap-2.5 @xl:flex-row @xl:gap-4">
 							<h2 className={cn("m-0 min-w-0 flex-1 font-medium leading-tight text-foreground [overflow-wrap:anywhere]", sidebar ? "text-heading-sm" : "text-heading")}>{pr.title}</h2>
-							{(pr.state === "open" || pr.state === "draft") && !session.cloud ? (
+							{pr.state === "open" || pr.state === "draft" ? (
 								<div className="max-w-full shrink-0">
 									<PRActionButton canMerge={prCanMerge(pr, { noChecks: prHasNoChecks(pr) }) && Boolean(pr.url && pr.headSha)} hostId={hostId} pr={pr} sessionId={session.id} />
 								</div>
@@ -412,7 +408,7 @@ export function PRTabPane({ active = true, hostId, onViewInDiff, request, sessio
 					</div>
 					<div className={cn("min-w-0", sidebar ? "py-4" : "py-5")} ref={bodyRef}>
 						<TabsContent className="min-w-0 data-[state=inactive]:hidden" forceMount value="summary">
-							<PRDescriptionBody cloud={Boolean(session.cloud)} detailsFailed={detailsFailed} pr={pr} />
+							<PRDescriptionBody detailsFailed={detailsFailed} pr={pr} />
 						</TabsContent>
 						<TabsContent className="min-w-0 data-[state=inactive]:hidden" forceMount value="comments">
 							<PRComments detailsFailed={detailsFailed} hostId={hostId} onViewInDiff={onViewInDiff} pr={pr} session={session} />

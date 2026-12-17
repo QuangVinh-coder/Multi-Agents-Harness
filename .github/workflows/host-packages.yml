@@ -63,10 +63,6 @@ jobs:
             file: "x86-64"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
-    env:
-      # build-daemon.mjs bakes it in, so `ao remote-host link` signs in with the
-      # desktop's WorkOS client.
-      VITE_WORKOS_CLIENT_ID: ${{ vars.VITE_WORKOS_CLIENT_ID }}
     defaults:
       run:
         working-directory: frontend
@@ -82,13 +78,6 @@ jobs:
         with:
           go-version-file: backend/go.mod
           cache-dependency-path: backend/go.sum
-      - name: Verify WorkOS build configuration
-        if: inputs.version != ''
-        run: |
-          if [ -z "$VITE_WORKOS_CLIENT_ID" ]; then
-            echo "::error::Repository variable VITE_WORKOS_CLIENT_ID is required for release artifacts." >&2
-            exit 1
-          fi
       - name: Stamp version
         if: inputs.version != ''
         env:

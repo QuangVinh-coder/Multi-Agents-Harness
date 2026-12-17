@@ -29,13 +29,6 @@ on:
 permissions:
   contents: read
 
-env:
-  VITE_WORKOS_CLIENT_ID: ${{ vars.VITE_WORKOS_CLIENT_ID }}
-  # Teams: unset (the default) gives it to nightly builds only; the repository
-  # variable set to "on" gives it to stable builds too, "off" to none. Any other
-  # value stops the build (frontend/src/shared/teams-flag.ts).
-  VITE_AO_TEAMS: ${{ vars.VITE_AO_TEAMS }}
-
 jobs:
   build:
     strategy:
@@ -85,13 +78,6 @@ jobs:
       - name: Install product UI dependencies
         run: npm ci
         working-directory: packages/product-ui
-      - name: Verify WorkOS build configuration
-        shell: bash
-        run: |
-          if [ -z "$VITE_WORKOS_CLIENT_ID" ]; then
-            echo "::error::Repository variable VITE_WORKOS_CLIENT_ID is required for desktop artifacts." >&2
-            exit 1
-          fi
       # Stamp the conductor-supplied version into package.json for this build,
       # dropping any +build metadata.
       - name: Stamp version

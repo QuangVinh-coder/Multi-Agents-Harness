@@ -27,10 +27,6 @@ export interface Settings {
 	client: string;
 	/** Whether the local offering is available on this daemon. */
 	localEnabled: boolean;
-	/** Whether the cloud offering is available: on for everyone with a configured control plane. */
-	cloudEnabled: boolean;
-	/** Cloud control plane base URL; empty when cloud is not configured. */
-	cloudControlPlaneUrl: string;
 	/** Whether the daemon's AO_TRACKER_INTAKE gate is on. Off hides intake controls. */
 	trackerIntakeEnabled: boolean;
 	/** Idle open sessions move to a harness release installed while they ran. */
@@ -52,11 +48,8 @@ export interface Settings {
 
 const settingsReadTimeoutMs = 10_000;
 
-// Settings gate the cloud sign-in UI, so this query must recover from a
-// transient startup failure. The daemon can still be booting on first fetch
-// ("AO daemon is starting"); without a refetch the whole cloud offering stays
-// hidden until a manual reload. Poll like the workspace query so it self-heals
-// once the daemon is ready.
+// Poll like the workspace query so settings self-heal once the daemon is ready
+// after a transient startup failure ("AO daemon is starting").
 const settingsRefetchInterval = 15_000;
 
 export function settingsQueryOptions(hostId?: string) {
@@ -78,11 +71,7 @@ export function settingsQueryOptions(hostId?: string) {
 				harnessDefaults: data?.harnessDefaults ?? {},
 				chatHarnesses: data?.chatHarnesses ?? [],
 				client: data?.client ?? "",
-				// Offering gates fail closed for cloud and open for local, so a daemon
-				// that predates them behaves like a plain local install.
 				localEnabled: data?.localEnabled ?? true,
-				cloudEnabled: data?.cloudEnabled ?? false,
-				cloudControlPlaneUrl: data?.cloudControlPlaneUrl ?? "",
 				trackerIntakeEnabled: data?.trackerIntakeEnabled ?? false,
 				// A daemon that predates the setting never moves sessions.
 				versionRefresh: data?.versionRefresh ?? false,

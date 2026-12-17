@@ -314,12 +314,9 @@ describe("ShellTerminalTab agent name", () => {
 		expect(screen.getByRole("tab", { name: "Claude Code" }).closest("[data-terminal-tab-frame]")).toHaveClass("max-w-agent-shell-tab-max");
 	});
 
-	it.each([
-		{ where: "a remote host", place: { hostId: "box-a" } },
-		{ where: "the cloud", place: { cloud: { orgId: "org-1" } } },
-	])("keeps a shell on $where plain and unwatched", ({ place }) => {
+	it("keeps a shell on a remote host plain and unwatched", () => {
 		useShellAgentStore.setState({ agents: { "shellterm-1": claude } });
-		renderTab({ appearance: "connected", shell: { ...shell, title: "Terminal 3", ...place } });
+		renderTab({ appearance: "connected", shell: { ...shell, title: "Terminal 3", hostId: "box-a" } });
 		expect(useShellAgentStream).toHaveBeenLastCalledWith(false);
 		expect(screen.queryByRole("tab", { name: "Claude Code" })).not.toBeInTheDocument();
 		expect(screen.getByRole("tab", { name: "Terminal 3" }).closest("[data-terminal-tab-frame]")).toHaveClass("max-w-shell-tab-max");

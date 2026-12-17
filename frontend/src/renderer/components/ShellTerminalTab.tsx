@@ -50,8 +50,8 @@ export function ShellTerminalTab({
 	const inputRef = useRef<HTMLInputElement | null>(null);
 	const lastClickAtRef = useRef(0);
 	const canEdit = Boolean(onRename) && !shell.optimistic;
-	// Only the local daemon watches shells, so cloud and remote-host tabs stay plain.
-	const tracksAgent = !shell.optimistic && !shell.cloud && !shell.hostId;
+	// Only the local daemon watches shells, so remote-host tabs stay plain.
+	const tracksAgent = !shell.optimistic && !shell.hostId;
 	useShellAgentStream(tracksAgent);
 	const liveAgent = useShellAgentStore((state) => (tracksAgent ? state.agents[shell.handleId] : undefined));
 	const agent = liveAgent ?? (tracksAgent && shell.resumeHarness ? { harness: shell.resumeHarness, state: "idle" as const } : undefined);

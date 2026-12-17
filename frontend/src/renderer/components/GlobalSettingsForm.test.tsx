@@ -26,12 +26,6 @@ vi.mock("./settings/HarnessSettingsSection", () => ({
 	},
 }));
 
-// The real section reads the cloud gate and /me; here it only marks where the
-// General page places it.
-vi.mock("./settings/DefaultCloudSandboxRow", () => ({
-	DefaultCloudSandboxSection: () => <div data-testid="default-cloud-sandbox-section" />,
-}));
-
 // The real section polls the daemon's /computer-use routes; ComputerUseSection.test covers it.
 vi.mock("./settings/ComputerUseSection", () => ({
 	ComputerUseSection: () => <div data-testid="computer-use-section" />,
@@ -152,10 +146,6 @@ vi.mock("../lib/bridge", () => ({
 		editorHandoff: { getEditors, setPreferredEditor },
 		telemetry: { getPolicy: getTelemetryPolicy, setEventsEnabled: setTelemetryEvents, onPolicy: onTelemetryPolicy, getBootstrap: vi.fn(), capture: vi.fn(), getAnalyticsOptOut, setAnalyticsOptOut },
 	},
-}));
-
-vi.mock("../lib/cloud-session", () => ({
-	useCloudSession: () => ({ status: "authenticated", session: { user: { id: "test-user" } } }),
 }));
 
 function renderForm(section: GlobalSettingsSection = "all", focusAgentId?: string, hostId?: string) {
@@ -376,14 +366,6 @@ describe("GlobalSettingsForm", () => {
 		expect(setMacDifferentialUpdates).toHaveBeenCalledWith(true);
 		await user.click(await screen.findByLabelText("Updates channel", {}, { timeout: 5_000 }));
 		expect(await screen.findByRole("menuitem", { name: "Feature Releases" })).toBeInTheDocument();
-	});
-
-	// Admins pick the org's cloud sandbox without turning on Developer Mode or
-	// the preview Cloud toggle, which builds that force cloud leave off.
-	it("shows the default cloud sandbox outside Developer mode", async () => {
-		renderForm("general");
-		expect(await screen.findByRole("switch", { name: "Developer mode" })).toHaveAttribute("aria-checked", "false");
-		expect(screen.getByTestId("default-cloud-sandbox-section")).toBeInTheDocument();
 	});
 
 	it("reveals the Orchestrator attribution beta switch only in Developer mode", async () => {

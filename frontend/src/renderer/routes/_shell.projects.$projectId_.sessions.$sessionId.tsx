@@ -12,7 +12,7 @@ function prefetchChat(queryClient: QueryClient, sessionId: string) {
 	const session = queryClient.getQueryData<WorkspaceSummary[]>(workspaceQueryKey)
 		?.flatMap((workspace) => workspace.sessions)
 		.find((candidate) => candidate.id === sessionId);
-	if (!session || session.mode !== "chat" || session.cloud || session.needsResume) return;
+	if (!session || session.mode !== "chat" || session.needsResume) return;
 	void queryClient.prefetchInfiniteQuery(conversationQueryOptions(sessionId));
 }
 

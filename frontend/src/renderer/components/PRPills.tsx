@@ -1,7 +1,7 @@
 import { ChevronDown, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, type LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
-import { prCanMerge, prHasNoChecks, prMergeRoute, prRepositoryFromUrl, prRepositoryLabels } from "../lib/pr-display";
+import { prCanMerge, prHasNoChecks, prRepositoryFromUrl, prRepositoryLabels } from "../lib/pr-display";
 import { usePRNoChecksClock } from "../hooks/usePRNoChecksClock";
 import { cn } from "../lib/utils";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -35,10 +35,7 @@ export function prStatusDot(pr: SessionPRSummary): { className: string; labelKey
 	if (pr.ci.state === "failing") return { className: "bg-error", labelKey: "pr.card.checksFailing" };
 	if (pr.review.decision === "changes_requested") return { className: "bg-warning", labelKey: "pr.review.changesRequested" };
 	if (prCanMerge(pr, { noChecks: prHasNoChecks(pr) })) {
-		// Ready, but only a maintainer can merge it: not this person's "ready to merge".
-		return prMergeRoute(pr) === "maintainer"
-			? { className: "bg-passive", labelKey: "pr.card.readyForMaintainer" }
-			: { className: "bg-success", labelKey: "pr.card.readyToMerge" };
+		return { className: "bg-success", labelKey: "pr.card.readyToMerge" };
 	}
 	if (pr.ci.state === "pending") return { className: "bg-muted-foreground", labelKey: "pr.card.checksPending", breathe: true };
 	if (pr.review.decision === "review_required") return { className: "bg-passive", labelKey: "pr.card.reviewRequired" };

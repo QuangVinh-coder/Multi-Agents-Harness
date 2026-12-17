@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useCloudAgentSwitch } from "../hooks/useCloudAgentSwitch";
 import { useProviderSwitchCommand } from "../hooks/useConversation";
 import { agentLabel } from "../lib/agent-options";
 import { apiErrorMessage } from "../lib/api-client";
@@ -34,20 +33,13 @@ export function TerminalAgentPickerRow({
 	const closeMenu = useCloseMenu();
 	const [pending, setPending] = useState<PendingAgentSwitch>();
 	const providerSwitch = useProviderSwitchCommand(session.id, hostId);
-	const cloud = session.cloud;
-	const cloudSwitch = useCloudAgentSwitch(cloud ? session : undefined);
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
-	const agentSwitch = cloud
-		? { projectId: session.workspaceId, cloudOrgId: cloud.orgId, pending, onPendingChange: setPending, agents: cloudSwitch.agents, harnessView: "cloud" as const }
-		: { projectId: session.workspaceId, hostId, pending, onPendingChange: setPending };
-	const switchPending = cloud ? cloudSwitch.switching : providerSwitch.isPending;
+	const agentSwitch = { projectId: session.workspaceId, hostId, pending, onPendingChange: setPending };
+	const switchPending = providerSwitch.isPending;
 	const switchNow = () => {
 		if (!pending) return;
 		const { harness: targetHarness, model, fastMode, ultracode, autoCompactWindow } = pending;
-		const switched = cloud
-			? cloudSwitch.start(pending)
-			: providerSwitch.mutateAsync({ targetHarness, model, effort: switchEffort(pending), fastMode, ultracode, autoCompactWindow });
-		void switched
+		void providerSwitch.mutateAsync({ targetHarness, model, effort: switchEffort(pending), fastMode, ultracode, autoCompactWindow })
 			.then(() => { setPending(undefined); closeMenu(); })
 			.catch((error) => showGlobalToast(t("agentSwitch.switchFailed"), apiErrorMessage(error), "error"));
 	};

@@ -172,7 +172,7 @@ export function HarnessGrantPanel({
 }) {
 	const { data: grant, isLoading } = useHarnessGrant(sessionId);
 	const { data: review } = useHarnessReview(sessionId);
-	const workspaceQuery = useWorkspaceQuery({ includeCloud: false });
+	const workspaceQuery = useWorkspaceQuery();
 	const roleConfigsQuery = useHarnessRoleConfigs();
 	const { upsert, approve, reject, markRunning } = useHarnessGrantMutations(sessionId);
 	const { runReview } = useHarnessReviewMutations(sessionId);

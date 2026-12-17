@@ -1,39 +1,37 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AoError } from "../../../../packages/shared/telemetry/ao-error";
+import { apiErrorException } from "../lib/api-error-exception";
+import { clientForSessionHost } from "../lib/host-clients";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
 import type { WorkspaceSession } from "../types/workspace";
-import { useCloudCp } from "./useCloudCp";
-import { useCloudOrg } from "./useCloudOrg";
 import { orchestratorChildrenQueryKey, type OrchestratorChildView } from "./useOrchestratorChildren";
 
 /**
  * Row actions in the orchestrator inspector's Workers list: message a worker
- * and kill it, through the same control-plane routes `ao send` and `ao kill`
- * use. Browser preview has no control plane, so there they succeed locally.
+ * and kill it via the session's daemon. Browser preview has no daemon, so there
+ * they succeed locally.
  */
 export function useWorkerActions(orchestrator: WorkspaceSession) {
 	const queryClient = useQueryClient();
-	const { client } = useCloudCp();
-	const { org } = useCloudOrg();
-	const orgId = orchestrator.cloud?.orgId ?? org?.id;
-	const preview = usesPreviewWorkspaceData && orchestrator.cloud === undefined;
-
-	const requireOrg = (): string => {
-		if (!orgId) throw new AoError("WORKER_ACTION_NO_CLOUD_ORG", "No cloud organization for this orchestrator");
-		return orgId;
-	};
+	const preview = usesPreviewWorkspaceData;
 
 	const sendMessage = useMutation({
 		mutationFn: async ({ worker, text }: { worker: OrchestratorChildView; text: string }) => {
 			if (preview) return;
-			await client.sendSessionMessage(requireOrg(), worker.id, { text });
+			const { error } = await clientForSessionHost(orchestrator.hostId).POST("/api/v1/sessions/{sessionId}/send", {
+				params: { path: { sessionId: worker.id } },
+				body: { message: text, userAuthored: true },
+			});
+			if (error) throw apiErrorException(error, "Failed to send message to worker");
 		},
 	});
 
 	const kill = useMutation({
 		mutationFn: async (worker: OrchestratorChildView) => {
 			if (preview) return;
-			await client.deleteSession(requireOrg(), worker.id);
+			const { error } = await clientForSessionHost(orchestrator.hostId).DELETE("/api/v1/sessions/{sessionId}", {
+				params: { path: { sessionId: worker.id } },
+			});
+			if (error) throw apiErrorException(error, "Failed to terminate worker");
 		},
 		onSettled: () => queryClient.invalidateQueries({ queryKey: orchestratorChildrenQueryKey }),
 	});

@@ -321,8 +321,6 @@ type Service struct {
 	// githubRepos lets ClaimPR accept a PR on the repository a github.com
 	// origin was renamed or transferred to. Nil keeps exact origin matching.
 	githubRepos ports.GitHubRepositoryResolver
-	// moveNotes renders the handoff note of a session moved to AO Cloud.
-	moveNotes MoveNoter
 	// statusObserver sees every derived display status (session state
 	// telemetry). Nil disables it.
 	statusObserver func(domain.SessionRecord, domain.SessionStatus, time.Time)

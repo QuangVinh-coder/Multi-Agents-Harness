@@ -283,11 +283,10 @@ describe("ArtifactTileThumbnail", () => {
 		expect(within(screen.getByTestId("hidden")).queryByTestId("live-thumbnail")).toBeNull();
 	});
 
-	it("draws other kinds, Cloud pages and another host's pages live, as before", async () => {
+	it("draws other kinds and another host's pages live, as before", async () => {
 		const rows = [
 			row({ path: "notes.md" }),
 			row({ path: "shot.png", kind: "file" }),
-			row({ path: "cloud.html", kind: "html", cloud: { orgId: "org-1" } as ArtifactRow["cloud"] }),
 			row({ path: "remote.html", kind: "html", hostId: "host-2" }),
 		];
 		const { container } = render(<>{rows.map((entry) => <ArtifactTileThumbnail key={entry.path} row={entry} />)}</>);

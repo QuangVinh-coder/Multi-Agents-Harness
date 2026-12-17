@@ -7,9 +7,7 @@ import { FirstRunOnboarding } from "./FirstRunOnboarding";
 
 const mocks = vi.hoisted(() => ({
 	workspaces: [] as Array<{ id: string; kind: string }>,
-	cloudLoading: false,
-	sharedLoading: false,
-	orgLoading: false,
+	isSuccess: true,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -22,13 +20,7 @@ vi.mock("../../lib/shell-context", () => ({
 }));
 
 vi.mock("../../hooks/useWorkspaceQuery", () => ({
-	useWorkspaceQuery: () => ({ data: mocks.workspaces, isSuccess: true }),
-	useCloudProjectsQuery: () => ({ isLoading: mocks.cloudLoading }),
-	useSharedCloudWorkspacesQuery: () => ({ isLoading: mocks.sharedLoading }),
-}));
-
-vi.mock("../../hooks/useCloudOrg", () => ({
-	useCloudOrg: () => ({ isLoading: mocks.orgLoading }),
+	useWorkspaceQuery: () => ({ data: mocks.workspaces, isSuccess: mocks.isSuccess }),
 }));
 
 function renderOnboarding() {
@@ -39,30 +31,26 @@ function renderOnboarding() {
 	);
 }
 
-describe("FirstRunOnboarding cloud projects gate", () => {
+describe("FirstRunOnboarding local projects gate", () => {
 	let markSeen: ReturnType<typeof vi.spyOn>;
 
 	beforeEach(() => {
 		mocks.workspaces = [];
-		mocks.cloudLoading = false;
-		mocks.sharedLoading = false;
-		mocks.orgLoading = false;
+		mocks.isSuccess = true;
 		vi.spyOn(aoBridge.appState, "getFirstRunProjectPrompt").mockResolvedValue("pending");
 		markSeen = vi.spyOn(aoBridge.appState, "markFirstRunProjectPromptSeen").mockResolvedValue(undefined);
 	});
 
-	it.each(["orgLoading", "cloudLoading", "sharedLoading"] as const)("does not open on an empty local list while %s", async (loading) => {
-		mocks[loading] = true;
+	it("stays closed while workspaces are loading and retires when a local project exists", async () => {
+		mocks.isSuccess = false;
 		const { container, rerender } = renderOnboarding();
-		// Let the first-run flag resolve to "pending".
 		await waitFor(() => expect(aoBridge.appState.getFirstRunProjectPrompt).toHaveBeenCalled());
 		await Promise.resolve();
 		expect(useUiStore.getState().firstRunOnboardingOpen).toBe(false);
 		expect(container).toBeEmptyDOMElement();
 
-		// The cloud list arrives with a project: onboarding is retired, never shown.
-		mocks[loading] = false;
-		mocks.workspaces = [{ id: "cloud-1", kind: "cloud" }];
+		mocks.isSuccess = true;
+		mocks.workspaces = [{ id: "local-1", kind: "git" }];
 		rerender(
 			<QueryClientProvider client={new QueryClient()}>
 				<FirstRunOnboarding />

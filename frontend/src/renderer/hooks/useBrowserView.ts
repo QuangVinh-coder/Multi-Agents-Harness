@@ -17,8 +17,6 @@ import type {
 } from "../../shared/browser-annotations";
 import type { BrowserProfileViewState } from "../../shared/browser-profiles";
 import { aoBridge } from "../lib/bridge";
-import { appI18n } from "../i18n";
-import { hostLoopbackUrl } from "../lib/loopback";
 import { isMacPlatform } from "../lib/platform";
 import { subscribeBrowserOverlaySync } from "../lib/browser-overlay-sync";
 import { INSPECTOR_SWEEP_END, INSPECTOR_SWEEP_START } from "../lib/inspector-width";
@@ -68,8 +66,6 @@ type UseBrowserViewOptions = {
 	sessionId: string;
 	/** Source daemon for preview URLs; omitted for the local daemon. */
 	origin?: { hostId: string; sessionId: string; proxyBase: string };
-	/** A cloud session, whose agent browser the control plane serves. */
-	cloudAgentBrowser?: { baseUrl: string; orgId: string; sessionId: string };
 	active: boolean;
 	poppedOut: boolean;
 	/**
@@ -101,7 +97,7 @@ export type BrowserViewModel = {
 	navState: BrowserNavState;
 	slotRef: (node: HTMLDivElement | null) => void;
 	navigate: (url: string) => Promise<void>;
-	/** An address the person typed: a Cloud session's localhost goes to its sandbox's browser. */
+	/** An address the person typed. */
 	navigateFromAddress?: (url: string) => Promise<void>;
 	goBack: () => Promise<void>;
 	goForward: () => Promise<void>;
@@ -342,7 +338,6 @@ export type ObservedBrowserAgentActivity = BrowserAgentActivityState & { startOb
 export function useBrowserView({
 	sessionId,
 	origin,
-	cloudAgentBrowser,
 	active,
 	poppedOut,
 	terminated,
@@ -1237,25 +1232,9 @@ export function useBrowserView({
 		[hasNativeBrowser, withView],
 	);
 
-	// A Cloud session's localhost is its sandbox's, not this computer's. An
-	// address typed for it loads in the agent's browser tab, which drives the
-	// sandbox's Chromium; with that browser not up yet it opens here, and says so.
-	const cloudSession = Boolean(cloudAgentBrowser);
 	const navigateFromAddress = useCallback(
-		async (url: string) => {
-			if (!cloudSession || !hasNativeBrowser || !hostLoopbackUrl(url)) return navigate(url);
-			const id = viewIdRef.current;
-			const tabs = id ? (await window.ao!.browser.getTabs(id).catch(() => null))?.tabs : undefined;
-			if (tabs?.find((tab) => tab.active)?.remote) return navigate(url);
-			const agentTab = tabs?.find((tab) => tab.remote);
-			if (agentTab) {
-				await selectTab(agentTab.id);
-				return navigate(url);
-			}
-			showTabNotice(appI18n.t("browser.localhostOnThisComputer"));
-			return navigate(url);
-		},
-		[cloudSession, hasNativeBrowser, navigate, selectTab, showTabNotice],
+		(url: string) => navigate(url),
+		[navigate],
 	);
 
 	// A preview never lands in an agent tab: it goes to the person's preview
@@ -1273,19 +1252,17 @@ export function useBrowserView({
 		[hasNativeBrowser, navigate, openTab, selectTab],
 	);
 
-	// A remote or cloud session's agent browser (the host's or sandbox's
-	// Chromium its agent drives, streamed) is part of the session's surface:
-	// main shows it as one tab per agent page. It is derived from the host
-	// whenever the view is built or the host reconnects, not remembered: a
-	// reopened window brings it back. A host with no agent browser to show yet
-	// (starting, asleep, redeploying, not set up, or an agent that has not
-	// used it) is asked again, backing off, for as long as the view stays.
+	// A remote session's agent browser (the host's Chromium its agent drives,
+	// streamed) is part of the session's surface: main shows it as one tab per
+	// agent page. It is derived from the host whenever the view is built or the
+	// host reconnects, not remembered: a reopened window brings it back. A host
+	// with no agent browser to show yet (starting, asleep, redeploying, not set
+	// up, or an agent that has not used it) is asked again, backing off, for as
+	// long as the view stays.
 	useEffect(() => {
 		const agentBrowserUrl = origin
 			? () => aoBridge.remotes.agentBrowserUrl(origin.hostId, origin.sessionId)
-			: cloudAgentBrowser
-				? () => aoBridge.cloudCp.agentBrowserUrl(cloudAgentBrowser.baseUrl, cloudAgentBrowser.orgId, cloudAgentBrowser.sessionId)
-				: undefined;
+			: undefined;
 		if (!hasNativeBrowser || !agentBrowserUrl || !viewId || viewIdRef.current !== viewId || terminated) return;
 		let cancelled = false;
 		let retry = 0;
@@ -1310,7 +1287,7 @@ export function useBrowserView({
 			cancelled = true;
 			window.clearTimeout(retry);
 		};
-	}, [hasNativeBrowser, origin?.hostId, origin?.sessionId, origin?.proxyBase, cloudAgentBrowser?.baseUrl, cloudAgentBrowser?.orgId, cloudAgentBrowser?.sessionId, terminated, viewId]);
+	}, [hasNativeBrowser, origin?.hostId, origin?.sessionId, origin?.proxyBase, terminated, viewId]);
 
 	const clear = useCallback(() => {
 		if (!hasNativeBrowser) {

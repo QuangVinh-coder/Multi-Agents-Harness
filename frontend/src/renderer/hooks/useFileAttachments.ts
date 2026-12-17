@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { chatDraftScopeSessionId } from "../lib/chat-drafts";
 import { INLINE_ATTACHMENT_BYTES, type OutgoingAttachment } from "../lib/attachment-uploads";
-import { isCloudAttachmentReference } from "../lib/cloud-attachment-reference";
 
 // Client-side mirror of the backend count cap (maxAttachments in
 // backend/internal/httpd/controllers/sessions.go), so the user hears at
@@ -163,9 +162,8 @@ function sharedAttachmentSnapshot(attachments: FileAttachment[]): FileAttachment
 		bytes,
 		name,
 		// Unstaged files have no durable copy. Keep their bytes, or the handle on
-		// disk of one too large to read, for retry. A cloud file's only local
-		// preview is its bytes, so it keeps its dataUrl.
-		...(stagedPath ? { stagedPath, ...(isCloudAttachmentReference(stagedPath) ? { dataUrl } : {}) } : { data, dataUrl, ...(data ? {} : { file }) }),
+		// disk of one too large to read, for retry.
+		...(stagedPath ? { stagedPath } : { data, dataUrl, ...(data ? {} : { file }) }),
 	}));
 }
 

@@ -67,12 +67,6 @@ vi.mock("../lib/mobile-pairing-code", () => {
 		fetchPairingCode: vi.fn(async () => ({ code: `Next${++made}`, expiresAt: Date.now() + 600_000 })),
 	};
 });
-// An app with no AO sign-in pairs signed out; signing in to pair is covered in
-// settings/ConnectMobileContent.signin.test.tsx.
-vi.mock("../lib/cloud-session", () => ({
-	useCloudSession: () => ({ session: null, status: "unauthenticated", configured: false, signIn: () => undefined }),
-}));
-
 vi.mock("../lib/api-client", () => ({
 	apiClient: {
 		GET: async (path: string) =>

@@ -31,13 +31,8 @@ const GLOBAL_SECTIONS: Record<string, GlobalSettingsSection> = {
 	agents: "harness",
 	harness: "harness",
 	connectors: "connectors",
-	teams: "teams",
-	notifications: "notifications",
-	billing: "billing",
-	upgrade: "billing",
 	"remote-hosts": "remoteHosts",
 	remotehosts: "remoteHosts",
-	coder: "coder",
 	mobile: "mobile",
 	shortcuts: "shortcuts",
 	"keyboard-shortcuts": "shortcuts",
@@ -51,17 +46,13 @@ const GLOBAL_SECTIONS: Record<string, GlobalSettingsSection> = {
 	help: "help",
 };
 
-const PROJECT_SECTIONS: readonly ProjectSettingsSection[] = ["general", "agents", "sandbox", "environment", "scripts", "repositories", "instructions", "sharing"];
+const PROJECT_SECTIONS: readonly ProjectSettingsSection[] = ["general", "agents", "environment", "scripts", "repositories", "instructions"];
 /**
- * Project settings pages only a Cloud project has, and pages a remote host's
- * project lacks (SettingsDialog's list). Instructions can be on any project,
- * depending on the daemon; the dialog itself shows General when it is not.
+ * Project settings pages a remote host's project lacks (SettingsDialog's list).
+ * Instructions can be on any project, depending on the daemon; the dialog
+ * itself shows General when it is not.
  */
-const CLOUD_ONLY_SECTIONS: ReadonlySet<ProjectSettingsSection> = new Set(["repositories", "sandbox", "sharing"]);
 const LOCAL_MACHINE_SECTIONS: ReadonlySet<ProjectSettingsSection> = new Set(["scripts", "environment"]);
-
-/** What a link needs to know about the project it names. */
-export type AppLinkProject = { cloud: boolean };
 
 /** The Settings page a link's section names, case-insensitively. */
 export function globalSettingsSection(name: string): GlobalSettingsSection | undefined {
@@ -120,7 +111,7 @@ export type AppLinkPlan =
  * opens Home, each with a notice. `findProject` is undefined when projects
  * could not be listed: the link is then trusted. `remote` is a remote host's project.
  */
-export function planAppLink(target: AppLinkTarget, findProject?: (projectId: string) => AppLinkProject | undefined, remote = false): AppLinkPlan {
+export function planAppLink(target: AppLinkTarget, hasProject?: (projectId: string) => boolean, remote = false): AppLinkPlan {
 	const anchor = target.anchor ? { anchor: target.anchor } : {};
 	switch (target.kind) {
 		case "settings": {
@@ -135,14 +126,11 @@ export function planAppLink(target: AppLinkTarget, findProject?: (projectId: str
 			return { open: `/${target.kind}`, ...anchor };
 		case "project":
 		case "projectSettings": {
-			const project = findProject?.(target.projectId);
-			if (findProject && !project) return { open: "/", notice: `Project ${quoted(target.projectId)} no longer exists, so Home opened instead.` };
+			if (hasProject && !hasProject(target.projectId)) return { open: "/", notice: `Project ${quoted(target.projectId)} no longer exists, so Home opened instead.` };
 			if (target.kind === "project") return { open: "project", projectId: target.projectId, ...anchor };
 			if (!target.section) return { open: "projectSettings", projectId: target.projectId, ...anchor };
 			const known = projectSettingsSection(target.section);
-			const section = known
-				&& !(project && CLOUD_ONLY_SECTIONS.has(known) && !project.cloud)
-				&& !(remote && LOCAL_MACHINE_SECTIONS.has(known))
+			const section = known && !(remote && LOCAL_MACHINE_SECTIONS.has(known))
 				? known
 				: undefined;
 			return section

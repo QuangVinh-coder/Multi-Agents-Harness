@@ -51,7 +51,6 @@ export function ArtifactFileView({
 	published = false,
 	commentsElsewhere = false,
 	commentButton = false,
-	cloud = false,
 	artifactRoot,
 	onAccessRefused,
 	save,
@@ -86,8 +85,6 @@ export function ArtifactFileView({
 	commentButton?: boolean;
 	/** Told whenever the file enters or leaves edit mode. */
 	onEditingChange?: (editing: boolean) => void;
-	/** Fetches rawUrl through the cloud control-plane bridge. */
-	cloud?: boolean;
 	/** The URL the file's relative links resolve against. */
 	artifactRoot?: string;
 	/** Called when a cloud media file fails to load, to take a fresh link. */
@@ -116,8 +113,8 @@ export function ArtifactFileView({
 		if (useArtifactCommentsStore.getState().pickingFor === queueKey) useArtifactCommentsStore.getState().setPicking(null);
 	}, [queueKey]);
 	const source = useMemo(
-		() => ({ kind: "artifact" as const, rawUrl, readOnly, noFeedback, cloud, artifactRoot, onAccessRefused, save }),
-		[rawUrl, readOnly, noFeedback, cloud, artifactRoot, onAccessRefused, save],
+		() => ({ kind: "artifact" as const, rawUrl, readOnly, noFeedback, artifactRoot, onAccessRefused, save }),
+		[rawUrl, readOnly, noFeedback, artifactRoot, onAccessRefused, save],
 	);
 	const scrollRef = useRef<HTMLDivElement>(null);
 	// The Send bar sits under the scrolling content, so the zoom never scales or moves it.

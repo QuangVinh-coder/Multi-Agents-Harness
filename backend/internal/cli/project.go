@@ -288,7 +288,7 @@ func newProjectAddCommand(ctx *commandContext) *cobra.Command {
 				return usageError{fmt.Errorf("--path is required")}
 			}
 			path := opts.path
-			if ctx.host == "" && !strings.HasPrefix(path, "~") {
+			if !strings.HasPrefix(path, "~") {
 				abs, err := filepath.Abs(path)
 				if err != nil {
 					return usageError{fmt.Errorf("--path: %w", err)}

@@ -1,9 +1,8 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronLeft, Search, Users } from "@/components/app-icons";
+import { ChevronLeft, Search } from "@/components/app-icons";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useAllArtifacts } from "../../hooks/useAllArtifacts";
-import { useCloudCp } from "../../hooks/useCloudCp";
 import { readArtifactAsFile } from "../../lib/artifact-attachment";
 import {
 	artifactDateBucket,
@@ -19,7 +18,6 @@ import {
 	type PickerArtifact,
 } from "../../lib/artifact-picker";
 import type { ArtifactRow } from "../../lib/artifacts";
-import { aoBridge } from "../../lib/bridge";
 import { formatTimeCompact } from "../../lib/format-time";
 import { readOpenedArtifacts } from "../../lib/opened-artifacts";
 import { isMacPlatform } from "../../lib/platform";
@@ -34,21 +32,13 @@ import { OptionMenuItem, OptionMenuLabel } from "../ui/option-menu";
 import type { AddArtifacts, ArtifactFileReader } from "./ComposerArtifactEntry";
 
 const MENU_RECENT = 6;
-const MENU_SHARED = 3;
 const MENU_RESULTS = 8;
 
-/** The artifact reader for this window: daemons directly, Cloud and shared links through the main process. */
+/** The artifact reader for this window: reads from local or remote-host daemons. */
 function useArtifactFileReader(): ArtifactFileReader {
-	const { client, ready, baseUrl } = useCloudCp();
 	return useCallback((row: ArtifactRow) => readArtifactAsFile(row, {
 		fetch: (url, init) => fetch(url, init),
-		fetchCloudFile: (url) => aoBridge.cloudArtifact.fetch(url),
-		fetchSharedFile: (linkId) => aoBridge.cloudArtifact.fetchShared(linkId),
-		cloudBaseUrl: ready ? baseUrl : "",
-		...(ready ? {
-			createSessionArtifactAccess: (orgId: string, sessionId: string, options?: { signal?: AbortSignal }) => client.createSessionArtifactAccess(orgId, sessionId, options),
-		} : {}),
-	}), [client, ready, baseUrl]);
+	}), []);
 }
 
 /**
@@ -77,16 +67,11 @@ function MatchedName({ name, query }: { name: string; query: string }) {
 	);
 }
 
-function SharedMark({ className }: { className?: string }) {
-	return <Users aria-hidden="true" className={cn("size-3 shrink-0 text-muted-foreground", className)} />;
-}
-
-/** Where a picked artifact is from: its session and project, kept, or shared with this person. */
+/** Where a picked artifact is from: its session and project, or kept. */
 function useArtifactSource() {
 	const { t } = useTranslation();
 	return useCallback((item: PickerArtifact, sessionId: string | undefined): string => {
 		const { row } = item;
-		if (row.shared) return item.groupName ? `${t("artifacts.owner.shared")} · ${item.groupName}` : t("artifacts.owner.shared");
 		if (row.kept) return `${t(row.kept === "session-deleted" ? "artifacts.deletedSession" : "artifacts.removedProject")} · ${item.groupName}`;
 		if (sessionId && row.sessionId === sessionId) return `${t("artifactPicker.thisSession")} · ${item.groupName}`;
 		return row.sessionTitle ? `${row.sessionTitle} · ${item.groupName}` : item.groupName;
@@ -140,7 +125,7 @@ function ArtifactMenuList({ sessionId, projectId, onAdd, onBrowse, onClose, onBa
 		return () => cancelAnimationFrame(frame);
 	}, []);
 	const results = useMemo(() => query.trim() ? searchArtifacts(ranked, query).slice(0, MENU_RESULTS) : undefined, [ranked, query]);
-	const sections = useMemo(() => artifactMenuSections(ranked, { recent: MENU_RECENT, shared: MENU_SHARED }), [ranked]);
+	const sections = useMemo(() => artifactMenuSections(ranked, { recent: MENU_RECENT }), [ranked]);
 	const pick = (item: PickerArtifact) => onAdd([item.row], read);
 	const row = (item: PickerArtifact) => <ArtifactMenuRow key={item.key} item={item} query={query} onPick={pick} />;
 	const onSearchKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -201,12 +186,6 @@ function ArtifactMenuList({ sessionId, projectId, onAdd, onBrowse, onClose, onBa
 					<>
 						<OptionMenuLabel>{t("artifactPicker.recent")}</OptionMenuLabel>
 						{sections.recent.map(row)}
-						{sections.shared.length > 0 ? (
-							<>
-								<OptionMenuLabel>{t("artifacts.ownerFilter.shared")}</OptionMenuLabel>
-								{sections.shared.map(row)}
-							</>
-						) : null}
 					</>
 				)}
 			</div>
@@ -225,13 +204,12 @@ const ArtifactMenuRow = memo(function ArtifactMenuRow({ item, query, onPick }: {
 		<OptionMenuItem onSelect={() => onPick(item)} title={item.row.path} className="gap-2">
 			<Icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			<span className="min-w-0 flex-1 truncate text-foreground"><MatchedName name={item.row.name} query={query} /></span>
-			{item.shared ? <SharedMark /> : null}
 			<span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatTimeCompact(new Date(pickerTime(item)).toISOString())}</span>
 		</OptionMenuItem>
 	);
 });
 
-type BrowseFilter = "all" | "session" | "project" | "shared";
+type BrowseFilter = "all" | "session" | "project";
 type BrowseEntry = { kind: "heading"; bucket: ArtifactDateBucket } | { kind: "row"; item: PickerArtifact };
 
 const BUCKET_LABEL: Record<ArtifactDateBucket, "artifactPicker.today" | "artifactPicker.thisWeek" | "artifactPicker.earlier"> = {
@@ -282,8 +260,7 @@ function ArtifactBrowseBody({ sessionId, knownProjectId, room, onAdd, onClose }:
 	const filtered = useMemo(() => {
 		const scoped = ranked.filter((item) => filter === "all"
 			|| (filter === "session" && Boolean(sessionId) && item.row.sessionId === sessionId)
-			|| (filter === "project" && Boolean(projectId) && item.row.projectId === projectId)
-			|| (filter === "shared" && item.shared));
+			|| (filter === "project" && Boolean(projectId) && item.row.projectId === projectId));
 		return searchArtifacts(scoped, query);
 	}, [ranked, filter, sessionId, projectId, query]);
 	const searching = query.trim() !== "";
@@ -343,7 +320,6 @@ function ArtifactBrowseBody({ sessionId, knownProjectId, room, onAdd, onClose }:
 		{ id: "all", label: t("artifacts.locationAll"), shown: true },
 		{ id: "session", label: t("artifactPicker.thisSession"), shown: Boolean(sessionId) },
 		{ id: "project", label: t("artifactPicker.thisProject"), shown: Boolean(projectId) },
-		{ id: "shared", label: t("artifacts.ownerFilter.shared"), shown: ranked.some((item) => item.shared) },
 	];
 	const tooMany = selected.size > room;
 	const status = tooMany
@@ -459,7 +435,6 @@ const BrowseRow = memo(function BrowseRow({ id, item, query, active, checked, so
 			<span className="flex min-w-0 flex-1 flex-col">
 				<span className="truncate text-sm text-foreground"><MatchedName name={item.row.name} query={query} /></span>
 				<span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
-					{item.shared ? <SharedMark /> : null}
 					<span className="truncate">{source}</span>
 				</span>
 			</span>

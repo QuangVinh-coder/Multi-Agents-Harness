@@ -5,7 +5,6 @@ import { useTranslation } from "react-i18next";
 import type { AoBridge } from "../../../preload";
 import { workspaceQueryOptions } from "../../hooks/useWorkspaceQuery";
 import { aoBridge } from "../../lib/bridge";
-import { CLOUD_PROJECT_KIND } from "../../types/workspace";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -41,7 +40,7 @@ type ProjectOption = { id: string; name: string };
 function useLocalProjects(): ProjectOption[] {
 	const { data } = useQuery(workspaceQueryOptions);
 	return useMemo(
-		() => (data ?? []).filter((project) => !project.hostId && project.kind !== CLOUD_PROJECT_KIND).map(({ id, name }) => ({ id, name })),
+		() => (data ?? []).filter((project) => !project.hostId).map(({ id, name }) => ({ id, name })),
 		[data],
 	);
 }

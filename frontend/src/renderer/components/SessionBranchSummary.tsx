@@ -19,10 +19,8 @@ import {
 	Pencil,
 	RefreshCw,
 } from "@/components/app-icons";
-import { useCloudBranchFacts } from "../hooks/useCloudBranchFacts";
 import { sessionWorkspaceFilesQueryOptions, type WorkspaceFileSummary } from "../hooks/useSessionWorkspaceFiles";
 import { clientForSessionHost } from "../lib/host-clients";
-import { useCloudCp } from "../hooks/useCloudCp";
 import { sessionUiKey } from "../lib/hosts";
 import { sessionBranchPresentation } from "../lib/session-branch";
 import { cn } from "../lib/utils";
@@ -31,7 +29,7 @@ import { ChangeCounts, ChangedFilesList } from "./ChangedFilesList";
 import { usesPreviewWorkspaceData as usePreviewData } from "../lib/preview-mode";
 import { useSessionGitActionStore, type SessionGitActionKind } from "../stores/session-git-action-store";
 import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
-import { type SessionBranchState, type WorkspaceSession, sessionIsActive, sessionWorkspaceReady } from "../types/workspace";
+import { type SessionBranchState, type WorkspaceSession, sessionWorkspaceReady } from "../types/workspace";
 import { ProductExternalLink } from "./ProductExternalLink";
 import { useSessionIssueLink } from "../hooks/useSessionIssueLink";
 import { Button } from "./ui/button";
@@ -126,21 +124,13 @@ export function SessionBranchSummary({
 	const { t } = useTranslation();
 	const issue = useSessionIssueLink(session, hostId);
 	// Orchestrators coordinate workers rather than shipping a branch of their
-	// own. An imported chat has no branch until it is opened. A Cloud worker's
-	// work comes from its worker's review summary, not this computer.
+	// own. An imported chat has no branch until it is opened.
 	const showGit = session.kind !== "orchestrator" && !session.needsResume;
-	const localGit = showGit && !session.cloud;
 	// No worktree yet means a guaranteed 404; read it once the start publishes one.
-	const manifest = useQuery({ ...sessionWorkspaceFilesQueryOptions(session.id, undefined, hostId), enabled: localGit && sessionWorkspaceReady(session) });
-	const cloudFacts = useCloudBranchFacts(session, showGit && Boolean(session.cloud));
+	const manifest = useQuery({ ...sessionWorkspaceFilesQueryOptions(session.id, undefined, hostId), enabled: showGit && sessionWorkspaceReady(session) });
 
 	const sections = manifest.data?.sections;
-	const facts: GitFacts = cloudFacts ? {
-		loaded: cloudFacts.loaded,
-		uncommitted: cloudFacts.uncommitted,
-		committed: cloudFacts.committed,
-		base: displayBaseRef(cloudFacts.baseRef),
-	} : {
+	const facts: GitFacts = {
 		loaded: manifest.data !== undefined,
 		uncommitted: sections ? uniqueByPath([...sections.staged, ...sections.unstaged, ...sections.untracked]) : [],
 		committed: sections?.committed ?? [],
@@ -148,8 +138,7 @@ export function SessionBranchSummary({
 		// head_fallback compares against HEAD because the base is unknown.
 		base: manifest.data?.compareMode === "head_fallback" ? undefined : displayBaseRef(manifest.data?.compareBaseRef),
 	};
-	// A Cloud branch has no push facts to plan a git step from; its rows only report the work.
-	const plan = cloudFacts ? null : gitActionPlan(facts, openPRNumber, shippedHeadShas, openPRConflicting, merged);
+	const plan = gitActionPlan(facts, openPRNumber, shippedHeadShas, openPRConflicting, merged);
 	const { pending, run, error: sendError } = useAgentGitAction(session, hostId, "", (kind) => gitActionDone(kind, facts, openPRNumber, openPRConflicting));
 
 	const renderCards = (work: BranchWork | undefined) => {
@@ -565,15 +554,9 @@ export function useAgentGitAction(session: WorkspaceSession, hostId: string | un
 	const startPending = useSessionGitActionStore((state) => state.start);
 	const updatePending = useSessionGitActionStore((state) => state.update);
 	const clearPending = useSessionGitActionStore((state) => state.clear);
-	const { client: cloudClient } = useCloudCp(Boolean(session.cloud));
 	const send = useMutation({
 		mutationFn: async ({ message }: { kind: SessionGitActionKind; message: string }) => {
 			if (usePreviewData) return;
-			// A Cloud session's agent takes the step as a message, through the control plane.
-			if (session.cloud) {
-				await cloudClient.sendSessionMessage(session.cloud.orgId, session.id, { text: message });
-				return;
-			}
 			const { error } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/send", {
 				params: { path: { sessionId: session.id } },
 				body: { message },
@@ -624,9 +607,7 @@ export function useOtherPRConflictStep(session: WorkspaceSession, hostId: string
 	const { t } = useTranslation();
 	const conflicting = pr?.mergeability.state === "conflicting";
 	const { pending, run, error } = useAgentGitAction(session, hostId, pr ? `pr:${pr.url}` : "pr", () => !conflicting);
-	// An archived Cloud session's agent takes no message: the control plane refuses it.
-	const reachable = !session.cloud || sessionIsActive(session);
-	const applies = Boolean(pr && conflicting && (pr.state === "open" || pr.state === "draft") && session.kind !== "orchestrator" && reachable);
+	const applies = Boolean(pr && conflicting && (pr.state === "open" || pr.state === "draft") && session.kind !== "orchestrator");
 	if (!pr || (!applies && !pending)) return undefined;
 	return {
 		primary: applies ? { kind: "resolveConflicts", label: t("inspector.git.resolveConflicts") } : undefined,

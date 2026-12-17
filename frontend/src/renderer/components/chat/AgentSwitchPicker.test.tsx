@@ -2,7 +2,7 @@ import { useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import claudeCodeLogo from "../../assets/agents/claude-code.svg";
 import codexLogo from "../../assets/agents/codex.svg";
 import { forgetLastModels, rememberLastEffort, rememberLastModel } from "../../lib/last-models";
@@ -16,11 +16,6 @@ vi.mock("../../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: u
 vi.mock("../../hooks/useAgentReadinessQuery", () => ({ useAgentReadinessQuery: () => ({ data: { agents: readiness.agents } }) }));
 const hostSettings = vi.hoisted(() => ({ value: undefined as { chatHarnesses: string[] } | undefined }));
 vi.mock("../../hooks/useSettings", () => ({ useSettings: () => ({ settings: hostSettings.value }) }));
-const cloudModels = vi.hoisted(() => vi.fn());
-vi.mock("../../hooks/useCloudCp", () => ({
-	useCloudCp: () => ({ ready: true, baseUrl: "https://cp.test", userId: "user-1", client: { listUserAgentModels: cloudModels } }),
-}));
-vi.mock("../../hooks/useProviderConnections", () => ({ useProviderConnections: () => ({ data: [], isError: false }) }));
 vi.mock("../../hooks/useAgentModelsQuery", () => ({
 	agentModelsQueryOptions: (agent: string) => ({
 		queryKey: ["agent-models", agent],
@@ -792,48 +787,6 @@ describe("AgentModelPicker", () => {
 		await user.click(await screen.findByRole("menuitemradio", { name: /^Sonnet/ }));
 		expect(current.onPickModel).toHaveBeenCalledWith("sonnet");
 		expect(onPendingChange).not.toHaveBeenCalled();
-	});
-
-	it("lists Cloud's models for the account for a Cloud task, not this computer's", async () => {
-		cloudModels.mockResolvedValue({ source: "worker", cliVersion: "0.165.0", models: [{ id: "gpt-cloud", displayName: "GPT Cloud", default: true }] });
-		const onPendingChange = vi.fn();
-		render(
-			<QueryClientProvider client={new QueryClient()}>
-				<AgentModelPicker
-					currentHarness="claude-code"
-					current={{ models: [{ id: "opus", label: "Opus" }], modelId: "opus", modelLabel: "Opus", onPickModel: vi.fn(), efforts: [], onPickEffort: vi.fn() }}
-					agentSwitch={{ projectId: "", cloudOrgId: "org-1", pending: { harness: "codex" }, onPendingChange }}
-				/>
-			</QueryClientProvider>,
-		);
-		const user = userEvent.setup();
-		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
-		const row = await screen.findByRole("menuitemradio", { name: /GPT Cloud/ });
-		expect(screen.queryByRole("menuitemradio", { name: /GPT X/ })).not.toBeInTheDocument();
-		expect(cloudModels).toHaveBeenCalledWith("org-1", "codex", expect.anything());
-		fireEvent.click(row);
-		expect(onPendingChange).toHaveBeenCalledWith(expect.objectContaining({ harness: "codex", model: "gpt-cloud" }));
-	});
-
-	it("opens the Cloud harness settings from a Cloud task's gear, as a new chat in a Cloud project names no view", async () => {
-		cloudModels.mockResolvedValue({ source: "worker", cliVersion: "0.165.0", models: [] });
-		const original = useUiStore.getState().openGlobalSettings;
-		const openGlobalSettings = vi.fn();
-		useUiStore.setState({ openGlobalSettings });
-		onTestFinished(() => useUiStore.setState({ openGlobalSettings: original }));
-		render(
-			<QueryClientProvider client={new QueryClient()}>
-				<AgentModelPicker
-					currentHarness="claude-code"
-					current={{ models: [{ id: "opus", label: "Opus" }], modelId: "opus", modelLabel: "Opus", onPickModel: vi.fn(), efforts: [], onPickEffort: vi.fn() }}
-					agentSwitch={{ projectId: "", cloudOrgId: "org-1", onPendingChange: vi.fn() }}
-				/>
-			</QueryClientProvider>,
-		);
-		const user = userEvent.setup();
-		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
-		await user.click(screen.getByRole("button", { name: "Manage agents…" }));
-		await waitFor(() => expect(openGlobalSettings).toHaveBeenCalledWith("harness", expect.objectContaining({ harnessView: "cloud" })));
 	});
 
 	it("shows the pending agent's own models and effort", async () => {

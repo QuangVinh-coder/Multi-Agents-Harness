@@ -10,7 +10,7 @@ import {
 	rankArtifacts,
 	searchArtifacts,
 } from "./artifact-picker";
-import { artifactKey, SHARED_WITH_ME_GROUP_ID, type ArtifactGroup, type ArtifactRow } from "./artifacts";
+import { artifactKey, type ArtifactGroup, type ArtifactRow } from "./artifacts";
 
 function row(name: string, sessionId: string, updatedAt: string, extra: Partial<ArtifactRow> = {}): ArtifactRow {
 	return { path: name, name, kind: "file", updatedAt, sessionId, sessionTitle: `Session ${sessionId}`, ...extra };
@@ -21,7 +21,6 @@ const groups: ArtifactGroup[] = [
 		id: "p1",
 		name: "acme-web",
 		isScratchpad: false,
-		cloud: false,
 		rows: [
 			row("pricing-analysis.html", "s1", "2026-12-01T10:00:00Z", { projectId: "p1" }),
 			row("churn-q3.csv", "s2", "2026-12-04T10:00:00Z", { projectId: "p1" }),
@@ -32,23 +31,17 @@ const groups: ArtifactGroup[] = [
 		id: "p2",
 		name: "billing",
 		isScratchpad: false,
-		cloud: false,
-		rows: [row("board-deck.pdf", "s3", "2026-12-03T10:00:00Z", { projectId: "p2" })],
-	},
-	{
-		id: SHARED_WITH_ME_GROUP_ID,
-		name: "Shared with you",
-		isScratchpad: false,
-		cloud: true,
-		rows: [row("q4-roadmap.html", "shared:l1", "2026-12-02T10:00:00Z", { sessionTitle: "Design team", shared: { linkId: "l1", access: "restricted" } })],
+		rows: [
+			row("board-deck.pdf", "s3", "2026-12-03T10:00:00Z", { projectId: "p2" }),
+			row("q4-roadmap.html", "s4", "2026-12-02T10:00:00Z", { projectId: "p2" }),
+		],
 	},
 ];
 
 describe("pickerArtifacts", () => {
-	it("flattens groups, leaves bundles out and names a shared link by its sharer line", () => {
+	it("flattens groups and leaves bundles out", () => {
 		const items = pickerArtifacts(groups, new Map());
 		expect(items.map((item) => item.row.name)).toEqual(["pricing-analysis.html", "churn-q3.csv", "board-deck.pdf", "q4-roadmap.html"]);
-		expect(items.find((item) => item.shared)?.groupName).toBe("Design team");
 	});
 
 	it("carries the last open by key", () => {
@@ -60,7 +53,7 @@ describe("pickerArtifacts", () => {
 
 describe("rankArtifacts", () => {
 	it("orders by the later of the last open and the last change", () => {
-		const opened = new Map([[artifactKey(groups[2]!.rows[0]!), Date.parse("2026-12-05T00:00:00Z")]]);
+		const opened = new Map([[artifactKey(groups[1]!.rows[1]!), Date.parse("2026-12-05T00:00:00Z")]]);
 		const ranked = rankArtifacts(pickerArtifacts(groups, opened), { sessionId: "s1", projectId: "p1" });
 		expect(ranked.map((item) => item.row.name)).toEqual(["q4-roadmap.html", "churn-q3.csv", "board-deck.pdf", "pricing-analysis.html"]);
 		// An open older than the file's last change does not hold it back.
@@ -70,7 +63,7 @@ describe("rankArtifacts", () => {
 
 	it("puts this session's, then this project's, first among equal times", () => {
 		const same = "2026-12-01T00:00:00Z";
-		const tied: ArtifactGroup[] = [{ id: "p", name: "p", isScratchpad: false, cloud: false, rows: [
+		const tied: ArtifactGroup[] = [{ id: "p", name: "p", isScratchpad: false, rows: [
 			row("a.md", "other", same, { projectId: "elsewhere" }),
 			row("b.md", "sibling", same, { projectId: "p1" }),
 			row("c.md", "s1", same, { projectId: "p1" }),
@@ -94,7 +87,7 @@ describe("search", () => {
 
 	it("ranks name matches over group matches and keeps rank order for ties", () => {
 		const ranked = rankArtifacts(pickerArtifacts(groups, new Map()));
-		expect(searchArtifacts(ranked, "billing").map((item) => item.row.name)).toEqual(["board-deck.pdf"]);
+		expect(searchArtifacts(ranked, "billing").map((item) => item.row.name)).toEqual(["board-deck.pdf", "q4-roadmap.html"]);
 		expect(searchArtifacts(ranked, ".html").map((item) => item.row.name)).toEqual(["q4-roadmap.html", "pricing-analysis.html"]);
 		expect(searchArtifacts(ranked, "  ")).toHaveLength(ranked.length);
 	});
@@ -106,12 +99,10 @@ describe("search", () => {
 });
 
 describe("artifactMenuSections", () => {
-	it("lists shared links not already in Recently opened, newest first", () => {
+	it("returns the requested number of recent artifacts", () => {
 		const ranked = rankArtifacts(pickerArtifacts(groups, new Map()));
-		const { recent, shared } = artifactMenuSections(ranked, { recent: 2, shared: 3 });
+		const { recent } = artifactMenuSections(ranked, { recent: 2 });
 		expect(recent.map((item) => item.row.name)).toEqual(["churn-q3.csv", "board-deck.pdf"]);
-		expect(shared.map((item) => item.row.name)).toEqual(["q4-roadmap.html"]);
-		expect(artifactMenuSections(ranked, { recent: 4, shared: 3 }).shared).toEqual([]);
 	});
 });
 

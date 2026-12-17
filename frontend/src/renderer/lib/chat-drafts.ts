@@ -1,8 +1,6 @@
 import { isExcerptSnapshot, isFlowchartOnlySnapshot, type ChatExcerptSnapshot } from "../../shared/chat-excerpt";
 import type { ChatFileReference } from "../../shared/chat-file-reference";
 import type { ConversationContentSummary } from "../types/conversation";
-import type { ComposerMention } from "./cloud-mentions";
-import { isCloudAttachmentReference } from "./cloud-attachment-reference";
 
 /**
  * Renderer-owned, session-scoped Chat drafts.
@@ -111,12 +109,6 @@ export interface ChatComposerDelivery {
 	excerpts?: ChatDraftExcerptReference[];
 	fileReferences?: ChatFileReference[];
 	/**
-	 * The message's mention chips in order (a person named twice is there twice),
-	 * so a refused send puts each chip back; sent beside its text, each person or
-	 * team once, on every attempt.
-	 */
-	mentions?: ComposerMention[];
-	/**
 	 * Design canvas comments whose text is in requestText: marked sent once the
 	 * message is accepted, even when a remounted composer recovers the delivery.
 	 */
@@ -206,7 +198,6 @@ export interface PrepareChatComposerDeliveryInput {
 	attachments: ChatDraftAttachment[];
 	excerpts?: ChatDraftExcerptReference[];
 	fileReferences?: ChatFileReference[];
-	mentions?: ComposerMention[];
 	canvasCommentIds?: string[];
 	requestText: string;
 	clientMessageId: string;
@@ -753,8 +744,7 @@ function isAttachment(value: unknown): value is ChatDraftAttachment {
 		typeof attachment.id === "string" &&
 		attachment.id.length > 0 &&
 		typeof attachment.path === "string" &&
-		(attachment.path === "" || attachment.path.startsWith(".ao/attachments/") ||
-			isCloudAttachmentReference(attachment.path)) &&
+		(attachment.path === "" || attachment.path.startsWith(".ao/attachments/")) &&
 		typeof attachment.name === "string" &&
 		typeof attachment.mimeType === "string" &&
 		typeof attachment.bytes === "number" &&
@@ -812,7 +802,6 @@ function isComposerDelivery(value: unknown): value is ChatComposerDelivery {
 		(delivery.fileReferences === undefined || (Array.isArray(delivery.fileReferences) && delivery.fileReferences.every(isFileReference))) &&
 		(delivery.excerpts === undefined ||
 			(Array.isArray(delivery.excerpts) && delivery.excerpts.every(isExcerptReference))) &&
-		(delivery.mentions === undefined || (Array.isArray(delivery.mentions) && delivery.mentions.every(isMention))) &&
 		(delivery.canvasCommentIds === undefined || (Array.isArray(delivery.canvasCommentIds) && delivery.canvasCommentIds.every((id) => typeof id === "string"))) &&
 		(!("nativeImages" in delivery) || typeof delivery.nativeImages === "boolean") &&
 		(delivery.draft === undefined || (delivery.draft !== null &&
@@ -842,12 +831,6 @@ function isInlineEditDelivery(value: unknown): value is ChatInlineEditDelivery {
 function draftEditRevision(): string {
 	if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
 	return `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-}
-
-function isMention(value: unknown): value is ComposerMention {
-	if (!value || typeof value !== "object") return false;
-	const mention = value as Partial<ComposerMention>;
-	return (mention.kind === "person" || mention.kind === "team") && typeof mention.id === "string" && typeof mention.name === "string";
 }
 
 function isFileReference(value: unknown): value is ChatFileReference {
@@ -1117,7 +1100,6 @@ export function prepareChatComposerDelivery(
 		...(optimistic ? { draft: { text: input.composerText, attachments: input.attachments } } : {}),
 		excerpts,
 		fileReferences,
-		...(input.mentions?.length ? { mentions: input.mentions } : {}),
 		...(input.canvasCommentIds?.length ? { canvasCommentIds: input.canvasCommentIds } : {}),
 	};
 	const next: ChatSessionDraft = {

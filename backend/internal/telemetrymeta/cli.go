@@ -57,7 +57,7 @@ func CLIActorType(actorType, commandPath string) string {
 		return "user"
 	}
 	switch normalized {
-	case "ao hooks", "ao report", "ao artifact", "ao artifact add", "ao artifact ls", "ao artifact get", "ao cloud advise", "ao cloud suggest":
+	case "ao hooks", "ao report", "ao artifact", "ao artifact add", "ao artifact ls", "ao artifact get":
 		return "agent"
 	}
 	return "system"
@@ -170,7 +170,6 @@ var legacyActorlessUserCLICommands = map[string]struct{}{
 	"ao bot ls":                                 {},
 	"ao bot objective":                          {},
 	"ao bot show":                               {},
-	"ao cloud":                                  {},
 	"ao dev":                                    {},
 	"ao dev import-projects":                    {},
 	"ao doctor":                                 {},
@@ -202,9 +201,6 @@ var legacyActorlessUserCLICommands = map[string]struct{}{
 	"ao project add":                            {},
 	"ao project rm":                             {},
 	"ao project set-config":                     {},
-	"ao hosts":                                  {},
-	"ao login":                                  {},
-	"ao logout":                                 {},
 	"ao remote":                                 {},
 	"ao remote on":                              {},
 	"ao remote off":                             {},
@@ -215,7 +211,6 @@ var legacyActorlessUserCLICommands = map[string]struct{}{
 	"ao remote-host status":                     {},
 	"ao remote-host enable":                     {},
 	"ao remote-host disable":                    {},
-	"ao remote-host link":                       {},
 	"ao remote-host pair":                       {},
 	"ao remote-host devices":                    {},
 	"ao remote-host devices revoke":             {},

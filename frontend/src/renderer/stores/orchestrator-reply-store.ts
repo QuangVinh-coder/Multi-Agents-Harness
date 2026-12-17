@@ -107,7 +107,7 @@ export function useOrchestratorReplyState({ projectId, hostId, orchestrator, vie
 	const handledAt = useOrchestratorReplyStore((state) => state.handledAt[key] ?? 0);
 	const activityState = orchestrator?.activity?.state;
 	const lastActivityAt = orchestrator?.activity?.lastActivityAt;
-	const quiet = orchestrator?.mode === "chat" && !orchestrator.cloud;
+	const quiet = orchestrator?.mode === "chat";
 	const lastUserAt = Date.parse(orchestrator?.lastUserMessageAt ?? "") || 0;
 	const working = activityState === "active";
 	const previous = useRef<{ id?: string; working: boolean; since: number; observed: boolean } | null>(null);

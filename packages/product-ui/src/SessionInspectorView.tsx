@@ -900,7 +900,7 @@ export function SessionInspectorSummaryView({
 	pullRequestCards?: ReactNode;
 	pullRequestTitle?: string;
 	reviews?: ReactNode;
-	/** The project's Setup and Cleanup runs (Cloud sessions), just before the footer. */
+	/** Optional Setup and Cleanup runs, just before the footer. */
 	scripts?: ReactNode;
 	usage?: ReactNode;
 	/**

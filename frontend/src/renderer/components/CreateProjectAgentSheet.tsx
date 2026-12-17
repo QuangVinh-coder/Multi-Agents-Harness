@@ -326,7 +326,6 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	placeholder,
 	hostId,
 	manageAgents = true,
-	manageView = "local",
 	triggerClassName,
 	managementLabel: managementLabelOverride,
 	labelClassName,
@@ -345,10 +344,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	onChange: (value: string) => void;
 	placeholder: string;
 	hostId?: string;
-	/** Cloud tasks use remote availability, not this computer's Harness settings. */
 	manageAgents?: boolean;
-	/** Which Harness settings view "manage" opens: local logins or cloud connections. */
-	manageView?: "local" | "cloud";
 	triggerClassName?: string;
 	/** Optional shorter action copy for compact selectors. */
 	managementLabel?: string;
@@ -369,10 +365,8 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	const hasReadinessSnapshot = agents !== undefined;
 	const needsSetup = manageAgents && hasReadinessSnapshot && Boolean(selectedOption && !isLaunchableAgent(selectedOption));
 	const visibleOptions = manageAgents && hasReadinessSnapshot ? options.filter(isLaunchableAgent) : options;
-	// Named either way: with no view, Settings would follow the routed project, and
-	// a local project's picker can sit over a Cloud one.
-	const management = useAgentManagementMenu(needsSetup ? value : undefined, hostId, manageView);
-	const manageLabel = managementLabelOverride ?? (manageView === "cloud" ? t("agentSelector.manageCloud") : t("agentSelector.manage"));
+	const management = useAgentManagementMenu(needsSetup ? value : undefined, hostId);
+	const manageLabel = managementLabelOverride ?? t("agentSelector.manage");
 	const managementAction = manageAgents ? { label: manageLabel, onSelect: management.requestManagement } : undefined;
 	const setupHint = needsSetup ? <span className="text-xs text-muted-foreground">{t("agentSelector.needsSetup")}</span> : null;
 

@@ -4,8 +4,6 @@ import { appI18n } from "../i18n";
 import { beginOptimisticRename, hasLiveOptimisticRename, queueRenameWrite, settleOptimisticRename } from "../hooks/optimistic-renames";
 import { sessionRenameKey } from "../hooks/optimistic-session-titles";
 import {
-	cloudSessionsQueryKey,
-	refreshCloudSessionLifecycle,
 	remoteSessionsQueryKey,
 	remoteWorkspaceQueryKey,
 	workspaceQueryKey,
@@ -13,10 +11,9 @@ import {
 } from "../hooks/useWorkspaceQuery";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
-import type { CloudCpSession } from "./cloud-cp";
-import { renameCloudSession, renameSession } from "./rename-session";
+import { renameSession } from "./rename-session";
 
-export type SessionRenameTarget = Pick<WorkspaceSession, "id" | "title" | "hostId" | "cloud">;
+export type SessionRenameTarget = Pick<WorkspaceSession, "id" | "title" | "hostId">;
 
 type SessionView = components["schemas"]["ControllersSessionView"];
 
@@ -37,20 +34,11 @@ function renamedInWorkspaces(workspaces: WorkspaceSummary[] | undefined, target:
  * the session id); a rollback with nothing else in flight puts these back
  * rather than writing that title as a given name.
  */
-type NamesBefore = { view?: Pick<SessionView, "displayName" | "terminalTitle">; cloudDisplayName?: string };
+type NamesBefore = { view?: Pick<SessionView, "displayName" | "terminalTitle"> };
 
 const namesBeforeRename = new Map<string, NamesBefore>();
 
 function readNamesBefore(queryClient: QueryClient, target: SessionRenameTarget): NamesBefore {
-	if (target.cloud) {
-		const listed = queryClient.getQueriesData<CloudCpSession[]>({ queryKey: cloudSessionsQueryKey })
-			.flatMap(([, sessions]) => (Array.isArray(sessions) ? sessions : []))
-			.find((session) => session.id === target.id)
-			?? queryClient.getQueriesData<CloudCpSession | undefined>({ queryKey: ["cloud-session"] })
-				.map(([, session]) => session)
-				.find((session) => session?.id === target.id);
-		return listed ? { cloudDisplayName: listed.displayName } : {};
-	}
 	if (!target.hostId) return {};
 	const view = queryClient.getQueryData<SessionView[]>(remoteSessionsQueryKey(target.hostId))?.find((session) => session.id === target.id);
 	return view ? { view: { displayName: view.displayName, terminalTitle: view.terminalTitle } } : {};
@@ -62,16 +50,6 @@ function readNamesBefore(queryClient: QueryClient, target: SessionRenameTarget):
  * With `before`, the lists' own name fields go back to those instead.
  */
 function writeSessionTitle(queryClient: QueryClient, target: SessionRenameTarget, title: string, before?: NamesBefore) {
-	if (target.cloud) {
-		const displayName = before?.cloudDisplayName ?? title;
-		queryClient.setQueriesData<CloudCpSession[]>({ queryKey: cloudSessionsQueryKey }, (current) =>
-			current?.some((session) => session.id === target.id && session.displayName !== displayName)
-				? current.map((session) => (session.id === target.id ? { ...session, displayName } : session))
-				: current);
-		queryClient.setQueriesData<CloudCpSession | undefined>({ queryKey: ["cloud-session"] }, (current) =>
-			current?.id === target.id && current.displayName !== displayName ? { ...current, displayName } : current);
-		return;
-	}
 	if (target.hostId) {
 		const names = before?.view ?? { displayName: title, terminalTitle: undefined };
 		queryClient.setQueryData<WorkspaceSummary[]>(remoteWorkspaceQueryKey(target.hostId), (current) => renamedInWorkspaces(current, target, title));
@@ -88,13 +66,11 @@ function writeSessionTitle(queryClient: QueryClient, target: SessionRenameTarget
 }
 
 function refreshSessionLists(queryClient: QueryClient, target: SessionRenameTarget): Promise<unknown> {
-	return target.cloud
-		? refreshCloudSessionLifecycle(queryClient)
-		: queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(target.hostId) });
+	return queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(target.hostId) });
 }
 
 export type CommitSessionRenameOptions = {
-	/** Reads the caller's lists again after the rename lands, in place of the default (a Cloud session's lists are always read). */
+	/** Reads the caller's lists again after the rename lands, in place of the default. */
 	refresh?: () => unknown;
 };
 
@@ -120,10 +96,6 @@ export async function commitSessionRename(
 	try {
 		// After any earlier rename of this session, so the newest is the one stored.
 		const stored = await queueRenameWrite(key, async () => {
-			if (session.cloud) {
-				if (!queryClient) throw new Error("Renaming a Cloud session needs the app's query cache.");
-				return renameCloudSession(queryClient, { id: session.id, cloud: session.cloud }, displayName);
-			}
 			if (session.hostId) await renameSession(session.id, displayName, session.hostId);
 			else await renameSession(session.id, displayName);
 			return displayName;
@@ -134,10 +106,9 @@ export async function commitSessionRename(
 		if (settled) namesBeforeRename.delete(key);
 		if (settled?.latest) {
 			if (queryClient && stored !== displayName) writeSessionTitle(queryClient, session, stored);
-			// A Cloud title lives in the control plane's lists, whatever else the caller reads again.
 			await Promise.all([
 				options.refresh?.(),
-				queryClient && (!options.refresh || session.cloud) ? refreshSessionLists(queryClient, session) : undefined,
+				queryClient && !options.refresh ? refreshSessionLists(queryClient, session) : undefined,
 			]);
 		}
 		return true;

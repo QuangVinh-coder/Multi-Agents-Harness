@@ -248,15 +248,8 @@ func (c *commandContext) waitForSessions(cmd *cobra.Command, ids []string, opts 
 }
 
 func (c *commandContext) sessionWakes(ctx context.Context, ids []string) <-chan struct{} {
-	if c.onCloud() {
-		return nil
-	}
-	send := c.sendToDaemon
-	if c.host != "" {
-		send = c.sendToHost
-	}
 	return cdc.OpenSessionWakes(ctx, ids, func(ctx context.Context) (io.ReadCloser, error) {
-		resp, err := send(ctx, http.MethodGet, "/api/v1/events?after=latest", nil, nil, 0)
+		resp, err := c.sendToDaemon(ctx, http.MethodGet, "/api/v1/events?after=latest", nil, nil, 0)
 		if err != nil {
 			return nil, err
 		}

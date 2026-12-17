@@ -17,7 +17,7 @@ import { cn } from "../lib/utils";
 import { artifactAtPath } from "../../../../packages/shared/artifacts/deliverables";
 import { parseArtifactLink, parseSessionLink } from "../lib/session-links";
 import { getSessionStatusDotView, getSessionStatusView } from "../lib/session-presentation";
-import { prCanMerge, prCardPresentation, prMergeRoute, sessionPRDisplaySummaries, type PRDisplayTone } from "../lib/pr-display";
+import { prCanMerge, prCardPresentation, sessionPRDisplaySummaries, type PRDisplayTone } from "../lib/pr-display";
 import { useSessionLinkSource } from "../lib/use-session-link-navigation";
 import { isInlineArtifactUrl } from "../../shared/agent-page-url";
 import { LOCAL_HOST } from "../lib/hosts";
@@ -100,10 +100,7 @@ function compactPRStatus(
 	const primary = prCardPresentation(pr).primary;
 	if (pr.state === "merged" || pr.state === "closed" || pr.state === "draft") return primary;
 	if (prCanMerge(pr)) {
-		// Ready, but only a maintainer can merge it: not this person's "ready to merge".
-		return prMergeRoute(pr) === "maintainer"
-			? { label: t("pr.card.readyForMaintainer"), tone: "neutral" }
-			: { label: t("pr.card.readyToMerge"), tone: "success" };
+		return { label: t("pr.card.readyToMerge"), tone: "success" };
 	}
 	const blocked = pr.ci.state === "failing"
 		|| pr.mergeability.state === "conflicting"
@@ -174,7 +171,6 @@ function SessionCardBody({ session, detail }: { session: WorkspaceSession; detai
 export function SessionLinkPreviewCard({
 	href,
 	sourceHostId,
-	sourceKind,
 	onOpen,
 	side,
 	align,
@@ -182,12 +178,11 @@ export function SessionLinkPreviewCard({
 }: {
 	href: string;
 	sourceHostId?: string;
-	sourceKind?: "cloud";
 	/** Opens the session through the same path as clicking the link itself. */
 	onOpen?: () => void;
 } & SessionLinkPreview) {
 	const target = parseSessionLink(href);
-	const source = useSessionLinkSource(sourceHostId, sourceKind);
+	const source = useSessionLinkSource(sourceHostId);
 	const workspace = target ? source.workspaces.find((candidate) => candidate.id === target.projectId) : undefined;
 	const session = workspace?.sessions.find((candidate) => candidate.id === target?.sessionId);
 	const dismiss = useHoverCardDismiss();
@@ -406,7 +401,7 @@ export function ArtifactPreviewCard({ artifact, session }: { artifact: SessionAr
 		// React bubbles portal clicks through the component tree, so stop them
 		// before they reach a clickable parent such as the board card.
 		<HoverCardContent collisionPadding={8} sideOffset={6} className="w-80 p-3" onClick={(event) => event.stopPropagation()}>
-			<ArtifactCardBody artifact={artifact} session={session} remote={Boolean(session.cloud || (session.hostId && session.hostId !== LOCAL_HOST))} />
+			<ArtifactCardBody artifact={artifact} session={session} remote={Boolean(session.hostId && session.hostId !== LOCAL_HOST)} />
 		</HoverCardContent>
 	);
 }
@@ -414,21 +409,19 @@ export function ArtifactPreviewCard({ artifact, session }: { artifact: SessionAr
 export function ArtifactLinkPreviewCard({
 	href,
 	sourceHostId,
-	sourceKind,
 }: {
 	href: string;
 	sourceHostId?: string;
-	sourceKind?: "cloud";
 }) {
 	const { t } = useTranslation();
 	const target = parseArtifactLink(href);
-	const source = useSessionLinkSource(sourceHostId, sourceKind);
+	const source = useSessionLinkSource(sourceHostId);
 	const workspace = target ? source.workspaces.find((candidate) => candidate.id === target.projectId) : undefined;
 	const session = workspace?.sessions.find((candidate) => candidate.id === target?.sessionId);
 	const artifact = target ? artifactAtPath(session?.artifactFiles, target.path) : undefined;
 	if (session && artifact) return (
 		<HoverCardContent collisionPadding={8} sideOffset={6} className="w-80 p-3">
-			<ArtifactCardBody artifact={artifact} session={session} remote={sourceKind === "cloud" || Boolean(sourceHostId && sourceHostId !== LOCAL_HOST)} />
+			<ArtifactCardBody artifact={artifact} session={session} remote={Boolean(sourceHostId && sourceHostId !== LOCAL_HOST)} />
 		</HoverCardContent>
 	);
 	if (session) return (

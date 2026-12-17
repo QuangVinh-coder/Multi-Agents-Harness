@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
 import {
-	CLOUD_PROJECT_KIND,
 	STANDALONE_PROJECT_KIND,
 	STANDALONE_WORKSPACE_ID,
 	type WorkspaceSession,
@@ -296,65 +295,6 @@ describe("SessionTopbarActions embedded actions", () => {
 		expect(screen.queryByText("ao/orch-root")).toBeNull();
 		expect(screen.getByRole("button", { name: "Board" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "New task" })).toBeInTheDocument();
-	});
-
-	// The shared topbar has no identity block, so the owner tag of a session
-	// someone the project was shared with asked for leads the session actions.
-	it("tags a shared cloud session with its requester", () => {
-		const { container, unmount } = renderTopbar(sessionWith({ cloud: { orgId: "org", requestedBy: { userId: "u1", name: "Vaanya" } } }));
-		const tag = container.querySelector("[data-session-owner-tag]");
-		expect(tag).not.toBeNull();
-		expect(screen.getByTestId("workspace-topbar-actions").firstElementChild).toBe(tag);
-		unmount();
-
-		const plain = renderTopbar(sessionWith());
-		expect(plain.container.querySelector("[data-session-owner-tag]")).toBeNull();
-	});
-
-	it("offers no orchestrator in a Cloud standalone agent, which has none", () => {
-		const agent = sessionWith({ workspaceId: "agent-1", workspaceName: "Fix the flake", cloud: { orgId: "org" } });
-		const data: WorkspaceSummary[] = [
-			{ id: "agent-1", name: "Fix the flake", path: "", kind: "cloud", cloudOrgId: "org", standaloneAgent: true, sessions: [agent] },
-		];
-		useWorkspaceQueryMock.mockReturnValue({ data, isError: false, isLoading: false, isSuccess: true });
-		paramsMock.projectId = "agent-1";
-		paramsMock.sessionId = agent.id;
-		render(
-			<QueryClientProvider client={new QueryClient()}>
-				<TooltipProvider>
-					<SessionTopbarActions />
-				</TooltipProvider>
-			</QueryClientProvider>,
-		);
-		expect(screen.queryByRole("button", { name: "Open orchestrator" })).toBeNull();
-	});
-
-	it("opens the archive confirmation from ⌘⇧A in a Cloud standalone agent, and returns home once confirmed", async () => {
-		const agent = sessionWith({ workspaceId: "agent-1", workspaceName: "Fix the flake", cloud: { orgId: "org" } });
-		const data: WorkspaceSummary[] = [
-			{ id: "agent-1", name: "Fix the flake", path: "", kind: "cloud", cloudOrgId: "org", standaloneAgent: true, sessions: [agent] },
-		];
-		useWorkspaceQueryMock.mockReturnValue({ data, isError: false, isLoading: false, isSuccess: true });
-		paramsMock.projectId = "agent-1";
-		paramsMock.sessionId = agent.id;
-		render(
-			<QueryClientProvider client={new QueryClient()}>
-				<TooltipProvider>
-					<SessionTopbarActions />
-				</TooltipProvider>
-			</QueryClientProvider>,
-		);
-		openArchiveConfirm();
-		await clickKillDialogConfirm();
-		// The Cloud archive goes to the control plane, not the local daemon.
-		expect(postMock).not.toHaveBeenCalled();
-		expect(navigateMock).toHaveBeenCalledWith({ to: "/" });
-	});
-
-	it("leaves ⌘⇧A inert on a Cloud session shared from another organization", () => {
-		renderTopbar(sessionWith({ cloud: { orgId: "org", shared: true } }));
-		openArchiveConfirm();
-		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("renders only session actions when embedded in the terminal bar", () => {
@@ -719,19 +659,6 @@ describe("SessionTopbarActions open-in-editor shortcut", () => {
 			body: "Could not open Cursor.",
 			tone: "error",
 		}));
-	});
-
-	it("skips local editor handoff lookup for a cloud session", async () => {
-		const getStateMock = vi.fn();
-		window.ao!.editorHandoff.getState = getStateMock;
-
-		renderTopbarSessions([worker], "sess-1", undefined, CLOUD_PROJECT_KIND);
-
-		await waitFor(() => {
-			expect(screen.queryByRole("button", { name: "Open in Cursor" })).not.toBeInTheDocument();
-			expect(screen.queryByRole("button", { name: "Choose editor" })).not.toBeInTheDocument();
-		});
-		expect(getStateMock).not.toHaveBeenCalled();
 	});
 });
 

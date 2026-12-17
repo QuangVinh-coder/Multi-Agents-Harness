@@ -69,7 +69,6 @@ beforeEach(() => {
 		sessions: [
 			{ id: "chat", mode: "chat" },
 			{ id: "terminal", mode: "tui" },
-			{ id: "cloud", mode: "chat", cloud: { orgId: "o1" } },
 			{ id: "imported", mode: "chat", needsResume: true },
 		],
 	}]);
@@ -88,9 +87,9 @@ describe("useSwitchHistoryRead", () => {
 		expect(queryClient.getQueryData(conversationQueryKey("chat"))).toBeDefined();
 	});
 
-	it("reads nothing for a terminal, Cloud or imported session, or a chat already cached", () => {
+	it("reads nothing for a terminal or imported session, or a chat already cached", () => {
 		queryClient.setQueryData(conversationQueryKey("cached"), { pages: [{}], pageParams: [undefined] });
-		for (const sessionId of ["terminal", "cloud", "imported", "cached"]) {
+		for (const sessionId of ["terminal", "imported", "cached"]) {
 			const hook = renderHook(() => useSwitchHistoryRead(sessionId), { wrapper });
 			expect(hook.result.current).toBe(false);
 			hook.unmount();

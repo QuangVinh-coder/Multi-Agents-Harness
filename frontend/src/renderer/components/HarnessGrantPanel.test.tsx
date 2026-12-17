@@ -129,8 +129,6 @@ describe("HarnessGrantPanel", () => {
 			if (url.endsWith("/api/v1/settings") && method === "GET") {
 				return createJsonResponse({
 					localEnabled: true,
-					cloudEnabled: false,
-					cloudControlPlaneUrl: "",
 					client: "",
 					defaultSessionMode: "chat",
 					chatHarnesses: [],

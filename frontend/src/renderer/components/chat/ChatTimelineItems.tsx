@@ -15,8 +15,6 @@ import { stagedAttachmentParts, attachmentURL, IMAGE_ATTACHMENT_PATH, splitInlin
 import { ChatImage } from "./ChatImage";
 import { ToolImageThumbsRow } from "./ToolImageThumbs";
 import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
-import { CloudMessageAttachments } from "./CloudMessageAttachments";
-import { splitCloudAttachmentReferences } from "../../lib/cloud-attachments";
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type ComponentPropsWithRef, type CSSProperties, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -77,7 +75,6 @@ import {
 	ListChecks,
 	Loader2,
 	SpinningIcon,
-	MessageSquare,
 	Package,
 	Paintbrush,
 	Pencil,
@@ -159,13 +156,9 @@ import { CHAT_BOX_CLASS, ChatBoxHeader } from "./ChatBox";
 import { FileDiffCard, FileReadCard, fileCardPath, readFileLines } from "./ChatFileCard";
 import { ChatFileIcon } from "./ChatFileIcon";
 import { CollapsibleHumanBody } from "./CollapsibleHumanBody";
-import { MentionedText, MentionTintContext } from "./MentionChip";
-import { asideBoxClass, markdownPreviewLines, NO_MENTION_TINT, useAsideMarker } from "./AsideMarker";
 import { CHAT_BUBBLE_SHAPE } from "./chatBubble";
-import type { TimelineMention } from "../../lib/cloud-mentions";
 import { WorkingSweep } from "./WorkingSweep";
 import { LatticeLoader } from "./LatticeLoader";
-import { ScriptRunPanel } from "../ScriptRunPanel";
 import { HumanMessageEditor } from "./HumanMessageEditor";
 import { RenderFrame } from "./RenderFrame";
 import { InlineMedia } from "./InlineMedia";
@@ -185,7 +178,6 @@ import { activityCommandStep, activityToolStep, describeCommandStep, fileBasenam
 import { actionDetailLines, describeConversationActivity, isSpawnFailure } from "./activity-action";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { Button } from "../ui/button";
-import { formatTimeCompact } from "../../lib/format-time";
 import { Pressable } from "../ui/pressable";
 import { ChatAnnotationSummary, SentAnnotations, type ChatAnnotationSummaryItem } from "./ChatAnnotationSummary";
 import {
@@ -1246,16 +1238,13 @@ function inlineImageRenderer(attachments: string[], sessionId: string, apiBaseUr
  * color, and inline image chips. Undefined when neither applies, which keeps
  * UserMarkdown's memo; stable while the message and its attachments are.
  */
-function useUserTextRenderer(sessionId: string, body: string, attachments: string[], apiBaseUrl: string | null, mentions?: readonly TimelineMention[]) {
+function useUserTextRenderer(sessionId: string, body: string, attachments: string[], apiBaseUrl: string | null) {
 	const renderTokens = useComposerTokenRenderer(sessionId, body);
 	const attachmentKey = attachments.join("\n");
 	return useMemo(() => {
 		const renderImages = inlineImageRenderer(attachmentKey ? attachmentKey.split("\n") : [], sessionId, apiBaseUrl);
-		const render = renderTokens ? (text: string) => renderTokens(text, renderImages) : renderImages;
-		// The people and teams a shared Cloud message named stay chips once sent.
-		if (!mentions?.length) return render;
-		return (text: string) => <MentionedText text={text} mentions={mentions} renderText={render} />;
-	}, [renderTokens, attachmentKey, sessionId, apiBaseUrl, mentions]);
+		return renderTokens ? (text: string) => renderTokens(text, renderImages) : renderImages;
+	}, [renderTokens, attachmentKey, sessionId, apiBaseUrl]);
 }
 
 // A list, quote or code block at either end of a message sits flush with the
@@ -1546,10 +1535,8 @@ export function HumanMessage({
 	status?: ReactNode;
 }) {
 	const animateIn = useRequestedEntrance(entranceKey ?? message.id, animateInRequested);
-	// A cloud message's files are listed by the message itself; the references
-	// its local echo carries until the server's copy arrives are not prose.
 	// Artifact comments sent with the message are drawn as their own line, above it.
-	const visibleText = humanVisibleText(splitCloudAttachmentReferences(message.text).text);
+	const visibleText = humanVisibleText(message.text);
 	const outerComments = parseArtifactCommentMessage(visibleText);
 	// A canvas batch is drawn as tiles (below), not as an artifact's comment line;
 	// it may also sit inside an artifact's batch, as the user's message there.
@@ -1570,16 +1557,12 @@ export function HumanMessage({
 		revision: excerpt.sourceRevision,
 		snapshot: excerpt.snapshot,
 	}));
-	const stripAttachments = attachments.length > 0 || Boolean(message.cloudAttachments?.length) || canvasParts.comments.length > 0;
+	const stripAttachments = attachments.length > 0 || canvasParts.comments.length > 0;
 	const hasAttachments = annotations.length > 0 || stripAttachments;
-	// The skills and files it sent as chips, drawn as colored text, and the people it named.
-	const renderText = useUserTextRenderer(sessionId, body, attachments, apiBaseUrl, message.mentions);
+	// The skills and files it sent as chips, drawn as colored text.
+	const renderText = useUserTextRenderer(sessionId, body, attachments, apiBaseUrl);
 	// Attachments carry themselves, so a message of nothing else draws no empty bubble.
 	const showBubble = Boolean(body) || (!hasAttachments && !carried);
-	// A message that tags people started an aside: it draws as only a dashed box
-	// with its text and chips (no author line, no fill, no tint), the same for
-	// everyone. Its thread's marker is the comment icon in the right margin.
-	const aside = useAsideMarker(message.asideId) && !editing ? message.asideId : undefined;
 	// The time and actions keep their own line under the bubble, shown on hover, so
 	// they never sit over the reply's "Worked for" line below. A status leads the
 	// row and keeps it in view.
@@ -1596,11 +1579,6 @@ export function HumanMessage({
 			data-chat-message-role={!queued && !editing ? message.role : undefined}
 		>
 			{carried ? <ArtifactCommentsLine batch={carried.batch} createdAt={message.createdAt} queued={queued} /> : null}
-			{message.authorName && !aside ? (
-				<span className="max-w-full truncate px-1 text-xs text-muted-foreground" data-chat-message-author>
-					{message.authorName}
-				</span>
-			) : null}
 			{/* A queued message reads as not-yet-sent rather than as sent-and-ignored:
 			    the agent has not seen it, and the timeline should not imply it has. */}
 			{editing ? (
@@ -1614,7 +1592,6 @@ export function HumanMessage({
 					className={humanBubbleClass()}
 					actionsClassName={editActionRowClass}
 					leading={annotations.length > 0 ? <ChatAnnotationSummary annotations={annotations} onSelect={onSelectAnnotation} /> : null}
-					cloudAttachments={message.cloudAttachments?.length ? <CloudMessageAttachments attachments={message.cloudAttachments} className="contents" /> : undefined}
 					pending={editPending}
 					locked={Boolean(editRecoveryLabel)}
 					recoveryLabel={editRecoveryLabel}
@@ -1644,7 +1621,6 @@ export function HumanMessage({
 								ariaLabel="Attached files"
 								className="contents"
 							/>
-							<CloudMessageAttachments attachments={message.cloudAttachments} className="contents" />
 							{canvasParts.comments.length > 0 ? (
 								<ul className="contents" aria-label="Canvas comments">
 									{canvasParts.comments.map((comment) => (
@@ -1654,23 +1630,7 @@ export function HumanMessage({
 							) : null}
 						</AttachmentStrip>
 					) : null}
-					{message.fromAside ? (
-						<FromCommentThreadCard thread={message.fromAside} className={cn(animateIn && "chat-human-message-enter")} />
-					) : aside ? (
-						<div className={cn("flex max-w-[min(78%,560px)] flex-col items-start gap-1", animateIn && "chat-human-message-enter")} data-chat-aside={aside}>
-							<div className={asideBoxClass(queued)} data-chat-aside-box="" data-queued={queued ? "" : undefined}>
-								<MentionTintContext.Provider value={NO_MENTION_TINT}>
-									<CollapsibleHumanBody stateKey={visibleMessageText}>
-										{body ? (
-											<div data-chat-message-body="" className={USER_BODY_CLASS} onCopy={(event) => copyWholeMessageAsTyped(event, body)}>
-												<UserMarkdown text={body} renderText={renderText} />
-											</div>
-										) : null}
-									</CollapsibleHumanBody>
-								</MentionTintContext.Provider>
-							</div>
-						</div>
-					) : showBubble ? (
+					{showBubble ? (
 						<div
 							/* Themes draw sent and queued differently; light theme needs to tell them
 							   apart in CSS because it paints an enclosure only around a sent one. */
@@ -1733,78 +1693,6 @@ export function HumanMessage({
 			{queued ? <QueuedNote /> : null}
 			{message.delivery && message.delivery !== "accepted" && message.delivery !== "sending" ? (
 				<DeliveryNote state={message.delivery} />
-			) : null}
-		</div>
-	);
-}
-
-/** How many comments a "From a comment thread" card shows before "Show all". */
-export const FROM_THREAD_COMMENTS_SHOWN = 3;
-
-/**
- * A message "Also send to agent" sent, in the sender's bubble: what the agent
- * was asked to do first, then what the thread is about (the quoted passage,
- * or the message), then the comments, the first few shown and the rest
- * behind "Show all". The agent got the same as framed text; this is drawn
- * from the event's fields, never from that text. A message from an older
- * control plane has no separate request (it was the last comment), so it
- * starts at the quote.
- */
-export function FromCommentThreadCard({ thread, className }: { thread: NonNullable<ConversationMessage["fromAside"]>; className?: string }) {
-	const { t } = useTranslation();
-	const [expanded, setExpanded] = useState(false);
-	const total = thread.commentCount ?? thread.comments.length + (thread.omittedComments ?? 0);
-	const hidden = Math.max(0, thread.comments.length - FROM_THREAD_COMMENTS_SHOWN);
-	const shown = expanded ? thread.comments : thread.comments.slice(0, FROM_THREAD_COMMENTS_SHOWN);
-	// The control plane keeps the first comment and the newest ones; the gap is after the first.
-	const omittedAt = thread.omittedComments ? 1 : -1;
-	return (
-		<div className={cn(humanBubbleClass(), "flex min-w-0 flex-col gap-1.5", className)} data-chat-message-body="" data-from-comment-thread={thread.asideId}>
-			<div className="flex items-center gap-1.5 text-caption text-muted-foreground">
-				<MessageSquare aria-hidden="true" className="size-3" />
-				<span>{t("comment.fromThread")}</span>
-				<span className="tabular-nums">· {t("comment.count", { count: total })}</span>
-			</div>
-			{thread.framed ? (
-				<p className={cn("whitespace-pre-wrap break-words text-sm leading-body", thread.requestText ? "font-medium" : "text-muted-foreground")} data-from-comment-request="">
-					{thread.requestText ?? t("comment.card.sentThread")}
-				</p>
-			) : null}
-			{thread.quote || thread.anchorExcerpt ? (
-				// Under a request, the quote is context: a few lines of it (the message is in the conversation).
-				<div className={cn("border-l-2 border-(--color-comment-quote-edge) pl-2 text-control text-foreground/85", thread.framed && "line-clamp-3")} data-from-comment-quote="">
-					{/* The answer's markdown reads as it is drawn: **bold** without its asterisks. */}
-					{thread.quote ? `“${thread.quote}”` : markdownPreviewLines(thread.anchorExcerpt ?? "").join(" ")}
-				</div>
-			) : null}
-			{thread.sinceSent ? (
-				<p className="text-caption text-muted-foreground" data-from-comment-since="">
-					{thread.previouslySentAt ? t("comment.card.earlierSentAt", { time: formatTimeCompact(thread.previouslySentAt) }) : t("comment.card.earlierSent")}
-				</p>
-			) : null}
-			{shown.map((comment, index) => (
-				<Fragment key={`${index}:${comment.authorName}`}>
-					{index === omittedAt ? (
-						<p className="text-caption text-muted-foreground" data-from-comment-omitted="">{t("comment.card.omitted", { count: thread.omittedComments ?? 0 })}</p>
-					) : null}
-					<p className={cn("whitespace-pre-wrap break-words leading-body", thread.framed ? "text-control text-foreground/85" : "text-sm")} data-from-comment-entry="">
-						<span className="mr-1.5 font-medium text-foreground">{comment.authorName}</span>
-						{comment.text}
-					</p>
-				</Fragment>
-			))}
-			{hidden > 0 ? (
-				<Button
-					aria-expanded={expanded}
-					className="w-fit"
-					data-from-comment-toggle=""
-					onClick={() => setExpanded((value) => !value)}
-					size="xs"
-					type="button"
-					variant="link"
-				>
-					{expanded ? t("comment.card.showFewer") : t("comment.card.showAll", { count: thread.comments.length })}
-				</Button>
 			) : null}
 		</div>
 	);
@@ -2384,7 +2272,6 @@ export const ActivityRow = memo(function ActivityRow({
 	// The model picker already names the model that answered.
 	else if (isModelReroute(activity)) return null;
 	else if (activity.detail?.event === "auth.reauth_required") content = <ReauthRow activity={activity} />;
-	else if (activity.detail?.event === "workspace.script.run" && activity.detail.scriptRun) content = <ScriptRunPanel collapsible run={activity.detail.scriptRun} />;
 	else if (activity.detail?.event === "workspace.setup") content = <ProjectSetupRow activity={activity} />;
 	else if (activity.detail?.event === "account.switched") content = <AccountSwitchedRow accountId={activity.detail.accountId} />;
 	else if (activity.detail?.event === "account.limit_handoff") content = <AccountHandoffRow accountId={activity.detail.accountId} retry={activity.detail.retry} />;
@@ -4654,11 +4541,7 @@ export function SteerMessage({
 		: undefined;
 	const visibleText = senderSessionId ? stripSteerSenderPrefix(text, senderSessionId) : humanVisibleText(text);
 	const { body, attachments } = stagedAttachmentParts(visibleText);
-	// Only the person's own steer is marked; a steer from another session is not theirs.
-	const renderText = useUserTextRenderer(sessionId, body, attachments, apiBaseUrl, activity.detail?.mentions);
-	// Guidance that tags people started an aside: a dashed box, as a message.
-	const asideShown = useAsideMarker(activity.detail?.asideId);
-	const aside = asideShown && !senderSessionId ? activity.detail?.asideId : undefined;
+	const renderText = useUserTextRenderer(sessionId, body, attachments, apiBaseUrl);
 	const longReport = body.length > ORIGIN_REPORT_COLLAPSE_AT;
 	const preview = longReport
 		? markdownPreview(body)
@@ -4734,19 +4617,7 @@ export function SteerMessage({
 							/>
 						</AttachmentStrip>
 					) : null}
-					{aside ? (
-						<div className="flex max-w-[min(78%,560px)] flex-col items-start gap-1" data-chat-aside={aside}>
-							<div className={cn(asideBoxClass(), "break-words")} data-chat-aside-box="">
-								{body ? (
-									<MentionTintContext.Provider value={NO_MENTION_TINT}>
-										<div className={USER_BODY_CLASS} onCopy={(event) => copyWholeMessageAsTyped(event, body)}>
-											<UserMarkdown text={body} renderText={renderText} />
-										</div>
-									</MentionTintContext.Provider>
-								) : null}
-							</div>
-						</div>
-					) : body || (!carried && annotations.length === 0 && attachments.length === 0 && remainingContent.length === 0) ? (
+					{body || (!carried && annotations.length === 0 && attachments.length === 0 && remainingContent.length === 0) ? (
 						<div className={cn("w-fit max-w-[min(78%,560px)] break-words bg-raised text-foreground", CHAT_BUBBLE_SHAPE)} data-chat-focus-bubble="">
 							{body ? (
 								<div className={USER_BODY_CLASS} onCopy={(event) => copyWholeMessageAsTyped(event, body)}>
@@ -5186,7 +5057,7 @@ export function TurnResults({
 	return (
 		<>
 			{split.artifacts.length > 0 && source ? (
-				<TurnArtifacts artifacts={split.artifacts} sessionId={source.sessionId} cloud={source.cloud} onOpenArtifact={onOpenArtifact} />
+				<TurnArtifacts artifacts={split.artifacts} sessionId={source.sessionId} onOpenArtifact={onOpenArtifact} />
 			) : null}
 			{files ? <TurnChangedFiles diff={files} items={items} onReview={onReview} onOpenFile={onOpenFile} /> : null}
 		</>
@@ -5197,17 +5068,11 @@ export function TurnResults({
 export function TurnArtifacts({
 	artifacts,
 	sessionId,
-	cloud,
 	onOpenArtifact,
 }: {
 	artifacts: TurnArtifact[];
 	sessionId: string;
-	cloud?: ArtifactRow["cloud"];
-	/**
-	 * Opens the artifact by its artifact path. Not the workspace-file opener: a
-	 * cloud chat resolves that against workspace files, which never holds the
-	 * artifact, so a card would open the wrong file or none.
-	 */
+	/** Opens the artifact by its artifact path. */
 	onOpenArtifact?: (target: { path: string }) => void;
 }) {
 	return (
@@ -5217,7 +5082,7 @@ export function TurnArtifacts({
 			</span>
 			<ul className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-2.5">
 				{artifacts.map(({ artifact, status }) => {
-					const row: ArtifactRow = { ...artifact, sessionId, sessionTitle: "", cloud };
+					const row: ArtifactRow = { ...artifact, sessionId, sessionTitle: "" };
 					const verb = fileChangeVerb(status);
 					const body = (
 						<>
