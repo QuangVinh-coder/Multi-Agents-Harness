@@ -296,22 +296,84 @@ func isReadOnlyReviewerCommand(command string) bool {
 	if command == "" {
 		return false
 	}
-	// Reject shell metacharacters, redirection, subshells, and newlines; allow ';' only when every non-empty segment is an allowed read-only command.
-	if strings.ContainsAny(command, "&|><`\n\r") || strings.Contains(command, "$(") {
+	// Reject shell chaining (&), redirection (<>), subshells ($(), backticks), and newlines.
+	if strings.ContainsAny(command, "&><`\n\r") || strings.Contains(command, "$(") {
 		return false
 	}
 	hasSegment := false
-	for _, rawSeg := range strings.Split(command, ";") {
+	for _, rawSeg := range splitUnquoted(command, ';') {
 		seg := strings.TrimSpace(rawSeg)
 		if seg == "" {
 			continue
 		}
-		hasSegment = true
-		if !isReadOnlySingleReviewerCommand(seg) {
+		stages := splitUnquoted(seg, '|')
+		if len(stages) == 0 {
 			return false
+		}
+		for _, rawStage := range stages {
+			stage := strings.TrimSpace(rawStage)
+			if stage == "" || !isReadOnlySingleReviewerCommand(stage) {
+				return false
+			}
+			hasSegment = true
 		}
 	}
 	return hasSegment
+}
+
+func splitUnquoted(s string, sep byte) []string {
+	var parts []string
+	var quote byte
+	start := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if ch == '\\' && quote == '"' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			continue
+		}
+		if ch == sep {
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	parts = append(parts, s[start:])
+	return parts
+}
+
+func isSafeWorktreeRelPathList(raw string) bool {
+	parts := splitUnquoted(raw, ',')
+	if len(parts) == 0 {
+		return false
+	}
+	for _, part := range parts {
+		if !isSafeWorktreeRelPath(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeWorktreeRelPath(raw string) bool {
+	p := strings.Trim(strings.TrimSpace(raw), `"'`)
+	if p == "" || strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || strings.HasPrefix(p, "~") || strings.Contains(p, ":") {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func isReadOnlySingleReviewerCommand(command string) bool {
@@ -325,7 +387,7 @@ func isReadOnlySingleReviewerCommand(command string) bool {
 			return false
 		}
 		switch fields[1] {
-		case "status", "diff", "log", "show", "rev-parse":
+		case "status", "diff", "log", "show", "rev-parse", "ls-files", "grep":
 			for _, arg := range fields[2:] {
 				if arg == "-o" || arg == "--output" || strings.HasPrefix(arg, "--output=") || arg == "--ext-diff" {
 					return false
@@ -335,6 +397,115 @@ func isReadOnlySingleReviewerCommand(command string) bool {
 		default:
 			return false
 		}
+	case "Get-ChildItem":
+		// Allow workspace-relative listing only (safe flags + relative subpaths
+		// without traversal or absolute roots) so Windows read-only reviewers
+		// can inspect subdirectories without escaping the worktree.
+		for i := 1; i < len(fields); i++ {
+			arg := fields[i]
+			switch arg {
+			case "-Force", "-Name", "-File", "-Directory", "-Recurse":
+			case "-Include", "-Filter", "-Depth":
+				if i+1 >= len(fields) {
+					return false
+				}
+				i++
+			case "-Path", "-LiteralPath":
+				if i+1 >= len(fields) || !isSafeWorktreeRelPathList(fields[i+1]) {
+					return false
+				}
+				i++
+			case "-ErrorAction":
+				if i+1 >= len(fields) || (fields[i+1] != "SilentlyContinue" && fields[i+1] != "Ignore") {
+					return false
+				}
+				i++
+			default:
+				if strings.HasPrefix(arg, "-") || !isSafeWorktreeRelPathList(arg) {
+					return false
+				}
+			}
+		}
+		return true
+	case "Select-String":
+		for i := 1; i < len(fields); i++ {
+			arg := fields[i]
+			switch arg {
+			case "-SimpleMatch", "-CaseSensitive", "-List", "-AllMatches":
+			case "-Pattern", "-Context":
+				if i+1 >= len(fields) {
+					return false
+				}
+				i++
+			case "-Path", "-LiteralPath":
+				if i+1 >= len(fields) || !isSafeWorktreeRelPathList(fields[i+1]) {
+					return false
+				}
+				i++
+			case "-ErrorAction":
+				if i+1 >= len(fields) || (fields[i+1] != "SilentlyContinue" && fields[i+1] != "Ignore") {
+					return false
+				}
+				i++
+			default:
+				if strings.HasPrefix(arg, "-") || !isSafeWorktreeRelPathList(arg) {
+					return false
+				}
+			}
+		}
+		return true
+	case "Select-Object":
+		for i := 1; i < len(fields); i++ {
+			arg := fields[i]
+			switch arg {
+			case "-Unique":
+			case "-First", "-Last", "-Skip", "-Property", "-ExpandProperty":
+				if i+1 >= len(fields) {
+					return false
+				}
+				i++
+			default:
+				return false
+			}
+		}
+		return true
+	case "Get-Content":
+		for i := 1; i < len(fields); i++ {
+			arg := fields[i]
+			switch arg {
+			case "-Raw":
+			case "-TotalCount", "-First", "-Tail":
+				if i+1 >= len(fields) {
+					return false
+				}
+				i++
+			case "-Path", "-LiteralPath":
+				if i+1 >= len(fields) || !isSafeWorktreeRelPathList(fields[i+1]) {
+					return false
+				}
+				i++
+			case "-ErrorAction":
+				if i+1 >= len(fields) || (fields[i+1] != "SilentlyContinue" && fields[i+1] != "Ignore") {
+					return false
+				}
+				i++
+			default:
+				if strings.HasPrefix(arg, "-") || !isSafeWorktreeRelPathList(arg) {
+					return false
+				}
+			}
+		}
+		return true
+	case "rg":
+		for _, arg := range fields[1:] {
+			if arg == "--pre" || strings.HasPrefix(arg, "--pre=") || arg == "--hostname-bin" || strings.HasPrefix(arg, "--hostname-bin=") {
+				return false
+			}
+			if !strings.HasPrefix(arg, "-") && strings.Contains(arg, ":") {
+				return false
+			}
+		}
+		return true
 	case "gh":
 		if len(fields) < 3 || fields[1] != "pr" {
 			return false

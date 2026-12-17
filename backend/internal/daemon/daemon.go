@@ -3529,6 +3529,24 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 				reportSummary = strings.TrimSpace(latest.Message)
 			}
 		}
+		if revSnap, revErr := store.GetHarnessReviewSnapshot(ctx, req.SessionID); revErr == nil {
+			for i := len(revSnap.Rounds) - 1; i >= 0; i-- {
+				rd := revSnap.Rounds[i]
+				if rd.RunID == req.RunID && rd.Stage == sqlitestore.HarnessStageLint {
+					lintOut := strings.TrimSpace(rd.LintOutput)
+					if len(lintOut) > 3500 {
+						lintOut = lintOut[len(lintOut)-3500:]
+					}
+					if lintOut != "" {
+						if reportSummary != "" {
+							reportSummary += "\n\n"
+						}
+						reportSummary += "Latest LINT_TEST Gate Output (" + string(rd.Status) + "):\n" + lintOut
+					}
+					break
+				}
+			}
+		}
 
 		var lastErr error
 		for idx, cand := range candidates {

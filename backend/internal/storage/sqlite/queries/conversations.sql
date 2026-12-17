@@ -897,6 +897,7 @@ WHERE status = 'running'
       turn_id IN (
           SELECT id FROM conversation_turns
           WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+            AND (handled_by_review_id IS NULL OR handled_by_review_id = '')
             AND state IN ('queued', 'running')
       )
       -- A compaction the agent ran between prompts has no turn; only the dead
@@ -920,7 +921,9 @@ UPDATE conversation_turns
 SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = ?
-WHERE handled_by_session_id = ? AND state IN ('queued', 'running');
+WHERE handled_by_session_id = ?
+  AND (handled_by_review_id IS NULL OR handled_by_review_id = '')
+  AND state IN ('queued', 'running');
 
 -- name: SettleStoppedControllerTurns :exec
 UPDATE conversation_turns
@@ -928,6 +931,7 @@ SET state = 'failed',
     error_message = 'controller ended before the turn completed',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND (handled_by_review_id IS NULL OR handled_by_review_id = '')
   AND (state = 'running' OR (state = 'queued' AND NOT EXISTS (
       SELECT 1 FROM conversations
       JOIN session_interface_transitions AS move
@@ -947,6 +951,7 @@ SET state = CASE WHEN state = 'queued' AND promotion_started_at IS NULL THEN 'ca
     error_message = '',
     completed_at = sqlc.arg(completed_at)
 WHERE handled_by_session_id = sqlc.arg(handled_by_session_id)
+  AND (handled_by_review_id IS NULL OR handled_by_review_id = '')
   AND (state = 'running' OR (state = 'queued' AND NOT EXISTS (
       SELECT 1 FROM conversations
       JOIN session_interface_transitions AS move

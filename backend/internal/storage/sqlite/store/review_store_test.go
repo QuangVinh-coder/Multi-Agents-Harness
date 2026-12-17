@@ -246,6 +246,124 @@ func TestCleanupOwnedReviewControllerWorkSettlesItsTurn(t *testing.T) {
 	}
 }
 
+func TestCleanupOwnedControllerWorkDoesNotSettleReviewTurns(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	setup := func(t *testing.T) (*store.Store, domain.SessionRecord, domain.ConversationRecord, domain.Review, domain.ConversationRecord) {
+		t.Helper()
+		s, session, sessionConv := seededChatConversation(t)
+		if _, err := s.AppendUserMessage(ctx, sessionConv.ID, session.ID, "generation-root", domain.ConversationMessage{
+			ID: "session-msg", Text: "Implement feature", Origin: domain.MessageOriginHuman,
+		}, "session-turn", now); err != nil {
+			t.Fatalf("append session message: %v", err)
+		}
+		if err := s.BindTurnToProvider(ctx, "session-turn", "provider-session-turn", now); err != nil {
+			t.Fatalf("bind session turn: %v", err)
+		}
+		if err := s.UpsertActivity(ctx, sessionConv.ID, "provider-session-turn", domain.ConversationActivity{
+			ID: "session-cmd", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning,
+			Summary: "go test", ProviderItemID: "session-item-1",
+		}, now); err != nil {
+			t.Fatalf("upsert session activity: %v", err)
+		}
+
+		review := domain.Review{
+			ID: "harness-qa-" + string(session.ID) + "-round1", SessionID: session.ID, ProjectID: session.ProjectID,
+			Harness: domain.ReviewerHarness("agy-qa-round1"), CreatedAt: now, UpdatedAt: now,
+		}
+		if err := s.UpsertReview(ctx, review); err != nil {
+			t.Fatalf("upsert review: %v", err)
+		}
+		reviewConv, err := s.CreateReviewConversation(ctx, "review-conv", review.ID, session.ProjectID, session.ID, now)
+		if err != nil {
+			t.Fatalf("create review conversation: %v", err)
+		}
+		if claimed, err := s.ClaimReviewChatController(ctx, review.ID, "provider-review", "review-gen", now); err != nil || !claimed {
+			t.Fatalf("claim review controller: claimed=%v err=%v", claimed, err)
+		}
+		if created, err := s.AppendReviewUserMessage(ctx, reviewConv.ID, session.ID, review.ID, "review-gen", domain.ConversationMessage{
+			ID: "review-msg", Text: "Run QA", Origin: domain.MessageOriginDaemon,
+		}, "review-turn", now); err != nil || !created {
+			t.Fatalf("append review message: created=%v err=%v", created, err)
+		}
+		if err := s.BindTurnToProvider(ctx, "review-turn", "provider-review-turn", now); err != nil {
+			t.Fatalf("bind review turn: %v", err)
+		}
+		if err := s.UpsertActivity(ctx, reviewConv.ID, "provider-review-turn", domain.ConversationActivity{
+			ID: "review-cmd", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning,
+			Summary: "git diff", ProviderItemID: "review-item-1",
+		}, now); err != nil {
+			t.Fatalf("upsert review activity: %v", err)
+		}
+		return s, session, sessionConv, review, reviewConv
+	}
+
+	assertReviewUntouched := func(t *testing.T, s *store.Store, reviewConvID string) {
+		t.Helper()
+		revSnap, err := s.LoadConversationSnapshot(ctx, reviewConvID)
+		if err != nil {
+			t.Fatalf("load review snapshot: %v", err)
+		}
+		if len(revSnap.Turns) != 1 || revSnap.Turns[0].State != domain.TurnStateRunning {
+			t.Fatalf("review turns = %+v, want running turn preserved", revSnap.Turns)
+		}
+		if len(revSnap.Activities) != 1 || revSnap.Activities[0].Status != domain.ActivityStatusRunning {
+			t.Fatalf("review activities = %+v, want running activity preserved", revSnap.Activities)
+		}
+	}
+
+	t.Run("CleanupOwnedControllerWork", func(t *testing.T) {
+		s, session, sessionConv, _, reviewConv := setup(t)
+		owned, err := s.CleanupOwnedControllerWork(ctx, session.ID, sessionConv.ID, "generation-root", now.Add(time.Minute))
+		if err != nil || !owned {
+			t.Fatalf("cleanup owned controller work: owned=%v err=%v", owned, err)
+		}
+		sessSnap, err := s.LoadConversationSnapshot(ctx, sessionConv.ID)
+		if err != nil {
+			t.Fatalf("load session snapshot: %v", err)
+		}
+		if len(sessSnap.Turns) != 1 || sessSnap.Turns[0].State != domain.TurnStateFailed {
+			t.Fatalf("session turns = %+v, want failed", sessSnap.Turns)
+		}
+		if len(sessSnap.Activities) != 1 || sessSnap.Activities[0].Status != domain.ActivityStatusFailed {
+			t.Fatalf("session activities = %+v, want failed", sessSnap.Activities)
+		}
+		assertReviewUntouched(t, s, reviewConv.ID)
+	})
+
+	t.Run("CleanupOwnedControllerWorkForQuit", func(t *testing.T) {
+		s, session, sessionConv, _, reviewConv := setup(t)
+		owned, err := s.CleanupOwnedControllerWorkForQuit(ctx, session.ID, sessionConv.ID, "generation-root", now.Add(time.Minute))
+		if err != nil || !owned {
+			t.Fatalf("cleanup owned controller work for quit: owned=%v err=%v", owned, err)
+		}
+		sessSnap, err := s.LoadConversationSnapshot(ctx, sessionConv.ID)
+		if err != nil {
+			t.Fatalf("load session snapshot: %v", err)
+		}
+		if len(sessSnap.Turns) != 1 || sessSnap.Turns[0].State != domain.TurnStateInterrupted {
+			t.Fatalf("session turns = %+v, want interrupted", sessSnap.Turns)
+		}
+		assertReviewUntouched(t, s, reviewConv.ID)
+	})
+
+	t.Run("SettleOrphanedTurns", func(t *testing.T) {
+		s, session, sessionConv, _, reviewConv := setup(t)
+		if err := s.SettleOrphanedTurns(ctx, session.ID, now.Add(time.Minute)); err != nil {
+			t.Fatalf("settle orphaned turns: %v", err)
+		}
+		sessSnap, err := s.LoadConversationSnapshot(ctx, sessionConv.ID)
+		if err != nil {
+			t.Fatalf("load session snapshot: %v", err)
+		}
+		if len(sessSnap.Turns) != 1 || sessSnap.Turns[0].State != domain.TurnStateFailed {
+			t.Fatalf("session turns = %+v, want failed", sessSnap.Turns)
+		}
+		assertReviewUntouched(t, s, reviewConv.ID)
+	})
+}
+
 func TestInsertReviewRunDuplicatePRSHAMapsToSentinel(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
