@@ -2643,7 +2643,7 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 				}
 			}
 		}
-		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 2*time.Minute); err != nil {
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 30*time.Minute); err != nil {
 			return fmt.Errorf("wait for executor idle before initial exec: %w", err)
 		}
 		var taskPrompt, taskTitle string
@@ -2706,9 +2706,15 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 			}
 		}
 		if convID != "" {
-			return waitForConversationTurnTerminal(ctx, store, convID, prevTurnID, 15*time.Minute)
+			return waitForConversationTurnWithWatchdog(ctx, store, sessionSvc, req.SessionID, convID, prevTurnID, req.WorktreePath, log)
 		}
-		return waitForSessionIdle(ctx, sessionSvc, req.SessionID, 15*time.Minute)
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 60*time.Minute); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fmt.Errorf("executor turn still running after 60m: %w", err)
+			}
+			return err
+		}
+		return nil
 	}
 }
 
@@ -2767,7 +2773,14 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 			"AO_RUN_FILE=" + filepath.Join(tmpDataDir, "running.json"),
 			"HARNESS_DATA_DIR=" + tmpDataDir,
 		}
+		var cleanupDevVars func()
+		if proj, projFound, pErr := store.GetProject(ctx, string(sess.ProjectID)); pErr == nil && projFound && strings.TrimSpace(proj.Path) != "" {
+			cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, req.WorktreePath)
+		}
 		testRes, runErr := harnessloop.RunLintTestWithEnv(ctx, req.WorktreePath, "", realAppCmd, isoEnv, 5*time.Minute, nil)
+		if cleanupDevVars != nil {
+			cleanupDevVars()
+		}
 		if runErr != nil {
 			return fmt.Errorf("daemon real-app test execution failed: %w", runErr)
 		}
@@ -2790,6 +2803,64 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store) func(ctx context.Context
 			return fmt.Errorf("record daemon real-app verification: %w", recErr)
 		}
 		return nil
+	}
+}
+
+// hydrateGitignoredDevVars temporarily copies gitignored .dev.vars files from the project's
+// main repo root into a worktree before running real_app_test_cmd, returning a cleanup closure.
+func hydrateGitignoredDevVars(ctx context.Context, projectRoot, worktreePath string) func() {
+	srcRoot := filepath.Clean(strings.TrimSpace(projectRoot))
+	dstRoot := filepath.Clean(strings.TrimSpace(worktreePath))
+	if srcRoot == "" || dstRoot == "" || strings.EqualFold(srcRoot, dstRoot) {
+		return nil
+	}
+	var created []string
+	_ = filepath.WalkDir(srcRoot, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(srcRoot, p)
+		if relErr != nil || rel == "." {
+			return nil
+		}
+		depth := strings.Count(filepath.ToSlash(rel), "/")
+		if d.IsDir() {
+			name := strings.ToLower(d.Name())
+			if depth >= 3 || name == ".git" || name == "node_modules" || name == "target" || name == "dist" || name == ".wrangler" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.EqualFold(d.Name(), ".dev.vars") {
+			return nil
+		}
+		dstPath := filepath.Join(dstRoot, rel)
+		if _, statErr := os.Stat(dstPath); statErr == nil {
+			return nil
+		}
+		// Only hydrate if the destination path is gitignored in the worktree.
+		if exec.CommandContext(ctx, "git", "-C", dstRoot, "check-ignore", "-q", filepath.ToSlash(rel)).Run() != nil {
+			return nil
+		}
+		if _, parentErr := os.Stat(filepath.Dir(dstPath)); parentErr != nil {
+			return nil
+		}
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return nil
+		}
+		if writeErr := os.WriteFile(dstPath, data, 0o600); writeErr == nil {
+			created = append(created, dstPath)
+		}
+		return nil
+	})
+	if len(created) == 0 {
+		return nil
+	}
+	return func() {
+		for _, p := range created {
+			_ = os.Remove(p)
+		}
 	}
 }
 
@@ -3074,7 +3145,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 		if log != nil {
 			log.Info("harness auto-fix starting", "sessionId", req.SessionID, "stage", req.Stage, "revision", req.Revision)
 		}
-		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 10*time.Minute); err != nil {
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 30*time.Minute); err != nil {
 			return fmt.Errorf("wait for executor idle before send: %w", err)
 		}
 		var convID string
@@ -3085,7 +3156,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 				if turn, turnErr := store.LatestConversationTurn(ctx, convID); turnErr == nil {
 					prevTurnID = turn.ID
 					if !turn.State.Terminal() {
-						if err := waitForConversationTurnTerminal(ctx, store, convID, "", 10*time.Minute); err != nil {
+						if err := waitForConversationTurnTerminal(ctx, store, convID, "", 30*time.Minute); err != nil {
 							return fmt.Errorf("wait for prior executor turn: %w", err)
 						}
 					}
@@ -3117,7 +3188,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 			}
 			b.WriteString("\nRevert or remove all out-of-scope files listed above and keep your changes strictly within Grant scope.")
 		} else {
-			b.WriteString("\nFix all issues within your Grant scope and stop when ready for re-verification.")
+			b.WriteString("\nFix all issues within your Grant scope, wait for all required verification tests to finish, update your report (`ao report --done --note \"<exact pass counts and summary>\"`), and stop when ready for re-verification.")
 		}
 		if log != nil {
 			log.Info("harness auto-fix sending prompt", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)
@@ -3129,7 +3200,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 			if log != nil {
 				log.Info("harness auto-fix waiting for chat turn", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)
 			}
-			if err := waitForConversationTurnTerminal(ctx, store, convID, prevTurnID, 10*time.Minute); err != nil {
+			if err := waitForConversationTurnWithWatchdog(ctx, store, sessionSvc, req.SessionID, convID, prevTurnID, req.WorktreePath, log); err != nil {
 				return err
 			}
 			if log != nil {
@@ -3143,7 +3214,10 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 			return ctx.Err()
 		case <-time.After(500 * time.Millisecond):
 		}
-		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 10*time.Minute); err != nil {
+		if err := waitForSessionIdle(ctx, sessionSvc, req.SessionID, 60*time.Minute); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fmt.Errorf("executor turn still running after 60m: %w", err)
+			}
 			return err
 		}
 		if log != nil {
@@ -3151,6 +3225,63 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 		}
 		return nil
 	}
+}
+
+func waitForConversationTurnWithWatchdog(
+	ctx context.Context,
+	store *sqlite.Store,
+	sessionSvc controllers.SessionService,
+	sid domain.SessionID,
+	convID, prevTurnID, worktreePath string,
+	log *slog.Logger,
+) error {
+	var prevToken string
+	return harnessloop.WaitWithLivenessWatchdog(
+		ctx,
+		harnessloop.DefaultLivenessConfig(),
+		func(checkCtx context.Context) (bool, error) {
+			turn, err := store.LatestConversationTurn(checkCtx, convID)
+			if err == nil && (prevTurnID == "" || turn.ID != prevTurnID) && turn.State.Terminal() {
+				if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+					return true, errors.Errorf("executor fix turn ended in state %s", turn.State)
+				}
+				return true, nil
+			}
+			return false, nil
+		},
+		func(probeCtx context.Context) harnessloop.LivenessProbeResult {
+			var parts []string
+			if turn, err := store.LatestConversationTurn(probeCtx, convID); err == nil {
+				parts = append(parts, turn.ID, string(turn.State))
+			}
+			if convSnap, err := store.LoadConversationSnapshot(probeCtx, convID); err == nil {
+				parts = append(parts, fmt.Sprintf("msgs=%d:acts=%d:upd=%d", len(convSnap.Messages), len(convSnap.Activities), convSnap.Conversation.UpdatedAt.Unix()))
+			}
+			if sessionSvc != nil {
+				if sess, err := sessionSvc.Get(probeCtx, sid); err == nil {
+					parts = append(parts, fmt.Sprintf("act=%s:%d", sess.Activity.State, sess.Activity.LastActivityAt.Unix()))
+				}
+			}
+			token := strings.Join(parts, "|")
+			activeChild := false
+			if token == "" || token == prevToken {
+				activeChild = harnessloop.HasActiveWorktreeProcess(probeCtx, worktreePath)
+			}
+			prevToken = token
+			return harnessloop.LivenessProbeResult{
+				ProgressToken: token,
+				ActiveChild:   activeChild,
+			}
+		},
+		func(quietFor time.Duration) {
+			if log != nil {
+				log.Warn("harness liveness watchdog: executor quiet with no active child process",
+					"sessionId", sid,
+					"quietFor", quietFor.Round(time.Second).String(),
+				)
+			}
+		},
+	)
 }
 
 func waitForConversationTurnTerminal(ctx context.Context, store *sqlite.Store, convID, prevTurnID string, maxWait time.Duration) error {
@@ -3528,6 +3659,23 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 			reportSummary = strings.TrimSpace(latest.Note)
 			if reportSummary == "" {
 				reportSummary = strings.TrimSpace(latest.Message)
+			}
+		}
+		if conv, convErr := store.ConversationForSession(ctx, req.SessionID); convErr == nil {
+			if convSnap, snapErr := store.LoadConversationSnapshot(ctx, conv.ID); snapErr == nil {
+				for i := len(convSnap.Messages) - 1; i >= 0; i-- {
+					if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
+						latestChat := strings.TrimSpace(convSnap.Messages[i].Text)
+						if len(latestChat) > 2500 {
+							latestChat = latestChat[len(latestChat)-2500:]
+						}
+						if reportSummary != "" {
+							reportSummary += "\n\n"
+						}
+						reportSummary += "Latest Executor Chat Update:\n" + latestChat
+						break
+					}
+				}
 			}
 		}
 		if revSnap, revErr := store.GetHarnessReviewSnapshot(ctx, req.SessionID); revErr == nil {

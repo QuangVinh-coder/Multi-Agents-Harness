@@ -1781,6 +1781,7 @@ func IsTransientHarnessError(err error) bool {
 		"outside grant",
 		"outside integration grant",
 		"escalation",
+		"executor turn still running",
 		"cutoff",
 		"context canceled",
 		"cancelled",
