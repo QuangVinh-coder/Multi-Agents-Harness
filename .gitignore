@@ -94,8 +94,6 @@ frontend/cloudflared/
 !.agents/skills/ao-desktop-dev/**
 !.agents/skills/bug-triage/
 !.agents/skills/bug-triage/**
-!.agents/skills/pr-description/
-!.agents/skills/pr-description/**
 !.agents/skills/agent-orchestrate/
 .agents/skills/agent-orchestrate/*
 !.agents/skills/agent-orchestrate/SKILL.md
@@ -126,3 +124,7 @@ pnpm-lock.yaml
 
 /frontend/wake-helper/
 /frontend/dictation-helper/
+
+# Local harness dev binary & audit notes
+/ao-spike.exe
+/Latest_Task/
