@@ -27,6 +27,7 @@ type ImportOptions = {
     settings: UpdateSettings,
   ) => Promise<{ settings: UpdateSettings; cleared: boolean }>;
   isPackaged?: boolean;
+  appUpdateYml?: string | null;
   rolloutReady?: boolean;
   version?: string;
 };
@@ -86,13 +87,26 @@ function createAutoUpdaterMock(): AutoUpdaterMock {
 // module can still land while its directory is being removed, so the removal
 // retries rather than failing the run on ENOTEMPTY.
 let stateDir = "";
+let defaultResourcesDir = "";
 const hostPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const hostResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
 beforeEach(() => {
   Object.defineProperty(process, "platform", { value: "linux" });
   stateDir = mkdtempSync(nodePath.join(os.tmpdir(), "ao-updater-state-"));
+  defaultResourcesDir = mkdtempSync(nodePath.join(os.tmpdir(), "ao-updater-resources-"));
+  writeFileSync(
+    nodePath.join(defaultResourcesDir, "app-update.yml"),
+    "provider: github\nowner: test-org\nrepo: test-app\n",
+  );
+  Object.defineProperty(process, "resourcesPath", { configurable: true, value: defaultResourcesDir });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
 });
 afterEach(() => {
   Object.defineProperty(process, "platform", hostPlatform);
+  if (hostResourcesPath) Object.defineProperty(process, "resourcesPath", hostResourcesPath);
+  else Reflect.deleteProperty(process, "resourcesPath");
+  vi.unstubAllGlobals();
+  rmSync(defaultResourcesDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
   rmSync(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 });
 });
 
@@ -335,6 +349,12 @@ async function importAutoUpdater(
   options: ImportOptions = {},
 ) {
   vi.resetModules();
+  if (options.appUpdateYml !== undefined) {
+    const ymlPath = nodePath.join(defaultResourcesDir, "app-update.yml");
+    if (options.appUpdateYml === null) rmSync(ymlPath, { force: true });
+    else writeFileSync(ymlPath, options.appUpdateYml);
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: defaultResourcesDir });
+  }
   const updaterEvents = new Map<string, UpdaterEventHandler>();
   const autoUpdater = createAutoUpdaterMock();
   const powerMonitor = new EventEmitter();
@@ -5650,4 +5670,92 @@ it("keeps expected update outages out of handled captures and reports genuine fa
     module.reportUpdateFailure(new Error("Update check timed out. The update service did not respond in time. Try again."), "check");
     expect(sink).toHaveBeenCalledTimes(3);
   } finally { resetMainErrorCaptureForTests(); }
+});
+
+describe("unconfigured custom build fail-closed", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it.each([
+    ["missing app-update.yml", null],
+    ["disabled app-update.yml", "disabled: true\nowner:\nrepo:\nupdaterCacheDirName: agent-orchestrator-updater\n"],
+    ["empty quoted owner/repo", 'provider: github\nowner: ""\nrepo: ""\n'],
+  ] as const)("fails closed without scheduling or contacting GitHub when packaged with %s", async (_label, appUpdateYml) => {
+    vi.useFakeTimers();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { module, autoUpdater, statusMessages } = await importAutoUpdater(
+      { enabled: true, channel: "latest", nightlyAck: false, feature: null },
+      { isPackaged: true, appUpdateYml },
+    );
+
+    await module.startAutoUpdates(stateDir);
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await module.setUpdateSettings(stateDir, { enabled: true, channel: "nightly", nightlyAck: true, feature: null });
+    expect(setIntervalSpy).not.toHaveBeenCalled();
+
+    await module.checkForUpdatesNow(stateDir, { requestId: "req-disabled" });
+    expect(autoUpdater.checkForUpdates).not.toHaveBeenCalled();
+    expect(autoUpdater.setFeedURL).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(module.getUpdateStatus()).toMatchObject({
+      state: "unsupported",
+      message: "Automatic updates are disabled in this custom build.",
+      requestId: "req-disabled",
+    });
+    expect(statusMessages().at(-1)?.payload).toMatchObject({
+      state: "unsupported",
+      message: "Automatic updates are disabled in this custom build.",
+      requestId: "req-disabled",
+    });
+
+    await module.returnToHome(stateDir, "req-return");
+    expect(module.getUpdateStatus()).toMatchObject({
+      state: "unsupported",
+      message: "Automatic updates are disabled in this custom build.",
+      requestId: "req-return",
+    });
+
+    await module.downloadUpdateNow("req-download");
+    expect(autoUpdater.downloadUpdate).not.toHaveBeenCalled();
+    expect(module.getUpdateStatus()).toMatchObject({
+      state: "unsupported",
+      message: "Automatic updates are disabled in this custom build.",
+      requestId: "req-download",
+    });
+
+    expect(module.unsupportedUpdateReason()).toBe("Automatic updates are disabled in this custom build.");
+    await expect(module.quitAndInstallUpdate("1.2.3")).resolves.toBeUndefined();
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves normal checks when app-update.yml has an explicit owner/repo", async () => {
+    const { module, autoUpdater } = await importAutoUpdater(
+      { enabled: true, channel: "latest", nightlyAck: false, feature: null },
+      {
+        isPackaged: true,
+        appUpdateYml: "provider: github\nowner: custom-org\nrepo: custom-harness\n",
+      },
+    );
+
+    expect(module.unsupportedUpdateReason()).toBeUndefined();
+    await module.checkForUpdatesNow(stateDir);
+
+    expect(autoUpdater.setFeedURL).toHaveBeenCalledWith(expect.objectContaining({
+      owner: "custom-org",
+      repo: "custom-harness",
+    }));
+    expect(autoUpdater.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(autoUpdater.setFeedURL.mock.calls)).not.toContain("Untrivial-ai");
+  });
 });

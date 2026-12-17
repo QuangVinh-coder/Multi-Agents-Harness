@@ -20,18 +20,21 @@
 4. **Dọn dẹp & Đồng bộ Tài liệu Markdown / Rules / Skills (`done`, `2026-12-17`):**
    - Đã xóa 187 file Markdown thừa từ upstream (Nhóm 2 + Nhóm 3), dọn `agents/` và `Tools/`, đưa `/ao-spike.exe` và `/Latest_Task/` vào `.gitignore`.
    - Đã đồng bộ `AGENTS.md`, `README.md`, 3 Harness rules, 4 Harness skills, `task_plan.md` và bổ sung `backend/internal/skillassets/using-ao/commands/harness-review.md`.
+5. **Chặng B — Vá lỗi P1 va chạm song song `real_app_test_cmd` cùng dự án (`done`, commit `a9f7ff3`):**
+   - Bối cảnh: [progress.md](progress.md#L479) (khi `Full Auto` chạy song song 2 worktree cùng `projectID` dễ tranh chấp port cố định và thư mục persist dùng chung).
+   - Đã thêm mutex khóa tuần tự theo `projectID` trong `buildHarnessVerifyQARealAppFn` (`backend/internal/daemon/daemon.go`), báo lỗi tường minh theo trạng thái `TimedOut` / bị kill / exit code, và hỗ trợ dự án non-web khi khai báo rõ `real_app_test_cmd`.
 
 ---
 
 ## 2. Hạng mục tiếp theo (Active Backlog)
 
-### Chặng A — Dọn & tùy biến CodeBase theo `CodeBase_Audit.md` (`pending` · Phiên riêng)
-- **Mục tiêu:** Rà soát 9,564 file `OLD` non-Markdown từ upstream (như `packages/mobile/`, `frontend/src/docs/`, `docs/screenshots/`, `docs/pr-evidence/`, `contracts/cloud/`, `frontend/native/`, `.github/workflows/`, và các adapter không dùng) để giữ gọn đúng phạm vi sản phẩm `Multi-Agents-Harness`.
-- **Ghi chú:** Sau khi chốt cắt/giữ CodeBase, quay lại rà soát đồng bộ lần cuối `session_manager/prompt.go`, `manager.go`, `skillassets/using-ao/` và `AGENTS.md`.
-
-### Chặng B — Vá lỗi P1 va chạm song song `real_app_test_cmd` cùng dự án (`pending`)
-- **Bối cảnh:** Ghi nhận trong [progress.md](progress.md#L479): khi `Full Auto` chạy `buildHarnessVerifyQARealAppFn` song song trên 2 worktree cùng `projectID`, 2 lệnh `real_app_test_cmd` có thể tranh chấp port cố định và thư mục persist dùng chung.
-- **Hướng xử lý:** Thêm mutex tuần tự theo `projectID` trong `buildHarnessVerifyQARealAppFn` (`backend/internal/daemon/daemon.go`) kèm unit/integration test hồi quy chứng minh 2 lượt `real_app_test_cmd` cùng dự án không chạy đè nhau.
+### Chặng A — Dọn & tùy biến CodeBase (`in_progress`)
+- **Mục tiêu:** Rà soát và tinh gọn các file thừa từ upstream, cắt các đường kết nối/telemetry upstream không mong muốn và đồng bộ kiến trúc/quy tắc đúng phạm vi sản phẩm `Multi-Agents-Harness`.
+- **Đã hoàn thành:**
+  - **Commit `f3c578e`:** Xóa 205 file thừa từ upstream (`frontend/src/docs/`, `docs/{screenshots,pr-evidence,assets,research/assets,performance}`, `integrations/grok-bot/`, `context7.json`, `deploy-docs.yml`, `.claude/`, 10 ảnh promo) và sửa 10 liên kết hỏng.
+  - **Commit `a9f7ff3`:** Xóa 2,016 file mobile/legacy từ upstream (`packages/mobile/`, `packages/ao*`, `experiments/`, workflow/script mobile) trong khi giữ lại `product-ui`/`shared`/`cloud-client`, đồng thời đồng bộ UI Phân vai / MCP và danh mục LAN/access.
+  - **Batch 2 (`B+`):** Đồng bộ `session_manager/prompt.go` (mô hình Harness 4 vai trò + 3 công cụ MCP chỉ đọc + gỡ prompt `Orchestrator Cloud`), chuẩn hóa license `frontend/package.json` sang `Apache-2.0`, xóa trắng 4 Sentry DSN của upstream, và tắt fallback auto-update mặc định về upstream (`Untrivial-ai/agent-orchestrator`) trừ khi đặt tường minh `AO_RELEASE_REPO`. (Ghi chú: hạng mục UI/API mở khóa `escalationLocked` được hoãn do Owner dự kiến thiết kế lại luồng này.)
+- **Phạm vi tùy chọn còn lại:** Bổ sung quy tắc nghiệp vụ tùy biến (`CheckRoleIndependence`, UI `fallbacks[]` cho QA, chuyển nóng model cho Orchestrator) và cắt gọn sâu hơn AO Cloud / Connect Mobile / các adapter không dùng nếu cần.
 
 ### Chặng C — `M2-Slice-2`: Xoay tài khoản tự động khi quota ≤ 5% (`pending`)
 - **Mục tiêu:** Theo dõi hạn mức mỗi 5 phút và xoay tài khoản Codex ở ngưỡng `≤ 5%` theo thứ tự ưu tiên; giữ `ProviderAgy` tắt mặc định theo `POL-02` cho tới khi xác minh đường CLI chính thức không chạm token file.

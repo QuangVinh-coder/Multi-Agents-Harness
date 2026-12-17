@@ -1,9 +1,9 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { app, dialog, shell, type BaseWindow, type MessageBoxOptions } from "electron";
 import semver from "semver";
 
-const FLOOR_URL =
-  "https://raw.githubusercontent.com/Untrivial-ai/agent-orchestrator/main/desktop-version-floor.json";
-
+const VALID_REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 const FETCH_TIMEOUT_MS = 10_000;
 
 type Floor = {
@@ -12,8 +12,27 @@ type Floor = {
   downloadUrl?: string;
 };
 
-const DEFAULT_DOWNLOAD_URL =
-  "https://github.com/Untrivial-ai/agent-orchestrator/releases/latest";
+function parseRepoSegment(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || !VALID_REPO_SEGMENT.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function readConfiguredReleaseRepo(): { owner: string; repo: string } | null {
+  if (!app.isPackaged || !process.resourcesPath) return null;
+  try {
+    const yml = readFileSync(path.join(process.resourcesPath, "app-update.yml"), "utf8");
+    if (/^disabled:\s*true\s*$/im.test(yml)) return null;
+    const owner = parseRepoSegment(/^owner:\s*(.*)$/m.exec(yml)?.[1]);
+    const repo = parseRepoSegment(/^repo:\s*(.*)$/m.exec(yml)?.[1]);
+    return owner && repo ? { owner, repo } : null;
+  } catch {
+    return null;
+  }
+}
 
 function usableVersion(v: string | null | undefined): string | null {
   const trimmed = v?.trim();
@@ -65,10 +84,13 @@ async function requireUpdate(options: FloorOptions, running: string, minVersion:
 }
 
 export async function checkDesktopVersionFloor(options: FloorOptions = {}): Promise<void> {
-  if (!app.isPackaged) return;
+  const releaseRepo = readConfiguredReleaseRepo();
+  if (!releaseRepo) return;
+  const floorUrl = `https://raw.githubusercontent.com/${releaseRepo.owner}/${releaseRepo.repo}/main/desktop-version-floor.json`;
+  const defaultDownloadUrl = `https://github.com/${releaseRepo.owner}/${releaseRepo.repo}/releases/latest`;
   let floor: Floor;
   try {
-    const response = await fetch(FLOOR_URL, {
+    const response = await fetch(floorUrl, {
       cache: "no-store",
       headers: {
         "User-Agent": `ao-desktop/${app.getVersion()}`,
@@ -83,8 +105,8 @@ export async function checkDesktopVersionFloor(options: FloorOptions = {}): Prom
   }
 
   const running = app.getVersion();
-  const rawUrl = floor.downloadUrl || DEFAULT_DOWNLOAD_URL;
-  const downloadUrl = rawUrl.startsWith("https://github.com/") ? rawUrl : DEFAULT_DOWNLOAD_URL;
+  const rawUrl = floor.downloadUrl || defaultDownloadUrl;
+  const downloadUrl = rawUrl.startsWith("https://github.com/") ? rawUrl : defaultDownloadUrl;
   const minVersion = usableVersion(floor.min);
   const latestVersion = usableVersion(floor.latest);
 

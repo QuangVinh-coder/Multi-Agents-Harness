@@ -5,31 +5,32 @@ import type { UpdateSettings } from "./update-settings";
 
 const GITHUB_API = "https://api.github.com";
 
-// Default when the baked app-update.yml cannot be read (dev, or a malformed
-// bundle). Matches forge.config.ts DEFAULT_RELEASE_REPO.
-const DEFAULT_REPO = { owner: "Untrivial-ai", repo: "agent-orchestrator" } as const;
+const VALID_REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
+function parseRepoSegment(raw: string | undefined): string | undefined {
+	if (!raw) return undefined;
+	const trimmed = raw.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+	if (!trimmed || trimmed === "." || trimmed === ".." || !VALID_REPO_SEGMENT.test(trimmed)) {
+		return undefined;
+	}
+	return trimmed;
+}
 
 // Resolve the GitHub repo the app updates from by reading the same bundled
 // app-update.yml that electron-updater uses. Both are baked from AO_RELEASE_REPO
-// at build time, so this keeps the feature list and the updater on the SAME repo
-// (a fork build lists that fork's feature releases, not Untrivial-ai's). The
-// list and the updater must never diverge, or the picker would offer builds
-// the updater cannot install.
-let cachedRepo: { owner: string; repo: string } | undefined;
-function resolveRepo(): { owner: string; repo: string } {
-	if (cachedRepo) return cachedRepo;
-	cachedRepo = { ...DEFAULT_REPO };
+// at build time, so the feature list and updater always target the same repo.
+// Unconfigured/dev/disabled builds return null and never query upstream GitHub.
+function resolveRepo(): { owner: string; repo: string } | null {
+	if (!app.isPackaged || !process.resourcesPath) return null;
 	try {
-		if (app.isPackaged) {
-			const yml = readFileSync(path.join(process.resourcesPath, "app-update.yml"), "utf8");
-			const owner = /^owner:\s*(.+)$/m.exec(yml)?.[1]?.trim();
-			const repo = /^repo:\s*(.+)$/m.exec(yml)?.[1]?.trim();
-			if (owner && repo) cachedRepo = { owner, repo };
-		}
+		const yml = readFileSync(path.join(process.resourcesPath, "app-update.yml"), "utf8");
+		if (/^disabled:\s*true\s*$/im.test(yml)) return null;
+		const owner = parseRepoSegment(/^owner:\s*(.*)$/m.exec(yml)?.[1]);
+		const repo = parseRepoSegment(/^repo:\s*(.*)$/m.exec(yml)?.[1]);
+		return owner && repo ? { owner, repo } : null;
 	} catch {
-		// Keep the default on any read/parse failure.
+		return null;
 	}
-	return cachedRepo;
 }
 
 // Marker embedded in feature-build release bodies by the CI workflow.
@@ -112,9 +113,9 @@ async function fetchJson<T>(url: string): Promise<T> {
 	return res.json() as Promise<T>;
 }
 
-async function isPrOpen(pr: number): Promise<boolean> {
+async function isPrOpen(pr: number, repoConfig: { owner: string; repo: string }): Promise<boolean> {
 	try {
-		const { owner, repo } = resolveRepo();
+		const { owner, repo } = repoConfig;
 		const data = await fetchJson<{ state: string }>(`${GITHUB_API}/repos/${owner}/${repo}/pulls/${pr}`);
 		return data.state === "open";
 	} catch {
@@ -134,8 +135,8 @@ async function isPrOpen(pr: number): Promise<boolean> {
  * build per PR, newest-first. THROWS on a releases-fetch failure so callers can
  * tell "no live builds" apart from "could not reach GitHub".
  */
-async function collectFeatureBuilds(): Promise<FeatureBuild[]> {
-	const { owner, repo } = resolveRepo();
+async function collectFeatureBuilds(repoConfig: { owner: string; repo: string }): Promise<FeatureBuild[]> {
+	const { owner, repo } = repoConfig;
 	// Fetch up to 100 releases; feature builds are always recent so this is plenty.
 	const releases = await fetchJson<GitHubRelease[]>(`${GITHUB_API}/repos/${owner}/${repo}/releases?per_page=100`);
 
@@ -174,7 +175,7 @@ async function collectFeatureBuilds(): Promise<FeatureBuild[]> {
 	const openMap = new Map<number, boolean>();
 	await Promise.all(
 		uniquePrs.map(async (pr) => {
-			openMap.set(pr, await isPrOpen(pr));
+			openMap.set(pr, await isPrOpen(pr, repoConfig));
 		}),
 	);
 
@@ -201,8 +202,10 @@ async function collectFeatureBuilds(): Promise<FeatureBuild[]> {
  * for the filter/group semantics.
  */
 export async function listFeatureBuilds(): Promise<FeatureBuild[]> {
+	const repoConfig = resolveRepo();
+	if (!repoConfig) return [];
 	try {
-		return await collectFeatureBuilds();
+		return await collectFeatureBuilds(repoConfig);
 	} catch (err) {
 		console.warn("[feature-builds] failed to list feature builds:", err);
 		return [];
@@ -220,9 +223,11 @@ export async function reconcileFeaturePin(
 	settings: UpdateSettings,
 ): Promise<{ settings: UpdateSettings; cleared: boolean }> {
 	if (!settings.feature) return { settings, cleared: false };
+	const repoConfig = resolveRepo();
+	if (!repoConfig) return { settings, cleared: false };
 	let builds: FeatureBuild[];
 	try {
-		builds = await collectFeatureBuilds();
+		builds = await collectFeatureBuilds(repoConfig);
 	} catch {
 		return { settings, cleared: false };
 	}

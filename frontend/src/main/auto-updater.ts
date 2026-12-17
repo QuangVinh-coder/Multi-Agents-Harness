@@ -871,20 +871,42 @@ function broadcastCompletedCheck(
 // yaml dependency, and a parse miss just means "no info", never an error state
 // (see issue #2270 for why this path must not broadcast errors).
 
-/** Owner/repo from the bundled app-update.yml; undefined in dev or on any failure. */
+const VALID_UPDATE_REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
+
+function parseAppUpdateRepoSegment(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim().replace(/^(['"])(.*)\1$/, "$2").trim();
+  if (!trimmed || trimmed === "." || trimmed === ".." || !VALID_UPDATE_REPO_SEGMENT.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+/** Owner/repo from the bundled app-update.yml; undefined in dev, when disabled, or on any failure. */
 function readAppUpdateYml(): { owner: string; repo: string } | undefined {
-  if (!app.isPackaged) return undefined;
+  if (!app.isPackaged || !process.resourcesPath) return undefined;
   try {
     const yml = readFileSync(
       path.join(process.resourcesPath, "app-update.yml"),
       "utf8",
     );
-    const owner = /^owner:\s*(.+)$/m.exec(yml)?.[1]?.trim();
-    const repo = /^repo:\s*(.+)$/m.exec(yml)?.[1]?.trim();
+    if (/^disabled:\s*true\s*$/im.test(yml)) return undefined;
+    const owner = parseAppUpdateRepoSegment(/^owner:\s*(.*)$/m.exec(yml)?.[1]);
+    const repo = parseAppUpdateRepoSegment(/^repo:\s*(.*)$/m.exec(yml)?.[1]);
     return owner && repo ? { owner, repo } : undefined;
   } catch {
     return undefined;
   }
+}
+
+export function unsupportedUpdateReason(): string | undefined {
+  if (!app.isPackaged) {
+    return "Updates are only available in the installed app.";
+  }
+  if (!readAppUpdateYml()) {
+    return "Automatic updates are disabled in this custom build.";
+  }
+  return undefined;
 }
 
 interface GitHubReleaseSummary {
@@ -2653,6 +2675,10 @@ function reconcileAutomaticUpdateSchedule(
   stateDir: string,
   settings: UpdateSettings,
 ): void {
+  if (unsupportedUpdateReason()) {
+    stopPeriodicAutomaticUpdateCheck();
+    return;
+  }
   schedulePeriodicAutomaticUpdateCheck(
     stateDir,
     automaticUpdateCheckInterval(settings),
@@ -2662,6 +2688,7 @@ function reconcileAutomaticUpdateSchedule(
 async function requestAutomaticUpdateCheck(
   stateDir: string,
 ): Promise<number | undefined> {
+  if (unsupportedUpdateReason()) return undefined;
   // This preflight must run before the queue and the in-flight guard: a lost
   // native stage can leave a manual install pending ahead of every check.
   discardLostNativeStaging();
@@ -2677,9 +2704,15 @@ async function requestAutomaticUpdateCheck(
 // startAutoUpdates configures electron-updater from the user's ~/.ao settings.
 // Channel controls discovery; enabled controls whether a discovered build is
 // downloaded automatically. Both preferences come from update-settings.
-// Caller guards on app.isPackaged.
+// Fails closed unless the packaged build includes a configured app-update.yml.
 export async function startAutoUpdates(stateDir: string): Promise<void> {
   escalationStateDir = stateDir;
+  const unsupportedReason = unsupportedUpdateReason();
+  if (unsupportedReason) {
+    stopPeriodicAutomaticUpdateCheck();
+    recordUpdateDiagnostic("automatic-updates-disabled", { reason: unsupportedReason });
+    return;
+  }
   restoreStagedBuild(stateDir);
   recordUpdateDiagnostic("automatic-updates-started", { stagedVersion, stagedAtMs });
   startRetirementPollTimer(stateDir);
@@ -2738,7 +2771,8 @@ export async function checkForUpdatesNow(
   wireUpdaterEvents();
   // Asking again IS the explicit retry the exhausted message points at.
   forgetInstallRejections();
-	if (!app.isPackaged) {
+  const unsupportedReason = unsupportedUpdateReason();
+  if (unsupportedReason) {
     emitUpdateOutcome({
       event: "ao.renderer.update_unsupported",
       phase: activeUpdaterPhase,
@@ -2747,7 +2781,7 @@ export async function checkForUpdatesNow(
     });
     broadcast({
       state: "unsupported",
-      message: "Updates are only available in the installed app.",
+      message: unsupportedReason,
       requestId: options.requestId,
     });
     return;
@@ -2845,7 +2879,8 @@ export async function returnToHome(
 ): Promise<void> {
   escalationStateDir = stateDir;
   wireUpdaterEvents();
-  if (!app.isPackaged) {
+  const unsupportedReason = unsupportedUpdateReason();
+  if (unsupportedReason) {
     emitUpdateOutcome({
       event: "ao.renderer.update_unsupported",
       phase: activeUpdaterPhase,
@@ -2854,7 +2889,7 @@ export async function returnToHome(
     });
     broadcast({
       state: "unsupported",
-      message: "Updates are only available in the installed app.",
+      message: unsupportedReason,
       requestId,
     });
     return;
@@ -2910,7 +2945,8 @@ export async function downloadUpdateNow(requestId?: string): Promise<void> {
   const version = lastStatus.version;
   wireUpdaterEvents();
   forgetInstallRejections();
-	if (!app.isPackaged) {
+  const unsupportedReason = unsupportedUpdateReason();
+  if (unsupportedReason) {
     emitUpdateOutcome({
       event: "ao.renderer.update_unsupported",
       phase: activeUpdaterPhase,
@@ -2919,7 +2955,7 @@ export async function downloadUpdateNow(requestId?: string): Promise<void> {
     });
     broadcast({
       state: "unsupported",
-      message: "Updates are only available in the installed app.",
+      message: unsupportedReason,
       requestId,
     });
     return;
@@ -3078,7 +3114,7 @@ export async function quitAndInstallUpdate(confirmedVersion?: string): Promise<U
   if (confirmedVersion !== undefined && (typeof confirmedVersion !== "string" || !confirmedVersion.trim())) {
     throw new Error("A valid confirmed update version is required.");
   }
-  if (!app.isPackaged) return;
+  if (unsupportedUpdateReason()) return;
   if (awaitingStagedReplacement) {
     throw new Error("Check for updates and download an update before restarting to install.");
   }

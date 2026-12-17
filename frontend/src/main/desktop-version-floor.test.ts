@@ -1,19 +1,43 @@
 // @vitest-environment node
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const hostResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+
 describe("checkDesktopVersionFloor", () => {
+  const tempDirs: string[] = [];
+
   afterEach(() => {
+    if (hostResourcesPath) Object.defineProperty(process, "resourcesPath", hostResourcesPath);
+    else Reflect.deleteProperty(process, "resourcesPath");
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
     vi.resetModules();
   });
 
   async function importModule(options: {
     isPackaged?: boolean;
+    appUpdateYml?: string | null;
     version?: string;
     floor?: { min?: string; latest?: string; downloadUrl?: string };
     fetchError?: boolean;
     fetchStatus?: number;
   } = {}) {
+    const resourcesDir = mkdtempSync(path.join(os.tmpdir(), "ao-version-floor-"));
+    tempDirs.push(resourcesDir);
+    const ymlContent = options.appUpdateYml === undefined
+      ? "provider: github\nowner: test-org\nrepo: test-harness\n"
+      : options.appUpdateYml;
+    if (ymlContent !== null) {
+      writeFileSync(path.join(resourcesDir, "app-update.yml"), ymlContent);
+    }
+    Object.defineProperty(process, "resourcesPath", { configurable: true, value: resourcesDir });
+
     const dialog = { showMessageBox: vi.fn(() => Promise.resolve({ response: 1 })) };
     const shellMock = { openExternal: vi.fn(() => Promise.resolve()) };
     const quit = vi.fn();
@@ -45,6 +69,39 @@ describe("checkDesktopVersionFloor", () => {
     const { mod, fetchMock } = await importModule({ isPackaged: false });
     await mod.checkDesktopVersionFloor();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["missing app-update.yml", null],
+    ["disabled app-update.yml", "disabled: true\nowner:\nrepo:\nupdaterCacheDirName: agent-orchestrator-updater\n"],
+    ["empty quoted owner/repo", 'provider: github\nowner: ""\nrepo: ""\n'],
+  ] as const)("does nothing without calling fetch when packaged with %s", async (_label, appUpdateYml) => {
+    const { mod, dialog, quit, fetchMock } = await importModule({
+      isPackaged: true,
+      appUpdateYml,
+      version: "0.12.12",
+      floor: { min: "9.9.9" },
+    });
+    await mod.checkDesktopVersionFloor();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+    expect(quit).not.toHaveBeenCalled();
+  });
+
+  it("derives floor URL and default download URL from configured app-update.yml", async () => {
+    const { mod, dialog, shellMock, quit, fetchMock } = await importModule({
+      appUpdateYml: "provider: github\nowner: custom-org\nrepo: custom-harness\n",
+      version: "0.12.12",
+      floor: { min: "0.12.13" },
+    });
+    dialog.showMessageBox.mockResolvedValue({ response: 0 });
+    await mod.checkDesktopVersionFloor();
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://raw.githubusercontent.com/custom-org/custom-harness/main/desktop-version-floor.json",
+      expect.any(Object),
+    );
+    expect(shellMock.openExternal).toHaveBeenCalledWith("https://github.com/custom-org/custom-harness/releases/latest");
+    expect(quit).toHaveBeenCalled();
   });
 
   it("does nothing when floor is empty", async () => {
@@ -131,11 +188,11 @@ describe("checkDesktopVersionFloor", () => {
   it("opens the download URL when user clicks Download on required update", async () => {
     const { mod, dialog, shellMock, quit } = await importModule({
       version: "0.12.12",
-      floor: { min: "0.12.13", downloadUrl: "https://github.com/Untrivial-ai/agent-orchestrator/releases/tag/v0.12.13" },
+      floor: { min: "0.12.13", downloadUrl: "https://github.com/test-org/test-harness/releases/tag/v0.12.13" },
     });
     dialog.showMessageBox.mockResolvedValue({ response: 0 });
     await mod.checkDesktopVersionFloor();
-    expect(shellMock.openExternal).toHaveBeenCalledWith("https://github.com/Untrivial-ai/agent-orchestrator/releases/tag/v0.12.13");
+    expect(shellMock.openExternal).toHaveBeenCalledWith("https://github.com/test-org/test-harness/releases/tag/v0.12.13");
     expect(quit).toHaveBeenCalled();
   });
 

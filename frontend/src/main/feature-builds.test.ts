@@ -1,12 +1,44 @@
 // @vitest-environment node
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { listFeatureBuilds, parseFeatureBuild, reconcileFeaturePin } from "./feature-builds";
 import type { UpdateSettings } from "./update-settings";
 
-// Mock the electron module so `app.getVersion()` works outside Electron.
-vi.mock("electron", () => ({
-	app: { getVersion: () => "0.2.0" },
+// Mock the electron module so `app.getVersion()` and `app.isPackaged` work outside Electron.
+const electronApp = vi.hoisted(() => ({
+	isPackaged: true,
+	getVersion: () => "0.2.0",
 }));
+vi.mock("electron", () => ({
+	app: electronApp,
+}));
+
+const hostResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+let resourcesDir = "";
+
+function setAppUpdateYml(content: string | null): void {
+	const ymlPath = path.join(resourcesDir, "app-update.yml");
+	if (content === null) {
+		rmSync(ymlPath, { force: true });
+		return;
+	}
+	writeFileSync(ymlPath, content);
+}
+
+beforeEach(() => {
+	electronApp.isPackaged = true;
+	resourcesDir = mkdtempSync(path.join(os.tmpdir(), "ao-feature-builds-"));
+	setAppUpdateYml("provider: github\nowner: test-org\nrepo: test-harness\n");
+	Object.defineProperty(process, "resourcesPath", { configurable: true, value: resourcesDir });
+});
+
+afterEach(() => {
+	if (hostResourcesPath) Object.defineProperty(process, "resourcesPath", hostResourcesPath);
+	else Reflect.deleteProperty(process, "resourcesPath");
+	rmSync(resourcesDir, { recursive: true, force: true });
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -297,6 +329,28 @@ describe("listFeatureBuilds", () => {
 		await listFeatureBuilds();
 		const pullsCalls = (fetchMock.mock.calls as [string][]).filter(([url]) => String(url).includes("/pulls/"));
 		expect(pullsCalls).toHaveLength(1);
+		expect(String(fetchMock.mock.calls[0]?.[0])).toBe("https://api.github.com/repos/test-org/test-harness/releases?per_page=100");
+		expect(String(pullsCalls[0]?.[0])).toBe("https://api.github.com/repos/test-org/test-harness/pulls/2270");
+	});
+
+	it("returns [] without calling GitHub when unpackaged or app-update.yml is missing/disabled", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+
+		electronApp.isPackaged = false;
+		expect(await listFeatureBuilds()).toEqual([]);
+
+		electronApp.isPackaged = true;
+		setAppUpdateYml(null);
+		expect(await listFeatureBuilds()).toEqual([]);
+
+		setAppUpdateYml("disabled: true\nowner:\nrepo:\nupdaterCacheDirName: agent-orchestrator-updater\n");
+		expect(await listFeatureBuilds()).toEqual([]);
+
+		setAppUpdateYml('provider: github\nowner: ""\nrepo: ""\n');
+		expect(await listFeatureBuilds()).toEqual([]);
+
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });
 
@@ -362,5 +416,15 @@ describe("reconcileFeaturePin", () => {
 		const r = await reconcileFeaturePin(pinned(2270));
 		expect(r.cleared).toBe(false);
 		expect(r.settings.feature).toEqual({ pr: 2270 });
+	});
+
+	it("keeps the pin without querying GitHub when app-update.yml is unconfigured", async () => {
+		const fetchMock = vi.fn();
+		vi.stubGlobal("fetch", fetchMock);
+		setAppUpdateYml(null);
+		const r = await reconcileFeaturePin(pinned(2270));
+		expect(r.cleared).toBe(false);
+		expect(r.settings.feature).toEqual({ pr: 2270 });
+		expect(fetchMock).not.toHaveBeenCalled();
 	});
 });

@@ -2,6 +2,14 @@
 
 Operational guidance for coding agents working in **Multi-Agents-Harness** (a custom multi-agent harness derived from Agent Orchestrator commit `3bb5062fc20b`; see [NOTICE](NOTICE) and [LICENSE](LICENSE)). Keep changes surgical, match the Go daemon / SQLite CDC / React supervisor architecture, and respect every boundary below.
 
+## Owner communication style
+
+When explaining plans, options, or decision points to the Owner in chat, keep replies concise and plain-language (Vietnamese when the Owner writes in Vietnamese), grounded in what the Owner actually sees and experiences when using the app:
+
+- Avoid dumping raw function names, internal routes, or jargon without explaining what they mean in practice.
+- For each proposed item or change, structure it briefly as: **Hiện tại đang bị sao** (real symptom/gap) → **Sửa xong thì được gì** (visible outcome) → **Chỗ cần chọn** (clear trade-off + recommended default).
+- End decision prompts with a short 1-line summary so the Owner can approve or adjust quickly.
+
 ## Repo layout
 
 - `backend/`: Go daemon, Cobra `ao` CLI, loopback HTTP/SSE/WS API, SQLite storage (`goose` migrations + `sqlc`), `harnessloop` orchestration (`Coordinator`, `FullAutoManager`, `runner`, `worktree_diff`, `watchdog`), `review` launcher, `session_manager`, runtime/workspace/agent/reviewer adapters, and tests.
@@ -9,7 +17,7 @@ Operational guidance for coding agents working in **Multi-Agents-Harness** (a cu
 - `scripts/`: Dev launcher (`scripts/dev-harness.ps1`), migration helper, and boundary/CI scripts.
 - `docs/`: Core architecture & backend/CLI references, ADRs (`docs/adr/`), and Harness plans/research/UAT records (`docs/plans/`, `docs/research/`, `docs/owner_review/`).
 - `.agents/`: Repository-local Harness rules (`.agents/rules/`) and agent skills (`.agents/skills/`).
-- `packages/`, `contracts/cloud/`, `test/`: Inherited workspace packages (`product-ui`, `shared`, `cloud-client`, `mobile`), Cloud contract, and external smoke/e2e assets.
+- `packages/`, `contracts/cloud/`, `test/`: Inherited workspace packages (`product-ui`, `shared`, `cloud-client`), Cloud contract, and external smoke/e2e assets.
 
 ## Commands
 

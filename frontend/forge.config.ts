@@ -22,13 +22,9 @@ import { assertPackagingNode } from "./scripts/packaging-node-guard.mjs";
 // stop silently with no app and exit 0. See scripts/packaging-node-guard.mjs.
 assertPackagingNode();
 
-// Default GitHub release target (production). Releases land on Untrivial-ai
-// (the org the repo was transferred to in July 2026; AgentWrapper and aoagents
-// are prior homes). Builds cut by CI must NOT rely on this fallback: the
-// workflows set AO_RELEASE_REPO to the repo they run in, and build-artifacts.yml
-// asserts the baked app-update.yml matches it, so a future org/repo rename
-// fails the build instead of stranding the fleet on a redirect (#3523).
-const DEFAULT_RELEASE_REPO = "Untrivial-ai/agent-orchestrator";
+// GitHub release publishing and auto-updates are opt-in via AO_RELEASE_REPO
+// ("owner/repo"). Unconfigured builds never fall back to an upstream repository.
+const VALID_RELEASE_REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 
 // The packaged binary name (no extension). Single source of truth: the packager
 // names the exe/ELF from this, and the NSIS + deb makers must point their
@@ -149,8 +145,7 @@ const ACP_RUNTIME_NODE_PATH = "/Contents/Resources/acp-runtime/node/bin/node";
 // off the Mach-O header of the file being signed (thin x64, or a universal
 // carrying an x64 slice), never off process.arch. The public CI build stays
 // unsigned, so this hook runs for locally signed builds and stands as the
-// reference implementation the canonical signer mirrors; see
-// frontend/docs/desktop-release.md.
+// reference implementation for signed macOS release builds.
 const ACP_RUNTIME_NODE_ENTITLEMENTS = [
 	"com.apple.security.cs.allow-jit",
 	"com.apple.security.cs.allow-unsigned-executable-memory",
@@ -178,17 +173,55 @@ export function macSignOptionsForFile(filePath: string): { entitlements?: string
 	return machoHasX86_64Slice(filePath) ? { entitlements: ACP_RUNTIME_NODE_ENTITLEMENTS } : {};
 }
 
-// parseReleaseRepo turns an "owner/repo" string (from AO_RELEASE_REPO) into the
-// publisher-github { owner, name } shape, falling back to the production default
-// when unset or malformed.
-function parseReleaseRepo(value: string | undefined): { owner: string; name: string } {
-	const [owner, name] = (value || DEFAULT_RELEASE_REPO).split("/");
-	if (!owner || !name) {
-		const [defOwner, defName] = DEFAULT_RELEASE_REPO.split("/");
-		return { owner: defOwner, name: defName };
+// parseReleaseRepo turns an explicit "owner/repo" string (from AO_RELEASE_REPO)
+// into the publisher-github { owner, name } shape. Returns undefined when unset
+// or invalid so unconfigured builds never fall back to an upstream repository.
+export function parseReleaseRepo(
+	value: string | undefined,
+): { owner: string; name: string } | undefined {
+	const trimmed = value?.trim();
+	if (!trimmed) return undefined;
+	const parts = trimmed.split("/");
+	if (parts.length !== 2) return undefined;
+	const [owner, name] = parts;
+	if (
+		!owner ||
+		!name ||
+		owner === "." ||
+		owner === ".." ||
+		name === "." ||
+		name === ".." ||
+		!VALID_RELEASE_REPO_SEGMENT.test(owner) ||
+		!VALID_RELEASE_REPO_SEGMENT.test(name)
+	) {
+		return undefined;
 	}
 	return { owner, name };
 }
+
+export function buildAppUpdateYml(
+	repo: { owner: string; name: string } | undefined,
+): string {
+	if (!repo) {
+		return [
+			"# Auto-updates are disabled unless AO_RELEASE_REPO is explicitly set at build time.",
+			"disabled: true",
+			"owner:",
+			"repo:",
+			"updaterCacheDirName: agent-orchestrator-updater",
+			"",
+		].join("\n");
+	}
+	return [
+		"provider: github",
+		`owner: ${repo.owner}`,
+		`repo: ${repo.name}`,
+		"updaterCacheDirName: agent-orchestrator-updater",
+		"",
+	].join("\n");
+}
+
+const configuredReleaseRepo = parseReleaseRepo(process.env.AO_RELEASE_REPO);
 
 const config: ForgeConfig = {
 	packagerConfig: {
@@ -287,15 +320,8 @@ const config: ForgeConfig = {
 				if (dictationBuild.error) throw dictationBuild.error;
 				if (dictationBuild.status !== 0) throw new Error("macOS dictation helper build failed");
 			}
-			const { owner, name } = parseReleaseRepo(process.env.AO_RELEASE_REPO);
-			const yml = [
-				"provider: github",
-				`owner: ${owner}`,
-				`repo: ${name}`,
-				"updaterCacheDirName: agent-orchestrator-updater",
-				"",
-			].join("\n");
-			writeFileSync("app-update.yml", yml);
+			const releaseRepo = parseReleaseRepo(process.env.AO_RELEASE_REPO);
+			writeFileSync("app-update.yml", buildAppUpdateYml(releaseRepo));
 		},
 		packageAfterPrune: async (_forgeConfig, buildPath) => {
 			const nativeModule = path.join(
@@ -477,36 +503,33 @@ const config: ForgeConfig = {
 					icon: "assets/icon.png",
 					categories: LINUX_DESKTOP_CATEGORIES,
 					// rpmbuild rejects a spec with an empty License field.
-					license: "MIT",
+					license: appPackage.license,
 					homepage: "https://github.com/aoagents/agent-orchestrator",
 					mimeType: [AUTH_PROTOCOL_MIME_TYPE, SESSION_PROTOCOL_MIME_TYPE],
 				},
 			},
 		},
 	],
-	publishers: [
-		{
-			name: "@electron-forge/publisher-github",
-			// Release target is build-time overridable so a fork run publishes to the
-			// fork without a source edit. AO_RELEASE_REPO is "owner/repo"; it defaults
-			// to the production target. The dev/test loop sets
-			// AO_RELEASE_REPO=harshitsinghbhandari/agent-orchestrator (spec §1.1, §8).
-			// Note: aoagents/agent-orchestrator and AgentWrapper/agent-orchestrator
-			// are prior homes and intentionally NOT the default; releases land on
-			// Untrivial-ai.
-			config: {
-				repository: parseReleaseRepo(process.env.AO_RELEASE_REPO),
-				prerelease: process.env.AO_RELEASE_PRERELEASE === "true",
-				draft: false,
-				// Ask GitHub to compose the body from the PRs merged since the last
-				// release. Without it the publisher creates the release with an empty
-				// body, and the app's new "what's new" section has nothing to show:
-				// electron-updater reads release notes from the release body, so an
-				// empty body means users get told nothing about what changed.
-				generateReleaseNotes: true,
-			},
-		},
-	],
+	publishers: configuredReleaseRepo
+		? [
+				{
+					name: "@electron-forge/publisher-github",
+					// Release target is explicitly opt-in via AO_RELEASE_REPO="owner/repo"
+					// so unconfigured builds never publish to an upstream repository.
+					config: {
+						repository: configuredReleaseRepo,
+						prerelease: process.env.AO_RELEASE_PRERELEASE === "true",
+						draft: false,
+						// Ask GitHub to compose the body from the PRs merged since the last
+						// release. Without it the publisher creates the release with an empty
+						// body, and the app's new "what's new" section has nothing to show:
+						// electron-updater reads release notes from the release body, so an
+						// empty body means users get told nothing about what changed.
+						generateReleaseNotes: true,
+					},
+				},
+			]
+		: [],
 	plugins: [
 		new AutoUnpackNativesPlugin({}),
 		new VitePlugin({

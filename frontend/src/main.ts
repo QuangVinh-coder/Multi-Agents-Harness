@@ -55,6 +55,7 @@ import {
 	setMacDifferentialUpdates,
 	returnToHome,
 	getMacInstallBlocker,
+	unsupportedUpdateReason,
 	type UpdateCheckOptions,
 } from "./main/auto-updater";
 import { REMOTE_APP_UPDATE_ACTION, runRemoteAppUpdate } from "./main/remote-app-update";
@@ -2328,6 +2329,7 @@ function establishBrowserRuntimeLink(): void {
 			if (command.action === REMOTE_APP_UPDATE_ACTION) {
 				return runRemoteAppUpdate({
 					packaged: app.isPackaged,
+					unsupportedReason: unsupportedUpdateReason,
 					hasUnsavedDrafts: () => chatDraftRisks.length > 0,
 					installBlocker: getMacInstallBlocker,
 					check: () => checkForUpdatesNow(path.dirname(rfp)),

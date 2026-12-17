@@ -262,10 +262,7 @@ type orchestratorScope struct {
 	// links: session ids have the project id the in-app link needs.
 	links bool
 	// reports: workers report back with `ao report`. Bot workers cannot yet.
-	reports bool
-	// cloud: its workers can move to Orchestrator Cloud, which the desktop
-	// app may offer (ao cloud advise). A bot's sessions cannot move.
-	cloud      bool
+	reports    bool
 	projectID  string
 	mergeRules string
 	tail       string
@@ -288,7 +285,6 @@ func projectOrchestratorScope(project promptProject) orchestratorScope {
 		firstStep:  `1. Inspect current state with ` + "`" + `ao status` + "`" + `.`,
 		links:      true,
 		reports:    true,
-		cloud:      true,
 		projectID:  project.ID,
 		mergeRules: "project rules",
 		tail:       projectContextSection(project),
@@ -355,6 +351,12 @@ Your job is to coordinate work, not to perform implementation. `)
 		lines = append(lines, orchestratorClaimCommand)
 	}
 	lines = append(lines, orchestratorControlCommands...)
+	if s.reports {
+		lines = append(lines,
+			`- `+"`"+`ao harness-review run <worker-session-id> --scope "<READ_ONLY_or_explicit_files>"`+"`"+` - trigger Harness scope check, lint/test, and independent read-only QA/CTO review on a worker session.`,
+			`- `+"`"+`ao harness-review status <worker-session-id>`+"`"+` - CLI fallback to inspect a worker's Harness review state and rounds (prefer `+"`harness_review_get`"+`, `+"`harness_grant_get`"+`, and `+"`harness_role_configs_list`"+` when MCP is available).`,
+		)
+	}
 	if s.projectID != "" {
 		lines = append(lines, strings.ReplaceAll(`- `+"`"+`ao project set-config %s --orchestrator-rules "<text>" --agent-rules "<text>"`+"`"+` - update project-wide standing instructions for orchestrator or worker sessions (or use `+"`project_instructions_get`"+` / `+"`project_instructions_update`"+`).`, "%s", s.projectID))
 	}
@@ -373,12 +375,16 @@ Your job is to coordinate work, not to perform implementation. `)
 7. Summarize status and blockers for the human.
 
 `)
-	if s.cloud {
-		b.WriteString(`## Orchestrator Cloud
+	if s.reports {
+		b.WriteString(`## Multi-Agents-Harness Roles and Review
 
-- Before you start several workers at once, or one long task, run ` + "`ao cloud advise --json --workers <N>`" + ` (` + "`--workers 0`" + ` for one long task). It reports this computer's memory, power and running sessions, and whether a suggestion would show.
-- Start the work as planned whatever advise returns. Only when it returns ` + "`\"recommend\": true`" + `, also run ` + "`ao cloud suggest --reason \"<why, one short sentence>\" --workers <N>`" + `. The app may then offer the human to run that work in Orchestrator Cloud; the human decides, and ` + "`ao cloud advise`" + ` shows their answer as ` + "`lastRequest.outcome`" + `.
-- Never move sessions to the cloud yourself, never ask again after a dismissal, and do not suggest the cloud when advise does not recommend it. A worker the human moves to Orchestrator Cloud continues there and leaves this project's local sessions.
+- Multi-Agents-Harness uses a 4-role model (` + "`ORCHESTRATOR`" + `, ` + "`EXECUTOR`" + `, ` + "`TESTER`" + ` (QA), ` + "`CTO`" + `) configured via 3-tier Role Routing (` + "`APP -> PROJECT -> SESSION`" + `, configured in ` + "`Settings -> Phân vai`" + `).
+- When running ` + "`ao spawn`" + `, omit ` + "`--agent`" + ` and ` + "`--model`" + ` by default so the daemon applies Harness Role Routing for the worker (` + "`EXECUTOR`" + `); only pass ` + "`--agent`" + ` or ` + "`--model`" + ` when the human explicitly requests a specific agent or model, and never silently drop or substitute an explicitly requested ` + "`--model`" + `.
+- Use the 3 read-only Harness MCP tools instead of relying only on legacy ` + "`projects`" + ` config:
+  - ` + "`harness_role_configs_list`" + ` - inspect active 3-tier Role Routing (` + "`APP`" + `, ` + "`PROJECT`" + `, ` + "`SESSION`" + `) across ` + "`ORCHESTRATOR`" + `, ` + "`EXECUTOR`" + `, ` + "`TESTER`" + `, and ` + "`CTO`" + `.
+  - ` + "`harness_grant_get`" + ` - inspect a worker session's Assignment Grant state (` + "`scope`" + `, ` + "`phase`" + `, ` + "`approvalStatus`" + `, ` + "`baseRevision`" + `, ` + "`lockedRoleConfigs`" + `).
+  - ` + "`harness_review_get`" + ` - inspect a worker session's Harness lint/test, QA, and CTO review state and rounds (CLI fallback: ` + "`ao harness-review status <worker-session-id>`" + `).
+- QA (` + "`TESTER`" + `) and CTO run read-only on the original worker card and revision; never spawn separate QA or CTO worker sessions. If QA or CTO escalates, enters ` + "`NEEDS_YOU`" + `, or locks for owner intervention (` + "`escalationLocked`" + `), report the state and reason clearly to the human rather than bypassing Harness.
 
 `)
 	}

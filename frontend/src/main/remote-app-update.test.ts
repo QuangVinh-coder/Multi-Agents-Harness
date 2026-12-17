@@ -115,4 +115,22 @@ describe("runRemoteAppUpdate", () => {
 		const d = deps({ install: vi.fn(async () => ({ state: "confirmation-required" as const, version: "0.16.2" })) });
 		await expect(runRemoteAppUpdate(d, { step: "install", version: "0.16.0" })).rejects.toThrow("Orchestrator 0.16.2 is ready to install instead. Try again.");
 	});
+
+	it.each([
+		["check", { step: "check" }],
+		["prepare", { step: "prepare" }],
+		["install", { step: "install", version: "0.16.0" }],
+	] as const)("fails closed on %s when automatic updates are disabled in a packaged custom build", async (_label, args) => {
+		const d = deps({
+			packaged: true,
+			unsupportedReason: () => "Automatic updates are disabled in this custom build.",
+		});
+		await expect(runRemoteAppUpdate(d, args)).rejects.toMatchObject({
+			code: "REMOTE_APP_UPDATE_FAILED",
+			message: "Automatic updates are disabled in this custom build.",
+		});
+		expect(d.check).not.toHaveBeenCalled();
+		expect(d.download).not.toHaveBeenCalled();
+		expect(d.install).not.toHaveBeenCalled();
+	});
 });

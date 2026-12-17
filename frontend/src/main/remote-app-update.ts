@@ -5,6 +5,7 @@ export const REMOTE_APP_UPDATE_ACTION = "__app-update";
 
 export interface RemoteAppUpdateDeps {
 	packaged: boolean;
+	unsupportedReason?: () => string | undefined;
 	hasUnsavedDrafts: () => boolean;
 	installBlocker: () => string | undefined;
 	check: () => Promise<void>;
@@ -15,6 +16,8 @@ export interface RemoteAppUpdateDeps {
 
 function refuseUnsafe(deps: RemoteAppUpdateDeps): void {
 	if (!deps.packaged) throw new AoError("REMOTE_APP_UPDATE_NOT_PACKAGED", "Updates are only available in the installed app.");
+	const unsupported = deps.unsupportedReason?.();
+	if (unsupported) throw new AoError("REMOTE_APP_UPDATE_FAILED", unsupported);
 	if (deps.hasUnsavedDrafts()) throw new AoError("REMOTE_APP_UPDATE_UNSAVED_DRAFT", "Orchestrator on that computer has a draft that isn't saved yet. Update it there.");
 	const blocker = deps.installBlocker();
 	if (blocker) throw new AoError("REMOTE_APP_UPDATE_BLOCKED", blocker);

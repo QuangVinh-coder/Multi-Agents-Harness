@@ -31,7 +31,7 @@ vi.mock("./scripts/build-mac-dmg.mjs", async (importOriginal) => {
 	return { ...actual, checkMacDmgLayout };
 });
 
-import config, { extraResourcesForPlatform, labelMacBundle, macSignOptionsForFile, WINDOWS_DISPLAY_NAME } from "./forge.config";
+import config, { buildAppUpdateYml, extraResourcesForPlatform, labelMacBundle, macSignOptionsForFile, parseReleaseRepo, WINDOWS_DISPLAY_NAME } from "./forge.config";
 
 // Minimal synthetic Mach-O headers (thin little-endian + fat big-endian), the
 // two on-disk layouts the signing selector must tell apart. Full parser
@@ -511,5 +511,59 @@ describe("macOS bundle display label", () => {
 
 	it("fails when the packaged bundle is missing instead of silently skipping the label", () => {
 		expect(() => labelMacBundle(buildPath, vi.fn())).toThrow();
+	});
+});
+
+describe("release repository configuration", () => {
+	async function loadPublishers(releaseRepo: string | undefined) {
+		vi.stubEnv("AO_RELEASE_REPO", releaseRepo);
+		vi.resetModules();
+		const { default: envConfig } = await import("./forge.config");
+		return envConfig.publishers;
+	}
+
+	it("aligns package and RPM license metadata to Apache-2.0", () => {
+		expect(appPackage.license).toBe("Apache-2.0");
+		const makers = config.makers as Array<{
+			name?: string;
+			config?: { options?: { license?: string } };
+		}>;
+		const rpm = makers.find((maker) => maker.name === "@electron-forge/maker-rpm");
+		expect(rpm?.config?.options?.license).toBe("Apache-2.0");
+	});
+
+	it("returns undefined instead of falling back to upstream when AO_RELEASE_REPO is unset or invalid", () => {
+		for (const candidate of [undefined, "", "   ", "only-owner", "owner/", "/repo", "a/b/c", "bad owner/repo", "./repo", "owner/..", "owner/repo\ninjected: true"]) {
+			expect(parseReleaseRepo(candidate)).toBeUndefined();
+		}
+		expect(parseReleaseRepo("my-org/my-harness")).toEqual({ owner: "my-org", name: "my-harness" });
+	});
+
+	it("generates a disabled app-update.yml without upstream targets when unconfigured", () => {
+		const disabledYml = buildAppUpdateYml(undefined);
+		expect(disabledYml).toContain("disabled: true");
+		expect(disabledYml).toContain("owner:\nrepo:\n");
+		expect(disabledYml).not.toContain("Untrivial-ai");
+		expect(disabledYml).not.toContain("provider: github");
+
+		const configuredYml = buildAppUpdateYml({ owner: "my-org", name: "my-harness" });
+		expect(configuredYml).toContain("provider: github\nowner: my-org\nrepo: my-harness\n");
+	});
+
+	it("omits GitHub publisher unless AO_RELEASE_REPO is explicitly valid", async () => {
+		expect(await loadPublishers(undefined)).toEqual([]);
+		expect(await loadPublishers("")).toEqual([]);
+		expect(await loadPublishers("invalid-repo")).toEqual([]);
+
+		const configured = await loadPublishers("my-org/my-harness");
+		expect(configured).toEqual([
+			expect.objectContaining({
+				name: "@electron-forge/publisher-github",
+				config: expect.objectContaining({
+					repository: { owner: "my-org", name: "my-harness" },
+				}),
+			}),
+		]);
+		expect(JSON.stringify(configured)).not.toContain("Untrivial-ai");
 	});
 });
