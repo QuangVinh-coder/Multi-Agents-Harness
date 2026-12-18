@@ -2170,6 +2170,49 @@ func TestCoordinator_AllowedFilesSelfCleanupBeforeNeedsYou(t *testing.T) {
 		require.Equal(t, []string{"outside.txt"}, snap.State.ViolatingFiles)
 	})
 
+	t.Run("preserves_violating_files_when_cleanup_reports_blocked", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+
+		_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+			SessionID:    sid,
+			Scope:        "app.txt",
+			Role:         "EXECUTOR",
+			Model:        "gpt-5.4",
+			OwnerOLID:    "OL-2026-12-16-002b",
+			Phase:        store.HarnessPhase2,
+			BaseRevision: baseRev,
+		})
+		require.NoError(t, err)
+		_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "outside.txt"), []byte("locked-file\n"), 0o644))
+
+		coord := &Coordinator{Store: s}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				curSnap, snapErr := s.GetHarnessReviewSnapshot(ctx, sid)
+				require.NoError(t, snapErr)
+				_, markErr := s.MarkNeedsYouKeepLock(ctx, sid, curSnap.State.ActiveRunID, "Cannot revert outside.txt: file locked", nil)
+				require.NoError(t, markErr)
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+		require.Equal(t, "Cannot revert outside.txt: file locked", snap.State.NeedsYouReason)
+		require.Equal(t, []string{"outside.txt"}, snap.State.ViolatingFiles)
+		require.Empty(t, snap.State.ActiveRunID)
+	})
+
 	t.Run("read_only_grant_never_runs_cleanup", func(t *testing.T) {
 		s := sqlitetest.MustOpen(t)
 		wt := initTestWorktree(t)
@@ -2682,5 +2725,76 @@ func TestCoordinator_CTOArbitration_RetryFixAndApprove(t *testing.T) {
 		require.Equal(t, 3, ctoCalls)
 		require.Equal(t, []bool{false, true, true}, seenRepeated)
 		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	})
+
+	t.Run("external_submit_qa_triggers_cto_arbitration_at_escalation_cap", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var qaCalls, fixCalls, ctoCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			WorktreePath:     wt,
+			ExecutorProvider: "codex",
+			ExecutorModel:    "gpt-6.2-sol",
+			ReviewerProvider: "codex",
+			ReviewerModel:    "gpt-6-luna",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				return os.WriteFile(filepath.Join(wt, "fix.txt"), []byte(fmt.Sprintf("fix-%d\n", fixCalls)), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				qaCalls++
+				res := QAResult{
+					Status:   store.HarnessRoundStatusQAFail,
+					Summary:  fmt.Sprintf("External HTTP QA fail #%d", qaCalls),
+					Findings: []store.HarnessReviewFinding{{ID: "AC-1", File: "restricted.js", Title: "Missing policyVersion=2"}},
+				}
+				// Mirror daemon runHarnessQACandidate posting to /harness-review/qa-submit,
+				// which invokes coord.SubmitQA and clears ActiveRunID on QA_FAIL #2.
+				_, subErr := coord.SubmitQA(ctx, SubmitQAInput{
+					SessionID:        req.SessionID,
+					RunID:            req.RunID,
+					QARoundID:        req.QARoundID,
+					ExpectedRevision: req.Revision,
+					Status:           res.Status,
+					Summary:          res.Summary,
+					Findings:         res.Findings,
+				})
+				require.NoError(t, subErr)
+				return res, nil
+			},
+			AutoCTOFn: func(ctx context.Context, req CTORequest) (CTOResult, error) {
+				ctoCalls++
+				return CTOResult{
+					Decision: CTODecisionEscalateOwner,
+					Reason:   "Unresolvable requirement conflict; escalating to Owner",
+					Provider: "agy",
+					Model:    "gemini-4-carbon-medium",
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, qaCalls)
+		require.Equal(t, 1, fixCalls)
+		require.Equal(t, 1, ctoCalls, "external SubmitQA hitting Escalation Cap = 2 must invoke AutoCTOFn")
+		require.Equal(t, store.HarnessReviewStatusCTOArbitration, snap.State.ReviewStatus)
+		require.True(t, snap.State.EscalationLocked)
+		require.Contains(t, snap.State.NeedsYouReason, "Unresolvable requirement conflict")
+		var sawCTORound bool
+		for _, rd := range snap.Rounds {
+			if rd.Stage == store.HarnessStageCTO && rd.Status == store.HarnessRoundStatusCTOEscalate {
+				sawCTORound = true
+			}
+		}
+		require.True(t, sawCTORound, "expected persisted CTO_ESCALATE round in snap.Rounds")
 	})
 }

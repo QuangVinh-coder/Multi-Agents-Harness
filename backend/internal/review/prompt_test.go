@@ -129,3 +129,79 @@ func TestCodexReviewChecksRunBeforePosting(t *testing.T) {
 		t.Fatal("Codex review prompt bypasses the run check")
 	}
 }
+
+func TestHarnessQAPromptToolGuidanceByAdapter(t *testing.T) {
+	qaSpec := &HarnessQASpec{
+		SessionID:        "worker-1",
+		RunID:            "run-1",
+		ExpectedRevision: "abc123",
+		BaseRevision:     "base000",
+	}
+
+	codexPrompt, _ := reviewTexts(LaunchSpec{
+		Harness:   domain.ReviewerCodex,
+		WorkerID:  "worker-1",
+		HarnessQA: qaSpec,
+	})
+	for _, want := range []string{
+		"using read-only inspection commands",
+		"your sandbox is strictly read-only",
+		"Do NOT modify files or run compilers/test runners",
+	} {
+		if !strings.Contains(codexPrompt, want) {
+			t.Errorf("Codex QA prompt missing %q:\n%s", want, codexPrompt)
+		}
+	}
+	for _, forbidden := range []string{
+		"using ONLY built-in file read/search tools",
+		"Do NOT invoke shell commands",
+	} {
+		if strings.Contains(codexPrompt, forbidden) {
+			t.Errorf("Codex QA prompt must not contain %q:\n%s", forbidden, codexPrompt)
+		}
+	}
+
+	for _, harness := range []domain.ReviewerHarness{domain.ReviewerAgy, domain.ReviewerClaudeCode} {
+		prompt, _ := reviewTexts(LaunchSpec{
+			Harness:   harness,
+			WorkerID:  "worker-1",
+			HarnessQA: qaSpec,
+		})
+		for _, want := range []string{
+			"using ONLY built-in file read/search tools",
+			"CRITICAL: Do NOT invoke shell commands",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s QA prompt missing %q:\n%s", harness, want, prompt)
+			}
+		}
+	}
+}
+
+func TestHarnessCTOPromptToolGuidanceByAdapter(t *testing.T) {
+	ctoSpec := &HarnessCTOSpec{
+		SessionID: "worker-1",
+		Revision:  "abc123",
+	}
+
+	codexPrompt, _ := reviewTexts(LaunchSpec{
+		Harness:    domain.ReviewerCodex,
+		WorkerID:   "worker-1",
+		HarnessCTO: ctoSpec,
+	})
+	if !strings.Contains(codexPrompt, "using read-only inspection commands") {
+		t.Errorf("Codex CTO prompt missing read-only command guidance:\n%s", codexPrompt)
+	}
+	if strings.Contains(codexPrompt, "do not invoke shell commands") {
+		t.Errorf("Codex CTO prompt must not forbid read-only shell commands:\n%s", codexPrompt)
+	}
+
+	agyPrompt, _ := reviewTexts(LaunchSpec{
+		Harness:    domain.ReviewerAgy,
+		WorkerID:   "worker-1",
+		HarnessCTO: ctoSpec,
+	})
+	if !strings.Contains(agyPrompt, "using ONLY built-in file read/search tools") {
+		t.Errorf("Agy CTO prompt missing built-in read tool guidance:\n%s", agyPrompt)
+	}
+}

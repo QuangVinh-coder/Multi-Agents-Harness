@@ -288,6 +288,11 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 		controllerCommitted bool
 		completionErr       error
 	)
+	readOnly := in.cfg.ReadOnly || m.isReadOnlyAuditSession(ctx, in.record)
+	launchPermissions := agentConfig.Permissions
+	if readOnly {
+		launchPermissions = domain.PermissionModeDefault
+	}
 	_, err = m.chat.StartChat(ctx, ChatStart{
 		SessionID:               id,
 		ProviderConversationID:  providerConversationID,
@@ -299,8 +304,8 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 		Env:                     env,
 		Model:                   agentConfig.Model,
 		Effort:                  agentConfig.Effort,
-		Permissions:             agentConfig.Permissions,
-		ReadOnly:                in.cfg.ReadOnly || m.isReadOnlyAuditSession(ctx, in.record),
+		Permissions:             launchPermissions,
+		ReadOnly:                readOnly,
 		SystemPrompt:            in.systemPrompt,
 		ForkHandoffNote:         forkHandoffNote,
 		ForkFirstStart:          in.cfg.Fork != nil && in.cfg.Fork.PrepareChat != nil,
@@ -323,9 +328,13 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 			return launchEnv, nil
 		},
 		ControllerReady: func(started ChatStarted) (ChatControllerCommit, error) {
+			persistedPermissions := in.record.Metadata.Permissions
+			if readOnly {
+				persistedPermissions = domain.PermissionModeDefault
+			}
 			metadata := domain.SessionMetadata{
-				Permissions:       in.record.Metadata.Permissions,
-				ReadOnly:          in.cfg.ReadOnly || m.isReadOnlyAuditSession(ctx, in.record),
+				Permissions:       persistedPermissions,
+				ReadOnly:          readOnly,
 				Branch:            in.workspace.Branch,
 				WorkspacePath:     in.workspace.Path,
 				WorkspaceRepoPath: in.workspace.RepoPath,
@@ -663,6 +672,11 @@ func (m *Manager) resumeChatController(
 	if err := m.versionMoveStage(ctx, rec.ID, domain.VersionMoveStarting); err != nil {
 		return RestoreResult{}, err
 	}
+	readOnly := m.isReadOnlyAuditSession(ctx, rec)
+	resumePermissions := agentConfig.Permissions
+	if readOnly {
+		resumePermissions = domain.PermissionModeDefault
+	}
 	_, err = m.chat.StartChat(ctx, ChatStart{
 		AwakeReconnectTarget:    awakeTarget,
 		ReconnectOnly:           reconnectOnly,
@@ -675,8 +689,8 @@ func (m *Manager) resumeChatController(
 		Env:                     env,
 		Model:                   agentConfig.Model,
 		Effort:                  agentConfig.Effort,
-		Permissions:             agentConfig.Permissions,
-		ReadOnly:                m.isReadOnlyAuditSession(ctx, rec),
+		Permissions:             resumePermissions,
+		ReadOnly:                readOnly,
 		SystemPrompt:            systemPrompt,
 		AdditionalDirectories:   additionalDirectories,
 		MCPServers:              m.sessionMCPServers(ctx, rec.Harness, rec.ProjectID, launchPath, env),

@@ -47,6 +47,24 @@ func TestSeedRecordPreservesAutomationRunIdentity(t *testing.T) {
 	}
 }
 
+func TestSeedRecordReadOnlyClampsBypassPermissions(t *testing.T) {
+	rec := seedRecord(ports.SpawnConfig{
+		ProjectID:   "audit-proj",
+		Kind:        domain.KindWorker,
+		Harness:     domain.HarnessCodex,
+		ReadOnly:    true,
+		AgentConfig: domain.AgentConfig{Permissions: domain.PermissionModeBypassPermissions},
+	}, domain.ProjectConfig{
+		AgentConfig: domain.AgentConfig{Permissions: domain.PermissionModeBypassPermissions},
+	}, time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC))
+	if !rec.Metadata.ReadOnly {
+		t.Fatalf("ReadOnly = false, want true")
+	}
+	if rec.Metadata.Permissions != domain.PermissionModeDefault {
+		t.Fatalf("Permissions = %q, want %q for ReadOnly audit spawn", rec.Metadata.Permissions, domain.PermissionModeDefault)
+	}
+}
+
 func TestSeedRecordAutoInjectFollowsProjectDefaults(t *testing.T) {
 	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
 	cfg := ports.SpawnConfig{ProjectID: "app", Kind: domain.KindWorker}

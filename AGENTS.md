@@ -26,7 +26,7 @@ From the repo root unless noted (on Windows PowerShell, set `$env:GOTOOLCHAIN = 
 ```powershell
 # Launch Multi-Agents-Harness locally (isolated data dir, POL-02 enabled)
 .\scripts\dev-harness.ps1            # Electron desktop app
-.\scripts\dev-harness.ps1 -Web       # Go daemon (ao-spike.exe serve) + Vite web UI
+.\scripts\dev-harness.ps1 -Web       # Go daemon (ao-spike.exe serve) + Vite web UI (sets VITE_AO_API_BASE_URL to connect to the real daemon instead of mock preview data)
 ```
 
 ```bash
@@ -110,7 +110,7 @@ Extend an existing test file instead of creating one-test file sprawl. Add `// @
 ## Hard rules and boundaries
 
 - **`POL-02` (Antigravity account boundary):** Keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` by default (`backend/internal/daemon/daemon.go`). Never read local Antigravity OAuth token files directly (`os.read == 0`).
-- **Read-only QA & CTO fail-closed:** QA and CTO sessions must run in adapter-enforced read-only mode on the 3 supported reviewer adapters (`codex --sandbox read-only`, `agy acp --sandbox --mode plan` / read-only policy, `claude-code`). If an adapter cannot guarantee read-only enforcement, fail closed to `NEEDS_YOU`.
+- **Read-only QA, CTO & `READ_ONLY` audit boundaries:** QA and CTO sessions must run in adapter-enforced read-only mode on the 3 supported reviewer adapters (`codex --sandbox read-only`, `agy acp --sandbox --mode plan` / read-only policy, `claude-code`); if an adapter cannot guarantee read-only enforcement, fail closed to `NEEDS_YOU`. Prompts in `backend/internal/review/prompt.go` are adapter-aware (`agy`/`claude-code` use built-in read/search tools only with no shell commands; `codex` uses read-only inspection commands only inside `--sandbox read-only`, never edits, compilers/test runners, or outbound HTTP). `READ_ONLY` audit sessions clamp metadata and launch permissions away from `bypass-permissions` (`default`) and render a non-editable `Read-only` composer badge even when global `Full Access` is enabled.
 - **Git safety:** Never run `git commit` or `git push` without explicit Owner approval. Never force-delete dirty registered worktrees, and never mutate the Owner's primary repository working tree during Full Auto merges (use an isolated integration worktree).
 - **Loopback listener:** The daemon's primary listener stays bound to `127.0.0.1` and unauthenticated. Opt-in agent/harness tokens (`Authorization: Bearer aoa_...`, `AO_TOKEN`, or `Grant.Harness`) are enforced by `backend/internal/httpd/access_gate.go`; callers without a token remain unrestricted on loopback.
 - **Opt-in LAN listener (Connect Mobile):** Binds `0.0.0.0` only when explicitly enabled, behind bearer-password `authMiddleware`, excluding loopback-only control routes. Exactly two routes are exempt: `GET /api/v1/identity` ([ADR 0003](docs/adr/0003-unauthenticated-identity-probe.md)) and `POST /hooks/{key}` ([ADR 0007](docs/adr/0007-unauthenticated-automation-hook.md)). See [ADR 0001](docs/adr/0001-lan-listener-for-mobile.md) and [ADR 0008](docs/adr/0008-remote-computer-use.md).

@@ -1246,8 +1246,9 @@ func (m *Manager) EnforceReadOnly(ctx context.Context, id domain.SessionID) erro
 			return err
 		}
 	}
-	if !rec.Metadata.ReadOnly {
+	if !rec.Metadata.ReadOnly || rec.Metadata.Permissions != domain.PermissionModeDefault {
 		rec.Metadata.ReadOnly = true
+		rec.Metadata.Permissions = domain.PermissionModeDefault
 		if err := m.store.UpdateSession(ctx, rec); err != nil {
 			return fmt.Errorf("persist Metadata.ReadOnly: %w", err)
 		}
@@ -7203,6 +7204,10 @@ func resolveTerminateOnPRMerge(cfg ports.SpawnConfig, projectConfig domain.Proje
 }
 
 func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectConfig, defaultPolicy *bool, now time.Time) domain.SessionRecord {
+	permissions := applySpawnAgentConfig(effectiveAgentConfig(cfg.Harness, cfg.Kind, projectConfig), cfg.AgentConfig).Permissions
+	if cfg.ReadOnly {
+		permissions = domain.PermissionModeDefault
+	}
 	return domain.SessionRecord{
 		ProjectID:           cfg.ProjectID,
 		ParentSessionID:     cfg.ParentSessionID,
@@ -7221,7 +7226,7 @@ func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectCo
 		// statement that can change it afterwards.
 		Mode: domain.NormalizeSessionMode(cfg.RequestedMode),
 		Metadata: domain.SessionMetadata{
-			Permissions: applySpawnAgentConfig(effectiveAgentConfig(cfg.Harness, cfg.Kind, projectConfig), cfg.AgentConfig).Permissions,
+			Permissions: permissions,
 			ReadOnly:    cfg.ReadOnly,
 			RoleAgent:   roleOverride(cfg.Kind, projectConfig).Harness,
 		},

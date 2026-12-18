@@ -2403,7 +2403,7 @@ func syncHarnessBlockerFromReport(store *sqlite.Store, rec domain.ReportRecord, 
 		return
 	}
 	if err == nil && strings.TrimSpace(snap.State.ActiveRunID) != "" {
-		if _, mErr := store.MarkNeedsYouKeepLock(rctx, rec.SessionID, snap.State.ActiveRunID, reason, nil); mErr != nil && log != nil {
+		if _, mErr := store.MarkNeedsYouKeepLock(rctx, rec.SessionID, snap.State.ActiveRunID, reason, snap.State.ViolatingFiles); mErr != nil && log != nil {
 			log.Warn("mark harness needs_you keep lock from report failed", "sessionId", rec.SessionID, "err", mErr)
 		}
 		return

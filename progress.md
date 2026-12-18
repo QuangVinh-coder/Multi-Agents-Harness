@@ -1,4 +1,4 @@
-# Progress — Nhật ký tiến độ Mốc 1 & M2-Slice-1 (`D:\Harness-Orchestrator-Lab`)
+# Progress — Nhật ký tiến độ Multi-Agents-Harness (`D:\Multi-Agents-Harness`)
 
 ## Bàn giao 09/12/2026
 
@@ -479,3 +479,52 @@
   1. **Va chạm song song khi chạy `real_app_test_cmd` cùng dự án (P1):** Cả `keywebsite-7` và `keywebsite-9` đều đã đạt `QA_PASS` từ `agy`, nhưng khi `Full Auto` chạy `buildHarnessVerifyQARealAppFn` song song trên 2 worktree, cả hai cùng gọi `node tests/portal_acceptance_test.mjs` tranh chấp port cố định `8792` và thư mục `TEMP_PERSIST_PORTAL` dùng chung (`keywebsite-7` qua bước 1–3 rồi fail; `keywebsite-9` gặp `500 !== 200` tại dòng 155). Hướng sửa: thêm mutex khóa tuần tự theo `projectID` trong `buildHarnessVerifyQARealAppFn` (`daemon.go`) để 2 task cùng dự án không chạy `real_app_test_cmd` đè nhau (và tùy chọn tách port/persist dir trong test của KeyWebsite).
   2. **`M2-Slice-2` (chưa làm):** Xoay tài khoản tự động khi quota ≤5%.
   3. **Cải tiến UI tùy chọn:** Bấm vào dòng lệnh nền đang chạy trong chat để preview tiến trình con / 20–30 dòng cuối log task `agy`.
+
+---
+
+## Kiểm định REAL_RUNTIME GUI E2E toàn diện & Vá 8 lỗi thực tế (18/12/2026)
+
+### 1. Hoàn tất các chặng nền & khép lỗi P1 tồn đọng ngày 17/12
+- **Chặng B (`a9f7ff3` — đã xử lý dứt điểm lỗi P1 #1 ngày 17/12):** Đã thêm mutex khóa tuần tự theo `projectID` trong `buildHarnessVerifyQARealAppFn` (`backend/internal/daemon/daemon.go`) để ngăn 2 worktree cùng dự án đụng port/dữ liệu khi chạy `real_app_test_cmd` song song. Đã chứng minh trực tiếp trong đợt E2E hôm nay bằng test `node tests/realapp.mjs` dùng port cố định `18792` + khóa độc quyền `wx` lockfile (3 lượt chạy song song trên `sample-fullauto` được tuần tự hóa hoàn toàn, zero `CONCURRENT_REALAPP_LOCK_COLLISION`).
+- **Chặng A (`f3c578e`..`49d6971`):** Hoàn tất 2 đợt dọn & tinh gọn CodeBase + Tài liệu (xóa AO Cloud, `packages/mobile`, `packages/ao*`, GitLab, giả lập điện thoại, PostHog, Sentry và 41 AI adapter thừa; giữ đúng **3 AI adapter** `claude-code`, `codex`, `agy` + GitHub + Connect Mobile + Cua + Harness).
+
+### 2. Kết quả kiểm chứng tách bạch hai lớp
+
+#### Lớp A — Test cô lập (Go / TypeScript / Vitest)
+- `go vet ./internal/{review,harnessloop,session_manager,daemon}/...`: **PASS**
+- `go test -count=1 ./internal/review/... ./internal/daemon/... -run TestHarness`: **PASS** (gồm +2 ca `prompt_test.go` cho Codex vs Agy/Claude read-only prompt)
+- `go test -count=1 ./internal/session_manager -run TestSeedRecordReadOnlyClampsBypassPermissions`: **PASS** (+1 ca kẹp quyền phiên `READ_ONLY`)
+- `go test -count=1 ./internal/harnessloop -run "TestCoordinator_(AllowedFilesSelfCleanupBeforeNeedsYou|CTOArbitration_RetryFixAndApprove)"`: **PASS** (+2 ca giữ `violating_files` và nối CTO Arbitration sau external `/qa-submit`)
+- `frontend`: `npm run typecheck` (`tsgo --noEmit`): **PASS**; `vitest`: **5 files / 36 tests PASS** (`HarnessFullAutoButton.test.tsx` 12/12, `HarnessGrantPanel.test.tsx` 4/4, `useSettings.test.tsx`, `bridge.test.ts` 12/12, `dev-web.test.mjs` 2/2).
+- Rebuild daemon binary: `d:\Multi-Agents-Harness\ao-spike.exe` (**75,916,800 bytes**, exit 0).
+
+#### Lớp B — `REAL_RUNTIME` GUI E2E toàn diện (**13/13 PASS**)
+Tất cả chạy với `POL-02` giữ nguyên (`HARNESS_ENABLE_AGY_ACCOUNTS=0`, 0 lượt đọc OAuth / `ProviderAgy`), thao tác click/nhập thực tế trên UI (không F5 trong toàn bộ luồng SSE), CLI AI thật (`codex` `gpt-6.2-sol`/`gpt-6-luna` và `agy` `gemini-4-carbon-medium`/`high`; ghi nhận `claude-code` hiện hết hạn subscription HTTP 403 nên không chọn):
+1. **Khởi động Desktop Electron cô lập (port `3183`):** Xác nhận preload bridge `window.ao` (`33` keys), `daemon.getStatus().state === "ready"`, `data-state="ready"`, `GET /api/v1/projects` & `/api/v1/sessions` `200`, `pageErrors: []`, `consoleErrors: []`.
+2. **Lane 1 (`sample-core`, 5/5 kịch bản PASS):**
+   - Settings → General → `Full Access` lưu `bypass-permissions` vào SQLite và giữ nguyên hiển thị sau hard reload.
+   - Settings → `Phân vai` (4 vai trò, menu QA chỉ hiển thị 3 adapter chỉ đọc `Agy`/`Claude Code`/`Codex`) và 3 lệnh dự án (`lintCmd`/`testCmd`/`realAppTestCmd`) lưu & persist sau reload.
+   - Gửi prompt tiếng Việt thật trên chat Orchestrator → thẻ worker `sample-core-2` xuất hiện live trên Kanban Board qua SSE (không F5); nút **`Board`** nằm cạnh **`Orchestrator`** trên topbar worker và quay lại Board mượt mà.
+   - Duyệt Assignment Grant `PHASE_2` → **`Chạy Harness`** (khóa nút `Đang chạy Harness…`, gọi trùng trả `409 HARNESS_RUN_BUSY`) → vòng tự kiểm thật `LINT_TEST PASS → QA_FAIL (Agy, 3 findings AC-1..3) → EXECUTOR_FIX (Codex) → LINT_TEST PASS (6/6) → QA_PASS + realAppTestCmd → Ready` live qua SSE; finding vòng 1 chuyển vào **`History (3)`**.
+   - Sửa tệp sau `QA_PASS` → thẻ hạ live sang **`Needs you`** (`Cần kiểm lại · mã thay đổi`, `STALE`); sửa tệp ngoài scope `src/out_of_scope.js` → hiện hộp cảnh báo **`Tệp vi phạm AllowedFiles: src/out_of_scope.js`** rõ nét ở Light theme; revert và bấm **`Chạy Harness`** → hồi phục live về **`Ready`** (`change_log`: 5 `harness_grant_updated`, 33 `harness_review_updated`).
+3. **Lane 2 (`sample-fullauto`, toàn bộ kịch bản PASS):**
+   - Full Auto Popover (`Task trong lượt này`, `Task tích hợp cuối`, `Đến khi xong`, `Chạy trong [8] giờ`, tóm tắt 4 vai) + chạy batch `581f0644` (`COMPLETED`, `3/3`, live SSE `0/3 → 1/3 → 2/3 → Ready`).
+   - Song song 2 worktree (`Task A` + `Task B`), cả hai qua `LINT_TEST` + Codex read-only `QA_PASS` + `realAppTestCmd` khóa tuần tự port `18792` (3 lượt không chồng lấn, zero collision) → `Task INT` tự merge 2 commit handoff (`4abf4de2a3`, 2 parents `1555843192` + `762a1b1002`) trong integration worktree riêng, repo gốc `sample-fullauto` sạch nguyên ở `3659a1c`.
+   - Công tắc `Full Auto` 1 chạm ON/OFF + hẹn giờ 8h (đếm ngược `07:59:59`, chuyển `Đang dừng → STOPPED` live) + tự reset vùng chọn sau batch chọn lọc để bật lại 1 chạm thành công (không lỗi `412`).
+   - Phân xử CTO chỉ đọc tự động (`Escalation Cap = 2`): sau 2 vòng `QA_FAIL` liên tiếp trên `sample-fullauto-9`, hệ thống tự chuyển **`CTO đang phân xử`** (`CTO_RUNNING`) live trên Inspector, truyền `CTOStagnationStats`, lưu các vòng `stage='CTO'` (`CTO_RETRY`) và điều phối Executor sửa có mục tiêu.
+   - Phiên kiểm tra chỉ đọc `READ_ONLY` audit (`sample-fullauto-8`) dưới `Full Access`: SQLite lưu `session_permissions = 'default'`, composer hiện nhãn xanh không cho sửa **`Read-only`** (không hiện `Bypass permissions`), thao tác ghi tệp thử bị sandbox chặn `EPERM` (`git status` sạch).
+
+### 3. Danh sách 8 lỗi thực tế đã vá (chi tiết tại [findings.md](findings.md))
+1. **`Full Access` persistence** (`frontend/src/renderer/hooks/useSettings.ts`, `GeneralSettingsSection.tsx`, `useSettings.test.tsx`).
+2. **Codex read-only QA/CTO prompt** (`backend/internal/review/prompt.go`, `prompt_test.go`).
+3. **CTO Arbitration sau external `/qa-submit`** (`backend/internal/harnessloop/coordinator.go`, `coordinator_test.go`).
+4. **Giữ `violating_files` khi Executor báo blocked lúc tự dọn `AllowedFiles`** (`backend/internal/harnessloop/coordinator.go`, `backend/internal/daemon/daemon.go`, `coordinator_test.go`).
+5. **Full Auto 1-touch Switch stale selection & hiển thị lỗi `412`** (`frontend/src/renderer/components/HarnessFullAutoButton.tsx`, `harness-grant-api.ts`, `HarnessFullAutoButton.test.tsx`).
+6. **`READ_ONLY` audit permission clamp & nhãn `Read-only` trên composer** (`backend/internal/session_manager/manager.go`, `chat_spawn.go`, `manager_test.go`, `SessionChatSurface.tsx`, `ChatWorkspace.tsx`, `TurnSettingsBar.tsx`, `harness-grant-api.ts`).
+7. **Tương phản khung cảnh báo Light theme trong Inspector** (`frontend/src/renderer/components/HarnessGrantPanel.tsx`).
+8. **Chế độ Web dev nối daemon thật qua `VITE_AO_API_BASE_URL`** (`frontend/src/renderer/lib/preview-mode.ts`, `bridge.test.ts`).
+
+### 4. Vệ sinh môi trường, trạng thái Git & Backlog còn lại
+- **Môi trường sạch:** Đã dừng toàn bộ tiến trình test tạm; 0 tiến trình/port rò rỉ trên `3181, 3182, 3183, 5191, 5192, 18791, 18792`; không đụng tiến trình live của Owner; `POL-02` giữ nguyên (`HARNESS_ENABLE_AGY_ACCOUNTS=0`).
+- **Trạng thái Git:** Toàn bộ 20 file code/test đã vá + tài liệu đồng bộ đang để uncommitted trên working tree **chờ Owner duyệt trước khi `git commit` / `git push`**.
+- **Backlog còn lại:** `Chặng C / M2-Slice-2` (xoay tài khoản tự động khi quota ≤ 5%, giữ `ProviderAgy` tắt mặc định theo `POL-02`), cùng các hạng mục tùy chọn `Chặng A-opt` (quy tắc nghiệp vụ bổ sung) và `Chặng D` (preview log lệnh nền `agy` trong chat).

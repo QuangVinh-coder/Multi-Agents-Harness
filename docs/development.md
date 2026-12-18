@@ -175,15 +175,8 @@ npm run dev            # Electron dev mode
 npm run dev:web        # Web-only (no Electron, for quick UI iteration)
 ```
 
-`dev:web` answers `/api` and `/mux` with a 502 instead of reaching a daemon.
-`AO_DEV_API_TARGET` forwards them to one, for example
-`AO_DEV_API_TARGET=http://127.0.0.1:3002 npm run dev:web`. This does not let
-the browser renderer use that daemon: its same-origin requests carry
-`Sec-Fetch-Site`, and the daemon refuses them with `403 ORIGIN_FORBIDDEN`. Only
-tools that call the dev server's `/api` without browser headers (scripts,
-Node `fetch`) get through, and they reach that daemon's data, so use a dev or
-isolated daemon. To run the renderer against a real daemon, launch the
-desktop app (see `.agents/skills/ao-desktop-dev/SKILL.md`).
+By default, `dev:web` runs with `VITE_NO_ELECTRON=1` (mock preview workspace data in `frontend/src/renderer/lib/preview-mode.ts`) and answers `/api` and `/mux` with a 502 instead of reaching a daemon.
+Setting `AO_DEV_API_TARGET` forwards `/api` and `/mux` to a daemon for non-browser callers (`scripts`, Node `fetch`), whereas browser same-origin requests carrying `Sec-Fetch-Site` are rejected with `403 ORIGIN_FORBIDDEN` unless allowed. To connect the web renderer directly to a real isolated local daemon (disabling mock preview data), set `VITE_AO_API_BASE_URL` to the daemon URL and configure `AO_ALLOWED_ORIGINS` on the daemon for the Vite origin — or simply run `.\scripts\dev-harness.ps1 -Web` on Windows PowerShell. To run the full Electron desktop app against a real daemon, launch `.\scripts\dev-harness.ps1` or `npm run dev` (see `.agents/skills/ao-desktop-dev/SKILL.md`).
 
 ### Build
 

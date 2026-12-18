@@ -313,9 +313,16 @@ function resolveApiBaseUrl(): string {
 
 async function parseErrorMessage(response: Response): Promise<string> {
 	try {
-		const body = (await response.json()) as { message?: unknown; error?: unknown };
+		const body = (await response.json()) as {
+			message?: unknown;
+			error?: unknown;
+		};
 		if (typeof body.message === "string" && body.message) return body.message;
 		if (typeof body.error === "string" && body.error) return body.error;
+		if (body.error && typeof body.error === "object" && "message" in body.error) {
+			const nested = (body.error as { message?: unknown }).message;
+			if (typeof nested === "string" && nested) return nested;
+		}
 	} catch {
 		// Fall through to status text.
 	}
@@ -863,6 +870,16 @@ export function useHarnessGrants(enabled = true) {
 		queryFn: fetchHarnessGrants,
 		enabled,
 	});
+}
+
+export function isReadOnlyAuditScope(scope?: string | null): boolean {
+	const normalized = (scope ?? "").trim().toUpperCase();
+	return (
+		normalized === "READ_ONLY" ||
+		normalized === "READ-ONLY" ||
+		normalized === "AUDIT_ONLY" ||
+		normalized === "AUDIT-ONLY"
+	);
 }
 
 export function useHarnessGrant(sessionId?: string) {

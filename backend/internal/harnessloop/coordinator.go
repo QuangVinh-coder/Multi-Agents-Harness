@@ -1007,6 +1007,21 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			if curSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
 				return c.verifyPostQAPassWorktree(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, curSnap), nil
 			}
+			if curSnap.State.ReviewStatus == store.HarnessReviewStatusCTOArbitration && curSnap.State.EscalationLocked && autoCTOFn != nil {
+				if in.ShouldStopFn == nil || !in.ShouldStopFn() {
+					retriesUsed, cntErr := c.Store.CountCTORetriesSinceLastPass(ctx, sid)
+					if cntErr == nil && retriesUsed < store.HarnessMaxCTORetries {
+						ctoSnap, ctoDecision, ctoErr := c.tryCTOArbitration(ctx, sid, worktreePath, curSnap, runID, qaRoundID, qaRev, execProvider, execModel, execEffort, revProvider, revModel, autoCTOFn, autoFixFn, verifyQAFn, in.ShouldStopFn)
+						if ctoErr != nil {
+							return ctoSnap, ctoErr
+						}
+						if ctoDecision == CTODecisionRetryFix {
+							return c.TriggerReview(ctx, in)
+						}
+						return ctoSnap, nil
+					}
+				}
+			}
 			normStatus := normalizeQAStatus(qaRes.Status)
 			if normStatus == store.HarnessRoundStatusPass || curSnap.State.EscalationLocked || autoFixFn == nil {
 				return curSnap, nil
@@ -1441,6 +1456,20 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 				return true, true, outSnap, outErr
 			}
 			if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
+				violating := append([]string(nil), postSnap.State.ViolatingFiles...)
+				if len(violating) == 0 {
+					recheckRes, recheckErr := EnforceWorktreeDiffScope(ctx, worktreePath, grant.BaseRevision, grant.Scope)
+					if errors.Is(recheckErr, ErrScopeViolation) && len(recheckRes.ViolatingFiles) > 0 {
+						violating = recheckRes.ViolatingFiles
+					}
+				}
+				if len(violating) > 0 && len(postSnap.State.ViolatingFiles) == 0 {
+					reason := strings.TrimSpace(postSnap.State.NeedsYouReason)
+					if reason == "" {
+						reason = FormatStructuredBlocker(BlockerStepGrant, diffErr.Error(), "Revert out-of-scope changes or update Grant AllowedFiles scope and resume", BlockerActorOwner)
+					}
+					_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, reason, violating)
+				}
 				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
 				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 				return true, true, outSnap, outErr

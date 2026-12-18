@@ -110,6 +110,7 @@ export function TurnSettingsBar({
 	settings,
 	harness,
 	showApprovalMode = true,
+	readOnlySandbox = false,
 	approvalModes,
 	approvalModeLimits,
 	reroute,
@@ -139,6 +140,8 @@ export function TurnSettingsBar({
 	harness?: string;
 	/** Cloud permissions are fixed for the session, not a per-turn setting. */
 	showApprovalMode?: boolean;
+	/** Read-only audit sessions pin sandbox enforcement and hide editable permission modes. */
+	readOnlySandbox?: boolean;
 	approvalModes?: ApprovalMode[];
 	/**
 	 * Modes shown disabled, with the reason, because the selected model cannot
@@ -564,10 +567,19 @@ export function TurnSettingsBar({
 					) : null}
 				</div>
 
-				{showRightDropdown || children || (unified && planOn) ? (
+				{showRightDropdown || readOnlySandbox || children || (unified && planOn) ? (
 					<div className="flex h-7 shrink-0 items-center gap-1">
 						{children}
-						{showPermissions && pending && agentSwitch ? (
+						{readOnlySandbox ? (
+							<span
+								data-testid="turn-settings-readonly-badge"
+								title="Read-only sandbox enforced by Harness (writes blocked)"
+								className={cn(TRIGGER_CLASS, "inline-flex items-center cursor-default hover:text-muted-foreground")}
+							>
+								<ShieldCheck aria-hidden="true" className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+								<span>Read-only</span>
+							</span>
+						) : showPermissions && pending && agentSwitch ? (
 							<Picker
 								label={pendingCopy[pendingMode].label}
 								title={startsInNote ?? `Approval policy for ${pendingAgent}`}
