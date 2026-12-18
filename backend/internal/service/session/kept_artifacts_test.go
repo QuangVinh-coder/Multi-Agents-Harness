@@ -208,7 +208,11 @@ func TestDeleteExpiredKeepsArtifactsOfTheSessionsItDeletes(t *testing.T) {
 	f := newKeptFixture(t)
 	withFiles := f.archivedSession(t, "Report", "report.md")
 	without := f.archivedSession(t, "Nothing")
-	f.svc.clock = func() time.Time { return f.now.AddDate(0, 0, 60) }
+	base := time.Now().UTC()
+	if f.now.After(base) {
+		base = f.now
+	}
+	f.svc.clock = func() time.Time { return base.AddDate(0, 0, 60) }
 
 	if err := f.svc.DeleteExpired(ctx, 30); err != nil {
 		t.Fatalf("DeleteExpired: %v", err)

@@ -173,7 +173,7 @@ Power profiles are refused. Unacknowledged writes and previous-boot claims
 require explicit recovery; failed restores preserve the journal. Writing the
 same value as AO is not distinguishable as a separate user change. The permission
 fragment persists independently of awake sessions; removal and revocation recovery
-are documented in [the physical test handoff](../stay-awake-physical-tests.md).
+are documented in the archived physical test handoff notes (`stay-awake-physical-tests.md`).
 
 Display-brightness and keyboard-backlight controls use runtime-gated private
 APIs only on macOS 26–27; older supported macOS versions retain core wake/lid
@@ -200,8 +200,7 @@ manufactures a new prompt. Provider adapters without a reconnect-only contract
 fail explicitly. Uncertain attempts are not automatically replayed. Terminal
 agents and independently managed CLI conversations are not restarted.
 
-The remaining advanced Settings controls are deferred to a future PR; see
-[the follow-up scope](../awake-follow-up-controls.md).
+The remaining advanced Settings controls are deferred to a future change (formerly tracked in `awake-follow-up-controls.md`).
 
 Automated tests and compilation do not establish physical MacBook behavior.
 The ADR 0005 matrix remains a release gate: AC/battery and charger transitions,

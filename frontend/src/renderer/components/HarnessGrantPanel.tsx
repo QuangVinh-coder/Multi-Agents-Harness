@@ -58,13 +58,13 @@ function resolveExecutorRoleModel(configs: HarnessRoleConfig[], projectId?: stri
 function statusBadgeClasses(status: HarnessApprovalStatus): string {
 	switch (status) {
 		case "PENDING_APPROVAL":
-			return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+			return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
 		case "APPROVED_WAITING_RUN":
-			return "border-sky-500/40 bg-sky-500/15 text-sky-300";
+			return "border-sky-500/40 bg-sky-500/15 text-sky-800 dark:text-sky-300";
 		case "RUNNING":
-			return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+			return "border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
 		case "REJECTED":
-			return "border-rose-500/40 bg-rose-500/15 text-rose-300";
+			return "border-rose-500/40 bg-rose-500/15 text-rose-800 dark:text-rose-300";
 	}
 }
 
@@ -73,16 +73,16 @@ function reviewStageBadgeClasses(stage: HarnessReviewStage): string {
 		case "LINT_TEST":
 		case "QA_REVIEW":
 		case "CTO_RUNNING":
-			return "border-sky-500/40 bg-sky-500/15 text-sky-300";
+			return "border-sky-500/40 bg-sky-500/15 text-sky-800 dark:text-sky-300";
 		case "EXECUTOR_FIX":
 		case "STALE":
-			return "border-amber-500/40 bg-amber-500/15 text-amber-300";
+			return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300";
 		case "QA_PASS":
-			return "border-emerald-500/40 bg-emerald-500/15 text-emerald-300";
+			return "border-emerald-500/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-300";
 		case "QA_FAIL":
 		case "CTO_ARBITRATION":
 		case "NEEDS_YOU":
-			return "border-rose-500/40 bg-rose-500/15 text-rose-300";
+			return "border-rose-500/40 bg-rose-500/15 text-rose-800 dark:text-rose-300";
 		default:
 			return "border-border bg-background/60 text-muted-foreground";
 	}
@@ -153,7 +153,7 @@ function isMissingProjectCommandsReason(reason?: string): boolean {
 export function HarnessGrantBadge({ grant }: { grant: HarnessGrant }) {
 	return (
 		<span
-			className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-300"
+			className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800 dark:text-amber-300"
 			data-harness-status={grant.approvalStatus}
 			data-testid="harness-card-badge"
 		>
@@ -291,7 +291,7 @@ export function HarnessGrantPanel({
 	};
 
 	const handleRunHarness = async () => {
-		if (runInFlightRef.current || busy || isHarnessReviewLoopActive(review?.state) || review?.state.escalationLocked) {
+		if (runInFlightRef.current || busy || isHarnessReviewLoopActive(review?.state) || review?.state?.escalationLocked) {
 			return;
 		}
 		runInFlightRef.current = true;
@@ -511,11 +511,11 @@ export function HarnessGrantPanel({
 
 					{grant.approvalStatus === "PENDING_APPROVAL" && missingFields.length > 0 ? (
 						<div
-							className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200"
+							className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-900 dark:text-amber-200"
 							data-testid="harness-grant-incomplete-warning"
 							role="alert"
 						>
-							<TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+							<TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
 							<span>Thiếu trường Phase 2 bắt buộc: {missingFields.join(", ")}.</span>
 						</div>
 					) : null}
@@ -633,12 +633,12 @@ export function HarnessGrantPanel({
 
 					{showNeedsYou ? (
 						<div
-							className="space-y-1.5 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-200"
+							className="space-y-1.5 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-900 dark:text-rose-200"
 							data-testid="harness-needs-you-alert"
 							role="alert"
 						>
-							<div className="flex items-center gap-1.5 font-semibold text-rose-100">
-								<TriangleAlert className="size-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+							<div className="flex items-center gap-1.5 font-semibold text-rose-900 dark:text-rose-100">
+								<TriangleAlert className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" aria-hidden="true" />
 								<span>
 									{qaBlocked
 										? "QA chưa kiểm xong"
@@ -657,7 +657,7 @@ export function HarnessGrantPanel({
 										: "Cần can thiệp thủ công trước khi tiếp tục.")}
 							</p>
 							{showMissingCommandsHint ? (
-								<p className="text-rose-100" data-testid="harness-missing-commands-hint">
+								<p className="text-rose-900 dark:text-rose-100" data-testid="harness-missing-commands-hint">
 									Gợi ý: Mở Settings -&gt; Phân vai -&gt; Theo dự án để cấu hình lệnh kiểm định dự án (lintCmd / testCmd / realAppTestCmd) rồi chạy lại.
 								</p>
 							) : null}
@@ -668,8 +668,8 @@ export function HarnessGrantPanel({
 							) : null}
 							{violatingFiles.length > 0 ? (
 								<div>
-									<p className="text-[10px] font-medium text-rose-200">Tệp vi phạm AllowedFiles:</p>
-									<ul className="mt-1 space-y-0.5 font-mono text-[10px] text-rose-100" data-testid="harness-violating-files">
+									<p className="text-[10px] font-medium text-rose-800 dark:text-rose-200">Tệp vi phạm AllowedFiles:</p>
+									<ul className="mt-1 space-y-0.5 font-mono text-[10px] text-rose-950 dark:text-rose-100" data-testid="harness-violating-files">
 										{violatingFiles.map((file) => (
 											<li className="break-all" key={file}>
 												{file}
@@ -683,12 +683,12 @@ export function HarnessGrantPanel({
 
 					{showStale ? (
 						<div
-							className="space-y-1 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200"
+							className="space-y-1 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-900 dark:text-amber-200"
 							data-testid="harness-stale-alert"
 							role="status"
 						>
-							<div className="flex items-center gap-1.5 font-semibold text-amber-100">
-								<TriangleAlert className="size-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+							<div className="flex items-center gap-1.5 font-semibold text-amber-900 dark:text-amber-100">
+								<TriangleAlert className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
 								<span>Cần kiểm lại</span>
 							</div>
 							<p className="break-words text-foreground">
@@ -742,7 +742,7 @@ export function HarnessGrantPanel({
 									key={`${finding.acId}-${idx}`}
 								>
 									<div className="flex items-center justify-between gap-2 font-mono">
-										<span className="font-semibold text-rose-200">{finding.acId || "FINDING"}</span>
+										<span className="font-semibold text-rose-800 dark:text-rose-200">{finding.acId || "FINDING"}</span>
 										<span className="truncate text-muted-foreground">{finding.scope || "—"}</span>
 									</div>
 									<p className="mt-0.5 break-words text-foreground">{finding.evidence || finding.message || "—"}</p>

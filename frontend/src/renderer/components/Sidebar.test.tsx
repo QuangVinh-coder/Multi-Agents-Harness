@@ -1880,11 +1880,9 @@ describe("Sidebar", () => {
 		mockAgentReadinessResponse({
 			data: {
 				agents: [
-					agentReadiness("goose", "Goose"),
-					agentReadiness("devin", "Devin"),
-					agentReadiness("aider", "Aider"),
-					agentReadiness("opencode", "OpenCode"),
-					agentReadiness("cursor", "Cursor"),
+					agentReadiness("agy", "AGY"),
+					agentReadiness("codex", "Codex"),
+					agentReadiness("claude-code", "Claude Code"),
 				],
 			},
 			error: undefined,
@@ -1897,14 +1895,13 @@ describe("Sidebar", () => {
 		expect(screen.queryByRole("combobox", { name: "Worker agent" })).not.toBeInTheDocument();
 
 		await user.click(screen.getByRole("button", { name: "Create and start" }));
-		// Cursor leads AO's priority among these but is not an unattended-safe
-		// reviewer; OpenCode is the best one installed, so it reviews.
+		// Claude Code leads AO's priority among the supported agents.
 		await waitFor(() =>
 			expect(onCreateProject).toHaveBeenCalledWith(
 				expect.objectContaining({
-					workerAgent: "cursor",
-					orchestratorAgent: "cursor",
-					reviewerAgent: "opencode",
+					workerAgent: "claude-code",
+					orchestratorAgent: "claude-code",
+					reviewerAgent: "claude-code",
 				}),
 			),
 		);
@@ -2323,9 +2320,9 @@ describe("Sidebar", () => {
 		mockAgentReadinessResponse({
 			data: {
 				agents: [
-					agentReadiness("cursor", "Cursor", { authentication: "unauthorized" }),
-					agentReadiness("aider", "Aider", { installation: "not_installed", authentication: "unknown" }),
-					agentReadiness("opencode", "OpenCode"),
+					agentReadiness("claude-code", "Claude Code", { authentication: "unauthorized" }),
+					agentReadiness("codex", "Codex", { installation: "not_installed", authentication: "unknown" }),
+					agentReadiness("agy", "AGY"),
 				],
 			},
 			error: undefined,
@@ -2339,9 +2336,9 @@ describe("Sidebar", () => {
 
 		await waitFor(() =>
 			expect(onCreateProject).toHaveBeenCalledWith(expect.objectContaining({
-				workerAgent: "opencode",
-				orchestratorAgent: "opencode",
-				reviewerAgent: "opencode",
+				workerAgent: "agy",
+				orchestratorAgent: "agy",
+				reviewerAgent: "agy",
 			})),
 		);
 	});

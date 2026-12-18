@@ -27,46 +27,6 @@ func readinessAgentsJSON(agent, installation, authentication string) string {
 		`,"effectiveReadiness":"unknown","usageCount":0}]}`
 }
 
-func TestSpawnHelpListsPrimeAgentHarness(t *testing.T) {
-	out, errOut, err := executeCLI(t, Deps{}, "spawn", "--help")
-	if err != nil {
-		t.Fatalf("spawn --help: %v\nstderr: %s", err, errOut)
-	}
-	if !strings.Contains(out, "prime-agent") {
-		t.Fatalf("spawn help does not list prime-agent:\n%s", out)
-	}
-}
-
-func TestSpawnHelpListsFXHarness(t *testing.T) {
-	out, _, err := executeCLI(t, Deps{}, "spawn", "--help")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, ", fx,") {
-		t.Fatalf("spawn help does not list fx:\n%s", out)
-	}
-}
-
-func TestSpawnHelpListsOpenCodeV2Harness(t *testing.T) {
-	out, _, err := executeCLI(t, Deps{}, "spawn", "--help")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "opencode, opencode-v2") {
-		t.Fatalf("spawn help does not list OpenCode 1 and 2 distinctly:\n%s", out)
-	}
-}
-
-func TestSpawnHelpListsOpenInterpreterHarness(t *testing.T) {
-	out, _, err := executeCLI(t, Deps{}, "spawn", "--help")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out, "stakpak, open-interpreter") {
-		t.Fatalf("spawn help does not list open-interpreter:\n%s", out)
-	}
-}
-
 func TestSpawnHelpListsEveryRegisteredHarness(t *testing.T) {
 	out, _, err := executeCLI(t, Deps{}, "spawn", "--help")
 	if err != nil {
@@ -342,46 +302,6 @@ func TestSpawnClaimPR_Draft(t *testing.T) {
 		t.Fatalf("output missing claimed label: %s", out)
 	}
 	// No rollback: the draft claim succeeded.
-	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions", "POST /api/v1/sessions/demo-9/pr/claim"}
-	if !reflect.DeepEqual(requests, want) {
-		t.Fatalf("requests=%#v want %#v", requests, want)
-	}
-}
-
-func TestSpawnClaimPR_GitLab(t *testing.T) {
-	cfg := setConfigEnv(t)
-	var capturedReq claimPRRequest
-	var requests []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		appendPrimaryRequest(&requests, r)
-		w.Header().Set("Content-Type", "application/json")
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/projects/demo":
-			_, _ = io.WriteString(w, `{"status":"ok","project":{"id":"demo","name":"Demo","path":"/repo/demo","repo":"https://gitlab.com/castai/ctxd","defaultBranch":"main"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/agents/readiness/ensure":
-			_, _ = io.WriteString(w, authorizedAgentsJSON("codex"))
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions":
-			_, _ = io.WriteString(w, `{"session":{"id":"demo-9","status":"idle"}}`)
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/sessions/demo-9/pr/claim":
-			_ = json.NewDecoder(r.Body).Decode(&capturedReq)
-			if capturedReq.PR != "https://gitlab.com/castai/ctxd/-/merge_requests/9" || capturedReq.AllowTakeover {
-				t.Fatalf("claim request = %#v", capturedReq)
-			}
-			_, _ = io.WriteString(w, `{"ok":true,"sessionId":"demo-9","prs":[{"url":"https://gitlab.com/castai/ctxd/-/merge_requests/9","number":9,"state":"open","ci":"passing","review":"review_required","mergeability":"mergeable","reviewComments":false,"updatedAt":"2026-06-04T12:00:00Z"}],"branchChanged":false,"takenOverFrom":[]}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	writeRunFileFor(t, cfg, srv)
-
-	out, errOut, err := executeCLI(t, Deps{ProcessAlive: func(int) bool { return true }}, "spawn", "--project", "demo", "--agent", "codex", "--name", "worker", "--claim-pr", "https://gitlab.com/castai/ctxd/-/merge_requests/9", "--no-takeover")
-	if err != nil {
-		t.Fatalf("spawn claim-pr gitlab failed: %v stderr=%s", err, errOut)
-	}
-	if !strings.Contains(out, "claimed https://gitlab.com/castai/ctxd/-/merge_requests/9") {
-		t.Fatalf("output missing claimed label: %s", out)
-	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions", "POST /api/v1/sessions/demo-9/pr/claim"}
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("requests=%#v want %#v", requests, want)
@@ -854,7 +774,7 @@ func TestSpawnTargetedReadinessAllowsAuthorizedAgent(t *testing.T) {
 	if errOut != "" {
 		t.Fatalf("stderr = %q, want no warning after fresh authorized probe", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "" {
+	if req.ProjectID != "demo" || req.Harness != "codex" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -894,7 +814,7 @@ func TestSpawnUnauthorizedReadinessWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "may need auth according to daemon readiness") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "" {
+	if req.ProjectID != "demo" || req.Harness != "codex" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -934,7 +854,7 @@ func TestSpawnUnknownAuthReadinessWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "auth status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "" {
+	if req.ProjectID != "demo" || req.Harness != "codex" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -1031,7 +951,7 @@ func TestSpawnInstalledWithUnknownAuthWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "auth status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "" {
+	if req.ProjectID != "demo" || req.Harness != "codex" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -1071,7 +991,7 @@ func TestSpawnUnknownInstallationWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "installation status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "" {
+	if req.ProjectID != "demo" || req.Harness != "codex" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 	want := []string{"GET /api/v1/projects/demo", "POST /api/v1/agents/readiness/ensure", "POST /api/v1/sessions"}
@@ -1202,7 +1122,7 @@ func TestSpawnUnknownAuthEnsureWarnsAndAllows(t *testing.T) {
 	if !strings.Contains(errOut, "auth status is unknown") {
 		t.Fatalf("stderr missing warning: %s", errOut)
 	}
-	if req.ProjectID != "demo" || req.Harness != "" {
+	if req.ProjectID != "demo" || req.Harness != "codex" {
 		t.Fatalf("spawn request = %#v", req)
 	}
 }

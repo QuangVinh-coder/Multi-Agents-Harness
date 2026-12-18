@@ -1478,19 +1478,19 @@ func TestSetupDoesNotSaveAnUninstalledCaller(t *testing.T) {
 	d := newSetupDaemon(t)
 	repo := gitRepo(t, true)
 	registerOnPost(d, repo, "example/calc")
-	t.Setenv("CURSOR_AGENT", "1")
+	t.Setenv("CLAUDECODE", "1")
 	d.set("POST /api/v1/agents/readiness/ensure", 200, `{"agents":[
 		{"id":"codex","label":"Agent B","installation":{"state":"installed"},"authentication":{"state":"authorized"},"effectiveReadiness":"ready"},
-		{"id":"cursor","label":"Agent D","installation":{"state":"not_installed"},"authentication":{"state":"unknown"},"effectiveReadiness":"not_ready"}]}`)
+		{"id":"claude-code","label":"Claude Code","installation":{"state":"not_installed"},"authentication":{"state":"unknown"},"effectiveReadiness":"not_ready"}]}`)
 	out, _, err := executeCLI(t, fakeClockDeps(), "setup", "--path", repo, "--json")
 	if err != nil {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
 	res := decodeSetup(t, out)
-	if res.Agent.ID != "codex" || res.Agent.Source != "ready" || !strings.Contains(stepNamed(t, res, "agent").Detail, "cursor (from CURSOR_AGENT) is not installed") {
+	if res.Agent.ID != "codex" || res.Agent.Source != "ready" || !strings.Contains(stepNamed(t, res, "agent").Detail, "claude-code (from CLAUDECODE) is not installed") {
 		t.Fatalf("agent = %+v step = %+v", res.Agent, stepNamed(t, res, "agent"))
 	}
-	if strings.Contains(d.bodies["POST /api/v1/projects"], "cursor") {
+	if strings.Contains(d.bodies["POST /api/v1/projects"], "claude-code") {
 		t.Fatalf("saved the uninstalled caller: %s", d.bodies["POST /api/v1/projects"])
 	}
 }
@@ -1874,9 +1874,9 @@ func TestSetupDefersRegistrationForAnUninstalledExplicitAgent(t *testing.T) {
 func TestSetupChecksSavedRolesWhenTheChoiceCannotBeSaved(t *testing.T) {
 	d := newSetupDaemon(t)
 	repo := gitRepo(t, true)
-	t.Setenv("CURSOR_AGENT", "1")
-	d.set("POST /api/v1/agents/readiness/ensure", 200, `{"agents":[{"id":"cursor","label":"Agent D","installation":{"state":"not_installed"},"authentication":{"state":"unknown"},"effectiveReadiness":"not_ready"}]}`)
-	d.set("POST /api/v1/agents/cursor/probe", 200, `{"agent":{"id":"cursor"},"supported":true,"installed":false}`)
+	t.Setenv("CLAUDECODE", "1")
+	d.set("POST /api/v1/agents/readiness/ensure", 200, `{"agents":[{"id":"claude-code","label":"Claude Code","installation":{"state":"not_installed"},"authentication":{"state":"unknown"},"effectiveReadiness":"not_ready"}]}`)
+	d.set("POST /api/v1/agents/claude-code/probe", 200, `{"agent":{"id":"claude-code"},"supported":true,"installed":false}`)
 	// The first lookup misses the project; the project step finds it with ready agents.
 	project := fmt.Sprintf(`{"id":"calc","path":%q,"repo":"example/calc","defaultBranch":"main","config":{"worker":{"agent":"codex"},"orchestrator":{"agent":"codex"}}}`, repo)
 	lists := 0

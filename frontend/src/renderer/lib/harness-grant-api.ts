@@ -187,9 +187,9 @@ export interface HarnessReviewSnapshot {
 }
 
 export function isHarnessQABlocked(review?: HarnessReviewSnapshot | null): boolean {
-	const latest = review?.rounds.at(-1);
+	const latest = review?.rounds?.at(-1);
 	return review?.state?.reviewStatus === "NEEDS_YOU" && latest?.status === "QA_BLOCKED" &&
-		latest.summary === review?.state.needsYouReason?.trim();
+		latest.summary === review?.state?.needsYouReason?.trim();
 }
 
 export interface RunHarnessReviewPayload {
@@ -313,9 +313,16 @@ function resolveApiBaseUrl(): string {
 
 async function parseErrorMessage(response: Response): Promise<string> {
 	try {
-		const body = (await response.json()) as { message?: unknown; error?: unknown };
+		const body = (await response.json()) as {
+			message?: unknown;
+			error?: unknown;
+		};
 		if (typeof body.message === "string" && body.message) return body.message;
 		if (typeof body.error === "string" && body.error) return body.error;
+		if (body.error && typeof body.error === "object" && "message" in body.error) {
+			const nested = (body.error as { message?: unknown }).message;
+			if (typeof nested === "string" && nested) return nested;
+		}
 	} catch {
 		// Fall through to status text.
 	}
@@ -853,7 +860,9 @@ export async function fetchHarnessGrant(sessionId: string): Promise<HarnessGrant
 	if (!response.ok) {
 		throw new Error(await parseErrorMessage(response));
 	}
-	return (await response.json()) as HarnessGrant;
+	const body = (await response.json()) as Partial<HarnessGrant> | null;
+	if (!body || typeof body.sessionId !== "string" || !body.sessionId) return null;
+	return body as HarnessGrant;
 }
 
 export function useHarnessGrants(enabled = true) {
@@ -863,6 +872,16 @@ export function useHarnessGrants(enabled = true) {
 		queryFn: fetchHarnessGrants,
 		enabled,
 	});
+}
+
+export function isReadOnlyAuditScope(scope?: string | null): boolean {
+	const normalized = (scope ?? "").trim().toUpperCase();
+	return (
+		normalized === "READ_ONLY" ||
+		normalized === "READ-ONLY" ||
+		normalized === "AUDIT_ONLY" ||
+		normalized === "AUDIT-ONLY"
+	);
 }
 
 export function useHarnessGrant(sessionId?: string) {
@@ -992,7 +1011,12 @@ export async function fetchHarnessReview(sessionId: string): Promise<HarnessRevi
 	if (!response.ok) {
 		throw new Error(await parseErrorMessage(response));
 	}
-	return (await response.json()) as HarnessReviewSnapshot;
+	const body = (await response.json()) as Partial<HarnessReviewSnapshot> | null;
+	if (!body || !body.state || typeof body.state !== "object") return null;
+	return {
+		state: body.state,
+		rounds: Array.isArray(body.rounds) ? body.rounds : [],
+	};
 }
 
 export function useHarnessReview(sessionId?: string) {
@@ -1141,7 +1165,11 @@ export async function fetchHarnessFullAuto(projectId: string): Promise<HarnessFu
 	if (!response.ok) {
 		throw new Error(await parseErrorMessage(response));
 	}
-	return (await response.json()) as HarnessFullAutoSnapshot;
+	const body = (await response.json()) as Partial<HarnessFullAutoSnapshot> | null;
+	return {
+		run: body?.run ?? null,
+		items: Array.isArray(body?.items) ? body.items : [],
+	};
 }
 
 export async function startHarnessFullAuto(
@@ -1285,7 +1313,7 @@ export function formatHarnessQaFailStatus(summary?: string): string {
 }
 
 export function formatHarnessReviewBlocker(review?: HarnessReviewSnapshot): string {
-	const reason = review?.state.needsYouReason?.trim() ?? "";
+	const reason = review?.state?.needsYouReason?.trim() ?? "";
 	if (isStructuredBlockerReason(reason)) {
 		return formatNeedsYouDisplayStatus(reason);
 	}

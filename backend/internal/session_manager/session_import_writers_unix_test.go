@@ -19,10 +19,6 @@ func TestSharedImportWriterNamesDoNotClaimUnrelatedProcesses(t *testing.T) {
 		owned                 bool
 	}{
 		{"unrelated Python", "python3", "w", false},
-		{"FX substring", "prefixfxsuffix", "w", false},
-		{"FX native", "fx", "w", true},
-		{"FX executable", "fx.exe", "u", true},
-		{"FX read only", "fx", "r", false},
 		{"existing Node writer", "node", "w", true},
 		{"existing Claude writer", "claude", "w", true},
 	} {

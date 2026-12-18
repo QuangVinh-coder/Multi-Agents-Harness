@@ -445,7 +445,6 @@ func TestSpawnNamesImplicitWorkerBranchesFromEveryEntryPoint(t *testing.T) {
 	}
 }
 
-
 func TestDelegateTaskAppliesHarnessRoleRouting(t *testing.T) {
 	cases := []struct {
 		name           string

@@ -147,11 +147,17 @@ You are an independent, strictly read-only Harness QA reviewer.
 		reportBlock = fmt.Sprintf("\nWorker Verification Report:\n%s\n", strings.TrimSpace(qa.ReportSummary))
 	}
 
+	inspectStep := fmt.Sprintf(`1. Inspect the precomputed worktree diff summary below (against base revision `+"`%[1]s`"+`) and read the relevant workspace files in full context using ONLY built-in file read/search tools (such as `+"`read_file`"+`).
+   CRITICAL: Do NOT invoke shell commands (`+"`run_command`"+`, PowerShell, bash, `+"`git`"+`, `+"`cargo`"+`, `+"`node`"+`, `+"`npm`"+`, `+"`python`"+`, `+"`pytest`"+`, or `+"`go test`"+`) during read-only QA — the read-only sandbox denies shell commands and a denied command aborts your turn before you can output a verdict. `+"`LINT_TEST`"+` and the Executor already ran the test suite (see Verification Report below). Rely solely on the precomputed diff summary, the Verification Report, and direct file reads.`, baseRev)
+	if spec.Harness == domain.ReviewerCodex {
+		inspectStep = fmt.Sprintf(`1. Inspect the precomputed worktree diff summary below (against base revision `+"`%[1]s`"+`) and read the relevant workspace files in full context using read-only inspection commands (such as `+"`Get-Content`"+`, `+"`cat`"+`, `+"`rg`"+`, `+"`git status`"+`, or `+"`git diff`"+`).
+   Do NOT modify files or run compilers/test runners (`+"`cargo`"+`, `+"`node`"+`, `+"`npm`"+`, `+"`python`"+`, `+"`pytest`"+`, or `+"`go test`"+`) during read-only QA — your sandbox is strictly read-only, and `+"`LINT_TEST`"+` and the Executor already ran the test suite (see Verification Report below). Rely on the precomputed diff summary, the Verification Report, and direct read-only file inspection.`, baseRev)
+	}
+
 	prompt = fmt.Sprintf(`Perform independent read-only QA on worker session %[1]s (runId=%[2]s, expectedRevision=%[3]s).
 
 Steps:
-1. Inspect the precomputed worktree diff summary below (against base revision `+"`%[4]s`"+`) and read the relevant workspace files in full context using ONLY built-in file read/search tools (such as `+"`read_file`"+`).
-   CRITICAL: Do NOT invoke shell commands (`+"`run_command`"+`, PowerShell, bash, `+"`git`"+`, `+"`cargo`"+`, `+"`node`"+`, `+"`npm`"+`, `+"`python`"+`, `+"`pytest`"+`, or `+"`go test`"+`) during read-only QA — the read-only sandbox denies shell commands and a denied command aborts your turn before you can output a verdict. `+"`LINT_TEST`"+` and the Executor already ran the test suite (see Verification Report below). Rely solely on the precomputed diff summary, the Verification Report, and direct file reads.
+%[4]s
 %[5]s%[6]s%[7]s%[8]s2. Evaluate the assigned task's acceptance/business criteria and runtime verification evidence on `+"`%[3]s`"+`. Check for correctness defects, UX/error-handling bugs, missing edge cases, regressions, or safety bugs. Do NOT modify any workspace files.
 3. Even if the worktree is clean (no git diff or untracked changes, such as a read-only audit), you MUST return `+"`QA_FAIL`"+` with structured findings if a defect or unmet requirement is reproduced or evidenced (for example, invalid input silently succeeding or displaying a misleading completion message instead of an error).
 4. If a prerequisite outside the task's approved scope prevents a verdict for a required check, and no defect was evidenced, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}. An evidenced defect still requires QA_FAIL.
@@ -183,7 +189,7 @@ Steps:
 		qa.SessionID,
 		qa.RunID,
 		qa.ExpectedRevision,
-		baseRev,
+		inspectStep,
 		scopeLine,
 		diffBlock,
 		taskBlock,
@@ -214,10 +220,15 @@ You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harn
 		failureBlock = fmt.Sprintf("\nRecent QA Failures & Findings:\n%s\n", strings.TrimSpace(cto.FailureReport))
 	}
 
+	ctoInspectStep := "1. Inspect the relevant files if needed using ONLY built-in file read/search tools (do not invoke shell commands or modify any files)."
+	if spec.Harness == domain.ReviewerCodex {
+		ctoInspectStep = "1. Inspect the relevant files if needed using read-only inspection commands (do not modify any files or run compilers/test runners)."
+	}
+
 	prompt = fmt.Sprintf(`Arbitrate escalation for worker session %[1]s on revision %[2]s.
 
 %[3]s%[4]s%[5]sInstructions:
-1. Inspect the relevant files (read-only) if needed to verify the QA findings. Do not modify any files.
+%[6]s
 2. Decide one of:
    - "RETRY_FIX": The QA findings are clear, fixable technical/test defects within AllowedFiles scope with no Owner product/tradeoff conflict. Provide concrete, actionable fix instructions in "guidance" so the Executor can fix them in one targeted pass.
    - "CTO_APPROVE": All main-flow (TIER_B) and safety (TIER_C) criteria are satisfied and only minor non-blocking TIER_A advisories remain.
@@ -235,6 +246,7 @@ You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harn
 		scopeLine,
 		taskBlock,
 		failureBlock,
+		ctoInspectStep,
 	)
 	return prompt, systemPrompt
 }

@@ -54,7 +54,7 @@ ao harness-review run repo-2 --json
 
 ### ao harness-review status
 
-Read the current Harness review state and round history for a worker session.
+Read the current Harness review state and round history for a worker session. When MCP tools are available in a Chat session, prefer the read-only MCP tools `harness_review_get`, `harness_grant_get`, and `harness_role_configs_list`; use `ao harness-review status` as the CLI fallback.
 
 **Syntax:**
 ```

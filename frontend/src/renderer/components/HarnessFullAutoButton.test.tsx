@@ -498,6 +498,60 @@ describe("HarnessFullAutoButton", () => {
 		));
 	});
 
+	it("clears selected tasks after a scoped batch starts so 1-touch switch does not reuse stale IDs", async () => {
+		renderWithQueryClient();
+		fireEvent.click(await screen.findByTestId("harness-full-auto-trigger"));
+		fireEvent.click(await screen.findByRole("checkbox", { name: "Feature A" }));
+		fireEvent.click(screen.getByTestId("harness-full-auto-until-done"));
+		await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
+			"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/start-selected",
+			expect.objectContaining({ method: "POST", body: JSON.stringify({ mode: "until_done", sessionIds: ["sess-w1"] }) }),
+		));
+
+		// Batch completes and Feature A reaches QA_PASS via SSE.
+		const sse = MockEventSource.instances[MockEventSource.instances.length - 1];
+		act(() => {
+			sse.emit("harness_full_auto_updated", {
+				type: "harness_full_auto_updated",
+				projectId: "proj-1",
+				payload: {
+					run: {
+						id: "batch-1",
+						projectId: "proj-1",
+						mode: "until_done",
+						durationHours: 0,
+						status: "COMPLETED",
+						startedAt: new Date().toISOString(),
+						totalCount: 1,
+						doneCount: 1,
+						blockedCount: 0,
+						updatedAt: new Date().toISOString(),
+					},
+					items: [],
+				},
+			});
+		});
+
+		const toggle = await screen.findByTestId("harness-full-auto-switch");
+		await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
+		fetchSpy.mockClear();
+
+		fireEvent.click(toggle);
+		await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith(
+			"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-full-auto/start",
+			expect.objectContaining({ method: "POST", body: JSON.stringify({ mode: "until_done" }) }),
+		));
+	});
+
+	it("opens the popover to surface errors when 1-touch switch fails to start", async () => {
+		renderWithQueryClient();
+		const toggle = await screen.findByTestId("harness-full-auto-switch");
+		fetchSpy.mockImplementationOnce(async () => createJsonResponse({ error: { message: "Không còn task đủ điều kiện" } }, 412));
+
+		fireEvent.click(toggle);
+		expect(await screen.findByTestId("harness-full-auto-error")).toHaveTextContent("Không còn task đủ điều kiện");
+	});
+
 	it("renders running done/total, live countdown, and disables stop while STOPPING", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const baseNow = new Date("2026-12-09T12:00:00.000Z");

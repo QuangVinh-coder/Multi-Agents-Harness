@@ -31,7 +31,8 @@ import { workspaceQueryKeyForHost } from "../../hooks/useWorkspaceQuery";
 import { useChatPermissionModes } from "../../hooks/useChatPermissionModes";
 import { useChatMessageFocus, useChatNavigationRequest } from "../../hooks/useChatMessageFocus";
 import { useChatModelChoices } from "../../hooks/useChatModelChoices";
-import { apiClient, apiErrorCode, apiErrorMessage } from "../../lib/api-client";
+import { apiClient, apiErrorCode, apiErrorMessage, hasTrustedApiBaseUrl } from "../../lib/api-client";
+import { fetchHarnessGrant, harnessGrantQueryKey, isReadOnlyAuditScope } from "../../lib/harness-grant-api";
 import { forgetLaunchSettings, forgetOpeningStart, LaunchSettingsBar, launchSettingsFor, openingStartFor } from "./LaunchSettingsBar";
 import { readChatSkills, rememberChatSettingsTemplate, rememberChatSkills } from "../../lib/chat-settings-template";
 import {
@@ -305,6 +306,13 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const launchSettings = launchSettingsFor(queryClient, session.id, hostId);
 	const openingStartedAt = openingStartFor(queryClient, session.id, hostId);
 	const projectPermissions = useRememberProjectPermissions(session.workspaceId, snapshot?.harness, hostId, session.kind);
+	const harnessGrantQuery = useQuery({
+		queryKey: harnessGrantQueryKey(session.id),
+		queryFn: () => fetchHarnessGrant(session.id).catch(() => null),
+		enabled: !hostId && session.kind !== "orchestrator" && hasTrustedApiBaseUrl(),
+		retry: false,
+	});
+	const isReadOnlyAudit = isReadOnlyAuditScope(harnessGrantQuery.data?.scope);
 	const {
 		acknowledgeAcceptedTurn,
 		acknowledgeLocalEcho,
@@ -1191,6 +1199,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				draftSettings={launchSettings && (!settingsReady || settingsLoading) ? <LaunchSettingsBar {...launchSettings} /> : undefined}
 				models={models}
 				onChooseSettings={hasProviderMode ? undefined : commands.chooseSettings}
+				readOnlySandbox={isReadOnlyAudit}
 				// A Scratchpad session has no project to remember a mode for.
 				onRememberPermissions={session.workspaceId === STANDALONE_WORKSPACE_ID || (can(renderSnapshot, "config_options") && !configOptions.loaded)
 					? undefined : projectPermissions.remember}

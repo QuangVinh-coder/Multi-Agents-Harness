@@ -16,10 +16,12 @@ ao spawn [flags]
 | `--branch string` | Branch for the session worktree | `orchestrator/<session-id>/root` |
 | `--claim-pr string` | Claim an existing PR. For review-only work, add `--no-takeover --review` | - |
 | `--kind string` | Session role: `worker` or `orchestrator` | `worker` |
-| `--harness string` | Agent harness to use (see list below) | Project `worker.agent`; required if the project has none |
+| `--harness string` | Agent harness override (see list below); omit by default so the daemon applies Harness Role Routing (`Settings → Phân vai`) for `EXECUTOR` / `ORCHESTRATOR` | Harness Role Routing (`Grant → Task → Project → App`), fallback to project `worker.agent` |
 | `--issue string` | Issue id to associate with the session | - |
-| `--model string` | Agent model override for this session only; overrides project/role config | - |
+| `--model string` | Agent model override for this session only; omit by default to use Role Routing | - |
 | `--effort string` | Reasoning effort override for this session only (for example `low`, `medium`, `high`); overrides project/role config | - |
+| `--read-only` | Enforce adapter read-only confinement and attach a `READ_ONLY` Harness Grant scope before launching a worker audit (worker only) | `false` |
+| `--scope string` | Attach a Harness Grant `AllowedFiles` scope on spawn (comma-separated paths/globs, or `READ_ONLY` for read-only audits; worker only) | - |
 | `--permission string` | Permission mode for this session only: `default`, `accept-edits`, `auto`, or `bypass-permissions`; a spawn from a session in the same project cannot exceed the project's role setting, and an orchestrator cannot exceed its own mode when the project sets none | The project's role setting; when the project sets none, a worker spawned from an orchestrator takes the orchestrator's mode |
 | `--account string` | Claude Code, Codex or Antigravity (agy) account id to start on (from `ao account ls`); the account must be signed in | The agent's default account |
 | `--name string` | Display name shown in the sidebar (max 100 characters) | Required |
@@ -60,6 +62,12 @@ ao spawn --project agent-orchestrator --name "review-pr-88" --claim-pr 88 --no-t
 # Spawn an orchestrator using the project's orchestrator configuration
 ao spawn --project agent-orchestrator --kind orchestrator --name "coordinate-fix" \
   --prompt "Coordinate the fix and report the worker PR."
+```
+
+```bash
+# Spawn a read-only audit worker (adapter-enforced read-only + READ_ONLY Grant scope)
+ao spawn --project my-project --read-only --scope READ_ONLY --name "audit-auth-flow" \
+  --prompt "Inspect the authentication flow in read-only mode and report findings."
 ```
 
 ```bash

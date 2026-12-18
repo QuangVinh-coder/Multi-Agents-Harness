@@ -655,6 +655,7 @@ export interface ChatWorkspaceProps {
 	/** `null` forgets the project's remembered mode. */
 	onRememberPermissions?: (mode: ApprovalMode | null) => Promise<unknown> | void;
 	showApprovalMode?: boolean;
+	readOnlySandbox?: boolean;
 	approvalModes?: ApprovalMode[];
 	/** Approval modes the session allows that the selected model cannot run. */
 	approvalModeLimits?: ApprovalModeLimits;
@@ -1014,6 +1015,7 @@ function ChatWorkspaceContent({
 	onChooseSettings,
 	onRememberPermissions,
 	showApprovalMode,
+	readOnlySandbox,
 	approvalModes,
 	approvalModeLimits,
 	rememberPermissionsPending,
@@ -2097,6 +2099,7 @@ function ChatWorkspaceContent({
 					rememberedPermissionMode={rememberedPermissionMode}
 					harness={snapshot.harness}
 					showApprovalMode={showApprovalMode ?? true}
+					readOnlySandbox={readOnlySandbox}
 					approvalModes={approvalModes}
 					approvalModeLimits={approvalModeLimits}
 					reroute={stableModelReroute}
@@ -2145,6 +2148,7 @@ function ChatWorkspaceContent({
 			rememberPermissionsError,
 			rememberedPermissionMode,
 			showApprovalMode,
+			readOnlySandbox,
 			approvalModes,
 			approvalModeLimits,
 			snapshot.controller.state,

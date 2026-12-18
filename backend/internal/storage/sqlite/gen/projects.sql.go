@@ -42,7 +42,7 @@ func (q *Queries) CountProjectsIncludingArchived(ctx context.Context) (int64, er
 }
 
 const findProjectByPath = `-- name: FindProjectByPath :one
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE path = ? AND archived_at IS NULL
 `
 
@@ -58,12 +58,15 @@ func (q *Queries) FindProjectByPath(ctx context.Context, path string) (Project, 
 		&i.ArchivedAt,
 		&i.Config,
 		&i.Kind,
+		&i.LintCmd,
+		&i.TestCmd,
+		&i.RealAppTestCmd,
 	)
 	return i, err
 }
 
 const getProject = `-- name: GetProject :one
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE id = ?
 `
 
@@ -79,12 +82,15 @@ func (q *Queries) GetProject(ctx context.Context, id domain.ProjectID) (Project,
 		&i.ArchivedAt,
 		&i.Config,
 		&i.Kind,
+		&i.LintCmd,
+		&i.TestCmd,
+		&i.RealAppTestCmd,
 	)
 	return i, err
 }
 
 const listArchivedProjects = `-- name: ListArchivedProjects :many
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE archived_at IS NOT NULL ORDER BY id
 `
 
@@ -108,6 +114,9 @@ func (q *Queries) ListArchivedProjects(ctx context.Context) ([]Project, error) {
 			&i.ArchivedAt,
 			&i.Config,
 			&i.Kind,
+			&i.LintCmd,
+			&i.TestCmd,
+			&i.RealAppTestCmd,
 		); err != nil {
 			return nil, err
 		}
@@ -123,7 +132,7 @@ func (q *Queries) ListArchivedProjects(ctx context.Context) ([]Project, error) {
 }
 
 const listProjects = `-- name: ListProjects :many
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE archived_at IS NULL ORDER BY id
 `
 
@@ -145,6 +154,9 @@ func (q *Queries) ListProjects(ctx context.Context) ([]Project, error) {
 			&i.ArchivedAt,
 			&i.Config,
 			&i.Kind,
+			&i.LintCmd,
+			&i.TestCmd,
+			&i.RealAppTestCmd,
 		); err != nil {
 			return nil, err
 		}

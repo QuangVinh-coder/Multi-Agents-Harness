@@ -146,6 +146,12 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 		[eligibleIntegrationSessions, integrationSessionId],
 	);
 
+	const effectiveSelectedSessionIds = useMemo(() => {
+		if (selectedSessionIds.length === 0) return [];
+		const eligibleIds = new Set(eligibleIntegrationSessions.map((session) => session.id));
+		return selectedSessionIds.filter((id) => eligibleIds.has(id) && id !== selectedIntegrationId);
+	}, [eligibleIntegrationSessions, selectedSessionIds, selectedIntegrationId]);
+
 	const run = fullAutoQuery.data?.run ?? null;
 	const active = isBatchActive(run);
 	const stopping = run?.status === "STOPPING" || stop.isPending;
@@ -180,15 +186,22 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 	const parsedHours = Number(hoursInput);
 	const validHours = Number.isFinite(parsedHours) && parsedHours > 0;
 	const batchScope = {
-		...(selectedSessionIds.length ? { sessionIds: selectedSessionIds } : {}),
+		...(effectiveSelectedSessionIds.length ? { sessionIds: effectiveSelectedSessionIds } : {}),
 		...(selectedIntegrationId ? { integrationSessionId: selectedIntegrationId } : {}),
 	};
 
-	const handleStartUntilDone = () => {
+	const resetSelectionAndClose = () => {
+		setOpen(false);
+		setSelectedSessionIds([]);
+		setIntegrationSessionId("");
+	};
+
+	const handleStartUntilDone = (openOnError = false) => {
 		start.mutate(
 			{ mode: "until_done", ...batchScope },
 			{
-				onSuccess: () => setOpen(false),
+				onSuccess: resetSelectionAndClose,
+				...(openOnError ? { onError: () => setOpen(true) } : {}),
 			},
 		);
 	};
@@ -198,14 +211,14 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 		start.mutate(
 			{ mode: "timed", durationHours: parsedHours, ...batchScope },
 			{
-				onSuccess: () => setOpen(false),
+				onSuccess: resetSelectionAndClose,
 			},
 		);
 	};
 
 	const handleToggleSwitch = (checked: boolean) => {
 		if (checked) {
-			handleStartUntilDone();
+			handleStartUntilDone(true);
 		} else {
 			stop.mutate();
 		}
@@ -284,21 +297,21 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 			<PopoverContent align="end" className="w-80 p-3" data-testid="harness-full-auto-popover">
 				<div className="flex flex-col gap-2.5">
 					<div className="text-xs font-medium text-foreground">Chế độ Full Auto</div>
-					{(eligibleIntegrationSessions.length > 0 || selectedSessionIds.length > 0) && (
+					{eligibleIntegrationSessions.length > 0 && (
 						<fieldset disabled={start.isPending} className="min-w-0 space-y-1">
 							<legend className="text-xs font-medium text-muted-foreground">Task trong lượt này</legend>
 							<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-								<span>{selectedSessionIds.length ? `Đã chọn ${selectedSessionIds.length} task` : "Toàn bộ task đủ điều kiện"}</span>
-								{selectedSessionIds.length > 0 && (
+								<span>{effectiveSelectedSessionIds.length ? `Đã chọn ${effectiveSelectedSessionIds.length} task` : "Toàn bộ task đủ điều kiện"}</span>
+								{effectiveSelectedSessionIds.length > 0 && (
 									<button type="button" className="text-primary" onClick={() => setSelectedSessionIds([])}>Bỏ chọn</button>
 								)}
 							</div>
 							<div className="max-h-28 space-y-1 overflow-y-auto">
 								{eligibleIntegrationSessions.filter((session) => session.id !== selectedIntegrationId).map((session) => (
 										<label key={session.id} className="flex items-center gap-2 text-xs text-foreground">
-										<input type="checkbox" checked={selectedSessionIds.includes(session.id)} onChange={(event) => {
+										<input type="checkbox" checked={effectiveSelectedSessionIds.includes(session.id)} onChange={(event) => {
 											const checked = event.target.checked;
-											setSelectedSessionIds((ids) => checked ? [...ids, session.id] : ids.filter((id) => id !== session.id));
+											setSelectedSessionIds((ids) => checked ? [...ids.filter((id) => id !== session.id), session.id] : ids.filter((id) => id !== session.id));
 										}} />
 										<span className="truncate">{session.title?.trim() || session.id}</span>
 									</label>
@@ -324,7 +337,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 						>
 							<option value="">Không chọn</option>
 							{eligibleIntegrationSessions.map((session) => (
-									<option key={session.id} value={session.id} disabled={selectedSessionIds.includes(session.id)}>
+									<option key={session.id} value={session.id} disabled={effectiveSelectedSessionIds.includes(session.id)}>
 									{session.title?.trim() || session.id}
 								</option>
 							))}
@@ -337,7 +350,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 						variant="secondary"
 						className="w-full justify-start"
 						disabled={start.isPending || active}
-						onClick={handleStartUntilDone}
+						onClick={() => handleStartUntilDone(false)}
 						data-testid="harness-full-auto-until-done"
 					>
 						<Play className="size-3.5" aria-hidden="true" />

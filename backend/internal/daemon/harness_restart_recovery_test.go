@@ -1205,15 +1205,15 @@ func TestHarnessVerifyQARealApp_SerializesSameProjectAllowsDifferentProjects(t *
 	sidB1, wtB1, revB1, roundB1 := seedSessionWithCommit("proj-b", "feat/b1", "frontend/b1.ts", "run-b1")
 
 	var (
-		activeProjA      atomic.Int32
-		maxActiveProjA   atomic.Int32
-		activeTotal      atomic.Int32
-		maxActiveTotal   atomic.Int32
-		enteredA1        = make(chan struct{})
-		releaseA1        = make(chan struct{})
-		enteredA2        = make(chan struct{})
-		enteredB1        = make(chan struct{})
-		releaseB1        = make(chan struct{})
+		activeProjA    atomic.Int32
+		maxActiveProjA atomic.Int32
+		activeTotal    atomic.Int32
+		maxActiveTotal atomic.Int32
+		enteredA1      = make(chan struct{})
+		releaseA1      = make(chan struct{})
+		enteredA2      = make(chan struct{})
+		enteredB1      = make(chan struct{})
+		releaseB1      = make(chan struct{})
 	)
 	recordMax := func(dst *atomic.Int32, v int32) {
 		for {
