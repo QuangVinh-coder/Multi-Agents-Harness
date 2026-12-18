@@ -14,8 +14,7 @@ How to set up, build, run, and test Agent Orchestrator locally.
 Additional runtime dependencies for the daemon:
 
 - **git** (for worktree creation and agent integration)
-- **A running agent CLI** (Claude Code, Codex, Aider, etc.). See [the installation
-  guide](https://docs.orchestrator.inc/installation).
+- **A running agent CLI** (Claude Code, Codex, or Antigravity `agy`).
 
 For source terminal runs on macOS, install/configure tmux; packaged builds
 bundle it. New macOS/Linux sessions use detached native PTY hosts, while old
@@ -38,10 +37,10 @@ agent-orchestrator/
     src/                # Renderer, main, preload
     e2e/                # Playwright end-to-end tests
   packages/
-    mobile/             # React Native (Expo) mobile companion app
-    ao/                 # Legacy npm CLI package (frozen)
-  docs/                 # Architecture, ADRs, CLI docs, status
-  CONTRIBUTING.md       # Contribution guide
+    product-ui/         # Shared Kanban board & product UI components
+    shared/             # Shared TypeScript types & helpers
+  docs/                 # Architecture, ADRs, CLI docs, Harness plans/UAT
+  AGENTS.md             # Agent operating contract & Harness rules/skills
 ```
 
 ## Getting the code
@@ -225,13 +224,6 @@ Or from repo root:
 ```bash
 npm run frontend:typecheck
 ```
-
-## Mobile companion app
-
-The Expo app lives in `packages/mobile/`. Its
-[README](../packages/mobile/README.md) covers prerequisites, turning on Connect
-Mobile on the desktop, building the dev client for a device or simulator,
-pairing, over-the-air updates, and store releases.
 
 ## Running end-to-end
 

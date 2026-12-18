@@ -9,7 +9,7 @@ description: Kiểm định độc lập trên worktree chỉ đọc, đối chi
 
 ## 1. Quy tắc chỉ đọc & Phiên sạch
 
-1. Chạy QA trên phiên sạch với chế độ chỉ đọc do adapter cưỡng chế (`--sandbox read-only` cho Codex, `agy acp --sandbox --mode plan` cho Agy, hoặc adapter nằm trong tập 6 adapter `GuaranteesReadOnly`); không sửa, tạo, xóa, format hay commit bất kỳ tệp nào.
+1. Chạy QA trên phiên sạch với chế độ chỉ đọc do adapter cưỡng chế (`--sandbox read-only` cho Codex, `agy acp --sandbox --mode plan` cho Agy, hoặc `claude-code` — tập 3 adapter `GuaranteesReadOnly`); không sửa, tạo, xóa, format hay commit bất kỳ tệp nào.
 2. Trong phiên QA tự động do daemon khởi chạy (`backend/internal/review/prompt.go`):
    - **Không gọi lệnh shell (`run_command`, `git`, `go test`, `npm`...)** và **không tự gọi HTTP ra ngoài** — chỉ dùng công cụ đọc/tìm tệp tích hợp, đối chiếu `Precomputed Worktree Diff Summary`, `Worker Verification Report` và kết quả `LINT_TEST`.
    - Kết thúc câu trả lời bằng đúng 1 khối mã `json` chứa verdict (`QA_PASS`, `QA_FAIL` kèm `findings`, hoặc `QA_BLOCKED` nếu thiếu tiền điều kiện ngoài scope). Daemon tự parse JSON, gọi `VerifyWorktreeRevision`, chạy `real_app_test_cmd` (nếu cấu hình) và nộp verdict qua endpoint `qa-submit` bằng token `Grant.Harness`.

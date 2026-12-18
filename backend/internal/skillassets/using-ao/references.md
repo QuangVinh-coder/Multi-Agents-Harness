@@ -46,9 +46,12 @@ Natural-language-to-command mappings for common Orchestrator tasks.
 | Submit a code review verdict | `ao review submit <session-id> --run <run-id> --verdict approved` |
 | Get an independent / adversarial review of a worker's implementation PR | `ao review trigger` (inside the owning worker), or `ao review trigger <worker-session-id>` |
 | Review someone else's PR | Spawn or use a normal review-only worker without claiming the target PR; submit the requested provider review directly |
+| Spawn a read-only audit worker | `ao spawn --project <p> --read-only --scope READ_ONLY --name "<=100 chars>" --prompt "..."` |
+| Trigger local Harness scope/lint/QA review on a worker | `ao harness-review run <worker-session-id> --scope "<READ_ONLY_or_explicit_files>"` (see [commands/harness-review.md](commands/harness-review.md)) |
+| Check a worker's Harness review state and rounds | Prefer MCP `harness_review_get` / `harness_grant_get` / `harness_role_configs_list`; CLI fallback `ao harness-review status <worker-session-id>` |
 | Inspect, cancel, or rerun a review | `ao review ls [session-id]`, `ao review cancel [session-id]`, or `ao review trigger [session-id] --rerun` |
 | Configure a project's default branch or model | `ao project set-config <id> --default-branch <branch> --model <model>` |
 | Read or update project rules / instructions (worker or orchestrator) | `ao project get <id> --json`, then `ao project set-config <id> --agent-rules "<text>" --orchestrator-rules "<text>"` |
 | Bring a repository's Conductor scripts, env, or prompt over | Read [commands/conductor.md](commands/conductor.md); then `ao project set-config` |
-| Import or continue an existing Claude Code, Codex, or other supported agent session from a terminal | Read [commands/import.md](commands/import.md). Use **Settings → Harness → agent → Import** |
+| Import or continue an existing Claude Code, Codex, or Antigravity (`agy`) agent session from a terminal | Read [commands/import.md](commands/import.md). Use **Settings → Agents → agent → Import** |
 | Import projects from a legacy Orchestrator install | `ao import --dry-run` (preview), then `ao import -y` |

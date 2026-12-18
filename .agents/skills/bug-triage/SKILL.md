@@ -102,7 +102,7 @@ launches. Record missing evidence instead of enabling logging just to create it.
 
 ### Harness, login, auth, install, and model problems
 
-When a report involves an agent harness (Claude Code, Codex, OpenCode, and so on),
+When a report involves an agent harness (Claude Code, Codex, or Agy),
 such as a failed install or update, a login that works in a terminal but not in AO, an
 unexpected `unauthorized` or `configured (unverified)` state, missing or wrong models,
 or a session whose agent fails to launch, collect that harness's diagnostics from the
