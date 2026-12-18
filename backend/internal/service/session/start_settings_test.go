@@ -17,7 +17,7 @@ func TestSpawnRefusesAStartingChoiceTheAgentCannotTake(t *testing.T) {
 	}{
 		{ports.SpawnConfig{Kind: domain.KindWorker, Harness: domain.HarnessCodex, AutoCompactWindow: "1m"}, "AUTO_COMPACT_WINDOW_UNSUPPORTED"},
 		{ports.SpawnConfig{Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, AutoCompactWindow: "off"}, "AUTO_COMPACT_WINDOW_UNSUPPORTED"},
-		{ports.SpawnConfig{Kind: domain.KindWorker, Harness: domain.HarnessOpenCode, FastMode: true}, "FAST_MODE_UNSUPPORTED"},
+		{ports.SpawnConfig{Kind: domain.KindWorker, Harness: domain.HarnessAgy, FastMode: true}, "FAST_MODE_UNSUPPORTED"},
 	} {
 		cmd := &fakeCommander{}
 		svc := &Service{store: newFakeStore(), manager: cmd}

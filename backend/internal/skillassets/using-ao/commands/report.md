@@ -51,7 +51,7 @@ Saving a local artifact or attaching its reference to an Orchestrator report is 
 external publishing authorization. Publish externally only within the
 user-authorized scope.
 
-`--pr-created` and `--pr-reviewed` accept complete GitHub PR or GitLab MR URLs.
+`--pr-created` and `--pr-reviewed` accept complete GitHub PR URLs.
 
 `--needs-input` requests immediate non-interrupting delivery. `--stuck`
 requests immediate delivery plus a rate-limited interrupt. Informational work

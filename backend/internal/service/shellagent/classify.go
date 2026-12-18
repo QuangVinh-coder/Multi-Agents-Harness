@@ -11,64 +11,17 @@ import (
 )
 
 // executableHarness maps the command a harness installs onto its harness id.
-// Names that collide with ordinary tools (Command Code's `cmd`, FX's `fx`) are
-// left out: a wrong logo is worse than none.
 var executableHarness = map[string]domain.AgentHarness{
-	"claude":       domain.HarnessClaudeCode,
-	"claude-code":  domain.HarnessClaudeCode,
-	"codex":        domain.HarnessCodex,
-	"aider":        domain.HarnessAider,
-	"opencode":     domain.HarnessOpenCode,
-	"grok":         domain.HarnessGrok,
-	"droid":        domain.HarnessDroid,
-	"amp":          domain.HarnessAmp,
-	"agy":          domain.HarnessAgy,
-	"crush":        domain.HarnessCrush,
-	"cursor-agent": domain.HarnessCursor,
-	"qwen":         domain.HarnessQwen,
-	"gemini":       domain.HarnessGemini,
-	"copilot":      domain.HarnessCopilot,
-	"goose":        domain.HarnessGoose,
-	"auggie":       domain.HarnessAuggie,
-	"cn":           domain.HarnessContinue,
-	"devin":        domain.HarnessDevin,
-	"cline":        domain.HarnessCline,
-	"kimi":         domain.HarnessKimi,
-	"muse":         domain.HarnessMuse,
-	"kiro-cli":     domain.HarnessKiro,
-	"kilocode":     domain.HarnessKilocode,
-	"kilo":         domain.HarnessKilocode,
-	"vibe":         domain.HarnessVibe,
-	"mistral-vibe": domain.HarnessVibe,
-	"pi":           domain.HarnessPi,
-	"kimchi":       domain.HarnessKimchi,
-	"prime-agent":  domain.HarnessPrimeAgent,
-	"autohand":     domain.HarnessAutohand,
-	"omp":          domain.HarnessOMP,
-	"unreal-agent": domain.HarnessUnreal,
-	"codewhale":    domain.HarnessCodewhale,
-	"codew":        domain.HarnessCodewhale,
-	"mimo":         domain.HarnessMiMoCode,
-	"mcode":        domain.HarnessMiniMaxCode,
-	"memcode":      domain.HarnessMemcode,
-	"mastracode":   domain.HarnessMastraCode,
-	"dsh":          domain.HarnessDeepSeek,
-	"openhands":    domain.HarnessOpenHands,
-	"command-code": domain.HarnessCommandCode,
-	"cmdc":         domain.HarnessCommandCode,
-	"hermes":       domain.HarnessHermes,
-	"stakpak":      domain.HarnessStakpak,
-	"tau":          domain.HarnessTau,
+	"claude":      domain.HarnessClaudeCode,
+	"claude-code": domain.HarnessClaudeCode,
+	"codex":       domain.HarnessCodex,
+	"agy":         domain.HarnessAgy,
 }
 
 // packageDirHarness names harnesses whose launcher runs a generic script from
-// the package directory, like Cursor's `node …/cursor-agent/versions/<v>/index.js`.
+// the package directory.
 var packageDirHarness = map[string]domain.AgentHarness{
-	"cursor-agent": domain.HarnessCursor,
-	"claude-code":  domain.HarnessClaudeCode,
-	"gemini-cli":   domain.HarnessGemini,
-	"opencode-ai":  domain.HarnessOpenCode,
-	"qwen-code":    domain.HarnessQwen,
+	"claude-code": domain.HarnessClaudeCode,
 }
 
 var interpreters = map[string]bool{"node": true, "nodejs": true, "bun": true, "deno": true, "python": true, "python3": true}

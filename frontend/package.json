@@ -4,13 +4,13 @@
 	"version": "0.15.3",
 	"private": true,
 	"description": "Run and manage a fleet of AI coding agents",
-	"author": "Orchestrator.inc",
+	"author": "Multi-Agents-Harness",
 	"license": "Apache-2.0",
-	"homepage": "https://github.com/aoagents/agent-orchestrator",
+	"homepage": "https://github.com/QuangVinh-coder/Multi-Agents-Harness",
 	"main": ".vite/build/main.js",
 	"repository": {
 		"type": "git",
-		"url": "https://github.com/aoagents/agent-orchestrator"
+		"url": "https://github.com/QuangVinh-coder/Multi-Agents-Harness"
 	},
 	"scripts": {
 		"build:acp-runtime": "node ./scripts/build-acp-runtime.mjs",
@@ -131,7 +131,6 @@
 		"motion": "^12.43.0",
 		"openapi-fetch": "^0.17.0",
 		"pdfjs-dist": "^6.4.299",
-		"posthog-js": "^1.413.0",
 		"qrcode-generator": "^1.5.2",
 		"radix-ui": "^1.5.0",
 		"react": "^19.2.7",

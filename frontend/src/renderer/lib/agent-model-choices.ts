@@ -9,11 +9,11 @@ export function isConcreteModelID(id: string): boolean {
 }
 
 /**
- * Whether a local New Task may take a typed model ID. Mastra Code lists no
- * models and selects its native model by ID; other harnesses keep their catalog.
+ * Whether a local New Task may take a typed model ID.
+ * Core harnesses (claude-code, codex, agy) use their catalogs unless a catalog explicitly declares direct entry.
  */
-export function acceptsLocalModelID(agentId: string, catalog?: { customModelEntry?: string }): boolean {
-	return agentId === "mastra-code" && catalog?.customModelEntry === "direct";
+export function acceptsLocalModelID(_agentId: string, catalog?: { customModelEntry?: string }): boolean {
+	return catalog?.customModelEntry === "direct";
 }
 
 /**

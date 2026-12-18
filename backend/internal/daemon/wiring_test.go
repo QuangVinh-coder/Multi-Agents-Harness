@@ -79,11 +79,7 @@ func TestInstalledAgentHarnessMapsManagedHarnessInstalls(t *testing.T) {
 		{target: systeminstall.TargetClaude, harness: "claude-code", ok: true},
 		{target: systeminstall.TargetClaudeCode, harness: "claude-code", ok: true},
 		{target: systeminstall.TargetCodex, harness: "codex", ok: true},
-		{target: systeminstall.TargetOpencode, harness: "opencode", ok: true},
-		{target: systeminstall.TargetCopilot, harness: "copilot", ok: true},
-		{target: systeminstall.TargetKiro, harness: "kiro", ok: true},
-		{target: systeminstall.TargetPi, harness: "pi", ok: true},
-		{target: systeminstall.TargetVibe, harness: "vibe", ok: true},
+		{target: systeminstall.TargetAgy, harness: "agy", ok: true},
 		{target: systeminstall.TargetTmux},
 		{target: systeminstall.TargetGH},
 	} {
@@ -124,8 +120,8 @@ func TestInvalidateHarnessBinaryClearsEveryCache(t *testing.T) {
 	models := &cachedBinaryAgent{}
 	readiness := &installationInvalidations{}
 
-	invalidateHarnessBinary(readiness, "pi",
-		resolverBinaryCache{agents: cachedBinaryAgents{"pi": launch}},
+	invalidateHarnessBinary(readiness, "agy",
+		resolverBinaryCache{agents: cachedBinaryAgents{"agy": launch}},
 		pluginBinaryCache{harness: domain.HarnessCodex, plugin: models},
 	)
 	if launch.invalidated != 1 {
@@ -134,8 +130,8 @@ func TestInvalidateHarnessBinaryClearsEveryCache(t *testing.T) {
 	if models.invalidated != 0 {
 		t.Fatalf("another harness's plugin was invalidated %d times", models.invalidated)
 	}
-	if len(readiness.harnesses) != 1 || readiness.harnesses[0] != "pi" {
-		t.Fatalf("service invalidations = %v, want [pi]", readiness.harnesses)
+	if len(readiness.harnesses) != 1 || readiness.harnesses[0] != "agy" {
+		t.Fatalf("service invalidations = %v, want [agy]", readiness.harnesses)
 	}
 
 	invalidateHarnessBinary(readiness, "codex", pluginBinaryCache{harness: domain.HarnessCodex, plugin: models})
@@ -215,35 +211,7 @@ func TestWiring_AgentResolverResolvesRealAdapters(t *testing.T) {
 	}{
 		{domain.HarnessClaudeCode, "claude-code"},
 		{domain.HarnessCodex, "codex"},
-		{domain.HarnessOpenCode, "opencode"},
-		{domain.HarnessGrok, "grok"},
-		{domain.HarnessCursor, "cursor"},
-		{domain.HarnessQwen, "qwen"},
-		{domain.HarnessCopilot, "copilot"},
-		{domain.HarnessKimi, "kimi"},
-		{domain.HarnessMuse, "muse"},
-		{domain.HarnessDroid, "droid"},
-		{domain.HarnessAmp, "amp"},
 		{domain.HarnessAgy, "agy"},
-		{domain.HarnessCrush, "crush"},
-		{domain.HarnessAider, "aider"},
-		{domain.HarnessGoose, "goose"},
-		{domain.HarnessAuggie, "auggie"},
-		{domain.HarnessContinue, "continue"},
-		{domain.HarnessDevin, "devin"},
-		{domain.HarnessCline, "cline"},
-		{domain.HarnessKiro, "kiro"},
-		{domain.HarnessKilocode, "kilocode"},
-		{domain.HarnessVibe, "vibe"},
-		{domain.HarnessPi, "pi"},
-		{domain.HarnessPrimeAgent, "prime-agent"},
-		{domain.HarnessAutohand, "autohand"},
-		{domain.HarnessFX, "fx"},
-		{domain.HarnessUnreal, "unreal-agent"},
-		{domain.HarnessCommandCode, "command-code"},
-		{domain.HarnessOpenInterpreter, "open-interpreter"},
-		{domain.HarnessMemcode, "memcode"},
-		{domain.HarnessStakpak, "stakpak"},
 	} {
 		agent, ok := resolver.Agent(tc.harness)
 		if !ok {
@@ -282,10 +250,7 @@ func TestWiring_ActiveTurnSteeringComesFromAdapters(t *testing.T) {
 	if !steers(domain.HarnessCodex) {
 		t.Error("codex declares SteersActiveTurn; want true from the adapter-backed policy")
 	}
-	if !steers(domain.HarnessPrimeAgent) {
-		t.Error("prime-agent declares SteersActiveTurn; want true from the adapter-backed policy")
-	}
-	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessAider, "definitely-not-an-agent", ""} {
+	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessAgy, "definitely-not-an-agent", ""} {
 		if steers(harness) {
 			t.Errorf("harness %q must not be steerable mid-turn", harness)
 		}
@@ -303,15 +268,12 @@ func TestWiring_StartupSignalGateComesFromAdapters(t *testing.T) {
 	}
 	gates := startupSignalGatesInput(agents)
 
-	if !gates(domain.HarnessCursor) {
-		t.Error("cursor declares startup-ready signaling; want its TUI input gated")
-	}
-	for _, harness := range []domain.AgentHarness{domain.HarnessAider, domain.HarnessOMP, "definitely-not-an-agent", ""} {
+	for _, harness := range []domain.AgentHarness{domain.HarnessAgy, "definitely-not-an-agent", ""} {
 		if gates(harness) {
 			t.Errorf("harness %q must not require a startup signal", harness)
 		}
 	}
-	if startupSignalGatesInput(nil)(domain.HarnessCursor) {
+	if startupSignalGatesInput(nil)(domain.HarnessClaudeCode) {
 		t.Error("a nil resolver must leave startup input ungated")
 	}
 }
@@ -320,9 +282,7 @@ func TestWiring_StartupSignalGateComesFromAdapters(t *testing.T) {
 // nudge is fail-closed at a waiting_input prompt: it is only safe on a harness
 // that reports a permission dialog AS blocked (ports.BlockedActivitySignaler),
 // so a waiting_input prompt there is a genuine idle composer rather than a
-// masked permission decision. Codex, Droid, and the shared-hook harnesses all
-// fold permission prompts into waiting_input and must stay suppressed; only
-// blocked-signalling adapters (claude-code, kimchi) open the boundary.
+// masked permission decision.
 func TestWiring_UrgentNudgeGateComesFromAdapters(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	agents, err := buildAgentResolver(config.DefaultAgent, log)
@@ -331,17 +291,13 @@ func TestWiring_UrgentNudgeGateComesFromAdapters(t *testing.T) {
 	}
 	safe := urgentNudgeWaitingInputSafe(agents)
 
-	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessKimchi} {
+	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode} {
 		if !safe(harness) {
 			t.Errorf("harness %q reports permission dialogs as blocked; urgent nudge must be allowed at waiting_input", harness)
 		}
 	}
-	// Codex maps permission-request to waiting_input; Droid folds both permission
-	// decisions and idle notifications into waiting_input; Goose/Devin ride the
-	// shared name-only StandardDeriveActivityState with no blocked signal. All
-	// must keep urgent delivery suppressed at a waiting_input prompt.
 	for _, harness := range []domain.AgentHarness{
-		domain.HarnessCodex, domain.HarnessDroid, domain.HarnessGoose, domain.HarnessDevin,
+		domain.HarnessCodex,
 		"definitely-not-an-agent", "",
 	} {
 		if safe(harness) {
@@ -532,7 +488,7 @@ func TestStartTrackerIntake_RunsEvenWithoutEnabledProjects(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startTrackerIntake(ctx, config.Config{TrackerIntake: true}, store, svc, newMultiTracker(config.GitLabConfig{}, log), log)
+	done := startTrackerIntake(ctx, config.Config{TrackerIntake: true}, store, svc, newMultiTracker(log), log)
 
 	select {
 	case <-done:
@@ -1193,7 +1149,7 @@ func TestWiring_NewMultiTracker_NeverTypedNilWhenNoGitHubToken(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tracker := newMultiTracker(config.GitLabConfig{}, log)
+	tracker := newMultiTracker(log)
 	if tracker == nil {
 		t.Fatal("newMultiTracker = nil, want non-nil: the GitHub slot is lazily constructed and always present")
 	}
@@ -1212,7 +1168,7 @@ func TestWiring_NewMultiTracker_ReturnsNonNilWhenGitHubHasToken(t *testing.T) {
 	t.Setenv("GITLAB_TOKEN", "")
 
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	tracker := newMultiTracker(config.GitLabConfig{}, log)
+	tracker := newMultiTracker(log)
 	if tracker == nil {
 		t.Fatal("newMultiTracker = nil, want non-nil when GitHub token is available")
 	}

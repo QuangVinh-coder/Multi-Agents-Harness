@@ -165,8 +165,8 @@ ao project set-config <id> [flags]
 | `--symlink stringArray` | Repo-relative path to symlink into workspaces (repeatable) | - |
 | `--tracker-assignee string` | Issue assignee required for tracker intake eligibility | - |
 | `--tracker-label string` | Issue label also required for tracker intake eligibility; empty means any label | - |
-| `--tracker-intake` | Opt this project into GitHub or GitLab issue intake; inert unless the daemon also has `AO_TRACKER_INTAKE=on` | Disabled |
-| `--tracker-repo string` | Provider-native issue repository (`owner/repo` or `group/subgroup/repo`); defaults to the Git origin | - |
+| `--tracker-intake` | Opt this project into GitHub issue intake; inert unless the daemon also has `AO_TRACKER_INTAKE=on` | Disabled |
+| `--tracker-repo string` | Provider-native issue repository (`owner/repo`); defaults to the Git origin | - |
 | `--reviewer stringArray` | Reviewer harness for worker PRs (repeatable) | - |
 | `--worker-agent string` | Harness override for worker sessions | - |
 

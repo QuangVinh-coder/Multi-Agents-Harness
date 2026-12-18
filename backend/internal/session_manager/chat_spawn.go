@@ -182,12 +182,7 @@ func (m *Manager) runRecordBackgroundTask(ctx context.Context, rec domain.Sessio
 	return out, err
 }
 
-func backgroundTaskPermissions(harness domain.AgentHarness) ports.PermissionMode {
-	// Kimi and Grok ACP do not support accept-edits. Background tasks require
-	// disabled tools; each binding must enforce that restriction or reject it.
-	if harness == domain.HarnessKimi || harness == domain.HarnessGrok {
-		return ports.PermissionModeDefault
-	}
+func backgroundTaskPermissions(_ domain.AgentHarness) ports.PermissionMode {
 	return ports.PermissionModeAcceptEdits
 }
 
@@ -420,11 +415,7 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 // Service keeps it for every later start and resume of the session (edit,
 // rollback, fork). Its env holds only what the CLI needs to reach this daemon
 // for this session, never a credential such as AO_BROWSER_CAPABILITY.
-func (m *Manager) aoMCPServers(ctx context.Context, harness domain.AgentHarness, env map[string]string) []ports.ChatMCPServerConfig {
-	if harness == domain.HarnessUnreal {
-		// Its harness takes no tool servers; the agent uses `ao render`.
-		return nil
-	}
+func (m *Manager) aoMCPServers(ctx context.Context, _ domain.AgentHarness, env map[string]string) []ports.ChatMCPServerConfig {
 	executable, err := m.executable()
 	if err != nil || !filepath.IsAbs(executable) {
 		m.logger.Warn("chat session gets no ao tool server; the agent can still run ao render",

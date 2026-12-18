@@ -23,7 +23,7 @@ func TestStartRetriesAnAgentThatExitsDuringItsFirstHandshake(t *testing.T) {
 		agent := &fakeAgent{}
 		spawns := 0
 		driver := New(Config{
-			Harness:          domain.HarnessPi,
+			Harness:          domain.HarnessClaudeCode,
 			Capabilities:     ports.ChatCapabilities{ports.ChatCapabilityStreaming: true},
 			Probe:            func(context.Context) error { return nil },
 			Launch:           func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },

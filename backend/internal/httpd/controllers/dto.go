@@ -737,9 +737,9 @@ type SpawnSessionRequest struct {
 	// ParentSessionID is supplied by `ao spawn` inside an AO session. The daemon
 	// validates it before deriving inherited worker settings.
 	ParentSessionID domain.SessionID       `json:"parentSessionId,omitempty"`
-	TrackerProvider domain.TrackerProvider `json:"trackerProvider,omitempty" enum:"github,gitlab"`
+	TrackerProvider domain.TrackerProvider `json:"trackerProvider,omitempty" enum:"github"`
 	Kind            domain.SessionKind     `json:"kind,omitempty" enum:"worker,orchestrator"`
-	Harness         domain.AgentHarness    `json:"harness,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau"`
+	Harness         domain.AgentHarness    `json:"harness,omitempty" enum:"claude-code,codex,agy"`
 	Branch          string                 `json:"branch,omitempty"`
 	// BaseBranch starts the session's branch from this branch instead of the
 	// project's default, to stack its work on another pull request.
@@ -1231,7 +1231,7 @@ type RenameSessionRequest struct {
 // SetSessionReviewerRequest sets the durable reviewer preference for a session.
 // Empty clears the preference and falls back to project configuration.
 type SetSessionReviewerRequest struct {
-	Harness     domain.ReviewerHarness `json:"harness,omitempty" enum:"claude-code,codex,copilot,cursor,kilocode,opencode,opencode-v2,kiro,pi,agy,devin,droid,kimi,kimchi,muse,amp,aider,grok,crush,auggie,cline,autohand"`
+	Harness     domain.ReviewerHarness `json:"harness,omitempty" enum:"claude-code,codex,agy"`
 	AgentConfig domain.AgentConfig     `json:"agentConfig,omitempty"`
 }
 
@@ -1616,7 +1616,7 @@ type DelegateTaskRequest struct {
 	// BaseBranch starts the worker from this branch instead of the project's
 	// default, to stack its work on another pull request.
 	BaseBranch string              `json:"baseBranch,omitempty" maxLength:"255"`
-	Agent      domain.AgentHarness `json:"agent,omitempty" enum:"claude-code,codex,aider,opencode,opencode-v2,grok,droid,amp,agy,crush,cursor,qwen,gemini,copilot,goose,auggie,continue,devin,cline,kimi,muse,kiro,kilocode,vibe,pi,kimchi,omp,fx,prime-agent,autohand,unreal-agent,codewhale,mimo-code,minimax-code,deepseek-harness,openhands,command-code,mastra-code,docker-agent,memcode,hermes,stakpak,open-interpreter,tau,fake"`
+	Agent      domain.AgentHarness `json:"agent,omitempty" enum:"claude-code,codex,agy,fake"`
 	Model      string              `json:"model,omitempty" maxLength:"256"`
 	// Effort is an explicit, provider-advertised model tuning override. Nil
 	// inherits the project default; an empty string selects the provider default.
@@ -1688,7 +1688,7 @@ type SessionPRSummary struct {
 	Number           int                          `json:"number"`
 	Title            string                       `json:"title"`
 	State            domain.PRState               `json:"state" enum:"draft,open,merged,closed"`
-	Provider         string                       `json:"provider" enum:"github,gitlab"`
+	Provider         string                       `json:"provider" enum:"github"`
 	Repo             string                       `json:"repo"`
 	Author           string                       `json:"author"`
 	AuthorAvatarURL  string                       `json:"authorAvatarUrl,omitempty"`
@@ -1857,7 +1857,7 @@ type SessionPRConflictFile struct {
 // SessionPRReference is a worker-reported PR/MR without SCM tracking authority.
 type SessionPRReference struct {
 	URL      string `json:"url"`
-	Provider string `json:"provider" enum:"github,gitlab"`
+	Provider string `json:"provider" enum:"github"`
 	Host     string `json:"host"`
 	Repo     string `json:"repo"`
 	Number   int    `json:"number"`
@@ -2761,7 +2761,7 @@ type GitHubAuthRequirementResponse = systemcheck.Requirement
 
 // InstallTargetParam is the {target} path parameter for /system/install routes.
 type InstallTargetParam struct {
-	Target string `path:"target" enum:"tmux,gh,claude,codex,opencode,opencode-v2,copilot,cloudflared,cua-driver" description:"Install target identifier: tmux, gh, claude, codex, opencode, opencode-v2, copilot, cloudflared, or cua-driver."`
+	Target string `path:"target" enum:"tmux,gh,claude,codex,agy,cloudflared,cua-driver" description:"Install target identifier: tmux, gh, claude, codex, agy, cloudflared, or cua-driver."`
 }
 
 // ComputerUseStatusResponse is the body of GET /api/v1/computer-use/status and
@@ -5044,7 +5044,7 @@ func capabilityNames(caps ports.ChatCapabilities) []string {
 // cannot change what another session in the project runs. A pass-only override
 // reviewer retires from the session's reviewer pane once its pass ends.
 type TriggerReviewRequest struct {
-	Harness            domain.ReviewerHarness       `json:"harness,omitempty" enum:"claude-code,codex,copilot,cursor,kilocode,opencode,opencode-v2,kiro,pi,agy,devin,droid,kimi,kimchi,muse,amp,aider,grok,crush,auggie,cline,autohand"`
+	Harness            domain.ReviewerHarness       `json:"harness,omitempty" enum:"claude-code,codex,agy"`
 	AgentConfig        domain.AgentConfig           `json:"agentConfig,omitempty"`
 	InterfaceMode      domain.ReviewerInterfaceMode `json:"interfaceMode,omitempty" enum:"chat,tui"`
 	PRURL              string                       `json:"prUrl,omitempty" description:"Restrict the pass to this pull request, attaching it to the session first if AO does not track it yet (never from another active session). Omit to review every eligible PR on the session."`
@@ -5666,122 +5666,6 @@ type BrowserRemoteCommandResponse struct {
 	Output string            `json:"output"`
 	Error  string            `json:"error,omitempty"`
 	Files  map[string]string `json:"files,omitempty" description:"Files the command wrote, by path, base64."`
-}
-
-// DevicePlatformStatus says whether this machine can run a platform's
-// simulators or emulators, and why not.
-type DevicePlatformStatus struct {
-	Platform  string `json:"platform" enum:"ios,android"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
-}
-
-// DeviceSummary is one iOS Simulator or Android Emulator.
-type DeviceSummary struct {
-	ID       string `json:"id" description:"Simulator UDID or emulator serial (AVD name while stopped)."`
-	Name     string `json:"name"`
-	Platform string `json:"platform" enum:"ios,android"`
-	Version  string `json:"version,omitempty"`
-	Booted   bool   `json:"booted"`
-}
-
-// DeviceAgentControl is the agent-device invocation pinned to a session's
-// device: run Command with a subcommand, then Args.
-type DeviceAgentControl struct {
-	Command string   `json:"command"`
-	Args    []string `json:"args"`
-}
-
-// DeviceLease is the device a session holds.
-type DeviceLease struct {
-	SessionID   domain.SessionID   `json:"sessionId"`
-	Provider    string             `json:"provider" description:"Provider serving the device, e.g. local."`
-	Device      DeviceSummary      `json:"device"`
-	Reason      string             `json:"reason" description:"Why the resolver picked this provider."`
-	AgentDevice DeviceAgentControl `json:"agentDevice"`
-	OpenedAt    time.Time          `json:"openedAt"`
-	Suspended   bool               `json:"suspended,omitempty" description:"The device was shut down after going unused, to free memory. The lease still holds it; opening it (or the agent's next command) starts it again."`
-	Starting    bool               `json:"starting,omitempty" description:"AO is booting the device now."`
-}
-
-// DeviceStatusResponse is the body of GET /api/v1/devices.
-type DeviceStatusResponse struct {
-	Available bool                   `json:"available" description:"Whether devices are available: the desktop app's Developer mode is on. While false, only status, a session's lease and releasing a device are served."`
-	Enabled   bool                   `json:"enabled" description:"Whether the user turned device support on."`
-	State     string                 `json:"state" enum:"off,installing,ready,error"`
-	Error     string                 `json:"error,omitempty"`
-	Platforms []DevicePlatformStatus `json:"platforms"`
-	Devices   []DeviceSummary        `json:"devices"`
-	Leases    []DeviceLease          `json:"leases"`
-}
-
-// DeviceStatusQuery narrows the device status to what a viewer needs.
-type DeviceStatusQuery struct {
-	Summary bool `query:"summary,omitempty" description:"When true, skip platform availability and the device list (both empty), which take the device tools most of a second to answer: enough to tell whether device support is on."`
-}
-
-// DeviceAvailabilityRequest turns devices on or off; the desktop app sends its
-// Developer mode.
-type DeviceAvailabilityRequest struct {
-	Enabled *bool `json:"enabled"`
-}
-
-// DeviceAvailabilityResponse is whether devices are now available.
-type DeviceAvailabilityResponse struct {
-	Enabled bool `json:"enabled"`
-}
-
-// SessionDeviceResponse carries a session's lease, null when it has none.
-type SessionDeviceResponse struct {
-	Lease *DeviceLease `json:"lease" description:"The lease asked for: of the platform named, the session's only one, or the most recently opened of two."`
-	// Leases is every device the session holds, at most one per platform,
-	// oldest first. Set by GET; actions answer with the lease they acted on.
-	Leases []DeviceLease `json:"leases,omitempty" description:"Every device the session holds (at most one per platform), oldest first. Set when reading the session's device."`
-}
-
-// DevicePlatformQuery names which of a session's devices a read means. Omitted,
-// it is the session's only device, or the most recently opened of two.
-type DevicePlatformQuery struct {
-	Platform string `query:"platform,omitempty" enum:"ios,android" description:"Which of the session's devices: ios or android."`
-}
-
-// OpenSessionDeviceRequest narrows the device a session wants. Both fields
-// are optional: the resolver picks from the project and this machine. A
-// session holds one device per platform, so opening the other platform adds
-// one; with no platform named it reopens the session's only device.
-type OpenSessionDeviceRequest struct {
-	Platform string `json:"platform,omitempty" enum:"ios,android"`
-	DeviceID string `json:"deviceId,omitempty" description:"Simulator UDID, emulator serial, or device name."`
-}
-
-// InstallSessionDeviceRequest installs a built app on the session's device.
-type InstallSessionDeviceRequest struct {
-	Platform string `json:"platform,omitempty" enum:"ios,android" description:"Which of the session's devices; required when it holds one of each."`
-	Path     string `json:"path" minLength:"1" description:"Absolute path to a .app bundle (iOS) or .apk (Android)."`
-}
-
-// LaunchSessionDeviceRequest starts an installed app.
-type LaunchSessionDeviceRequest struct {
-	Platform string `json:"platform,omitempty" enum:"ios,android" description:"Which of the session's devices; required when it holds one of each."`
-	AppID    string `json:"appId" minLength:"1" description:"Bundle identifier (iOS) or package name (Android)."`
-}
-
-// SetSessionDeviceQualityRequest sets how much the session's device stream costs the link.
-type SetSessionDeviceQualityRequest struct {
-	Platform string `json:"platform,omitempty" enum:"ios,android" description:"Which of the session's devices (default: the only one, or the most recently opened)."`
-	Quality  string `json:"quality" description:"high, balanced or low."`
-}
-
-// PressSessionDeviceButtonRequest presses a hardware button on the session's device.
-type PressSessionDeviceButtonRequest struct {
-	Platform string `json:"platform,omitempty" enum:"ios,android" description:"Which of the session's devices (default: the only one, or the most recently opened)."`
-	Button   string `json:"button" description:"home, back or recents."`
-}
-
-// CloseSessionDeviceRequest releases the session's device.
-type CloseSessionDeviceRequest struct {
-	Platform string `json:"platform,omitempty" enum:"ios,android" description:"Which of the session's devices; required when it holds one of each."`
-	Shutdown bool   `json:"shutdown,omitempty" description:"Also power the simulator or emulator off."`
 }
 
 // CanvasFrameIDParam names one frame on a session's design canvas.

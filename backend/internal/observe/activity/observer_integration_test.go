@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/droid"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/tmux"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
@@ -187,7 +186,7 @@ func TestObserverIntegrationMovesFrozenTerminalWithoutDetectorToWaitingInput(t *
 			session, err := store.CreateSession(ctx, domain.SessionRecord{
 				ProjectID:     projectID,
 				Kind:          domain.KindWorker,
-				Harness:       domain.HarnessDroid,
+				Harness:       domain.HarnessFake,
 				Activity:      domain.Activity{State: domain.ActivityActive, LastActivityAt: staleAt},
 				FirstSignalAt: staleAt,
 				CreatedAt:     staleAt,
@@ -218,7 +217,7 @@ func TestObserverIntegrationMovesFrozenTerminalWithoutDetectorToWaitingInput(t *
 			}
 
 			clock := now
-			observer := New(store, lifecycle.New(store, nil), runtime, fakeAgents{domain.HarnessDroid: droid.New()},
+			observer := New(store, lifecycle.New(store, nil), runtime, fakeAgents{domain.HarnessFake: turnAnimatingFakeAgent{}},
 				Config{StaleAfter: time.Minute, Clock: func() time.Time { return clock }, Logger: testLogger()})
 			for at := now; !at.After(now.Add(quietAfter)); at = at.Add(DefaultTickInterval) {
 				clock = at

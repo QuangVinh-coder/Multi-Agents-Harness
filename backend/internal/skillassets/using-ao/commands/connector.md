@@ -35,7 +35,7 @@ When a tool call answers that the connector needs sign-in, stop and tell the use
 
 ## Import
 
-`ao connector import` lists the MCP servers found in the configuration of Claude Code, Codex and Cursor, without their values. `ao connector import <id>...` adds the ones you name. When the list shows `needs --value`, the file holds a variable and not a value: the user supplies it with `--value NAME=value` for one ID.
+`ao connector import` lists the MCP servers found in the configuration of Claude Code and Codex, without their values. `ao connector import <id>...` adds the ones you name. When the list shows `needs --value`, the file holds a variable and not a value: the user supplies it with `--value NAME=value` for one ID.
 
 ## From a Chat session
 

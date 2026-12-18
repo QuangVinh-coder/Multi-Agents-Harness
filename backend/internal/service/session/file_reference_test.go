@@ -68,7 +68,7 @@ func intPointer(n int) *int { return &n }
 
 func TestFileReferenceResolvesViewerPRHeadSnapshot(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	writeWorkspaceFile(t, repo, "README.md", "pull request\n")
 	runGit(t, repo, "add", "README.md")
@@ -77,7 +77,7 @@ func TestFileReferenceResolvesViewerPRHeadSnapshot(t *testing.T) {
 	writeWorkspaceFile(t, repo, "README.md", "different workspace content\n")
 	store := newFakeStore()
 	store.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	store.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	store.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 	ref := ports.ChatFileReference{ID: "viewer-selection", SessionID: "ao-1", Path: "README.md", Source: ports.ChatFileReferenceSource{Kind: "pull_request", Number: 42, Snapshot: head}, Side: "file", EndSide: "file", Line: 1, EndLine: 1, Lines: []ports.ChatFileReferenceLine{{Kind: "context", Side: "file", NewNo: intPointer(1), OldNo: intPointer(1), Text: "pull request"}}}
 	for _, snapshot := range []string{head, base + ":" + head} {
 		t.Run(snapshot, func(t *testing.T) {

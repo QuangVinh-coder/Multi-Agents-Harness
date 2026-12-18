@@ -39,9 +39,6 @@ func (m *Manager) sessionConnectors(ctx context.Context, in SessionConnectorsInp
 }
 
 func (m *Manager) sessionMCPServers(ctx context.Context, harness domain.AgentHarness, projectID domain.ProjectID, workspace string, env map[string]string) []ports.ChatMCPServerConfig {
-	if harness == domain.HarnessUnreal {
-		return nil
-	}
 	return append(m.aoMCPServers(ctx, harness, env), m.connectorServers(ctx, harness, projectID, workspace, env)...)
 }
 

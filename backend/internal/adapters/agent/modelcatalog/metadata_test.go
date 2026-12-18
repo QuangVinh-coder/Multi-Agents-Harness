@@ -6,32 +6,34 @@ import (
 )
 
 func TestCatalogMetadataUsesOnlyReportedValues(t *testing.T) {
-	models, err := parseJSONModels([]byte(`{"models":[
- {"id":"rich","contextWindow":200000,"input":["text","image","audio","text"]},
- {"id":"unknown"},
- {"id":"invalid","contextWindow":-1,"inputs":["audio"]},
- {"id":"nested","limit":{"context":1000000},"modalities":{"input":["text"]}}
- ]}`))
-	if err != nil {
-		t.Fatal(err)
+	rich := map[string]any{"contextWindow": float64(200000), "input": []any{"text", "image", "audio", "text"}}
+	if got := catalogContextWindow(rich); got != 200000 {
+		t.Fatalf("rich contextWindow = %d, want 200000", got)
 	}
-	for _, m := range models {
-		switch m.ID {
-		case "rich":
-			if m.ContextWindow != 200000 || !reflect.DeepEqual(m.Inputs, []string{"text", "image"}) {
-				t.Fatalf("rich: %+v", m)
-			}
-		case "nested":
-			if m.ContextWindow != 1000000 || !reflect.DeepEqual(m.Inputs, []string{"text"}) {
-				t.Fatalf("nested: %+v", m)
-			}
-		default:
-			if m.ContextWindow != 0 || len(m.Inputs) != 0 {
-				t.Fatalf("guessed: %+v", m)
-			}
-		}
+	if got := catalogInputs(rich); !reflect.DeepEqual(got, []string{"text", "image"}) {
+		t.Fatalf("rich inputs = %+v, want [text image]", got)
+	}
+
+	nested := map[string]any{
+		"limit":      map[string]any{"context": float64(1000000)},
+		"modalities": map[string]any{"input": []any{"text"}},
+	}
+	if got := catalogContextWindow(nested); got != 1000000 {
+		t.Fatalf("nested contextWindow = %d, want 1000000", got)
+	}
+	if got := catalogInputs(nested); !reflect.DeepEqual(got, []string{"text"}) {
+		t.Fatalf("nested inputs = %+v, want [text]", got)
+	}
+
+	invalid := map[string]any{"contextWindow": float64(-1), "inputs": []any{"audio"}}
+	if got := catalogContextWindow(invalid); got != 0 {
+		t.Fatalf("invalid contextWindow = %d, want 0", got)
+	}
+	if got := catalogInputs(invalid); len(got) != 0 {
+		t.Fatalf("invalid inputs = %+v, want empty", got)
 	}
 }
+
 func TestCatalogTokenUnits(t *testing.T) {
 	for _, tc := range []struct {
 		value any
@@ -42,11 +44,5 @@ func TestCatalogTokenUnits(t *testing.T) {
 		if got := catalogTokenCount(tc.value); got != tc.want {
 			t.Fatalf("%v: %d, want %d", tc.value, got, tc.want)
 		}
-	}
-}
-func TestModelAliasMetadata(t *testing.T) {
-	models, err := parseJSONModels([]byte(`{"models":{"fast":{"model":"native","context_window":64000,"inputs":["text"]}}}`))
-	if err != nil || len(models) != 1 || models[0].ID != "fast" || models[0].ContextWindow != 64000 {
-		t.Fatalf("models=%+v err=%v", models, err)
 	}
 }

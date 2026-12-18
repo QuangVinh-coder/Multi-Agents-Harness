@@ -355,7 +355,7 @@ func TestScmRepoForPR_NestedNamespace(t *testing.T) {
 		wantName  string
 	}{
 		{
-			name:      "nested GitLab namespace group/subgroup/project",
+			name:      "nested namespace group/subgroup/project",
 			repo:      "group/subgroup/project",
 			wantOK:    true,
 			wantOwner: "group/subgroup",
@@ -388,7 +388,7 @@ func TestScmRepoForPR_NestedNamespace(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			repo, ok := scmRepoForPR(domain.PullRequest{Repo: tt.repo, Provider: "gitlab", Host: "gitlab.com"})
+			repo, ok := scmRepoForPR(domain.PullRequest{Repo: tt.repo, Provider: "github", Host: "github.com"})
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}

@@ -352,7 +352,7 @@ describe("GlobalSettingsForm", () => {
 		expect(screen.getByRole("heading", { name: "Preferences" })).toBeInTheDocument();
 		expect(screen.getByText("Advanced")).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Report a problem" })).toBeInTheDocument();
-		expect(screen.getByRole("link", { name: "GitHub" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Copy diagnostics" })).toBeInTheDocument();
 	});
 
 	it("persists developer mode and reveals feature builds", async () => {
@@ -969,18 +969,12 @@ describe("GlobalSettingsForm", () => {
 		expect(triageLaunch).not.toHaveBeenCalled();
 	});
 
-	it("opens secondary support links without requiring a draft", async () => {
+	it("copies safe diagnostics locally without external upstream links", async () => {
 		renderForm();
-		await waitFor(() => expect(screen.getByRole("link", { name: "GitHub" }).getAttribute("href")).toContain("body="));
-		for (const name of ["GitHub", "Discord", "Email"]) {
-			await userEvent.click(await screen.findByRole("link", { name }));
-		}
-		const github = new URL(openExternal.mock.calls[0][0]);
-		expect(`${github.origin}${github.pathname}`).toBe("https://github.com/OrchestratorInc/agent-orchestrator/issues/new");
-		expect(github.searchParams.get("body")).toContain("Safe diagnostics");
-		expect(openExternal).toHaveBeenCalledWith("https://discord.gg/WjKNa7EbB8");
-		expect(openExternal).toHaveBeenCalledWith("mailto:prasad@untrivial.ai?cc=prateek@orchestrator.inc");
-		expect(writeText).not.toHaveBeenCalled();
+		const copyButton = await screen.findByRole("button", { name: "Copy diagnostics" });
+		await userEvent.click(copyButton);
+		await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Safe diagnostics")));
+		expect(openExternal).not.toHaveBeenCalled();
 	});
 
 	it("surfaces a Return action for a persisted feature pin", async () => {

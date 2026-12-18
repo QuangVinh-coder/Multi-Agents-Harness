@@ -73,7 +73,7 @@ const AUTH_TERMINAL_LIFETIME_MS = 15 * 60_000;
 const AUTH_VERIFY_ATTEMPTS = 4;
 const AUTH_VERIFY_RETRY_MS = 1_500;
 // Harnesses whose auth probe reports stored credentials as "configured", never "authorized".
-const LOCALLY_CONFIRMED_AUTH_AGENTS = new Set(["mimo-code", "minimax-code"]);
+const LOCALLY_CONFIRMED_AUTH_AGENTS = new Set<string>();
 
 function authWorkflowSucceeded(workflow: AuthTerminalWorkflow, status: string | undefined): boolean {
 	if (workflow.action === "logout") return status === "unauthorized";
@@ -200,7 +200,7 @@ export function LocalHarnessContent({ focusAgentId, hostId, search, onDetailChan
 	// Saved provider keys, fetched only while a panel that offers one is open,
 	// or while a harness that is not installed is open: its saved keys can
 	// only be removed from its page.
-	const providerKeys = useProviderKeys(hostId, Boolean(uiLoginAgent && agentAuthPlans.get(uiLoginAgent)?.methods?.some((method) => method.id.startsWith("env_") || method.id === "gemini_api_key"))
+	const providerKeys = useProviderKeys(hostId, Boolean(uiLoginAgent && agentAuthPlans.get(uiLoginAgent)?.methods?.some((method) => method.id.startsWith("env_")))
 		|| Boolean(selectedAgentId && agents.data && !agents.error && !installed.has(selectedAgentId)));
 	const invalidateProviderKeys = useInvalidateProviderKeys(hostId);
 	const refreshModelsOnOpen = (agentId: AgentId) => {

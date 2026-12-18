@@ -107,7 +107,7 @@ func versionFailureManager(t *testing.T, rt runtimeController) (*Manager, *versi
 	mgr.store = store
 	mgr.SetTerminalInputGate(&refreshInputGate{})
 	rec := base.sessions["mer-1"]
-	rec.Harness = domain.HarnessPi
+	rec.Harness = domain.HarnessCodex
 	rec.Activity = domain.Activity{State: domain.ActivityIdle, LastActivityAt: time.Now().Add(-time.Hour)}
 	rec.Metadata.AgentSessionIDLaunchID = rec.Metadata.RuntimeLaunchID
 	rec.StaleBinary = &domain.SessionStaleBinary{Version: "new", Since: time.Now().Add(-time.Hour)}

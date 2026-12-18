@@ -113,11 +113,8 @@ export function describeHarness(input: HarnessDescribeInput) {
 	const needsLogin = needsHarnessLogin(authPlan, authStatus);
 	const showSetup = isSetupAction && authStatus === "unknown";
 	const showUpdate = updateAvailable && !input.authPlansPending && !input.authPlansFailed;
-	// The daemon retains this component-repair instruction in persisted output,
-	// including after CLI verification succeeds or AO restarts.
-	const autohandRepair = "Computer control needs a separate repair: autohand computer install";
-	const installWarning = agentId === "autohand" && job?.status === "succeeded" && job.output?.includes(autohandRepair) ? autohandRepair : undefined;
-	const hasDiagnostics = Boolean(job && (jobFailed || installWarning) && (job.error || job.output || job.method || job.expectedDestination));
+	const installWarning: string | undefined = undefined;
+	const hasDiagnostics = Boolean(job && jobFailed && (job.error || job.output || job.method || job.expectedDestination));
 	const unverifiedProvider = readinessAgent?.authentication.diagnostics?.some((step) => step.method === "provider_validation"
 		&& ["provider_unsupported", "provider_inconclusive", "provider_unreachable", "provider_rate_limited", "provider_quota_exhausted", "probe_timeout", "probe_cancelled"].includes(step.code))
 		|| readinessAgent?.authentication.diagnostics?.some((step) => step.code === "model_selection_unresolved");

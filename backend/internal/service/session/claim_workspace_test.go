@@ -28,12 +28,11 @@ func TestClaimPRWorkspaceRepositories(t *testing.T) {
 		}{
 			{"first child", "https://github.com/acme/api/pull/7", "acme/api", nil},
 			{"second child", "https://github.com/acme/web/pull/7", "acme/web", nil},
-			{"nested GitLab child", "https://gitlab.example.com:8443/group/sub/api/-/merge_requests/7", "group/sub/api", nil},
+			{"GHE child with port", "https://company.ghe.io:8443/acme/api/pull/7", "acme/api", nil},
 			{"unregistered repo", "https://github.com/other/api/pull/7", "", ErrProjectMismatch},
-			{"different host", "https://gitlab.other.com:8443/group/sub/api/-/merge_requests/7", "", ErrProjectMismatch},
-			{"different port", "https://gitlab.example.com/group/sub/api/-/merge_requests/7", "", ErrProjectMismatch},
-			{"different namespace", "https://gitlab.example.com:8443/other/sub/api/-/merge_requests/7", "", ErrProjectMismatch},
-			{"different provider", "https://gitlab.com/acme/api/-/merge_requests/7", "", ErrProjectMismatch},
+			{"different host", "https://other.ghe.io:8443/acme/api/pull/7", "", ErrProjectMismatch},
+			{"different port", "https://company.ghe.io/acme/api/pull/7", "", ErrProjectMismatch},
+			{"different namespace", "https://company.ghe.io:8443/other/api/pull/7", "", ErrProjectMismatch},
 			{"invalid PR URL", "https://github.com/acme/api/-/merge_requests/7", "", ErrInvalidPRRef},
 		} {
 			t.Run(root+"/"+tc.name, func(t *testing.T) {
@@ -41,7 +40,7 @@ func TestClaimPRWorkspaceRepositories(t *testing.T) {
 					{RepoOriginURL: ""}, {RepoOriginURL: "/local/repo"},
 					{RepoOriginURL: "git@github.com:Acme/API.git"},
 					{RepoOriginURL: "https://github.com/acme/web.git"},
-					{RepoOriginURL: "ssh://git@gitlab.example.com:8443/group/sub/api.git"},
+					{RepoOriginURL: "ssh://git@company.ghe.io:8443/acme/api.git"},
 				}}
 				st.projects["ws"] = domain.ProjectRecord{ID: "ws", Kind: domain.ProjectKindWorkspace, RepoOriginURL: root}
 				st.sessions["ws-1"] = domain.SessionRecord{ID: "ws-1", ProjectID: "ws", Kind: domain.KindWorker, Metadata: domain.SessionMetadata{WorkspacePath: "/ws", Branch: "ao/ws-1-2"}}

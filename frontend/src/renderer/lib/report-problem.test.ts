@@ -3,7 +3,7 @@ import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { aoBridge } from "./bridge";
 import { newChatDraftScope, readChatSessionDraft, writeChatComposerText } from "./chat-drafts";
-import { collectReportProblemDiagnostics, dropReportPrompt, sessionNameFromBrief, formatReportTimestamp, REPORT_PROBLEM_PROMPT, reportProblemDestinationUrl, sanitizeReportText, startProblemReport, type ReportProblemDiagnostics } from "./report-problem";
+import { collectReportProblemDiagnostics, dropReportPrompt, formatReportProblemDiagnostics, formatReportTimestamp, REPORT_PROBLEM_PROMPT, sanitizeReportText, sessionNameFromBrief, startProblemReport, type ReportProblemDiagnostics } from "./report-problem";
 
 const diagnostics: ReportProblemDiagnostics = {
 	appVersion: "1.2.3-test", buildMode: "dev", daemonState: "ready",
@@ -12,17 +12,14 @@ const diagnostics: ReportProblemDiagnostics = {
 
 afterEach(() => { vi.restoreAllMocks(); window.location.hash = ""; });
 
-describe("GitHub report fallback", () => {
-	it("prefills a new issue with compact redacted diagnostics", () => {
-		const url = new URL(reportProblemDestinationUrl({
+describe("Local report diagnostics", () => {
+	it("formats compact redacted diagnostics without external upstream links", () => {
+		const body = formatReportProblemDiagnostics({
 			...diagnostics,
 			daemonMessage: "Failed /Users/alice/private/repo at http://127.0.0.1:5173/?token=private with API_KEY=secret",
-		}));
-		expect(`${url.origin}${url.pathname}`).toBe("https://github.com/OrchestratorInc/agent-orchestrator/issues/new");
-		expect(url.searchParams.get("title")).toBe("Report a problem");
-		const body = url.searchParams.get("body")!;
-		for (const expected of ["What happened?", "App version: 1.2.3-test", "Daemon: ready", "Route surface: session_detail", "[redacted-local-path]", "[redacted-local-url]", "[redacted-secret]"]) expect(body).toContain(expected);
-		for (const privateText of ["alice", "127.0.0.1", "API_KEY=secret"]) expect(body).not.toContain(privateText);
+		});
+		for (const expected of ["## Safe diagnostics", "App version: 1.2.3-test", "Daemon: ready", "Route surface: session_detail", "[redacted-local-path]", "[redacted-local-url]", "[redacted-secret]"]) expect(body).toContain(expected);
+		for (const privateText of ["alice", "127.0.0.1", "API_KEY=secret", "OrchestratorInc", "untrivial.ai"]) expect(body).not.toContain(privateText);
 	});
 
 	it("shows the generated time as readable local time with a UTC reference", () => {
@@ -33,12 +30,12 @@ describe("GitHub report fallback", () => {
 			"Oct 22, 2026, 2:20:24 AM GMT+5:30 (2026-10-21 20:50:24 UTC)",
 		);
 		expect(formatReportTimestamp("unknown")).toBe("unknown");
-		expect(new URL(reportProblemDestinationUrl(diagnostics)).searchParams.get("body")).toContain("(2026-07-02 00:00:00 UTC)");
+		expect(formatReportProblemDiagnostics(diagnostics)).toContain("(2026-07-02 00:00:00 UTC)");
 	});
 
 	it("bounds a verbose daemon message after redacting it", () => {
-		const url = new URL(reportProblemDestinationUrl({ ...diagnostics, daemonMessage: "message ".repeat(1_000) }));
-		expect(url.searchParams.get("body")!.length).toBeLessThan(1_500);
+		const body = formatReportProblemDiagnostics({ ...diagnostics, daemonMessage: "message ".repeat(1_000) });
+		expect(body.length).toBeLessThan(1_500);
 	});
 
 	it.each([
@@ -64,12 +61,12 @@ describe("GitHub report fallback", () => {
 		expect((await collectReportProblemDiagnostics()).routeSurface).toBe("session_detail");
 	});
 
-	it("keeps the fallback available when diagnostic calls fail", async () => {
+	it("keeps local diagnostics available when diagnostic calls fail", async () => {
 		window.ao!.app.getVersion = vi.fn().mockRejectedValue(new Error("offline"));
 		window.ao!.daemon.getStatus = vi.fn().mockRejectedValue(new Error("stopped"));
-		const url = new URL(reportProblemDestinationUrl(await collectReportProblemDiagnostics()));
-		expect(url.searchParams.get("body")).toContain("App version: unknown");
-		expect(url.searchParams.get("body")).toContain("Daemon: unknown");
+		const body = formatReportProblemDiagnostics(await collectReportProblemDiagnostics());
+		expect(body).toContain("App version: unknown");
+		expect(body).toContain("Daemon: unknown");
 	});
 });
 

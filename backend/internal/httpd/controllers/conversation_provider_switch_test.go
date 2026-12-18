@@ -101,14 +101,14 @@ func TestProviderSwitchRouteMapsRefusalsToStatusAndCode(t *testing.T) {
 
 func TestProviderSwitchRouteNamesTheModeAnAgentNeeds(t *testing.T) {
 	refusal := &domain.ProviderSwitchError{
-		Kind: domain.ProviderSwitchRefusalUnsupported, Detail: "pi lacks approvals",
+		Kind: domain.ProviderSwitchRefusalUnsupported, Detail: "agy lacks approvals",
 		Cause: &ports.ChatCapabilityError{
-			Harness: domain.HarnessPi, Missing: []ports.ChatCapability{ports.ChatCapabilityApprovals},
+			Harness: domain.HarnessAgy, Missing: []ports.ChatCapability{ports.ChatCapabilityApprovals},
 			AllowedPermissionModes: []ports.PermissionMode{ports.PermissionModeBypassPermissions},
 		},
 	}
 	status, body := providerSwitchRouteRequest(t, &fakeConversationService{switchErr: refusal},
-		http.MethodPost, "/sessions/p1-1/provider-switch", `{"targetHarness":"pi"}`)
+		http.MethodPost, "/sessions/p1-1/provider-switch", `{"targetHarness":"agy"}`)
 	var got struct {
 		Details struct {
 			MissingCapabilities  []string `json:"missingCapabilities"`
@@ -220,17 +220,17 @@ type unavailableChatService struct {
 
 func (s *unavailableChatService) ChatUnavailable(_ context.Context, harnesses []domain.AgentHarness) map[domain.AgentHarness]string {
 	s.asked = harnesses
-	return map[domain.AgentHarness]string{domain.HarnessPi: "pi-acp is not installed"}
+	return map[domain.AgentHarness]string{domain.HarnessAgy: "agy is not installed"}
 }
 
 func TestUnavailableChatAgentsRouteListsMissingAdapters(t *testing.T) {
 	svc := &unavailableChatService{}
-	status, body := providerSwitchRouteRequest(t, svc, http.MethodGet, "/agents/chat/unavailable?agents=codex,%20pi,,", "")
-	if status != http.StatusOK || string(bytes.TrimSpace(body)) != `{"agents":[{"agent":"pi","reason":"pi-acp is not installed"}]}` {
+	status, body := providerSwitchRouteRequest(t, svc, http.MethodGet, "/agents/chat/unavailable?agents=codex,%20agy,,", "")
+	if status != http.StatusOK || string(bytes.TrimSpace(body)) != `{"agents":[{"agent":"agy","reason":"agy is not installed"}]}` {
 		t.Fatalf("unavailable = %d %s", status, body)
 	}
-	if len(svc.asked) != 2 || svc.asked[0] != domain.HarnessCodex || svc.asked[1] != domain.HarnessPi {
-		t.Fatalf("asked = %v, want codex and pi", svc.asked)
+	if len(svc.asked) != 2 || svc.asked[0] != domain.HarnessCodex || svc.asked[1] != domain.HarnessAgy {
+		t.Fatalf("asked = %v, want codex and agy", svc.asked)
 	}
 }
 
@@ -238,9 +238,9 @@ type permissionModesChatService struct{ fakeConversationService }
 
 func (permissionModesChatService) PermissionModes(_ context.Context, harness domain.AgentHarness) ([]ports.PermissionMode, error) {
 	switch harness {
-	case domain.HarnessPi:
+	case domain.HarnessAgy:
 		return []ports.PermissionMode{ports.PermissionModeBypassPermissions}, nil
-	case domain.HarnessKimi:
+	case domain.HarnessClaudeCode:
 		return []ports.PermissionMode{ports.PermissionModeDefault}, nil
 	case domain.HarnessCodex:
 		return nil, errors.New("codex app-server exited during initialize")
@@ -250,8 +250,8 @@ func (permissionModesChatService) PermissionModes(_ context.Context, harness dom
 
 func TestChatPermissionModesRouteListsEachAgentsModes(t *testing.T) {
 	status, body := providerSwitchRouteRequest(t, &permissionModesChatService{}, http.MethodGet,
-		"/agents/chat/permission-modes?agents=pi,kimi,unknown", "")
-	want := `{"agents":[{"agent":"pi","modes":["bypass-permissions"]},{"agent":"kimi","modes":["default"]}]}`
+		"/agents/chat/permission-modes?agents=agy,claude-code,unknown", "")
+	want := `{"agents":[{"agent":"agy","modes":["bypass-permissions"]},{"agent":"claude-code","modes":["default"]}]}`
 	if status != http.StatusOK || string(bytes.TrimSpace(body)) != want {
 		t.Fatalf("permission modes = %d %s\nwant 200 %s", status, body, want)
 	}
@@ -261,8 +261,8 @@ func TestChatPermissionModesRouteListsEachAgentsModes(t *testing.T) {
 // stops waiting on modes that will not come; one with no Chat stays unnamed.
 func TestChatPermissionModesRouteNamesAFailedCheck(t *testing.T) {
 	status, body := providerSwitchRouteRequest(t, &permissionModesChatService{}, http.MethodGet,
-		"/agents/chat/permission-modes?agents=codex,kimi,unknown", "")
-	want := `{"agents":[{"agent":"kimi","modes":["default"]}],"unavailable":[{"agent":"codex","reason":"codex app-server exited during initialize"}]}`
+		"/agents/chat/permission-modes?agents=codex,claude-code,unknown", "")
+	want := `{"agents":[{"agent":"claude-code","modes":["default"]}],"unavailable":[{"agent":"codex","reason":"codex app-server exited during initialize"}]}`
 	if status != http.StatusOK || string(bytes.TrimSpace(body)) != want {
 		t.Fatalf("permission modes = %d %s\nwant 200 %s", status, body, want)
 	}
@@ -335,7 +335,6 @@ func TestProviderSwitchRefusesAChoiceTheTargetCannotTake(t *testing.T) {
 		// The fake catalog's models have no faster tier.
 		{`{"targetHarness":"codex","model":"claude-opus-5-5","fastMode":true}`, "claude-opus-5-5 has no Fast mode", http.StatusBadRequest},
 		{`{"targetHarness":"codex","fastMode":true}`, `{"status":"ok"}`, http.StatusOK},
-		{`{"targetHarness":"opencode","autoCompactWindow":"off"}`, `{"status":"ok"}`, http.StatusOK},
 		{`{"targetHarness":"claude-code","autoCompactWindow":"500k"}`, `{"status":"ok"}`, http.StatusOK},
 	} {
 		svc := &fakeConversationService{}

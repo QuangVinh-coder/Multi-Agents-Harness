@@ -2,7 +2,7 @@
 // calls to per-provider sub-trackers based on TrackerID.Provider (for Get)
 // or TrackerRepo.Provider (for List). This mirrors the multi.Provider
 // dispatch pattern used for SCM observation, allowing the session service to
-// resolve issues from both GitHub and GitLab through a single ports.Tracker.
+// resolve issues from multiple providers through a single ports.Tracker.
 package multi
 
 import (
@@ -19,8 +19,7 @@ import (
 var ErrUnknownProvider = errors.New("tracker multi: unknown provider")
 
 // NamedTracker pairs a routing key with a tracker. The Key must match the
-// domain.TrackerProvider string that the tracker owns (e.g. "github",
-// "gitlab").
+// domain.TrackerProvider string that the tracker owns (e.g. "github").
 type NamedTracker struct {
 	Key     string
 	Tracker ports.Tracker

@@ -17,7 +17,7 @@ import (
 
 func TestPRFilesUsePersistedBaseAndHeadWithoutReadingWorkspaceChanges(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	runGit(t, repo, "switch", "-c", "feature")
 	writeWorkspaceFile(t, repo, "README.md", "pull request\n")
@@ -28,7 +28,7 @@ func TestPRFilesUsePersistedBaseAndHeadWithoutReadingWorkspaceChanges(t *testing
 
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", SourceBranch: "feature", TargetBranch: "main", BaseSHA: base, HeadSHA: head}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", SourceBranch: "feature", TargetBranch: "main", BaseSHA: base, HeadSHA: head}}
 	svc := &Service{store: st}
 
 	files, err := svc.ListPRFiles(context.Background(), "ao-1", 42, "")
@@ -53,7 +53,7 @@ func TestPRFilesUsePersistedBaseAndHeadWithoutReadingWorkspaceChanges(t *testing
 
 func TestPRFilesListCommitsAndReadOneCommit(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	runGit(t, repo, "switch", "-c", "feature")
 	writeWorkspaceFile(t, repo, "README.md", "first\n")
@@ -68,7 +68,7 @@ func TestPRFilesListCommitsAndReadOneCommit(t *testing.T) {
 
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 	svc := &Service{store: st}
 	ctx := context.Background()
 
@@ -116,7 +116,7 @@ func TestPRFilesListCommitsAndReadOneCommit(t *testing.T) {
 
 func TestPRCommitListStopsAtTheCapButEveryPRCommitStillOpens(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	fixture := make([]fixtureCommit, maxCommitLogCommits+10)
 	for i := range fixture {
@@ -129,7 +129,7 @@ func TestPRCommitListStopsAtTheCapButEveryPRCommitStillOpens(t *testing.T) {
 
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 	svc := &Service{store: st}
 	ctx := context.Background()
 
@@ -241,14 +241,14 @@ func TestCommitLogReadsUTF8WhateverLogOutputEncoding(t *testing.T) {
 
 func TestGetPRFileScopesRenameMetadataToSelectedPaths(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	runGit(t, repo, "mv", "README.md", "RENAMED.md")
 	runGit(t, repo, "commit", "-m", "rename readme")
 	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 
 	previousPath := "README.md"
 	detail, err := (&Service{store: st}).GetPRFile(context.Background(), "ao-1", 42, "", "RENAMED.md", &previousPath)
@@ -272,7 +272,7 @@ func TestPRFilesRejectUnassociatedPR(t *testing.T) {
 
 func TestPRFileRevisionReadsPRSidesInsteadOfWorkspace(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	writeWorkspaceFile(t, repo, "README.md", "pull request\n")
 	runGit(t, repo, "add", "README.md")
@@ -281,7 +281,7 @@ func TestPRFileRevisionReadsPRSidesInsteadOfWorkspace(t *testing.T) {
 	writeWorkspaceFile(t, repo, "README.md", "workspace only\n")
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 	svc := &Service{store: st}
 	after, err := svc.GetPRFileRevision(context.Background(), "ao-1", 42, "", "README.md", WorkspaceBlobAfter)
 	if err != nil || after.Content != "pull request\n" {
@@ -298,14 +298,14 @@ func TestPRFileRevisionReadsPRSidesInsteadOfWorkspace(t *testing.T) {
 
 func TestPRFileRevisionRepresentsDeletedAfterSideAsMissing(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	base := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	runGit(t, repo, "rm", "README.md")
 	runGit(t, repo, "commit", "-m", "delete readme")
 	head := strings.TrimSpace(runGit(t, repo, "rev-parse", "HEAD"))
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 
 	after, err := (&Service{store: st}).GetPRFileRevision(context.Background(), "ao-1", 42, "", "README.md", WorkspaceBlobAfter)
 	if err != nil {
@@ -325,7 +325,7 @@ func TestPRFilesSelectMatchingChildRepository(t *testing.T) {
 	runGit(t, child, "init")
 	runGit(t, child, "config", "user.email", "test@example.test")
 	runGit(t, child, "config", "user.name", "Test")
-	runGit(t, child, "remote", "add", "origin", "https://example.test/acme/child.git")
+	runGit(t, child, "remote", "add", "origin", "https://github.com/acme/child.git")
 	writeWorkspaceFile(t, child, "child.txt", "base\n")
 	runGit(t, child, "add", "child.txt")
 	runGit(t, child, "commit", "-m", "base")
@@ -336,8 +336,8 @@ func TestPRFilesSelectMatchingChildRepository(t *testing.T) {
 	st := newFakeStore()
 	st.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: root}}
 	st.worktrees["ao-1"] = []domain.SessionWorktreeRecord{{RepoName: "child", WorktreePath: child}}
-	st.prs["ao-1"] = []domain.PullRequest{{Number: 7, URL: "https://example.test/acme/child/-/merge_requests/7", Provider: "gitlab", Host: "example.test", Repo: "acme/child", BaseSHA: base, HeadSHA: head}}
-	files, err := (&Service{store: st}).ListPRFiles(context.Background(), "ao-1", 7, "https://example.test/acme/child/-/merge_requests/7")
+	st.prs["ao-1"] = []domain.PullRequest{{Number: 7, URL: "https://github.com/acme/child/pull/7", Provider: "github", Host: "github.com", Repo: "acme/child", BaseSHA: base, HeadSHA: head}}
+	files, err := (&Service{store: st}).ListPRFiles(context.Background(), "ao-1", 7, "https://github.com/acme/child/pull/7")
 	if err != nil || len(files.Files) != 1 || files.Files[0].Path != "child.txt" {
 		t.Fatalf("files=%#v err=%v", files, err)
 	}
@@ -371,7 +371,7 @@ func TestPRFilesFetchBothRevisionsFromMatchingBaseRemote(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGit(t, checkout, "init")
-	runGit(t, checkout, "remote", "add", "origin", "https://gitlab.example.com/acme/repo.git")
+	runGit(t, checkout, "remote", "add", "origin", "https://other.ghe.io/acme/repo.git")
 	runGit(t, checkout, "remote", "add", "fork", "https://github.com/fork/repo.git")
 	runGit(t, checkout, "remote", "add", "upstream", "https://github.com/acme/repo.git")
 	runGit(t, checkout, "config", "url.file://"+upstream+".insteadOf", "https://github.com/acme/repo.git")

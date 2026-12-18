@@ -65,7 +65,7 @@ var corpusSessions = []corpusSession{
 		name:        "billing-1",
 		projectID:   "billing",
 		title:       "Stripe webhook signature check",
-		harness:     domain.HarnessOpenCodeV2,
+		harness:     domain.HarnessAgy,
 		userMessage: "verify the stripe webhook signature before parsing",
 		assistant:   "I added a constant-time signature comparison before the payload parse.",
 		command:     "npm test -- webhook",

@@ -1,13 +1,9 @@
 import { useMemo } from "react";
 import Markdown, { type Components } from "react-markdown";
 import { useEdgeFadeRef } from "../hooks/useEdgeFade";
-import { prepareDesktopReleaseNotes } from "../lib/desktop-release-notes";
+import { prepareDesktopReleaseNotes, releaseNoteUrl } from "../lib/desktop-release-notes";
 import { cn } from "../lib/utils";
 import { AppLink } from "./AppLink";
-
-// Published release bodies retain the old owner after a repository rename.
-const AO_RELEASE_LINK_PATTERN =
-	/^https:\/\/github\.com\/(?:OrchestratorInc|Untrivial-ai)\/agent-orchestrator\/(?:pull\/\d+|commit\/[0-9a-f]{7,40}|compare\/v\d+\.\d+\.\d+(?:-nightly\.\d{12})?\.\.\.v\d+\.\d+\.\d+(?:-nightly\.\d{12})?)$/i;
 
 const releaseNoteComponents: Components = {
 	h3: ({ children }) => (
@@ -39,10 +35,6 @@ const releaseNoteComponents: Components = {
 		</AppLink>
 	) : <>{children}</>,
 };
-
-function releaseNoteUrl(url: string): string {
-	return AO_RELEASE_LINK_PATTERN.test(url) ? url : "";
-}
 
 export function DesktopReleaseNotes({ notes, textClassName }: {
 	notes: string;

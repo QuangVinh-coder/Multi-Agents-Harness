@@ -383,7 +383,7 @@ describe("postMake artifact verification", () => {
 
 describe("Windows app labels", () => {
 	it("matches the installer display name without renaming the executable or bundle", async () => {
-		expect(WINDOWS_DISPLAY_NAME).toBe("Orchestrator.inc");
+		expect(WINDOWS_DISPLAY_NAME).toBe("Multi-Agents-Harness");
 		expect(appPackage.author).toBe(WINDOWS_DISPLAY_NAME);
 		expect(config.packagerConfig?.win32metadata).toEqual({
 			FileDescription: WINDOWS_DISPLAY_NAME,

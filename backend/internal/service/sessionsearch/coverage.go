@@ -7,7 +7,7 @@ import (
 )
 
 // What a tool call, a tool result and reasoning contribute to the index, the
-// same for every source (AO Chat, Claude Code, Codex, OpenCode):
+// same for every source (AO Chat, Claude Code, Codex):
 //
 //   - A tool call is its name and one argument: the first of toolArgumentKeys
 //     that holds text, cut to toolArgumentChars. That is what a person

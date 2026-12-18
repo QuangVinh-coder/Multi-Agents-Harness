@@ -94,13 +94,10 @@ func TestReviewPromptSubmitsThroughHeredocWithBoundedFallback(t *testing.T) {
 }
 
 func TestSingleLineSubmitExamples(t *testing.T) {
-	for _, harness := range []domain.ReviewerHarness{domain.ReviewerAider, domain.ReviewerKimchi, domain.ReviewerOpenCodeV2, domain.ReviewerCodex, domain.ReviewerKiro} {
+	for _, harness := range []domain.ReviewerHarness{domain.ReviewerAgy, domain.ReviewerCodex} {
 		post, record, _ := reviewSubmitExamples(LaunchSpec{Harness: harness, WorkerID: "worker-1"})
 		wantPost := "gh api"
-		switch harness {
-		case domain.ReviewerOpenCodeV2:
-			wantPost = "ao review post-github"
-		case domain.ReviewerCodex:
+		if harness == domain.ReviewerCodex {
 			wantPost = "ao review post-github --session worker-1"
 		}
 		if strings.HasPrefix(wantPost, "ao ") && !strings.HasSuffix(post, " | "+wantPost) ||
@@ -110,9 +107,6 @@ func TestSingleLineSubmitExamples(t *testing.T) {
 		for _, cmd := range []string{post, record} {
 			if strings.Contains(cmd, "<<") || strings.Contains(cmd, "\n") || !strings.HasPrefix(cmd, "printf '%s'") {
 				t.Errorf("%s expected single-line pipeline, got %q", harness, cmd)
-			}
-			if strings.Contains(cmd, " | base64 --decode | ") != (harness == domain.ReviewerKiro || harness == domain.ReviewerOpenCodeV2) {
-				t.Errorf("%s unexpected encoding in %q", harness, cmd)
 			}
 		}
 	}

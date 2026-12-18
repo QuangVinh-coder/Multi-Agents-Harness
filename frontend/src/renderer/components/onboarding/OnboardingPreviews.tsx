@@ -1179,7 +1179,7 @@ export function PreviewChat({
  * where known (Claude Code's, as the app shows it), else the agent's name. */
 function composerAgent(provider: string, label?: string): { id: string; label: string; detail?: string } {
 	if (provider === "claude-code") return { id: provider, label: "Opus 5.5", detail: "High" };
-	const names: Record<string, string> = { codex: "Codex", opencode: "opencode", aider: "Aider", gemini: "Gemini", cursor: "Cursor" };
+	const names: Record<string, string> = { codex: "Codex", agy: "Antigravity" };
 	return { id: provider, label: label ?? names[provider] ?? provider };
 }
 

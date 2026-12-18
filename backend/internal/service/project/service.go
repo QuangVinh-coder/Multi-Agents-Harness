@@ -745,7 +745,7 @@ func (m *Service) emitProjectAdded(ctx context.Context, row domain.ProjectRecord
 		"kind":           string(row.Kind.WithDefault()),
 		"has_git_remote": row.RepoOriginURL != "",
 	}
-	// Classify the SCM provider (github / gitlab / bitbucket / other) so usage
+	// Classify the SCM provider (github / bitbucket / other) so usage
 	// can be counted per provider. Only the closed-vocabulary category is
 	// derived, never the host, owner, or repo. Self-hosted instances resolve to
 	// "other" because the host is not published.
@@ -816,7 +816,7 @@ func firstSegment(s string) string {
 }
 
 // scmProvider classifies the SCM provider from a git remote URL into a closed
-// vocabulary (github / gitlab / bitbucket / other), or "" when the remote is
+// vocabulary (github / bitbucket / other), or "" when the remote is
 // empty. Only the provider category is derived, never the host, owner, or repo,
 // so telemetry can count provider usage without shipping repository identity. A
 // remote whose host is not a known public provider — including any self-hosted
@@ -828,8 +828,6 @@ func scmProvider(remote string) string {
 	switch remoteHost(remote) {
 	case "github.com":
 		return "github"
-	case "gitlab.com":
-		return "gitlab"
 	case "bitbucket.org":
 		return "bitbucket"
 	default:

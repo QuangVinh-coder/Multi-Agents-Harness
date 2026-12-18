@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -41,37 +41,6 @@ describe("checkRequirementsAgain", () => {
 });
 
 describe("InstallDependencyDialog", () => {
-	it("uses the OpenCode 2 installer preview notice and legacy install endpoint", async () => {
-		apiMocks.get.mockImplementation(async (path: string) => {
-			if (path === "/api/v1/system/install/{target}") {
-				return {
-					data: { target: "opencode-v2", status: "idle", notice: "The daemon says this replaces OpenCode 1." },
-					error: undefined,
-				};
-			}
-			return { data: undefined, error: undefined };
-		});
-		apiMocks.post.mockResolvedValue({ data: { target: "opencode-v2", status: "installing" }, error: undefined });
-
-		render(
-			<InstallDependencyDialog
-				requirements={[{ id: "harness", label: "Agent harness", required: true, satisfied: false }] as never}
-				onRefetchRequirements={vi.fn()}
-			/>,
-		);
-
-		const notice = await screen.findByText("The daemon says this replaces OpenCode 1.");
-		expect(notice).toHaveAttribute("role", "status");
-		// Every agent row carries its own Install; the notice sits under OpenCode 2's.
-		const row = screen.getByText("OpenCode 2").closest(".settings-row-bar")?.parentElement as HTMLElement;
-		expect(row).toContainElement(notice);
-		await userEvent.click(within(row).getByRole("button", { name: "Install" }));
-
-		expect(apiMocks.post).toHaveBeenCalledWith("/api/v1/system/install/{target}", {
-			params: { path: { target: "opencode-v2" } },
-		});
-	});
-
 	it("shows the command a running install is executing", async () => {
 		apiMocks.get.mockImplementation(async (path: string) => {
 			if (path === "/api/v1/system/install/{target}") {

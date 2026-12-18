@@ -291,7 +291,7 @@ func TestNPMPrefixOwningBinaryFindsPrefixesOutsideDaemonNPM(t *testing.T) {
 		if resolved, _ := filepath.EvalSymlinks(prefix); !ok || got != resolved {
 			t.Fatalf("prefix = %q, %t; want %q", got, ok, resolved)
 		}
-		plan := targetInstalledCopy(runtime.GOOS, Plan{Method: "npm", Package: pkg, PackagePrefix: "/daemon/npm", Command: []string{"npm", "install", "-g", "--prefix", "/daemon/npm", pkg + "@latest"}}, TargetPi, bin)
+		plan := targetInstalledCopy(runtime.GOOS, Plan{Method: "npm", Package: pkg, PackagePrefix: "/daemon/npm", Command: []string{"npm", "install", "-g", "--prefix", "/daemon/npm", pkg + "@latest"}}, TargetCodex, bin)
 		resolvedNode, _ := filepath.EvalSymlinks(node)
 		resolvedCLI, _ := filepath.EvalSymlinks(cli)
 		if want := []string{resolvedNode, resolvedCLI, "install", "-g", "--prefix", got, pkg + "@latest"}; !slices.Equal(plan.Command, want) || plan.PackagePrefix != got {
@@ -307,7 +307,7 @@ func TestNPMPrefixOwningBinaryFindsPrefixesOutsideDaemonNPM(t *testing.T) {
 		if !ok {
 			t.Fatal("~/.local npm prefix was not recognised")
 		}
-		plan := targetInstalledCopy(runtime.GOOS, Plan{Method: "npm", Package: pkg, Command: []string{"npm", "install", "-g", "--prefix", "/daemon/npm", pkg + "@latest"}}, TargetPi, bin)
+		plan := targetInstalledCopy(runtime.GOOS, Plan{Method: "npm", Package: pkg, Command: []string{"npm", "install", "-g", "--prefix", "/daemon/npm", pkg + "@latest"}}, TargetCodex, bin)
 		if want := []string{"npm", "install", "-g", "--prefix", got, pkg + "@latest"}; !slices.Equal(plan.Command, want) {
 			t.Fatalf("command = %v, want %v", plan.Command, want)
 		}
@@ -350,7 +350,7 @@ func TestNPMPrefixOwningBinaryFindsPrefixesOutsideDaemonNPM(t *testing.T) {
 				t.Fatalf("%s: npm claimed prefix %q", name, got)
 			}
 			plan := Plan{Method: "npm", Package: pkg, Command: []string{"npm", "install", "-g", "--prefix", "/daemon/npm", pkg + "@latest"}}
-			if got := targetInstalledCopy(runtime.GOOS, plan, TargetPi, bin); !slices.Equal(got.Command, plan.Command) {
+			if got := targetInstalledCopy(runtime.GOOS, plan, TargetCodex, bin); !slices.Equal(got.Command, plan.Command) {
 				t.Fatalf("%s: update retargeted to %v", name, got.Command)
 			}
 		}
@@ -377,8 +377,8 @@ func TestManagerOwnsBinaryAcceptsNPMPrefixOtherThanDaemons(t *testing.T) {
 }
 
 func TestVendorUpdateRunsFromTheBinarySessionsRun(t *testing.T) {
-	plan := targetInstalledCopy("linux", Plan{Method: "official-installer", Command: []string{"grok", "update"}}, TargetGrok, "/home/u/.grok/downloads/grok-1.0.13")
-	if want := []string{"/home/u/.grok/downloads/grok-1.0.13", "update"}; !slices.Equal(plan.Command, want) {
+	plan := targetInstalledCopy("linux", Plan{Method: "official-installer", Command: []string{"codex", "update"}}, TargetCodex, "/home/u/.codex/downloads/codex-1.0.13")
+	if want := []string{"/home/u/.codex/downloads/codex-1.0.13", "update"}; !slices.Equal(plan.Command, want) {
 		t.Fatalf("command = %v, want %v", plan.Command, want)
 	}
 }

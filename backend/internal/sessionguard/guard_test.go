@@ -3,7 +3,6 @@ package sessionguard
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -319,7 +318,7 @@ func TestGuard_TUIWithoutStartupCapabilityAllowsDelivery(t *testing.T) {
 	msgr := &fakeMessenger{}
 	rec := domain.SessionRecord{
 		ID:       "s1",
-		Harness:  domain.HarnessAider,
+		Harness:  domain.HarnessAgy,
 		Mode:     domain.SessionModeTUI,
 		Activity: domain.Activity{State: domain.ActivityIdle},
 	}
@@ -470,14 +469,14 @@ func TestGuard_DeliverUnderMutationBypassesInputGateButKeepsSafetyChecks(t *test
 func TestGuard_DeliverUnderMutationCheckedRunsGenerationProofBeforePaneWrite(t *testing.T) {
 	messenger := &fakeMessenger{}
 	rec := record(domain.ActivityWaitingInput, false)
-	rec.Harness = domain.HarnessFX
+	rec.Harness = domain.HarnessAgy
 	g := New(&fakeStore{rec: rec, ok: true}, messenger, nil)
 	g.SetInputLease(fixedInputLease(false))
 	staleGeneration := errors.New("target generation changed")
 
 	got, err := g.DeliverUnderMutationChecked(context.Background(), "s1", "continuation", func(_ context.Context, current domain.SessionRecord) error {
-		if current.Harness != domain.HarnessFX {
-			t.Fatalf("pre-write harness = %q, want fx", current.Harness)
+		if current.Harness != domain.HarnessAgy {
+			t.Fatalf("pre-write harness = %q, want agy", current.Harness)
 		}
 		return staleGeneration
 	})
@@ -544,7 +543,7 @@ func TestGuard_CoordinationUnderMutationRechecksActivityAndBypassesInputGate(t *
 
 func TestGuard_CoordinationUnderMutationCheckedRejectsBeforeRuntimeWrite(t *testing.T) {
 	rec := record(domain.ActivityIdle, false)
-	rec.Harness = domain.HarnessKimi
+	rec.Harness = domain.HarnessAgy
 	messenger := &fakeMessenger{}
 	g := New(&fakeStore{rec: rec, ok: true}, messenger, nil)
 	g.SetInputLease(fixedInputLease(false))
@@ -619,44 +618,6 @@ func TestGuard_NudgeCoordinationEnforcesSteeringAtWriteBoundary(t *testing.T) {
 			}
 			if len(msg.sent) != wantSends {
 				t.Fatalf("sends = %d, want %d", len(msg.sent), wantSends)
-			}
-		})
-	}
-}
-
-func TestGuardTauPasteFraming(t *testing.T) {
-	task := "--ordinary-task\n" + strings.Repeat("literal data ", 100) + "\nfinal line"
-	for _, tc := range []struct {
-		name       string
-		message    string
-		state      domain.ActivityState
-		terminated bool
-		lease      bool
-		want       Outcome
-		sent       string
-	}{
-		{"long multiline", task, domain.ActivityIdle, false, true, Sent, "\x1b[200~" + task + "\x1b[201~"},
-		{"empty nudge", "", domain.ActivityIdle, false, true, Sent, ""},
-		{"permission pending", task, domain.ActivityBlocked, false, true, SuppressedAwaitingUser, ""},
-		{"terminated", task, domain.ActivityIdle, true, true, SuppressedTerminated, ""},
-		{"input admission closed", task, domain.ActivityIdle, false, false, SuppressedInputGated, ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := record(tc.state, tc.terminated)
-			rec.Harness = domain.HarnessTau
-			messenger := &fakeMessenger{}
-			guard := New(&fakeStore{rec: rec, ok: true}, messenger, nil)
-			guard.SetInputLease(fixedInputLease(tc.lease))
-			outcome, err := guard.Deliver(context.Background(), "s1", tc.message)
-			if err != nil || outcome != tc.want {
-				t.Fatalf("delivery=(%v,%v), want %v", outcome, err, tc.want)
-			}
-			if tc.want == Sent {
-				if len(messenger.sent) != 1 || messenger.sent[0] != tc.sent {
-					t.Fatalf("message framing changed: %#v", messenger.sent)
-				}
-			} else if len(messenger.sent) != 0 {
-				t.Fatalf("suppressed task written: %#v", messenger.sent)
 			}
 		})
 	}

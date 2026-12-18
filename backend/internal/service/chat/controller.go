@@ -1116,10 +1116,7 @@ func nativeHistoryMessageFingerprint(role domain.MessageRole, text string) strin
 	return string(role) + "\x00" + text
 }
 
-func nativeHistoryFingerprintForHarness(harness domain.AgentHarness, role domain.MessageRole, text string) string {
-	if harness == domain.HarnessHermes {
-		text = strings.TrimSpace(text)
-	}
+func nativeHistoryFingerprintForHarness(_ domain.AgentHarness, role domain.MessageRole, text string) string {
 	return nativeHistoryMessageFingerprint(role, text)
 }
 
@@ -1371,10 +1368,7 @@ func (index *nativeHistoryTurnIndex) mapReplay(events []ports.ChatEvent) (map[st
 				if used[candidate] || candidate.text == "" {
 					continue
 				}
-				// Hermes strips persisted text. Other providers keep exact
-				// prompt matching so whitespace-distinct turns stay distinct.
-				if candidate.text == event.Text ||
-					(index.harness == domain.HarnessHermes && nativeHistoryTextMatches(candidate.text, event.Text)) {
+				if candidate.text == event.Text {
 					match = candidate
 					break
 				}

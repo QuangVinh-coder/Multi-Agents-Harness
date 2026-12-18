@@ -2,9 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,37 +145,21 @@ func TestTenureWorksWithNoDataDir(t *testing.T) {
 // the request body, because they are stamped outside the per-event payload
 // allowlist and that is easy to get wrong.
 func TestPostHogSinkStampsDefaultAgentAndTenure(t *testing.T) {
-	var got map[string]any
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "0.11.3", "codex",
-		roundTripClient(func(req *http.Request) (*http.Response, error) {
-			defer req.Body.Close()
-			var body map[string]any
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-				return nil, err
-			}
-			got, _ = body["properties"].(map[string]any)
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
-		}), nil)
+	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "0.11.3", "codex", nil, nil)
 	if err != nil {
 		t.Fatalf("new sink: %v", err)
 	}
-	sink.Emit(context.Background(), ports.TelemetryEvent{
+	defer func() { _ = sink.Close(context.Background()) }()
+	got := sink.properties(ports.TelemetryEvent{
 		Name: "ao.daemon.started", Source: "daemon", OccurredAt: time.Now().UTC(),
 		Level: ports.TelemetryLevelInfo,
 	})
-	_ = sink.Close(context.Background())
-
-	if got == nil {
-		t.Fatal("no properties reached the wire")
-	}
 	if got["default_agent"] != "codex" {
 		t.Errorf("default_agent = %v, want codex", got["default_agent"])
 	}
 	if got["tenure"] != string(TenureFirstDay) {
 		t.Errorf("tenure = %v, want d0", got["tenure"])
 	}
-	// The classifier: every daemon/CLI event must carry client="cli" so a
-	// shared event like ao.app.active splits by client across desktop/mobile/cli.
 	if got["client"] != "cli" {
 		t.Errorf("client = %v, want cli", got["client"])
 	}

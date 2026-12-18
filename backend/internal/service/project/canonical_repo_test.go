@@ -49,7 +49,7 @@ func TestManager_GetReportsCanonicalGitHubRepo(t *testing.T) {
 		{name: "unchanged", origin: "https://github.com/acme/widgets.git", resolver: &fakeGitHubRepos{repos: renamed}, want: "acme/widgets", wantLookups: 1},
 		{name: "api failure falls back", origin: "https://github.com/acme/widgets.git", resolver: &fakeGitHubRepos{err: errors.New("offline")}, want: "", wantLookups: 1},
 		{name: "self-hosted host is never looked up", origin: "https://git.internal.example/acme/widgets.git", resolver: &fakeGitHubRepos{repos: renamed}, want: "", wantLookups: 0},
-		{name: "gitlab is never looked up", origin: "https://gitlab.com/acme/widgets.git", resolver: &fakeGitHubRepos{repos: renamed}, want: "", wantLookups: 0},
+		{name: "non-github host is never looked up", origin: "https://example.com/acme/widgets.git", resolver: &fakeGitHubRepos{repos: renamed}, want: "", wantLookups: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GIT_CEILING_DIRECTORIES", os.TempDir())

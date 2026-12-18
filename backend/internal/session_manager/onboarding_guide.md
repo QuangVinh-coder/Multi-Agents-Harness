@@ -36,7 +36,7 @@ Orchestrator runs coding agents, like Claude Code and Codex, on your code. You s
 
 ### Supported agents
 
-Claude Code, Codex, Cursor, Gemini, OpenCode, Amp, Copilot, Goose, Kimi, Qwen and more. Orchestrator uses the person's own agent CLI and their own account or plan; it does not resell model access.
+Claude Code, Codex, and Antigravity (agy). Orchestrator uses the person's own agent CLI and their own account or plan; it does not resell model access.
 
 ### Common questions
 

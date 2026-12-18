@@ -690,15 +690,6 @@ function ArtifactsViewMock({
 		{request?.feedback ? <span>{`feedback request ${request.key}`}</span> : null}
 	</div>;
 }
-const deviceRevealWatcherProps = vi.hoisted(() => ({
-	current: undefined as undefined | { enabled: boolean; onReveal: () => void; sessionId: string; terminated: boolean },
-}));
-vi.mock("./DeviceRevealWatcher", () => ({
-	DeviceRevealWatcher: (props: { enabled: boolean; onReveal: () => void; sessionId: string; terminated: boolean }) => {
-		deviceRevealWatcherProps.current = props;
-		return null;
-	},
-}));
 vi.mock("./SessionInspector", async () => {
 	const { createContext, useContext } = await import("react");
 	const InspectorPanelVisibleContext = createContext(true);
@@ -1734,7 +1725,7 @@ describe("SessionView", () => {
 	it("shows a pending Terminal import archive and switches to Terminal after adoption", () => {
 		const session = workerSession("sess-1");
 		session.mode = "tui";
-		session.provider = "gemini";
+		session.provider = "agy";
 		session.needsResume = true;
 		session.status = "idle";
 		const view = render(<SessionView sessionId="sess-1" />);
@@ -3544,7 +3535,7 @@ describe("SessionView", () => {
 		settingsState.chatHarnesses = ["claude-code", "codex"];
 		interfaceTransitionState.status = status;
 		const session = workerSession("sess-1");
-		session.provider = "gemini";
+		session.provider = "agy";
 		session.mode = "tui";
 		if (terminated) session.isTerminated = true;
 
@@ -3554,10 +3545,10 @@ describe("SessionView", () => {
 	});
 
 	it("offers the interface switch for a harness in the Chat list", async () => {
-		settingsState.chatHarnesses = ["claude-code", "codex", "opencode"];
+		settingsState.chatHarnesses = ["claude-code", "codex", "agy"];
 		interfaceTransitionState.status = { supported: true, targetMode: "chat" };
 		const session = workerSession("sess-1");
-		session.provider = "opencode";
+		session.provider = "agy";
 		session.mode = "tui";
 
 		render(<SessionView sessionId="sess-1" />);
@@ -4040,38 +4031,6 @@ describe("SessionView", () => {
 		act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
 
 		expect(chatSurfaceRenders).toHaveLength(rendersBeforeToggle);
-	});
-
-	it("keeps the device watcher off without Developer mode", () => {
-		useUiStore.setState({ developerMode: false });
-		render(<SessionView sessionId="sess-1" />);
-		expect(deviceRevealWatcherProps.current).toMatchObject({ enabled: false });
-	});
-
-	it("opens the Device tab when the device watcher reveals a device", () => {
-		useUiStore.setState({ developerMode: true });
-		act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
-		render(<SessionView sessionId="sess-1" />);
-		expect(deviceRevealWatcherProps.current).toMatchObject({ enabled: true, sessionId: "sess-1", terminated: false });
-		expect(inspectorOpen("sess-1")).toBe(false);
-
-		act(() => deviceRevealWatcherProps.current!.onReveal());
-
-		expect(inspectorOpen("sess-1")).toBe(true);
-		expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe("device");
-	});
-
-	it("dismisses maximized Files when an agent's device reveals the Device tab", () => {
-		useUiStore.setState({ developerMode: true });
-		render(<SessionView sessionId="sess-1" />);
-		fireEvent.click(screen.getByRole("button", { name: "open files" }));
-		fireEvent.click(within(screen.getByTestId("panel-inspector")).getByRole("button", { name: "files rail" }));
-		expect(document.querySelector(".files-popout-overlay")).toBeInTheDocument();
-
-		act(() => deviceRevealWatcherProps.current!.onReveal());
-
-		expect(document.querySelector(".files-popout-overlay")).not.toBeInTheDocument();
-		expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe("device");
 	});
 
 	it("collapses the resize handle and hides the inspector panel immediately on close", () => {

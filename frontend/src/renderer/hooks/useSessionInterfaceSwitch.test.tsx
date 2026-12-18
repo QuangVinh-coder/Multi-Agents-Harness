@@ -5,8 +5,6 @@ import type { WorkspaceSession } from "../types/workspace";
 import type { SessionInterfaceTransition, SessionInterfaceTransitionStatus } from "./useSessionInterfaceTransition";
 import { useSessionInterfaceSwitch } from "./useSessionInterfaceSwitch";
 
-type SwitchDialogElement = ReactElement<{ open: boolean; requireExplicitTerminalStop: boolean }>;
-
 const mocks = vi.hoisted(() => ({
 	start: vi.fn(),
 	resetStartError: vi.fn(),
@@ -15,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 	settling: false,
 }));
 
-vi.mock("./useSettings", () => ({ useSettings: () => ({ settings: { chatHarnesses: ["claude-code", "codex", "gemini", "cursor", "hermes"] } }) }));
+vi.mock("./useSettings", () => ({ useSettings: () => ({ settings: { chatHarnesses: ["claude-code", "codex", "agy"] } }) }));
 vi.mock("./useSessionInterfaceTransition", async (importOriginal) => ({
 	...await importOriginal<typeof import("./useSessionInterfaceTransition")>(),
 	useSessionInterfaceTransition: (sessionId: string, context: unknown) => {
@@ -74,15 +72,6 @@ describe("useSessionInterfaceSwitch", () => {
 		mocks.settling = false;
 	});
 
-	it.each(["chat", "tui"] as const)("asks before an idle Hermes %s switch can reset context", (mode) => {
-		mocks.status = { supported: true, targetMode: mode === "chat" ? "tui" : "chat" };
-		const { result } = renderHook(() => useSessionInterfaceSwitch("session-1", { ...localSession, provider: "hermes", mode }));
-		requestSwitch(result.current.switchControl as SwitchControl);
-		expect(mocks.start).not.toHaveBeenCalled();
-		const dialogs = result.current.dialogs as ReactElement<{ children: SwitchDialogElement[] }>;
-		expect(dialogs.props.children[0].props.open).toBe(true);
-	});
-
 	it("offers no switch on a bot's home session but keeps it for its workers", () => {
 		mocks.status = { supported: false, targetMode: "tui", reasonCode: "BOT_CHAT_ONLY" };
 		const home = renderHook(() => useSessionInterfaceSwitch("session-1", { ...localSession, botHome: true, mode: "chat" }));
@@ -114,7 +103,7 @@ describe("useSessionInterfaceSwitch", () => {
 		expect(result.current.controllerTransitioning).toBe(false);
 	});
 
-	it.each(["claude-code", "codex", "gemini", "cursor"] as const)("shows the terminal again when the daemon refuses a %s switch to Chat", async (provider) => {
+	it.each(["claude-code", "codex", "agy"] as const)("shows the terminal again when the daemon refuses a %s switch to Chat", async (provider) => {
 		mocks.status = { supported: true, targetMode: "chat" };
 		mocks.start.mockRejectedValueOnce(new Error("handoff refused"));
 		const { result } = renderHook(() => useSessionInterfaceSwitch("session-1", { ...localSession, provider, mode: "tui", status: "idle" }));

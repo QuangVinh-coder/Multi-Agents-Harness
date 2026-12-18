@@ -90,13 +90,6 @@ func (m *Manager) applyImportedConfigEnv(ctx context.Context, rec domain.Session
 	if key == "" {
 		return
 	}
-	if rec.Harness == domain.HarnessKimchi {
-		// Kimchi ignores this override. Keep the import's actual source root as
-		// a launch assertion: its ACP binding rejects an incompatible child HOME
-		// rather than accepting an account home that only links the transcript.
-		setProtectedEnv(env, key, source.ConfigDir, envKeysCaseInsensitive)
-		return
-	}
 	if agent, ok := m.agents.Agent(rec.Harness); ok {
 		if provider, ok := agent.(ports.AgentNativeSessionConfigProvider); ok {
 			if current, err := provider.NativeSessionConfigDir(ctx, env); err == nil {
@@ -261,22 +254,6 @@ func importOwnedElsewhere(ctx context.Context, rec domain.SessionRecord) bool {
 		if claudeSessionLive(ctx, filepath.Join(source.ConfigDir, "sessions"), source.NativeID, rec.Metadata.WorkspacePath) {
 			return true
 		}
-	case domain.HarnessQwen:
-		return qwenSessionLive(ctx, source.ConfigDir, source.NativeID, rec.Metadata.WorkspacePath)
-	case domain.HarnessOMP:
-		if ompSessionLocked(ctx, source.ConfigDir, source.NativeID) {
-			return true
-		}
-	case domain.HarnessKimchi:
-		// Lock-less like Pi (see above); AO resumes from its own relocated copy
-		// of the transcript, not the original.
-		return false
-	case domain.HarnessOpenCode:
-		// OpenCode keeps all conversations in one shared SQLite store with no
-		// per-session lock or live-session registry, and its transcript path is a
-		// row id rather than a writable file. With no positive evidence that
-		// another process holds this conversation, report not-owned.
-		return false
 	}
 	// A writer holds the plain file; Codex restores a compressed one on resume.
 	return writableTranscriptOwner(ctx, strings.TrimSuffix(rec.Metadata.NativeTranscriptPath, ".zst"))
@@ -299,14 +276,6 @@ func adoptedOwnedElsewhere(ctx context.Context, rec domain.SessionRecord) bool {
 		return claudeSessionLive(ctx, filepath.Join(source.ConfigDir, "sessions"), nativeID, rec.Metadata.WorkspacePath)
 	case domain.HarnessCodex:
 		return providerLockHeld(filepath.Join(source.ConfigDir, "thread-writer-locks", nativeID+".lock"))
-	case domain.HarnessQwen:
-		return qwenSessionLive(ctx, source.ConfigDir, nativeID, rec.Metadata.WorkspacePath)
-	case domain.HarnessCopilot:
-		// Copilot has no process-bound live-session registry. A writable log
-		// descriptor is positive evidence; idle clients cannot always be detected.
-		return writableTranscriptOwner(ctx, rec.Metadata.NativeTranscriptPath)
-	case domain.HarnessOMP:
-		return ompSessionLocked(ctx, source.ConfigDir, nativeID)
 	}
 	return false
 }

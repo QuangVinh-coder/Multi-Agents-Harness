@@ -86,9 +86,8 @@ export type AutoCompactKind = "window" | "toggle";
  * How AO can set an agent's own compaction, if it can: Claude Code's window on its larger-window
  * models, and OpenCode's on or off in a chat (a terminal's OpenCode reads only its own config).
  */
-export function autoCompactKind(harness: string | undefined, model = "", terminal = false): AutoCompactKind | undefined {
+export function autoCompactKind(harness: string | undefined, model = "", _terminal = false): AutoCompactKind | undefined {
 	if (harness === "claude-code") return /haiku|opus-4-5/.test(model) ? undefined : "window";
-	if (!terminal && (harness === "opencode" || harness === "opencode-v2")) return "toggle";
 	return undefined;
 }
 

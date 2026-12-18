@@ -10,7 +10,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/activitydispatch"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/fx/herdr"
 	agentregistry "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/registry"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/container/dockerreap"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/reviewer"
@@ -66,7 +65,6 @@ type lifecycleStack struct {
 	reviewDoneDone   <-chan struct{}
 	scmDone          <-chan struct{}
 	trackerDone      <-chan struct{}
-	herdr            *herdr.Server
 	automationDone   <-chan struct{}
 	// activity is the activity observer. It polls only once
 	// StartActivityObserver has given it the session manager's runtime
@@ -108,12 +106,6 @@ func startLifecycle(ctx context.Context, dataDir string, store *sqlite.Store, ru
 		IdleTick: turnFailureIdleTick,
 	})
 	nativeSessionPoller := activityobserver.NewNativeSessionObserver(store, lcm, agents, activityobserver.NativeSessionConfig{DataDir: dataDir, Logger: logger})
-	herdrServer, err := herdr.Start(ctx, dataDir, lcm, logger)
-	if err != nil {
-		// fx treats reporting as best effort; an occupied or unavailable socket
-		// must not prevent the daemon or ordinary agent sessions from starting.
-		logger.Warn("fx Herdr listener unavailable", "error", err)
-	}
 	artifactVersions := artifactversions.New(store, dataDir, logger)
 	artifactsPoller := artifactsobserver.New(store, lcm, artifactVersions, artifactsobserver.Config{Logger: logger})
 	return &lifecycleStack{
@@ -125,7 +117,6 @@ func startLifecycle(ctx context.Context, dataDir string, store *sqlite.Store, ru
 		activityDone:     activityPoller.Start(ctx),
 		turnFailureDone:  turnFailurePoller.Start(ctx),
 		nativeDone:       nativeSessionPoller.Start(ctx),
-		herdr:            herdrServer,
 		artifactsDone:    artifactsPoller.Start(ctx),
 		activity:         activityPoller,
 		activityStart:    activityStart,
@@ -224,9 +215,6 @@ func activeTurnSteering(agents ports.AgentResolver) func(domain.AgentHarness) bo
 // Stop waits for the reaper goroutine to exit. The caller must cancel the ctx
 // passed to startLifecycle before calling Stop.
 func (l *lifecycleStack) Stop() {
-	if l.herdr != nil {
-		l.herdr.Stop()
-	}
 	<-l.reaperDone
 	if l.activityDone != nil {
 		<-l.activityDone
@@ -289,7 +277,6 @@ type sessionLifecycle interface {
 	SetComputerUseRemote(target func(context.Context) (hostID, label string))
 	SetComputerUseBinding(bind func(sessionID, target string))
 	SetComputerUseSessionTarget(target func(ctx context.Context, sessionID string) (hostID, label string, ok bool))
-	SetDevicesOffered(offered func() bool)
 	SetCommitAttributionEnabled(enabled func(context.Context) bool)
 	SetSkillSharingEnabled(enabled func(context.Context) bool)
 	SetCanvasEnabled(enabled func(context.Context) bool)
@@ -418,7 +405,7 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 		TerminateOnPRMerge:  cfg.TerminateOnPRMerge,
 	})
 	mgr.SetAgentReadiness(agentReadiness)
-	scmProvider := newMultiSCMProvider(cfg.GitLab, log)
+	scmProvider := newMultiSCMProvider(log)
 	// Attach the operator's GitHub login to product telemetry only when its carrier
 	// event can actually be sent, and guard the typed nil from newMultiSCMProvider
 	// so the interface stays nil (degrading to anonymous) rather than wrapping a

@@ -85,11 +85,11 @@ function sessionWith(overrides: Partial<WorkspaceSession> = {}): WorkspaceSessio
 }
 
 describe("sessionPRDisplaySummaries", () => {
-	it("keeps GitHub PR #7 and GitLab MR #7 distinct in the same session", () => {
-		// Both providers have a PR/MR numbered 7. Keying by number alone collapses
+	it("keeps PR #7 from two distinct repositories separate in the same session", () => {
+		// Both repos have a PR numbered 7. Keying by number alone collapses
 		// them into one summary (the second wins), hiding the other. Keying by the
 		// canonical web URL keeps both visible.
-		const githubPR: PullRequestFacts = {
+		const repoAPR: PullRequestFacts = {
 			url: "https://github.com/acme/repo/pull/7",
 			number: 7,
 			state: "open",
@@ -99,8 +99,8 @@ describe("sessionPRDisplaySummaries", () => {
 			reviewComments: false,
 			updatedAt: "2026-06-15T00:00:00Z",
 		};
-		const gitlabMR: PullRequestFacts = {
-			url: "https://gitlab.com/acme/repo/-/merge_requests/7",
+		const repoBPR: PullRequestFacts = {
+			url: "https://github.com/acme/other/pull/7",
 			number: 7,
 			state: "open",
 			ci: "passing",
@@ -109,8 +109,8 @@ describe("sessionPRDisplaySummaries", () => {
 			reviewComments: false,
 			updatedAt: "2026-06-15T00:00:00Z",
 		};
-		const session = sessionWith({ prs: [githubPR, gitlabMR] });
-		const githubSummary = summary({
+		const session = sessionWith({ prs: [repoAPR, repoBPR] });
+		const repoASummary = summary({
 			url: "https://github.com/acme/repo/pull/7",
 			htmlUrl: "https://github.com/acme/repo/pull/7",
 			number: 7,
@@ -122,30 +122,30 @@ describe("sessionPRDisplaySummaries", () => {
 				prUrl: "https://github.com/acme/repo/pull/7",
 			},
 		});
-		const gitlabSummary = summary({
-			url: "https://gitlab.com/acme/repo/-/merge_requests/7",
-			htmlUrl: "https://gitlab.com/acme/repo/-/merge_requests/7",
+		const repoBSummary = summary({
+			url: "https://github.com/acme/other/pull/7",
+			htmlUrl: "https://github.com/acme/other/pull/7",
 			number: 7,
-			provider: "gitlab",
-			repo: "acme/repo",
+			provider: "github",
+			repo: "acme/other",
 			mergeability: {
 				state: "mergeable",
 				reasons: [],
-				prUrl: "https://gitlab.com/acme/repo/-/merge_requests/7",
+				prUrl: "https://github.com/acme/other/pull/7",
 			},
 		});
 
-		const result = sessionPRDisplaySummaries(session, [githubSummary, gitlabSummary]);
+		const result = sessionPRDisplaySummaries(session, [repoASummary, repoBSummary]);
 
 		// Both summaries appear — not deduped to one.
 		expect(result).toHaveLength(2);
 		const urls = result.map((r) => r.url).sort();
-		expect(urls).toEqual(["https://github.com/acme/repo/pull/7", "https://gitlab.com/acme/repo/-/merge_requests/7"]);
-		// Each retains its own provider/repo, no summary is hidden.
-		const github = result.find((r) => r.url === "https://github.com/acme/repo/pull/7");
-		const gitlab = result.find((r) => r.url === "https://gitlab.com/acme/repo/-/merge_requests/7");
-		expect(github?.provider).toBe("github");
-		expect(gitlab?.provider).toBe("gitlab");
+		expect(urls).toEqual(["https://github.com/acme/other/pull/7", "https://github.com/acme/repo/pull/7"]);
+		// Each retains its own repo, no summary is hidden.
+		const first = result.find((r) => r.url === "https://github.com/acme/repo/pull/7");
+		const second = result.find((r) => r.url === "https://github.com/acme/other/pull/7");
+		expect(first?.repo).toBe("acme/repo");
+		expect(second?.repo).toBe("acme/other");
 	});
 
 	it("does not drop summaries whose url is empty, falling back to number:${number}", () => {
@@ -573,21 +573,6 @@ describe("prCardPresentation", () => {
 			links: [],
 		});
 	});
-
-	it("names GitLab when a merge request is blocked", () => {
-		const url = "https://gitlab.com/acme/repo/-/merge_requests/7";
-		const presentation = prCardPresentation(
-			summary({
-				url,
-				htmlUrl: url,
-				provider: "gitlab",
-				mergeability: { state: "blocked", reasons: ["blocked_by_provider"], prUrl: url },
-			}),
-		);
-
-		expect(presentation.primary.detail).toBe("GitLab currently reports this pull request can't be merged.");
-		expect(presentation.readiness?.detail).toBe("GitLab currently reports this pull request can't be merged.");
-	});
 });
 
 describe("merge readiness rows", () => {
@@ -798,38 +783,21 @@ describe("prBrowserUrl", () => {
 		).toBe("https://github.com/acme/repo/pull/7");
 	});
 
-	it("normalizes GitLab merge request URLs", () => {
+	it("keeps GitHub PR URLs normalized and strips query params and fragments", () => {
 		expect(
 			prBrowserUrl(
 				summary({
-					provider: "gitlab",
-					url: "https://gitlab.com/acme/repo/-/merge_requests/7",
-					htmlUrl: "https://gitlab.com/acme/repo/-/merge_requests/7",
+					provider: "github",
+					url: "https://github.com/acme/repo/pull/7/files?w=1#diff-123",
+					htmlUrl: "https://github.com/acme/repo/pull/7/files?w=1#diff-123",
 					mergeability: {
 						state: "mergeable",
 						reasons: [],
-						prUrl: "https://gitlab.com/acme/repo/-/merge_requests/7",
+						prUrl: "https://github.com/acme/repo/pull/7",
 					},
 				}),
 			),
-		).toBe("https://gitlab.com/acme/repo/-/merge_requests/7");
-	});
-
-	it("strips query params and fragments from GitLab MR URLs", () => {
-		expect(
-			prBrowserUrl(
-				summary({
-					provider: "gitlab",
-					url: "https://gitlab.com/acme/repo/-/merge_requests/7/diffs?view=inline#note_123",
-					htmlUrl: "https://gitlab.com/acme/repo/-/merge_requests/7/diffs?view=inline#note_123",
-					mergeability: {
-						state: "mergeable",
-						reasons: [],
-						prUrl: "https://gitlab.com/acme/repo/-/merge_requests/7",
-					},
-				}),
-			),
-		).toBe("https://gitlab.com/acme/repo/-/merge_requests/7");
+		).toBe("https://github.com/acme/repo/pull/7");
 	});
 });
 
@@ -1527,11 +1495,6 @@ describe("prDetailsStatus", () => {
 	it("waits for a GitHub PR's details, and says so once their reads failed", () => {
 		expect(prDetailsStatus(summary())).toBe("pending");
 		expect(prDetailsStatus(summary(), { failed: true })).toBe("unavailable");
-	});
-
-	// Only GitHub provides PR details: elsewhere they never come.
-	it("doesn't wait for details that never come to another provider", () => {
-		expect(prDetailsStatus(summary({ provider: "gitlab" }))).toBe("unsupported");
 	});
 
 	it("names a sentence for every status", () => {

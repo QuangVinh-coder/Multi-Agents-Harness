@@ -126,11 +126,6 @@ describe("PRDescriptionBody", () => {
     expect(screen.queryByText("No description.")).not.toBeInTheDocument();
   });
 
-  it("does not promise details that only the local GitHub observer fetches", () => {
-    renderDescription(summary({ provider: "gitlab" }));
-    expect(screen.getByText("Not available for this pull request yet.")).toBeInTheDocument();
-  });
-
   it("says when the body was cut short", () => {
     renderDescription(loaded({ description: "first\n\nsecond", descriptionTruncated: true }));
     expect(screen.getByText("The description is shortened.")).toBeInTheDocument();

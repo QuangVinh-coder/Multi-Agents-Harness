@@ -12,7 +12,7 @@ import { cn } from "../../lib/utils";
 const SOURCES = import.meta.glob<string>("../../assets/agents/*.svg", { query: "?raw", import: "default" });
 
 /** Logos shared between agents (AgentAvatar's LOGOS uses the same pairs). */
-const SAME_MARK: Record<string, string> = { "opencode-v2": "opencode" };
+const SAME_MARK: Record<string, string> = {};
 
 /** What survives of a logo: its shapes and groups. Gradients, masks, styles,
  * embedded images and anything scriptable are dropped. */

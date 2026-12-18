@@ -182,7 +182,7 @@ describe("portable leaf components", () => {
 				openedViaLabel="via Orchestrator"
 				pr={{
 					provider: "github",
-					author: "ao-by-untrivial[bot]",
+					author: "harness-app[bot]",
 					openedBy: { name: "Ada Lovelace", githubLogin: "ada" },
 					sourceBranch: "ao/taskr-edit-docs/document-taskr-edit",
 					targetBranch: "edit/cli",

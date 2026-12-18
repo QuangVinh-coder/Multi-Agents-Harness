@@ -8,6 +8,6 @@ import (
 )
 
 func TestErrorCarriesOriginStack(t *testing.T) {
-	_, err := openOpenCodeStore(context.Background(), t.TempDir())
+	_, err := New(Options{}).Reindex(context.Background())
 	errorstest.RequireOriginStack(t, err, "service/sessionsearch")
 }

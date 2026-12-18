@@ -65,7 +65,7 @@ func TestPostHogGitHubOnlyInstallGetsNoFirstVersionPersonProperty(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(dir, firstVersionFile), []byte("0.15.2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := NewPostHogSink(dir, "phc_test", "https://us.i.posthog.com", "0.16.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
+	sink, err := NewPostHogSink(dir, "phc_test", "https://example.test", "0.16.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}), nil)
 	if err != nil {
@@ -147,7 +147,7 @@ func TestPostHogPropertiesCarryFirstAppVersion(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, firstVersionFile), []byte("0.15.2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sink, err := NewPostHogSink(dir, "phc_test", "https://us.i.posthog.com", "0.16.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
+	sink, err := NewPostHogSink(dir, "phc_test", "https://example.test", "0.16.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}), nil)
 	if err != nil {
@@ -171,7 +171,7 @@ func TestPostHogPropertiesCarryFirstAppVersion(t *testing.T) {
 
 func TestNewPostHogSinkRecordsFirstVersionOnFreshInstall(t *testing.T) {
 	dir := t.TempDir()
-	sink, err := NewPostHogSink(dir, "phc_test", "https://us.i.posthog.com", "0.16.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
+	sink, err := NewPostHogSink(dir, "phc_test", "https://example.test", "0.16.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}), nil)
 	if err != nil {

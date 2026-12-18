@@ -18,7 +18,7 @@ const demoPr = (
 	review: PullRequestFacts["review"] = "none",
 	mergeability: PullRequestFacts["mergeability"] = "mergeable",
 ): PullRequestFacts => ({
-	url: `https://github.com/Untrivial-ai/agent-orchestrator/pull/${number}`,
+	url: `https://github.com/example/demo-app/pull/${number}`,
 	number,
 	state,
 	ci,
@@ -73,7 +73,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				workspaceId: "ao-demo",
 				workspaceName: "ao-demo",
 				title: "Build screenshot-ready dashboard data",
-				provider: "cursor",
+				provider: "agy",
 				branch: "demo/dashboard-screenshot",
 				status: "working",
 				kanbanColumn: "building",
@@ -115,7 +115,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				workspaceId: "ao-demo",
 				workspaceName: "ao-demo",
 				title: "Review stacked browser preview flow",
-				provider: "copilot",
+				provider: "codex",
 				branch: "demo/browser-preview-stack",
 				status: "review_pending",
 				kanbanColumn: "needs_review",
@@ -144,7 +144,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				workspaceId: "ao-demo",
 				workspaceName: "ao-demo",
 				title: "Wait for CI on project settings copy",
-				provider: "opencode",
+				provider: "claude-code",
 				branch: "demo/project-settings-copy",
 				status: "review_pending",
 				kanbanColumn: "needs_review",
@@ -160,7 +160,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				workspaceId: "ao-demo",
 				workspaceName: "ao-demo",
 				title: "Merge README screenshot asset update",
-				provider: "aider",
+				provider: "agy",
 				branch: "demo/readme-assets",
 				status: "mergeable",
 				kanbanColumn: "ready",
@@ -179,8 +179,8 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 				terminalHandleId: "demo-ci-failed/terminal_0",
 				workspaceId: "ao-demo",
 				workspaceName: "ao-demo",
-				title: "Fix flaky NewTaskDialog smoke test",
-				provider: "grok",
+				title: "Fix flaky task composer smoke test",
+				provider: "codex",
 				branch: "demo/new-task-flake",
 				status: "ci_failed",
 				kanbanColumn: "validating",
@@ -240,7 +240,7 @@ export const mockWorkspaces: WorkspaceSummary[] = [
 const prSummary = (sessionId: string, number: number, overrides: Partial<SessionPRSummary> = {}): SessionPRSummary => {
 	const session = mockWorkspaces.flatMap((workspace) => workspace.sessions).find((item) => item.id === sessionId);
 	const facts = session?.prs.find((item) => item.number === number);
-	const url = facts?.url ?? `https://github.com/Untrivial-ai/agent-orchestrator/pull/${number}`;
+	const url = facts?.url ?? `https://github.com/example/demo-app/pull/${number}`;
 	return {
 		...noPRDetails(),
 		url,
@@ -249,7 +249,7 @@ const prSummary = (sessionId: string, number: number, overrides: Partial<Session
 		title: session?.title ?? `PR #${number}`,
 		state: facts?.state ?? "open",
 		provider: "github",
-		repo: "Untrivial-ai/agent-orchestrator",
+		repo: "example/demo-app",
 		author: "octocat",
 		authorAvatarUrl: previewAuthorAvatarUrl,
 		sourceBranch: session?.branch ?? "",
@@ -311,7 +311,7 @@ export const mockSessionScmSummaries: Record<string, SessionPRSummary[]> = {
 						name: "renderer smoke",
 						status: "failed",
 						conclusion: "failure",
-						url: "https://github.com/Untrivial-ai/agent-orchestrator/actions/runs/4486001/job/1",
+						url: "https://github.com/example/demo-app/actions/runs/4486001/job/1",
 					},
 				],
 			},
@@ -334,7 +334,7 @@ export const mockSessionScmSummaries: Record<string, SessionPRSummary[]> = {
 						autoInjectReview: true,
 						verdict: "changes_requested",
 						submittedAt: minutesAgo(18),
-						reviewUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/318#pullrequestreview-3101",
+						reviewUrl: "https://github.com/example/demo-app/pull/318#pullrequestreview-3101",
 						body: "The activity sample is **tighter**, but the toolbar density change needs a second look before this lands.\n\n- Check compact spacing\n- Keep button labels readable",
 					},
 					{
@@ -343,7 +343,7 @@ export const mockSessionScmSummaries: Record<string, SessionPRSummary[]> = {
 						isBot: true,
 						verdict: "approved",
 						submittedAt: minutesAgo(15),
-						reviewUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/318#pullrequestreview-3102",
+						reviewUrl: "https://github.com/example/demo-app/pull/318#pullrequestreview-3102",
 						body: "No issues found in the terminal pane changes.",
 					},
 					{
@@ -359,7 +359,7 @@ export const mockSessionScmSummaries: Record<string, SessionPRSummary[]> = {
 					{
 						reviewerId: "prateek",
 						count: 2,
-						reviewUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/318#pullrequestreview-3101",
+						reviewUrl: "https://github.com/example/demo-app/pull/318#pullrequestreview-3101",
 						// Two comments, two separate threads — resolving addresses threads.
 						links: [
 							{ reviewId: "31801", file: "frontend/src/renderer/components/TerminalPane.tsx", line: 84, body: "The reviewer terminal header wraps awkwardly at this width. Please keep the role label and controls on one line.", autoInjectReview: true },
@@ -389,10 +389,24 @@ export const mockSessionScmSummaries: Record<string, SessionPRSummary[]> = {
 				decision: "changes_requested",
 				hasUnresolvedHumanComments: true,
 				reviews: [
-					{ reviewerId: "vickyshaw29", autoInjectReview: false, verdict: "changes_requested", submittedAt: hoursAgo(1), reviewUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/321#review-1", body: "Please address the browser preview comments before merge." },
-					{ reviewerId: "Prasad-D-Ware", autoInjectReview: false, verdict: "approved", submittedAt: hoursAgo(1), reviewUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/321#review-2", body: "The preview flow looks good overall." },
+					{
+						reviewerId: "alice",
+						autoInjectReview: false,
+						verdict: "changes_requested",
+						submittedAt: hoursAgo(1),
+						reviewUrl: "https://github.com/example/demo-app/pull/321#review-1",
+						body: "Please address the browser preview comments before merge.",
+					},
+					{
+						reviewerId: "bob",
+						autoInjectReview: false,
+						verdict: "approved",
+						submittedAt: hoursAgo(1),
+						reviewUrl: "https://github.com/example/demo-app/pull/321#review-2",
+						body: "The preview flow looks good overall.",
+					},
 				],
-				unresolvedBy: [{ reviewerId: "vickyshaw29", count: 3, reviewUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/321#review-1", links: [] }],
+				unresolvedBy: [{ reviewerId: "alice", count: 3, reviewUrl: "https://github.com/example/demo-app/pull/321#review-1", links: [] }],
 			},
 		}),
 		prSummary("demo-review-stack", 319, {
@@ -404,15 +418,15 @@ export const mockSessionScmSummaries: Record<string, SessionPRSummary[]> = {
 			stateChangedAt: hoursAgo(3),
 		}),
 		prSummary("demo-review-stack", 317, {
-			url: "https://github.com/Untrivial-ai/agent-orchestrator/pull/317",
-			htmlUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/317",
+			url: "https://github.com/example/demo-app/pull/317",
+			htmlUrl: "https://github.com/example/demo-app/pull/317",
 			state: "closed",
 			createdAt: hoursAgo(7),
 			stateChangedAt: hoursAgo(1),
 			mergeability: {
 				state: "mergeable",
 				reasons: [],
-				prUrl: "https://github.com/Untrivial-ai/agent-orchestrator/pull/317",
+				prUrl: "https://github.com/example/demo-app/pull/317",
 				conflictFiles: [],
 			},
 		}),

@@ -43,7 +43,7 @@ func TestParseURL(t *testing.T) {
 		"",
 		"https://github.com/acme/api/issues/12",
 		"https://github.com/acme/api/pull/x",
-		"https://gitlab.com/acme/api/pull/12",
+		"https://example.com/acme/api/pull/12",
 		"file:///github.com/acme/api/pull/12",
 	} {
 		if _, _, err := ParseURL(raw); err == nil {

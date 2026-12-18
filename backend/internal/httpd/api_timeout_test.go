@@ -13,7 +13,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
-	"github.com/aoagents/agent-orchestrator/backend/internal/devices"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
@@ -604,81 +603,3 @@ func TestSessionImportUsesExtendedTimeout(t *testing.T) {
 	}
 }
 
-type timeoutProbeDevices struct {
-	controllers.DeviceService
-	budget chan time.Duration
-}
-
-func (d *timeoutProbeDevices) probe(ctx context.Context) { d.budget <- remainingRequestBudget(ctx) }
-
-func (d *timeoutProbeDevices) Install(ctx context.Context, _ domain.SessionID, _ ports.DevicePlatform, _ string) (devices.Lease, error) {
-	d.probe(ctx)
-	return devices.Lease{}, nil
-}
-
-func (d *timeoutProbeDevices) Launch(ctx context.Context, _ domain.SessionID, _ ports.DevicePlatform, _ string) (devices.Lease, error) {
-	d.probe(ctx)
-	return devices.Lease{}, nil
-}
-
-func (d *timeoutProbeDevices) Close(ctx context.Context, _ domain.SessionID, _ ports.DevicePlatform, _ bool) error {
-	d.probe(ctx)
-	return nil
-}
-
-func (d *timeoutProbeDevices) PressButton(ctx context.Context, _ domain.SessionID, _ ports.DevicePlatform, _ string) error {
-	d.probe(ctx)
-	return nil
-}
-
-func (d *timeoutProbeDevices) Lease(domain.SessionID, ports.DevicePlatform) (devices.Lease, bool) {
-	return devices.Lease{}, false
-}
-
-func (d *timeoutProbeDevices) SetAvailable(bool) {}
-
-func (d *timeoutProbeDevices) Status(ctx context.Context) devices.Status {
-	d.probe(ctx)
-	return devices.Status{}
-}
-
-func (d *timeoutProbeDevices) Support(ctx context.Context) devices.Status {
-	d.probe(ctx)
-	return devices.Status{}
-}
-
-// Installing a large build takes longer than one REST request; the flat budget
-// cancelled the install halfway and answered 504. Device commands get the
-// provider's limits, and an ordinary device read keeps the REST budget.
-func TestDeviceCommandRoutesOutlastTheRESTBudget(t *testing.T) {
-	const restBudget = 250 * time.Millisecond
-	svc := &timeoutProbeDevices{budget: make(chan time.Duration, 1)}
-	router := NewRouterWithControl(config.Config{RequestTimeout: restBudget}, discardLogger(), nil, APIDeps{Devices: svc}, ControlDeps{})
-	for _, tc := range []struct {
-		method, path, body string
-		long               bool
-	}{
-		{http.MethodPost, "/api/v1/sessions/s-1/device/install", `{"path":"/tmp/App.app"}`, true},
-		{http.MethodPost, "/api/v1/sessions/s-1/device/launch", `{"appId":"com.example.app"}`, true},
-		{http.MethodPost, "/api/v1/sessions/s-1/device/close", `{"shutdown":true}`, true},
-		{http.MethodPost, "/api/v1/sessions/s-1/device/button", `{"button":"home"}`, true},
-		{http.MethodGet, "/api/v1/devices", "", false},
-		{http.MethodGet, "/api/v1/devices?summary=true", "", false},
-	} {
-		req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))
-		req.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		router.ServeHTTP(response, req)
-		select {
-		case budget := <-svc.budget:
-			if tc.long && budget < deviceCommandBudget-time.Second {
-				t.Fatalf("%s budget = %s, want about %s", tc.path, budget, deviceCommandBudget)
-			}
-			if !tc.long && budget > restBudget {
-				t.Fatalf("%s budget = %s, want at most the REST budget %s", tc.path, budget, restBudget)
-			}
-		case <-time.After(time.Second):
-			t.Fatalf("%s never reached the service: status=%d body=%s", tc.path, response.Code, response.Body.String())
-		}
-	}
-}

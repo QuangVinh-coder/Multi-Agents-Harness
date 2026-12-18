@@ -1016,13 +1016,13 @@ func TestManager_AddLeavesRolesEmptyWhenPreferredAgentFindsNone(t *testing.T) {
 
 	// Partial add keeps the explicit worker and leaves the orchestrator empty
 	// instead of persisting an uninstalled default fallback.
-	cfg := domain.ProjectConfig{Worker: domain.RoleOverride{Harness: domain.HarnessAider}}
+	cfg := domain.ProjectConfig{Worker: domain.RoleOverride{Harness: domain.HarnessAgy}}
 	proj, err := m.Add(ctx, project.AddInput{Path: gitRepo(t), ProjectID: ptr("partial"), Config: &cfg})
 	if err != nil {
 		t.Fatalf("Add partial: %v", err)
 	}
-	if proj.Config == nil || proj.Config.Worker.Harness != domain.HarnessAider || proj.Config.Orchestrator.Harness != "" {
-		t.Fatalf("partial config = %#v, want worker=aider orchestrator=\"\"", proj.Config)
+	if proj.Config == nil || proj.Config.Worker.Harness != domain.HarnessAgy || proj.Config.Orchestrator.Harness != "" {
+		t.Fatalf("partial config = %#v, want worker=agy orchestrator=\"\"", proj.Config)
 	}
 
 	// Bare add leaves both roles empty when no launchable agent is installed.
@@ -2423,11 +2423,11 @@ func TestManager_CanonicalRepositoryConfigPersistence(t *testing.T) {
 	ctx := context.Background()
 	m := newManager(t)
 	repo := gitRepo(t)
-	if out, err := exec.Command("git", "-C", repo, "remote", "add", "origin", "https://gitlab.com/alice/repo").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", repo, "remote", "add", "origin", "https://github.com/alice/repo").CombinedOutput(); err != nil {
 		t.Fatalf("origin: %v %s", err, out)
 	}
 	// An unrelated remote must never enter durable claim trust automatically.
-	if out, err := exec.Command("git", "-C", repo, "remote", "add", "upstream", "https://gitlab.com/unrelated/repo").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", repo, "remote", "add", "upstream", "https://github.com/unrelated/repo").CombinedOutput(); err != nil {
 		t.Fatalf("upstream: %v %s", err, out)
 	}
 	added, err := m.Add(ctx, project.AddInput{Path: repo, ProjectID: ptr("fork")})
@@ -2437,7 +2437,7 @@ func TestManager_CanonicalRepositoryConfigPersistence(t *testing.T) {
 	if added.Config != nil && added.Config.CanonicalRepoURL != "" {
 		t.Fatal("remote inferred as trusted upstream")
 	}
-	cfg := domain.ProjectConfig{CanonicalRepoURL: "https://gitlab.com/group/subgroup/repo", DefaultBranch: "main"}
+	cfg := domain.ProjectConfig{CanonicalRepoURL: "https://github.com/acme/repo", DefaultBranch: "main"}
 	if _, err := m.SetConfig(ctx, "fork", project.SetConfigInput{Config: cfg}); err != nil {
 		t.Fatal(err)
 	}
@@ -2448,7 +2448,7 @@ func TestManager_CanonicalRepositoryConfigPersistence(t *testing.T) {
 	if got.Project.Config == nil || got.Project.Config.CanonicalRepoURL != cfg.CanonicalRepoURL {
 		t.Fatalf("stored config = %+v", got.Project.Config)
 	}
-	for _, target := range []string{"https://github.com/group/repo", "https://gitlab.example.com/group/subgroup/repo"} {
+	for _, target := range []string{"https://example.com/group/repo", "https://github.example.com/acme/repo"} {
 		bad := domain.ProjectConfig{CanonicalRepoURL: target}
 		if _, err := m.SetConfig(ctx, "fork", project.SetConfigInput{Config: bad}); err == nil {
 			t.Fatalf("SetConfig accepted %s", target)

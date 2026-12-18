@@ -183,7 +183,7 @@ func TestReportCountsReportedTotalWithoutSplit(t *testing.T) {
 		return domain.UsageReportEvent{
 			CreatedAt: now.Add(-time.Hour), ProviderID: domain.UsageProviderOpenAI, BillingProviderID: "opencode", ModelID: model,
 			Tokens:  domain.UsageTokenMetrics{CachedInputTokens: int64p(0), UncachedInputTokens: int64p(1000), OutputTokens: int64p(10)},
-			Harness: domain.HarnessOpenCode, SessionID: "oc-1", ProjectID: "app",
+			Harness: domain.HarnessCodex, SessionID: "oc-1", ProjectID: "app",
 			Costs: domain.UsageEventCosts{EstimatedCostNanos: int64p(cost), PricingVersion: "opencode:reported"},
 		}
 	}

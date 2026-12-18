@@ -11,10 +11,7 @@ const readinessMocks = vi.hoisted(() => ({
 		{ id: "agy", label: "Antigravity" },
 		{ id: "codex", label: "Codex" },
 		{ id: "claude-code", label: "Claude Code" },
-		{ id: "opencode", label: "OpenCode" },
-		{ id: "cursor", label: "Cursor" },
-		{ id: "goose", label: "Goose" },
-		{ id: "cline", label: "Cline" },
+		{ id: "custom-non-ro", label: "Custom Non-RO" },
 	],
 }));
 
@@ -66,16 +63,6 @@ const MODEL_CATALOGS: Record<
 	"claude-code": {
 		models: [
 			{ id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", isDefault: true, efforts: ["medium", "high", "max"] },
-		],
-	},
-	opencode: {
-		models: [
-			{ id: "opencode-pro", label: "OpenCode Pro", isDefault: true, efforts: ["low", "high"] },
-		],
-	},
-	cursor: {
-		models: [
-			{ id: "cursor-fast", label: "Cursor Fast", isDefault: true, efforts: ["low", "medium"] },
 		],
 	},
 };
@@ -218,8 +205,8 @@ describe("HarnessRoleRoutingSection", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("allows agy and other read-only providers for QA while excluding non-read-only providers", async () => {
-		expect(QA_READ_ONLY_PROVIDERS.has("agy")).toBe(true);
+	it("allows only the 3 core read-only providers for QA while excluding non-read-only providers", async () => {
+		expect(Array.from(QA_READ_ONLY_PROVIDERS).sort()).toEqual(["agy", "claude-code", "codex"]);
 		const user = userEvent.setup();
 		renderSection({ titleHidden: true });
 
@@ -233,15 +220,11 @@ describe("HarnessRoleRoutingSection", () => {
 		expect(screen.getByRole("menuitem", { name: "Antigravity" })).toBeInTheDocument();
 		expect(screen.getByRole("menuitem", { name: "Codex" })).toBeInTheDocument();
 		expect(screen.getByRole("menuitem", { name: "Claude Code" })).toBeInTheDocument();
-		expect(screen.getByRole("menuitem", { name: "OpenCode" })).toBeInTheDocument();
-		expect(screen.queryByRole("menuitem", { name: "Cursor" })).not.toBeInTheDocument();
-		expect(screen.queryByRole("menuitem", { name: "Goose" })).not.toBeInTheDocument();
-		expect(screen.queryByRole("menuitem", { name: "Cline" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("menuitem", { name: "Custom Non-RO" })).not.toBeInTheDocument();
 		await user.keyboard("{Escape}");
 
 		await user.click(screen.getByRole("button", { name: "Executor Provider" }));
-		expect(screen.getByRole("menuitem", { name: "Cursor" })).toBeInTheDocument();
-		expect(screen.getByRole("menuitem", { name: "Goose" })).toBeInTheDocument();
+		expect(screen.getByRole("menuitem", { name: "Custom Non-RO" })).toBeInTheDocument();
 	});
 
 	it("selects Provider -> Model -> Effort and saves all 4 roles via PUT /api/v1/harness/role-configs", async () => {
@@ -262,10 +245,10 @@ describe("HarnessRoleRoutingSection", () => {
 			{
 				role: "EXECUTOR",
 				label: "Executor",
-				providerLabel: "Cursor",
-				providerId: "cursor",
-				modelLabel: "Cursor Fast",
-				modelId: "cursor-fast",
+				providerLabel: "Codex",
+				providerId: "codex",
+				modelLabel: "GPT-5.4",
+				modelId: "gpt-5.4",
 				effortLabel: "Medium",
 				effortId: "medium",
 			},
@@ -282,10 +265,10 @@ describe("HarnessRoleRoutingSection", () => {
 			{
 				role: "CTO",
 				label: "CTO",
-				providerLabel: "OpenCode",
-				providerId: "opencode",
-				modelLabel: "OpenCode Pro",
-				modelId: "opencode-pro",
+				providerLabel: "Antigravity",
+				providerId: "agy",
+				modelLabel: "Gemini 4 Neon",
+				modelId: "gemini-4-neon-medium",
 				effortLabel: "High",
 				effortId: "high",
 			},

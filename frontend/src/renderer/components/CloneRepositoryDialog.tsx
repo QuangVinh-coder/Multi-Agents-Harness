@@ -663,8 +663,6 @@ export function repositoryAvatarFromGitUrl(raw: string): { owner: string; url: s
 	switch (remote.host) {
 		case "github.com":
 			return { owner: remote.owner, url: `https://github.com/${encodedOwner}.png?size=64` };
-		case "gitlab.com":
-			return { owner: remote.owner, url: `https://gitlab.com/-/avatar?username=${encodedOwner}` };
 		case "bitbucket.org":
 			return { owner: remote.owner, url: `https://bitbucket.org/account/${encodedOwner}/avatar/64/` };
 		default:
@@ -714,8 +712,7 @@ function repositoryRemoteParts(raw: string): RepositoryRemoteParts | null {
 function isProviderSubpage(host: string, segments: string[]): boolean {
 	const subpage = segments[2] ?? "";
 	return (host === "github.com" && ["actions", "blob", "commit", "commits", "compare", "issues", "pull", "releases", "settings", "tree", "wiki"].includes(subpage)) ||
-		(host === "bitbucket.org" && subpage === "pull-requests") ||
-		(host === "gitlab.com" && segments.includes("merge_requests"));
+		(host === "bitbucket.org" && subpage === "pull-requests");
 }
 
 export function joinCloneDestination(parent: string, repositoryName: string): string {

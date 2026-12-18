@@ -10,18 +10,15 @@ func TestCanonicalRepositoryValidation(t *testing.T) {
 		{"legacy", "", "", true},
 		{"authenticated checkout origin", "https://git-user:token@github.com/alice/repo.git", "https://github.com/acme/repo", true},
 		{"github fork", "git@github.com:alice/repo.git", "https://github.com/acme/repo", true},
-		{"gitlab nested", "ssh://git@gitlab.example.com/alice/team/repo.git", "https://gitlab.example.com/group/subgroup/repo", true},
-		{"cross host", "https://gitlab.com/alice/repo", "https://gitlab.example.com/group/repo", false},
-		{"cross provider", "https://github.com/alice/repo", "https://gitlab.com/group/repo", false},
+		{"cross host", "https://github.com/alice/repo", "https://corp.ghe.io/acme/repo", false},
+		{"cross provider", "https://github.com/alice/repo", "https://git.example.com/group/repo", false},
 		{"no origin", "", "https://github.com/acme/repo", false},
 		{"remote name", "https://github.com/alice/repo", "upstream", false},
 		{"PR URL", "https://github.com/alice/repo", "https://github.com/acme/repo/pull/7", false},
-		{"MR URL", "https://gitlab.com/alice/repo", "https://gitlab.com/acme/repo/-/merge_requests/7", false},
 		{"query", "https://github.com/alice/repo", "https://github.com/acme/repo?x=y", false},
 		{"credentials", "https://github.com/alice/repo", "https://user:secret@github.com/acme/repo", false},
-		{"traversal", "https://gitlab.com/alice/repo", "https://gitlab.com/acme/../repo", false},
-		{"encoded namespace", "https://gitlab.com/alice/repo", "https://gitlab.com/acme%2fsub/repo", false},
-		{"custom authority", "https://gitlab.example.com:8443/alice/repo", "https://gitlab.example.com:8443/group/sub/repo", true},
+		{"traversal", "https://github.com/alice/repo", "https://github.com/acme/../repo", false},
+		{"encoded namespace", "https://github.com/alice/repo", "https://github.com/acme%2fsub/repo", false},
 		{"port", "https://github.com/alice/repo", "https://github.com:8443/acme/repo", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,11 +41,11 @@ func TestRepositoryKeyMatchesTheSameRepositoryHoweverWritten(t *testing.T) {
 			t.Errorf("RepositoryKey(%q) = %q, want %q", raw, got, want)
 		}
 	}
-	if got := RepositoryKey("https://gitlab.example.com/Group/Sub/Repo.git"); got != "gitlab.example.com/Group/Sub/Repo" {
-		t.Errorf("GitLab key = %q, want case kept", got)
+	if got := RepositoryKey("https://git.example.com/Group/Sub/Repo.git"); got != "git.example.com/Group/Sub/Repo" {
+		t.Errorf("generic git key = %q, want case kept", got)
 	}
-	if got := RepositoryKey("ssh://git@www.GitLab.example.com:2222/Group/Repo"); got != "gitlab.example.com/Group/Repo" {
-		t.Errorf("GitLab key with www. and a port = %q, want the host alone", got)
+	if got := RepositoryKey("ssh://git@www.Git.example.com:2222/Group/Repo"); got != "git.example.com/Group/Repo" {
+		t.Errorf("generic git key with www. and a port = %q, want the host alone", got)
 	}
 	if got := RepositoryKey("/Users/me/code/app"); got != "" {
 		t.Errorf("local path key = %q, want empty", got)

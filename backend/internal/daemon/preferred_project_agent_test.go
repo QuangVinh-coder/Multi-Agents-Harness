@@ -21,7 +21,7 @@ func (a *mutablePreferredAgent) ResolveBinary(context.Context) (string, error) {
 	if !a.installed.Load() {
 		return "", ports.ErrAgentBinaryNotFound
 	}
-	return "/usr/local/bin/aider", nil
+	return "/usr/local/bin/agy", nil
 }
 
 func (a *mutablePreferredAgent) AuthStatus(context.Context) (ports.AgentAuthStatus, error) {
@@ -60,8 +60,8 @@ func TestPreferredProjectAgentRechecksCachedNotInstalledWithinDisplayTTL(t *test
 	fake := &mutablePreferredAgent{}
 	fake.auth.Store(ports.AgentAuthStatusAuthorized)
 	agentSvc := agentsvc.NewWithAgents([]agentregistry.HarnessAgent{{
-		Harness:  domain.HarnessAider,
-		Manifest: adapters.Manifest{Name: "Aider"},
+		Harness:  domain.HarnessAgy,
+		Manifest: adapters.Manifest{Name: "Agy"},
 		Agent:    fake,
 	}})
 	pick := preferredProjectAgent(agentSvc)
@@ -73,8 +73,8 @@ func TestPreferredProjectAgentRechecksCachedNotInstalledWithinDisplayTTL(t *test
 
 	// Installing the binary immediately after must bypass the cached not_installed entry.
 	fake.installed.Store(true)
-	if got := pick(ctx); got != domain.HarnessAider {
-		t.Fatalf("after install within display TTL: pick = %q, want %q", got, domain.HarnessAider)
+	if got := pick(ctx); got != domain.HarnessAgy {
+		t.Fatalf("after install within display TTL: pick = %q, want %q", got, domain.HarnessAgy)
 	}
 }
 

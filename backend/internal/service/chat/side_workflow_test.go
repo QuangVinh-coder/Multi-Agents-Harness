@@ -394,7 +394,7 @@ func TestSideStaleQueuedExcerptsAllowLaterQuestions(t *testing.T) {
 }
 
 func TestSideFreshAndReconstructedContext(t *testing.T) {
-	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessOpenCode} {
+	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessAgy} {
 		t.Run(string(harnessType), func(t *testing.T) {
 			for _, completed := range []bool{false, true} {
 				t.Run(fmt.Sprint(completed), func(t *testing.T) {
@@ -449,7 +449,7 @@ func TestSideFreshAndReconstructedContext(t *testing.T) {
 
 func TestSideOrchestratorReconstructedContextKeepsNewestHistoryPastLimit(t *testing.T) {
 	const omissionNote = "[Earlier main-chat history omitted: it exceeds the side-chat reconstruction limit.]\n"
-	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessOpenCode} {
+	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessAgy} {
 		t.Run(string(harnessType), func(t *testing.T) {
 			h := newSideWorkflow(t, "", harnessType)
 			record, found, err := h.st.GetSession(context.Background(), testSession)
@@ -492,7 +492,7 @@ func TestSideOrchestratorReconstructedContextKeepsNewestHistoryPastLimit(t *test
 
 func TestSideReconstructedContextOmitsOversizedNewestTurn(t *testing.T) {
 	const omissionNote = "[Earlier main-chat history omitted: it exceeds the side-chat reconstruction limit.]\n"
-	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessOpenCode} {
+	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessAgy} {
 		t.Run(string(harnessType), func(t *testing.T) {
 			h := newSideWorkflow(t, "", harnessType)
 			h.source(t)
@@ -611,7 +611,7 @@ func TestSideSnapshotDuringFirstDeliveryDoesNotRequireRecreation(t *testing.T) {
 }
 
 func TestSideLaterMainExcerptDoesNotMoveFrozenFork(t *testing.T) {
-	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessOpenCode} {
+	for _, harnessType := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessAgy} {
 		t.Run(string(harnessType), func(t *testing.T) {
 			h := newSideWorkflow(t, "", harnessType)
 			h.source(t)
@@ -768,7 +768,7 @@ func TestSideCreationFromOlderExcerptUsesLatestCompletedAnchor(t *testing.T) {
 }
 
 func TestSideBoundaryDeliveryOrderAndTranscriptWording(t *testing.T) {
-	for _, harnessType := range []domain.AgentHarness{domain.HarnessCodex, domain.HarnessClaudeCode, domain.HarnessOpenCode} {
+	for _, harnessType := range []domain.AgentHarness{domain.HarnessCodex, domain.HarnessClaudeCode, domain.HarnessAgy} {
 		t.Run(string(harnessType), func(t *testing.T) {
 			h := newSideWorkflow(t, "", harnessType)
 			ref := h.source(t)
@@ -815,7 +815,7 @@ func TestSideBoundaryDeliveryOrderAndTranscriptWording(t *testing.T) {
 }
 
 func TestSideProvidersInheritMCPAndPermissionsOnFirstSend(t *testing.T) {
-	for _, harnessType := range []domain.AgentHarness{domain.HarnessCodex, domain.HarnessClaudeCode, domain.HarnessOpenCode} {
+	for _, harnessType := range []domain.AgentHarness{domain.HarnessCodex, domain.HarnessClaudeCode, domain.HarnessAgy} {
 		t.Run(string(harnessType), func(t *testing.T) {
 			h := newSideWorkflow(t, "", harnessType)
 			side := h.startedSide(t, "tools")

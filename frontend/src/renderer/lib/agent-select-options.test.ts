@@ -242,22 +242,22 @@ describe("defaultProjectAgents", () => {
 	});
 
 	it("reviews with the most preferred unattended-safe reviewer when the top agent is not one", () => {
-		expect(defaultProjectAgents([agent("cursor"), agent("opencode"), agent("codex", "unknown", "unknown")])).toEqual({
-			workerAgent: "cursor",
-			orchestratorAgent: "cursor",
-			reviewerAgent: "opencode",
+		expect(defaultProjectAgents([agent("custom-worker"), agent("agy"), agent("codex", "unknown", "unknown")])).toEqual({
+			workerAgent: "agy",
+			orchestratorAgent: "agy",
+			reviewerAgent: "agy",
 		});
 		// A ready reviewer outranks one AO has not checked yet.
-		expect(defaultProjectAgents([agent("cursor"), agent("opencode", "unknown", "unknown"), agent("kimchi")]).reviewerAgent).toBe("kimchi");
+		expect(defaultProjectAgents([agent("custom-worker"), agent("codex", "unknown", "unknown"), agent("agy")]).reviewerAgent).toBe("agy");
 	});
 
 	it("reviews with Claude Code when no unattended-safe reviewer is usable", () => {
-		expect(defaultProjectAgents([agent("cursor"), agent("codex", "not_installed")])).toEqual({
-			workerAgent: "cursor",
-			orchestratorAgent: "cursor",
+		expect(defaultProjectAgents([agent("custom-worker"), agent("codex", "not_installed")])).toEqual({
+			workerAgent: "custom-worker",
+			orchestratorAgent: "custom-worker",
 			reviewerAgent: "claude-code",
 		});
-		expect(defaultProjectAgents([agent("goose")]).reviewerAgent).toBe("claude-code");
+		expect(defaultProjectAgents([agent("custom-worker")]).reviewerAgent).toBe("claude-code");
 	});
 
 	it("falls back to Claude Code when no agent is usable", () => {

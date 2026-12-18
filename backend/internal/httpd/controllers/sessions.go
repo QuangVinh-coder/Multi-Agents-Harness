@@ -2398,6 +2398,20 @@ func (c *SessionsController) setAutoReview(w http.ResponseWriter, r *http.Reques
 	envelope.WriteJSON(w, http.StatusOK, SessionResponse{Session: sessionView(r, c.HostID, sess)})
 }
 
+// decodeOptionalJSON decodes a JSON body that may be empty, writing a 400 on a
+// malformed one.
+func decodeOptionalJSON(w http.ResponseWriter, r *http.Request, out any) bool {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err == nil && len(bytes.TrimSpace(body)) > 0 {
+		err = decodeJSON(&http.Request{Body: io.NopCloser(bytes.NewReader(body))}, out)
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return false
+	}
+	return true
+}
+
 func (c *SessionsController) restore(w http.ResponseWriter, r *http.Request) {
 	if c.Svc == nil {
 		apispec.NotImplemented(w, r, "POST", "/api/v1/sessions/{sessionId}/restore")
@@ -3453,9 +3467,6 @@ func sessionView(r *http.Request, hostID string, s domain.Session) SessionView {
 		Model:              s.Metadata.Model,
 		RoleAgent:          s.Metadata.RoleAgent,
 		Effort:             s.Metadata.Effort,
-		ModelPending: s.Harness == domain.HarnessMemcode && s.Mode == domain.SessionModeTUI && s.Metadata.ImportSource == nil &&
-			s.Metadata.RuntimeLaunchID == "" && s.Metadata.Model == "" && !s.IsTerminated &&
-			s.Activity.State != domain.ActivityExited && s.ProvisionState != domain.SessionProvisionFailed,
 		LastUserMessageAt: func() *time.Time {
 			if s.Metadata.LatestUserPromptAt.IsZero() {
 				return nil

@@ -827,7 +827,7 @@ export function ReplacedNotice({ open, onOpenChange, children }: { open: boolean
 
 // The forges AO reads PRs from. A URL in the message's text is a link only to
 // these, so a message that merely looks like AO's cannot send the user elsewhere.
-const FORGE_HOSTS = new Set(["github.com", "gitlab.com"]);
+const FORGE_HOSTS = new Set(["github.com"]);
 
 function forgeURL(url: string | undefined): string | undefined {
 	if (!url) return undefined;
@@ -921,7 +921,7 @@ function FeedbackComment({ comment, prUrl }: { comment: ReviewComment; prUrl?: s
 	const file = useWorkspaceFile(comment.path);
 	const browserOpen = useChatBrowserOpen();
 	const pr = forgeURL(prUrl);
-	const changes = comment.path && pr ? `${pr.replace(/\/+$/, "")}/${new URL(pr).hostname === "gitlab.com" ? "diffs" : "files"}` : undefined;
+	const changes = comment.path && pr ? `${pr.replace(/\/+$/, "")}/files` : undefined;
 	const where = comment.path ? `${comment.path.slice(comment.path.lastIndexOf("/") + 1)}${comment.line ? `:${comment.line}` : ""}` : undefined;
 	const open = file
 		? () => file.open(comment.line)

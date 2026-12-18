@@ -1,15 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { AGENT_OPTIONS, agentLabel, getAgentIdentity } from "./agents";
+import { AGENT_LABELS, AGENT_OPTIONS, agentLabel, getAgentIdentity } from "./agents";
 
 describe("agent identities", () => {
-	it("keeps OpenCode 2 a distinct worker option with its own label", () => {
-		expect(AGENT_OPTIONS).toContain("opencode-v2");
-		expect(agentLabel("opencode")).toBe("OpenCode");
-		expect(agentLabel("opencode-v2")).toBe("OpenCode 2");
-		expect(getAgentIdentity("opencode-v2")).toMatchObject({
-			id: "opencode-v2",
-			label: "OpenCode 2",
-			logoKey: "opencode-v2",
+	it("exposes only the 3 core AI harnesses", () => {
+		expect(AGENT_OPTIONS).toEqual(["claude-code", "codex", "agy"]);
+		expect(Object.keys(AGENT_LABELS)).toEqual(["claude-code", "codex", "agy"]);
+		expect(agentLabel("claude-code")).toBe("Claude Code");
+		expect(agentLabel("codex")).toBe("Codex");
+		expect(agentLabel("agy")).toBe("AGY");
+		expect(getAgentIdentity("agy")).toMatchObject({
+			id: "agy",
+			label: "AGY",
+			logoKey: "agy",
+			initial: "A",
+		});
+	});
+
+	it("preserves the claude alias and falls back cleanly for unknown agents", () => {
+		expect(getAgentIdentity("claude")).toMatchObject({
+			id: "claude",
+			label: "Claude",
+			logoKey: "claude",
+			initial: "C",
+		});
+		expect(agentLabel("legacy-agent")).toBe("legacy-agent");
+		expect(getAgentIdentity("legacy-agent")).toEqual({
+			id: "legacy-agent",
+			label: "legacy-agent",
+			initial: "L",
 		});
 	});
 });

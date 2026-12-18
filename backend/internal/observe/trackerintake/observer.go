@@ -267,11 +267,7 @@ func seenIssueIDs(sessions []domain.SessionRecord) map[domain.IssueID]bool {
 }
 
 // CanonicalIssueID stores tracker issue ids in sessions.issue_id with the
-// provider included, so future providers cannot collide on native ids. For
-// GitLab self-managed instances the host is appended after '@' so issues
-// from different hosts with the same project path and iid are distinct
-// (e.g. gitlab.com/group/repo#7 vs gitlab.internal/group/repo#7). GitHub
-// and gitlab.com (zero-value host) produce the same format as before.
+// provider included, so future providers cannot collide on native ids.
 func CanonicalIssueID(id domain.TrackerID) domain.IssueID {
 	provider := id.Provider
 	if provider == "" {
@@ -350,14 +346,11 @@ func trackerRepo(project domain.ProjectRecord, cfg domain.TrackerIntakeConfig) (
 	if native == "" {
 		return domain.TrackerRepo{}, false
 	}
-	host := repoHostFromOrigin(project.RepoOriginURL, provider)
-	return domain.TrackerRepo{Provider: provider, Native: native, Host: host}, true
+	return domain.TrackerRepo{Provider: provider, Native: native}, true
 }
 
-// parseRepoNative extracts the provider-native repo identifier ("owner/repo"
-// or "group/subgroup/repo") from a remote URL. For GitHub it accepts
-// github.com, *.github.com, and *.ghe.io hosts. For GitLab it accepts any
-// host (self-managed hosts are validated by the SCM provider at fetch time).
+// parseRepoNative extracts the GitHub repo identifier ("owner/repo") from a
+// remote URL. Accepts github.com, *.github.com, and *.ghe.io hosts.
 func parseRepoNative(remote string, provider domain.TrackerProvider) (string, bool) {
 	remote = strings.TrimSpace(remote)
 	if remote == "" {
@@ -370,71 +363,21 @@ func parseRepoNative(remote string, provider domain.TrackerProvider) (string, bo
 		return "", false
 	}
 	if u, err := url.Parse(remote); err == nil && u.Host != "" {
-		if provider == domain.TrackerProviderGitHub {
-			host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
-			if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
-				return cleanRepoPath(u.Path, provider), true
-			}
-			return "", false
+		host := strings.TrimPrefix(strings.ToLower(u.Host), "www.")
+		if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
+			return cleanRepoPath(u.Path, provider), true
 		}
-		// GitLab: accept any host.
-		return cleanRepoPath(u.Path, provider), true
+		return "", false
 	}
 	return cleanRepoPath(remote, provider), true
 }
 
-// repoHostFromOrigin extracts the host from the SCM origin URL for the given
-// provider. For GitHub the host is always "" (GitHub tracker IDs don't use
-// Host). For GitLab, "gitlab.com" and "www.gitlab.com" normalize to ""
-// (zero value = gitlab.com); self-managed hosts pass through unchanged.
-func repoHostFromOrigin(remote string, provider domain.TrackerProvider) string {
-	if provider != domain.TrackerProviderGitLab {
-		return ""
-	}
-	host := hostFromRemote(remote)
-	host = strings.ToLower(strings.TrimSpace(host))
-	if host == "gitlab.com" || host == "www.gitlab.com" {
-		return ""
-	}
-	return host
-}
-
-// hostFromRemote extracts the hostname (with port) from a git remote URL,
-// supporting both HTTPS and SSH scp-like forms.
-func hostFromRemote(remote string) string {
-	remote = strings.TrimSpace(remote)
-	if remote == "" {
-		return ""
-	}
-	if strings.HasPrefix(remote, "git@") {
-		rest := strings.TrimPrefix(remote, "git@")
-		if colonIdx := strings.Index(rest, ":"); colonIdx > 0 {
-			return rest[:colonIdx]
-		}
-		return ""
-	}
-	if u, err := url.Parse(remote); err == nil && u.Host != "" {
-		return u.Host // includes port if present
-	}
-	return ""
-}
-
-func cleanRepoPath(path string, provider domain.TrackerProvider) string {
+func cleanRepoPath(path string, _ domain.TrackerProvider) string {
 	path = strings.Trim(strings.TrimSpace(path), "/")
 	path = strings.TrimSuffix(path, ".git")
 	parts := strings.Split(path, "/")
 	if len(parts) < 2 {
 		return ""
-	}
-	// GitLab supports nested groups (group/subgroup/repo). The full namespace
-	// path is required for GraphQL's fullPath parameter and REST project lookups.
-	if provider == domain.TrackerProviderGitLab {
-		for _, p := range parts {
-			if strings.TrimSpace(p) == "" {
-				return ""
-			}
-		}
-		return strings.Join(parts, "/")
 	}
 	// GitHub: take the last two segments (owner/repo). Sub-path segments
 	// beyond owner/repo (e.g. blob/main) are ignored.

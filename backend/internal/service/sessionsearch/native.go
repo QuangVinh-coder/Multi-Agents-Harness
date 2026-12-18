@@ -103,7 +103,6 @@ type nativeOutcome int
 
 const (
 	nativeSkip        nativeOutcome = iota // nothing to write (a read failed and was logged, or nothing new)
-	nativeOpenCode                         // read through the OpenCode database instead
 	nativeUnsupported                      // the harness has no transcript AO reads
 	nativeMissing                          // no transcript on disk
 	nativeFailed                           // record err on the source
@@ -155,13 +154,6 @@ func (s *Service) planNativeSessionSafely(ctx context.Context, target domain.Ses
 // offset.
 func (s *Service) planNativeSession(ctx context.Context, target domain.SessionSearchTarget) nativePlan {
 	plan := nativePlan{target: target, sourceKey: NativeSourceKey(target.Harness, string(target.ID))}
-	// OpenCode keeps its history in its own database rather than a transcript,
-	// so it is read through its own path.
-	switch target.Harness {
-	case domain.HarnessOpenCode, domain.HarnessOpenCodeV2:
-		plan.outcome = nativeOpenCode
-		return plan
-	}
 	if !nativeHarnessSupported(target.Harness) {
 		plan.outcome = nativeUnsupported
 		return plan
@@ -302,11 +294,6 @@ func (s *Service) applyNativePlan(ctx context.Context, plan nativePlan) bool {
 	switch plan.outcome {
 	case nativeSkip:
 		return false
-	case nativeOpenCode:
-		if target.Harness == domain.HarnessOpenCodeV2 {
-			return s.indexOpenCodeSession(ctx, target, s.roots.OpenCodeV2Data)
-		}
-		return s.indexOpenCodeSession(ctx, target, s.roots.OpenCodeData)
 	case nativeUnsupported:
 		s.markUnsupported(ctx, sourceKey, target)
 		return false
@@ -531,10 +518,6 @@ func (s *Service) locateTranscript(target domain.SessionSearchTarget) (string, e
 		return s.locateClaudeTranscript(nativeID, target.WorkspacePath)
 	case domain.HarnessCodex:
 		return s.locateCodexTranscript(nativeID)
-	case domain.HarnessOpenCode, domain.HarnessOpenCodeV2:
-		// OpenCode history lives in its own SQLite store, read by
-		// indexOpenCodeSession rather than by a JSONL parser.
-		return "", nil
 	default:
 		return "", nil
 	}

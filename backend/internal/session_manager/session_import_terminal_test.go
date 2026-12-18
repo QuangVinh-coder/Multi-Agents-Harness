@@ -47,7 +47,7 @@ func TestTerminalImportUsesNativeRestoreAndAdoptsWithoutChat(t *testing.T) {
 				t.Fatal(err)
 			}
 			rec := st.sessions["mer-1"]
-			rec.Mode, rec.Harness, rec.Activity.State = domain.SessionModeTUI, domain.HarnessGemini, domain.ActivityIdle
+			rec.Mode, rec.Harness, rec.Activity.State = domain.SessionModeTUI, domain.HarnessAgy, domain.ActivityIdle
 			rec.Metadata = domain.SessionMetadata{
 				WorkspacePath: workspace, Branch: "ao/import", AgentSessionID: "native-terminal", ProviderConversationID: "native-terminal",
 				ImportSource: &domain.SessionImportSource{NativeID: "native-terminal", ConfigDir: t.TempDir(), Transferred: true, Prepared: true, WorkingSubdir: "child"},
@@ -108,7 +108,7 @@ func TestTerminalImportAdmissionPreservesIdleSessionGuards(t *testing.T) {
 			rt := &fakeRuntime{}
 			m, st, _ := newExitedResumeManager(t, rt, a)
 			rec := st.sessions["mer-1"]
-			rec.Mode, rec.Harness, rec.Activity.State = domain.SessionModeTUI, domain.HarnessGemini, domain.ActivityIdle
+			rec.Mode, rec.Harness, rec.Activity.State = domain.SessionModeTUI, domain.HarnessAgy, domain.ActivityIdle
 			rec.Metadata.WorkspacePath = t.TempDir()
 			rec.Metadata.RuntimeHandleID, rec.Metadata.RuntimeLaunchID = tc.handle, tc.launch
 			if tc.imported {

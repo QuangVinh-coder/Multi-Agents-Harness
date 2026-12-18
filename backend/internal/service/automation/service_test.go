@@ -568,7 +568,7 @@ func TestAutomationModelSettingsUpdateAndClear(t *testing.T) {
 }
 
 func TestUpdateHarnessResetsOnlyOmittedTuning(t *testing.T) {
-	amp, claude, codex, projectDefault := domain.HarnessAmp, domain.HarnessClaudeCode, domain.HarnessCodex, domain.AgentHarness("")
+	agy, claude, codex, projectDefault := domain.HarnessAgy, domain.HarnessClaudeCode, domain.HarnessCodex, domain.AgentHarness("")
 	model, mode, effort := "claude-sonnet-4-5", "smart", "low"
 	tests := []struct {
 		name                            string
@@ -576,13 +576,13 @@ func TestUpdateHarnessResetsOnlyOmittedTuning(t *testing.T) {
 		wantHarness                     domain.AgentHarness
 		wantModel, wantMode, wantEffort string
 	}{
-		{name: "switch to Amp", input: UpdateInput{Harness: &amp}, wantHarness: amp},
+		{name: "switch to Agy", input: UpdateInput{Harness: &agy}, wantHarness: agy},
 		{name: "switch to Claude", input: UpdateInput{Harness: &claude}, wantHarness: claude},
 		{name: "switch to project default", input: UpdateInput{Harness: &projectDefault}},
 		{name: "same harness preserves tuning", input: UpdateInput{Harness: &codex}, wantHarness: codex, wantModel: "gpt-5", wantMode: "old-mode", wantEffort: "high"},
 		{name: "omitted harness preserves tuning", input: UpdateInput{}, wantHarness: codex, wantModel: "gpt-5", wantMode: "old-mode", wantEffort: "high"},
 		{name: "explicit model replaces old model", input: UpdateInput{Harness: &claude, Model: &model}, wantHarness: claude, wantModel: model},
-		{name: "explicit mode replaces old mode", input: UpdateInput{Harness: &amp, Mode: &mode}, wantHarness: amp, wantMode: mode},
+		{name: "explicit mode replaces old mode", input: UpdateInput{Harness: &agy, Mode: &mode}, wantHarness: agy, wantMode: mode},
 		{name: "explicit effort replaces old effort", input: UpdateInput{Harness: &claude, Effort: &effort}, wantHarness: claude, wantEffort: effort},
 		{name: "explicit model and effort preserved", input: UpdateInput{Harness: &claude, Model: &model, Effort: &effort}, wantHarness: claude, wantModel: model, wantEffort: effort},
 	}

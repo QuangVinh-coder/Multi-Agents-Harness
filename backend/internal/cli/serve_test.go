@@ -179,14 +179,14 @@ func TestServeEnvTelemetry(t *testing.T) {
 		version    string
 		wantRemote string
 	}{
-		{name: "release build exports like the app", version: "1.2.3", wantRemote: "posthog"},
+		{name: "release build keeps PostHog disabled", version: "1.2.3", wantRemote: "off"},
 		{name: "dev build never exports", version: "dev", wantRemote: "off"},
 		{name: "app opt-out", version: "1.2.3", optedOut: true, wantRemote: "off"},
 		{name: "app opt-out beats inherited env", base: []string{"AO_TELEMETRY_REMOTE=posthog"}, version: "1.2.3", optedOut: true, wantRemote: "off"},
 		{name: "DO_NOT_TRACK", base: []string{"DO_NOT_TRACK=1"}, version: "1.2.3", wantRemote: "off"},
 		{name: "DO_NOT_TRACK beats inherited env", base: []string{"DO_NOT_TRACK=1", "AO_TELEMETRY_REMOTE=posthog"}, version: "1.2.3", wantRemote: "off"},
-		{name: "DO_NOT_TRACK=0 is not an opt-out", base: []string{"DO_NOT_TRACK=0"}, version: "1.2.3", wantRemote: "posthog"},
-		{name: "explicit env wins", base: []string{"AO_TELEMETRY_REMOTE=off"}, version: "1.2.3", wantRemote: "off"},
+		{name: "DO_NOT_TRACK=0 still keeps PostHog disabled", base: []string{"DO_NOT_TRACK=0"}, version: "1.2.3", wantRemote: "off"},
+		{name: "explicit env off", base: []string{"AO_TELEMETRY_REMOTE=off"}, version: "1.2.3", wantRemote: "off"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,8 +201,8 @@ func TestServeEnvTelemetry(t *testing.T) {
 			if _, ok := m["AO_PORT"]; ok {
 				t.Fatalf("AO_PORT set without --port: %v", m)
 			}
-			if m["AO_TELEMETRY_POSTHOG_KEY"] != servePostHogKey || m["AO_TELEMETRY_EVENTS"] != "on" {
-				t.Fatalf("telemetry defaults missing: %v", m)
+			if m["AO_TELEMETRY_POSTHOG_KEY"] != "" || m["AO_TELEMETRY_EVENTS"] != "on" {
+				t.Fatalf("telemetry defaults unexpected: %v", m)
 			}
 		})
 	}

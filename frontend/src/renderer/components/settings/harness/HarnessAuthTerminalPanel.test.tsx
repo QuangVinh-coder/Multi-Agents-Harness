@@ -1,29 +1,27 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { AppBrowserLinkContext } from "../../AppLink";
 import { SettingsBrowserLinkContext } from "../SettingsBrowserOverlay";
 import { HarnessAuthTerminalPanel, type AuthTerminalWorkflow } from "./HarnessAuthTerminalPanel";
 
-const loginUrl = "https://app.cline.bot/auth/device";
-const terminalProps = vi.hoisted(() => ({ suppressLoginDim: undefined as boolean | undefined }));
+const loginUrl = "https://auth.openai.com/codex/device";
 
 vi.mock("../../TerminalPane", () => ({
-	TerminalPane: ({ onLinkOpen, suppressLoginDim }: { onLinkOpen?: (url: string) => void; suppressLoginDim?: boolean }) => {
-		terminalProps.suppressLoginDim = suppressLoginDim;
-		return <button onClick={() => onLinkOpen?.(loginUrl)} type="button">Cline device link</button>;
-	},
+	TerminalPane: ({ onLinkOpen }: { onLinkOpen?: (url: string) => void }) => (
+		<button onClick={() => onLinkOpen?.(loginUrl)} type="button">Codex device link</button>
+	),
 }));
 
 const workflow: AuthTerminalWorkflow = {
-	agentId: "cline",
+	agentId: "codex",
 	action: "login",
-	terminal: { createdAt: "2026-11-22T00:00:00Z", handleId: "cline-login", title: "Cline login", workingDir: "." },
+	terminal: { createdAt: "2026-11-22T00:00:00Z", handleId: "codex-login", title: "Codex login", workingDir: "." },
 	guidance: "",
 	phase: "running",
 	startedAt: 0,
 };
 
-it.each([false, true])("opens a Cline login link in the Settings Browser with active session: %s", (activeSession) => {
+it.each([false, true])("opens a login link in the Settings Browser with active session: %s", (activeSession) => {
 	const openSettingsBrowser = vi.fn();
 	const openSessionBrowser = vi.fn();
 	const onClose = vi.fn();
@@ -34,19 +32,8 @@ it.each([false, true])("opens a Cline login link in the Settings Browser with ac
 			</SettingsBrowserLinkContext.Provider>
 		</AppBrowserLinkContext.Provider>,
 	);
-	fireEvent.click(screen.getByRole("button", { name: "Cline device link" }));
+	fireEvent.click(screen.getByRole("button", { name: "Codex device link" }));
 	expect(openSettingsBrowser).toHaveBeenCalledExactlyOnceWith(loginUrl);
 	expect(openSessionBrowser).not.toHaveBeenCalled();
 	expect(onClose).not.toHaveBeenCalled();
-});
-
-describe("HarnessAuthTerminalPanel", () => {
-	it.each([
-		["cline", "login", true],
-		["cline", "logout", false],
-		["codex", "login", false],
-	] as const)("scopes dim suppression for %s %s", (agentId, action, expected) => {
-		render(<HarnessAuthTerminalPanel workflow={{ ...workflow, agentId, action }} onClose={vi.fn()} onRetry={vi.fn()} onTerminalState={vi.fn()} />);
-		expect(terminalProps.suppressLoginDim).toBe(expected);
-	});
 });

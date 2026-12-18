@@ -32,13 +32,8 @@ import (
 	claudecodeagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/modelcatalog"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/opencode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agentaccount"
-	chatdriveracp "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/dockeragentacp"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/opencodeacp"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/opencodev2acp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	chatdriverregistry "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/registry"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/cuadriver"
@@ -640,45 +635,6 @@ func Run(buildVersion string) (retErr error) {
 		CodexModels: func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatModel, error) {
 			return codexModelDriver.DiscoverModels(listCtx, request.WorkingDir, request.Env)
 		},
-		ACPOptions: map[string]modelcatalog.ACPOptionListFunc{
-			"opencode": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return opencodeacp.DiscoverConfigOptions(listCtx, request, log)
-			},
-			"opencode-v2": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return opencodev2acp.DiscoverConfigOptions(listCtx, request, log)
-			},
-			"cline": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return chatdriveracp.DiscoverConfigOptions(listCtx, chatdriveracp.Launch{
-					Command: request.Binary,
-					Args:    []string{"--acp"},
-					Env:     request.Env,
-				}, request.WorkingDir, log)
-			},
-			"deepseek-harness": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return chatdriveracp.DiscoverConfigOptions(listCtx, chatdriveracp.Launch{
-					Command: request.Binary,
-					Args:    []string{"--profile", "acp"},
-					Env:     request.Env,
-				}, request.WorkingDir, log)
-			},
-			"docker-agent": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return dockeragentacp.DiscoverConfigOptions(listCtx, request.Binary, cfg.DataDir, request.Env, log)
-			},
-			"devin": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return chatdriveracp.DiscoverConfigOptions(listCtx, chatdriveracp.Launch{
-					Command: request.Binary,
-					Args:    []string{"acp"},
-					Env:     request.Env,
-				}, request.WorkingDir, log)
-			},
-			"hermes": func(listCtx context.Context, request ports.AgentModelDiscoveryRequest) ([]ports.ChatConfigOption, error) {
-				return chatdriveracp.DiscoverConfigOptionsForHarness(listCtx, chatdriveracp.Launch{
-					Command: request.Binary,
-					Args:    []string{"acp"},
-					Env:     request.Env,
-				}, request.WorkingDir, domain.HarnessHermes, log)
-			},
-		},
 		// Claude's model IDs are provider-specific — first-party aliases,
 		// Bedrock ARNs-in-miniature, Vertex @-versions — so the list has to come
 		// from whichever provider is configured. On failure, the service retains
@@ -690,14 +646,11 @@ func Run(buildVersion string) (retErr error) {
 			return claudecodeagent.ProviderCatalogFingerprint(fingerprintCtx, request.Binary, request.WorkingDir, request.Env)
 		},
 	}
-	// Build the multi-tracker dispatching to both GitHub and GitLab once,
-	// shared between the session service and the intake observer below.
-	// Env-configured tokens are validated eagerly here; CLI credential probing
-	// (`gh auth token`) stays lazy inside the multi-tracker so boot is not
-	// blocked. May be nil (no usable credentials) — the session service's
-	// nil-guard and the intake resolver's backoff both tolerate that
-	// (issue #2685).
-	tracker := newMultiTracker(cfg.GitLab, log)
+	// Build the GitHub tracker once, shared between the session service and
+	// the intake observer below. Env-configured tokens are validated eagerly
+	// here; CLI credential probing (`gh auth token`) stays lazy so boot is not
+	// blocked. May be nil (no usable credentials).
+	tracker := newMultiTracker(log)
 	codexPlugin := codexagent.New()
 	codexHome, err := codexPlugin.NativeSessionConfigDir(ctx, nil)
 	if err != nil {
@@ -1005,14 +958,6 @@ func Run(buildVersion string) (retErr error) {
 
 	hostCommands := systemexec.New(cfg.DataDir)
 	systemChecks := systemcheck.NewWithCommandRunner(agentSvc, hostCommands, hostCommands)
-	privateNPMPrefixes := map[systeminstall.Target]string{}
-	if prefix, err := opencode.V2NPMPrefix(); err == nil {
-		privateNPMPrefixes[systeminstall.TargetOpencodeV2] = prefix
-	}
-	privateInstallerHomes := map[systeminstall.Target]string{}
-	if home, err := opencode.V2InstallerHome(); err == nil {
-		privateInstallerHomes[systeminstall.TargetOpencodeV2] = home
-	}
 	systemInstall := systeminstall.NewWithDeps(hostCommands, hostCommands, systeminstall.Deps{
 		JobStore:                  store,
 		Verifier:                  systeminstall.NewVerifier(agents, hostCommands),
@@ -1023,8 +968,6 @@ func Run(buildVersion string) (retErr error) {
 		UpdateWhenIdle:            cfg.UpdateWhenIdle,
 		ManagedRoot:               managedHarnessRoot(cfg),
 		Releases:                  store,
-		PrivateNPMPrefixes:        privateNPMPrefixes,
-		PrivateInstallerHomes:     privateInstallerHomes,
 	})
 	steps.done(stepSessionSetup)
 	if err := systemInstall.Recover(ctx); err != nil {
@@ -1249,12 +1192,8 @@ func Run(buildVersion string) (retErr error) {
 		usagePipeline = usagepipeline.NewPipeline(store, ingestor, usagePipelineWatchRoots(roots), usagepipeline.CoordinatorConfig{
 			Logger:     log,
 			Initialize: usageCollector.BackfillActive,
-			WatchRoots: func(watchCtx context.Context) ([]string, error) {
-				qwenRoots, err := usageCollector.QwenWatchRoots(watchCtx)
-				if err != nil {
-					return nil, err
-				}
-				return append(usagePipelineWatchRoots(roots), qwenRoots...), nil
+			WatchRoots: func(context.Context) ([]string, error) {
+				return usagePipelineWatchRoots(roots), nil
 			},
 			Reconcile: func(reconcileCtx context.Context) error {
 				return usageCollector.ReconcileSources(reconcileCtx, 0)
@@ -1300,16 +1239,16 @@ func Run(buildVersion string) (retErr error) {
 			wired.SetUsageFlusher(usagePipeline)
 		}
 	}
-	lcStack.scmDone = startSCMObserver(ctx, store, lcStack.LCM, sessionSvc, cfg.GitLab, reviewRefresher, log)
+	lcStack.scmDone = startSCMObserver(ctx, store, lcStack.LCM, sessionSvc, reviewRefresher, log)
 	var prActions prsvc.ActionManager
-	prReader := newMultiSCMProvider(cfg.GitLab, log)
+	prReader := newMultiSCMProvider(log)
 	// A nil service leaves the route answering 501, so chat PR links fall
 	// back to their plain chip; an interface holding a nil pointer would not.
 	var prPreview controllers.PRPreviewService
 	if prReader != nil {
 		prPreview = prpreviewsvc.New(prReader)
 	}
-	prMerger := newMultiSCMMerger(cfg.GitLab, log)
+	prMerger := newMultiSCMMerger(log)
 	if prReader != nil && prMerger != nil {
 		prActions = prsvc.NewActionService(prsvc.ActionDeps{
 			Store:         store,
@@ -1549,11 +1488,6 @@ func Run(buildVersion string) (retErr error) {
 		App:         awakeHost.AppAlive,
 	}, log)
 	defer stopAwake()
-	var nativeSessions ports.AgentNativeSessionResolver
-	if codewhaleAgent, ok := agents.Agent(domain.HarnessCodewhale); ok {
-		nativeSessions, _ = codewhaleAgent.(ports.AgentNativeSessionResolver)
-	}
-
 	// Terminal hooks pass the hook process gate: a Claude process other than
 	// the session's own must not replace its activity or transcript.
 	hookActivity := hookprocess.New(lcStack.LCM, store, runtimeAdapter, nil, log)
@@ -1561,10 +1495,6 @@ func Run(buildVersion string) (retErr error) {
 	if usageHookQueue != nil {
 		usageHooks = usageHookQueue
 	}
-	deviceSvc := newDeviceService(cfg.DataDir, sessionSvc, log)
-	// Devices are a Developer mode preview: the desktop turns them on through
-	// PUT /devices/availability, and only then do new sessions hear of them.
-	sessMgr.SetDevicesOffered(deviceSvc.Offered)
 	srv, err := httpd.NewWithDeps(cfg, log, termMgr, httpd.APIDeps{
 		SessionForks:       sessionForkSvc,
 		Awake:              awakeSvc,
@@ -1629,7 +1559,6 @@ func Run(buildVersion string) (retErr error) {
 		Events:             cdcPipe.Broadcaster,
 		Activity:           hookActivity,
 		PRRefresh:          reviewRefresher,
-		NativeSessions:     nativeSessions,
 		TerminalReplies:    agents,
 		UsageHooks:         usageHooks,
 		UsageSummary:       freshUsageSummary{usagesvc.NewSummaryReader(store), usagePipeline},
@@ -1671,7 +1600,6 @@ func Run(buildVersion string) (retErr error) {
 		PRPreview:                prPreview,
 		SessionSearch:            sessionSearchSvc,
 		PreviewServer:            managedPreview,
-		Devices:                  deviceSvc,
 		SessionCapabilities:      browserAuthority,
 		ShellPreviewCapabilities: shellTermSvc,
 		HarnessGrants:            store,
@@ -1685,9 +1613,6 @@ func Run(buildVersion string) (retErr error) {
 	})
 	if err != nil {
 		stop()
-		if devErr := deviceSvc.Shutdown(); devErr != nil {
-			log.Error("device support shutdown", "err", devErr)
-		}
 		lcStack.Stop()
 		if cdcErr := cdcPipe.Stop(); cdcErr != nil {
 			log.Error("cdc pipeline shutdown", "err", cdcErr)
@@ -2015,9 +1940,6 @@ func Run(buildVersion string) (retErr error) {
 	}
 	codexSwitchCancel()
 	managedPreview.Close()
-	if err := deviceSvc.Shutdown(); err != nil {
-		log.Error("device support shutdown", "err", err)
-	}
 	<-previewDone
 	// Daemon replacement detaches providers. Desktop exit stops processes
 	// while keeping the sessions and worktrees available for resume.
@@ -2261,18 +2183,6 @@ func usagePipelineWatchRoots(roots usagesvc.SourceRoots) []string {
 		roots.ClaudeProjects,
 		roots.CodexSessions,
 		roots.CodexArchived,
-		roots.KimiHome,
-		roots.PiSessions,
-		roots.PiAgentSessions,
-		roots.QwenUsage,
-		roots.OMPSessions,
-		roots.KimchiSessions,
-		roots.PrimeAgentSessions,
-		roots.GooseSessions,
-		roots.OpenCodeData,
-		roots.KiloData,
-		roots.GrokSessions,
-		roots.DeepSeekSessions,
 		roots.AgyCLIConversations,
 		roots.AgyACPConversations,
 	}

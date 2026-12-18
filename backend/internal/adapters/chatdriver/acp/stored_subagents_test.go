@@ -63,7 +63,7 @@ func TestStoredChildFilesOnTheTurnThatLaunchedItAfterItEnds(t *testing.T) {
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
 	}
 	driver := New(Config{
-		Harness:      domain.HarnessHermes,
+		Harness:      domain.HarnessClaudeCode,
 		Capabilities: ports.ChatCapabilities{ports.ChatCapabilityStreaming: true, ports.ChatCapabilityTools: true},
 		Probe:        func(context.Context) error { return nil },
 		Launch:       func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },

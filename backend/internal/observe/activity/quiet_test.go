@@ -9,11 +9,15 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/droid"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/goose"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
+
+type turnAnimatingFakeAgent struct{ ports.Agent }
+
+func (turnAnimatingFakeAgent) AnimatesTerminalDuringTurns() bool { return true }
+
+type nonAnimatingFakeAgent struct{ ports.Agent }
 
 // quietRuntime has a rendered viewport and counts the commands under the agent.
 type quietRuntime struct {
@@ -59,10 +63,10 @@ func pollEvery(t *testing.T, observer *Observer, clock *time.Time, start, end ti
 func TestPollMovesFrozenTerminalWithoutDetectorToWaitingInput(t *testing.T) {
 	start := time.Unix(500, 0).UTC()
 	clock := start
-	session := activeSession(start, domain.HarnessDroid)
+	session := activeSession(start, domain.HarnessFake)
 	session.Revision = 7
 	sink := &fakeSink{}
-	observer := newQuietObserver(session, sink, &quietRuntime{rendered: frozenScreen}, droid.New(), &clock)
+	observer := newQuietObserver(session, sink, &quietRuntime{rendered: frozenScreen}, turnAnimatingFakeAgent{}, &clock)
 
 	pollEvery(t, observer, &clock, start, start.Add(quietAfter-DefaultTickInterval), nil)
 	if len(sink.signals) != 0 {
@@ -84,7 +88,7 @@ func TestPollKeepsAnimatedTerminalWithoutDetectorActive(t *testing.T) {
 	clock := start
 	runtime := &quietRuntime{}
 	sink := &fakeSink{}
-	observer := newQuietObserver(activeSession(start, domain.HarnessDroid), sink, runtime, droid.New(), &clock)
+	observer := newQuietObserver(activeSession(start, domain.HarnessFake), sink, runtime, turnAnimatingFakeAgent{}, &clock)
 
 	// A long turn with no hooks: only its timer moves.
 	pollEvery(t, observer, &clock, start, start.Add(3*quietAfter), func(at time.Time) {
@@ -100,7 +104,7 @@ func TestPollKeepsStillTerminalActiveWithoutTurnAnimation(t *testing.T) {
 	clock := start
 	runtime := &quietRuntime{rendered: "( O)> explain the failing migration\n"}
 	sink := &fakeSink{}
-	observer := newQuietObserver(activeSession(start, domain.HarnessGoose), sink, runtime, goose.New(), &clock)
+	observer := newQuietObserver(activeSession(start, domain.HarnessFake), sink, runtime, nonAnimatingFakeAgent{}, &clock)
 
 	// Goose is not a TurnAnimatingTerminal, so its screen may sit still through
 	// a slow model reply and a quiet screen cannot tell that wait from a turn
@@ -116,7 +120,7 @@ func TestPollRestartsQuietWindowWhileACommandRuns(t *testing.T) {
 	clock := start
 	runtime := &quietRuntime{rendered: frozenScreen, commands: 1}
 	sink := &fakeSink{}
-	observer := newQuietObserver(activeSession(start, domain.HarnessDroid), sink, runtime, droid.New(), &clock)
+	observer := newQuietObserver(activeSession(start, domain.HarnessFake), sink, runtime, turnAnimatingFakeAgent{}, &clock)
 
 	// A silent test run under a TUI that draws nothing while it waits.
 	lastBusy := start.Add(2 * quietAfter)
@@ -135,9 +139,9 @@ func TestPollRestartsQuietWindowWhileACommandRuns(t *testing.T) {
 func TestPollRestartsQuietWindowOnRelaunch(t *testing.T) {
 	start := time.Unix(500, 0).UTC()
 	clock := start
-	session := activeSession(start, domain.HarnessDroid)
+	session := activeSession(start, domain.HarnessFake)
 	sink := &fakeSink{}
-	observer := newQuietObserver(session, sink, &quietRuntime{rendered: frozenScreen}, droid.New(), &clock)
+	observer := newQuietObserver(session, sink, &quietRuntime{rendered: frozenScreen}, turnAnimatingFakeAgent{}, &clock)
 
 	relaunch := start.Add(quietAfter - DefaultTickInterval)
 	pollEvery(t, observer, &clock, start, relaunch.Add(-DefaultTickInterval), nil)
@@ -172,12 +176,12 @@ func TestPollNeverMovesTerminalWithoutDetectorOnMissingEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Unix(500, 0).UTC()
 			clock := start
-			session := activeSession(start, domain.HarnessDroid)
+			session := activeSession(start, domain.HarnessFake)
 			if tc.session != nil {
 				tc.session(&session)
 			}
 			sink := &fakeSink{}
-			observer := newQuietObserver(session, sink, tc.runtime, droid.New(), &clock)
+			observer := newQuietObserver(session, sink, tc.runtime, turnAnimatingFakeAgent{}, &clock)
 			pollEvery(t, observer, &clock, start, start.Add(2*quietAfter), nil)
 			if len(sink.signals) != 0 {
 				t.Fatalf("moved without evidence: %+v", sink.signals)

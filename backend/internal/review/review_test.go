@@ -728,83 +728,6 @@ func TestTriggerSpawnsNewReviewerAndRecordsRunAfterLaunch(t *testing.T) {
 	}
 }
 
-// stubKiroEffortProbe replaces the Kiro CLI version probe for one test.
-func stubKiroEffortProbe(t *testing.T, supported, known bool, version string) {
-	t.Helper()
-	original := kiroEffortProbe
-	kiroEffortProbe = func(context.Context) (bool, bool, string) { return supported, known, version }
-	t.Cleanup(func() { kiroEffortProbe = original })
-}
-
-func TestTriggerChecksPerPassKiroEffort(t *testing.T) {
-	// Kiro only warns about an unknown level and runs at the model default, so
-	// a per-pass level for a Kiro reviewer must fail before anything launches.
-	stubKiroEffortProbe(t, true, true, "2.37.1")
-	store := &fakeStore{}
-	launcher := &fakeLauncher{handle: "review-mer-1"}
-	eng := newEngineForTest(store, fakeSessions{rec: liveWorker(), ok: true}, prAt("sha1"), fakeProjects{}, launcher)
-
-	_, err := trigger(context.Background(), eng, "mer-1", domain.ReviewerKiro, domain.AgentConfig{Effort: "hihg"})
-	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), `effort "hihg" is not a Kiro level`) {
-		t.Fatalf("Trigger error = %v, want ErrInvalid naming the Kiro levels", err)
-	}
-	if launcher.spawned || len(store.runs) != 0 {
-		t.Fatalf("rejected trigger launched=%v runs=%d, want nothing started", launcher.spawned, len(store.runs))
-	}
-
-	res, err := trigger(context.Background(), eng, "mer-1", domain.ReviewerKiro, domain.AgentConfig{Effort: "high"})
-	if err != nil || !launcher.spawned || launcher.gotSpec.AgentConfig.Effort != "high" {
-		t.Fatalf("Trigger high = %+v, %v, spawned=%v effort=%q; want a Kiro pass at high", res, err, launcher.spawned, launcher.gotSpec.AgentConfig.Effort)
-	}
-}
-
-func TestTriggerRefusesPerPassKiroEffortOnCLIWithoutEffort(t *testing.T) {
-	// Kiro CLI before 2.6 has no `chat --effort`, and the reviewer adapter drops
-	// the level there. A level the pass asked for must fail the trigger, as it
-	// fails a Kiro worker spawn, instead of running at the model default (#9356).
-	stubKiroEffortProbe(t, false, true, "2.5.0")
-	store := &fakeStore{}
-	launcher := &fakeLauncher{handle: "review-mer-1"}
-	eng := newEngineForTest(store, fakeSessions{rec: liveWorker(), ok: true}, prAt("sha1"), fakeProjects{}, launcher)
-
-	_, err := trigger(context.Background(), eng, "mer-1", domain.ReviewerKiro, domain.AgentConfig{Effort: "high"})
-	if !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), "Kiro CLI 2.5.0 has no --effort; it needs 2.6.0 or newer") {
-		t.Fatalf("Trigger error = %v, want ErrInvalid naming the minimum version", err)
-	}
-	if launcher.spawned || len(store.runs) != 0 {
-		t.Fatalf("rejected trigger launched=%v runs=%d, want nothing started", launcher.spawned, len(store.runs))
-	}
-
-	// A pass without its own level still runs: inherited levels are dropped by
-	// the adapter on such a CLI, as before.
-	if _, err := trigger(context.Background(), eng, "mer-1", domain.ReviewerKiro, domain.AgentConfig{}); err != nil || !launcher.spawned {
-		t.Fatalf("Trigger without effort = %v, spawned=%v; want the pass to run", err, launcher.spawned)
-	}
-}
-
-func TestTriggerLeavesPerPassKiroEffortToTheCLIWhenTheVersionIsUnknown(t *testing.T) {
-	stubKiroEffortProbe(t, false, false, "")
-	store := &fakeStore{}
-	launcher := &fakeLauncher{handle: "review-mer-1"}
-	eng := newEngineForTest(store, fakeSessions{rec: liveWorker(), ok: true}, prAt("sha1"), fakeProjects{}, launcher)
-	if _, err := trigger(context.Background(), eng, "mer-1", domain.ReviewerKiro, domain.AgentConfig{Effort: "high"}); err != nil || launcher.gotSpec.AgentConfig.Effort != "high" {
-		t.Fatalf("Trigger = %v, effort=%q; want the pass to run at high", err, launcher.gotSpec.AgentConfig.Effort)
-	}
-}
-
-func TestTriggerDoesNotProbeKiroForOtherReviewers(t *testing.T) {
-	probes := 0
-	original := kiroEffortProbe
-	kiroEffortProbe = func(context.Context) (bool, bool, string) { probes++; return false, true, "2.5.0" }
-	t.Cleanup(func() { kiroEffortProbe = original })
-	store := &fakeStore{}
-	launcher := &fakeLauncher{handle: "review-mer-1"}
-	eng := newEngineForTest(store, fakeSessions{rec: liveWorker(), ok: true}, prAt("sha1"), fakeProjects{}, launcher)
-	if _, err := trigger(context.Background(), eng, "mer-1", domain.ReviewerCodex, domain.AgentConfig{Effort: "high"}); err != nil || probes != 0 {
-		t.Fatalf("Codex trigger = %v with %d Kiro probes, want it to run without probing", err, probes)
-	}
-}
-
 func TestTriggerPersistsChatModeBeforeCreatingReviewerConversation(t *testing.T) {
 	ctx := context.Background()
 	store := newSQLiteReviewStore(t)
@@ -1452,11 +1375,11 @@ func TestCancelTargetsRunningReviewerHarness(t *testing.T) {
 	store := &fakeStore{
 		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, ReviewerHandleID: "codex-pane"},
 		reviews: map[domain.ReviewerHarness]domain.Review{
-			domain.ReviewerCodex:    {ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, ReviewerHandleID: "codex-pane"},
-			domain.ReviewerOpenCode: {ID: "rev-open", SessionID: "mer-1", Harness: domain.ReviewerOpenCode, ReviewerHandleID: "opencode-pane"},
+			domain.ReviewerCodex: {ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, ReviewerHandleID: "codex-pane"},
+			domain.ReviewerAgy:   {ID: "rev-agy", SessionID: "mer-1", Harness: domain.ReviewerAgy, ReviewerHandleID: "agy-pane"},
 		},
 		runs: []domain.ReviewRun{
-			{ID: "run-open", ReviewID: "rev-open", SessionID: "mer-1", Harness: domain.ReviewerOpenCode, PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunRunning},
+			{ID: "run-agy", ReviewID: "rev-agy", SessionID: "mer-1", Harness: domain.ReviewerAgy, PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunRunning},
 			{ID: "run-codex", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, PRURL: "https://github.com/o/r/pull/2", TargetSHA: "sha2", Status: domain.ReviewRunCompleted, Verdict: domain.VerdictApproved},
 		},
 	}
@@ -1469,14 +1392,14 @@ func TestCancelTargetsRunningReviewerHarness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Cancel: %v", err)
 	}
-	if launcher.cancelledHandle != "opencode-pane" || launcher.cancelledHarness != domain.ReviewerOpenCode {
-		t.Fatalf("cancelled handle=%q harness=%q, want opencode pane", launcher.cancelledHandle, launcher.cancelledHarness)
+	if launcher.cancelledHandle != "agy-pane" || launcher.cancelledHarness != domain.ReviewerAgy {
+		t.Fatalf("cancelled handle=%q harness=%q, want agy pane", launcher.cancelledHandle, launcher.cancelledHarness)
 	}
-	if len(res.CancelledRuns) != 1 || res.CancelledRuns[0].ID != "run-open" {
+	if len(res.CancelledRuns) != 1 || res.CancelledRuns[0].ID != "run-agy" {
 		t.Fatalf("cancelled runs = %+v", res.CancelledRuns)
 	}
 	if store.runs[0].Status != domain.ReviewRunCancelled {
-		t.Fatalf("opencode run not cancelled: %+v", store.runs[0])
+		t.Fatalf("agy run not cancelled: %+v", store.runs[0])
 	}
 	if store.runs[1].Status != domain.ReviewRunCompleted {
 		t.Fatalf("codex run was changed: %+v", store.runs[1])
@@ -1558,37 +1481,37 @@ func TestRestoreReviewerUsesSelectedHarnessSessionAndKillsOtherActivePane(t *tes
 	store := &fakeStore{
 		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, ReviewerHandleID: "codex-pane", AgentSessionID: "codex-native"},
 		reviews: map[domain.ReviewerHarness]domain.Review{
-			domain.ReviewerCodex:    {ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, ReviewerHandleID: "codex-pane", AgentSessionID: "codex-native"},
-			domain.ReviewerOpenCode: {ID: "rev-open", SessionID: "mer-1", ProjectID: "mer", Harness: domain.ReviewerOpenCode, AgentSessionID: "opencode-native"},
+			domain.ReviewerCodex: {ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, ReviewerHandleID: "codex-pane", AgentSessionID: "codex-native"},
+			domain.ReviewerAgy:   {ID: "rev-agy", SessionID: "mer-1", ProjectID: "mer", Harness: domain.ReviewerAgy, AgentSessionID: "agy-native"},
 		},
 		runs: []domain.ReviewRun{
 			{ID: "codex-run", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerCodex, PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunCompleted, Verdict: domain.VerdictApproved},
-			{ID: "opencode-run", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerOpenCode, PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunCompleted, Verdict: domain.VerdictApproved},
+			{ID: "agy-run", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy, PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunCompleted, Verdict: domain.VerdictApproved},
 		},
 	}
 	worker := liveWorker()
-	worker.ReviewerHarness = domain.ReviewerOpenCode
-	launcher := &fakeLauncher{alive: true, handle: "opencode-pane", agentSessionID: "opencode-native"}
+	worker.ReviewerHarness = domain.ReviewerAgy
+	launcher := &fakeLauncher{alive: true, handle: "agy-pane", agentSessionID: "agy-native"}
 	eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
 
 	res, err := eng.RestoreReviewer(context.Background(), "mer-1")
 	if err != nil {
 		t.Fatalf("RestoreReviewer: %v", err)
 	}
-	if !res.Restored || res.ReviewerHandleID != "opencode-pane" || !launcher.restored {
-		t.Fatalf("expected opencode reviewer restore: res=%+v launcher=%+v", res, launcher)
+	if !res.Restored || res.ReviewerHandleID != "agy-pane" || !launcher.restored {
+		t.Fatalf("expected agy reviewer restore: res=%+v launcher=%+v", res, launcher)
 	}
 	if !launcher.destroyed || launcher.destroyedHandle != "codex-pane" {
 		t.Fatalf("expected active codex pane to be destroyed: %+v", launcher)
 	}
-	if launcher.gotSpec.Harness != domain.ReviewerOpenCode || launcher.gotSpec.AgentSessionID != "opencode-native" {
+	if launcher.gotSpec.Harness != domain.ReviewerAgy || launcher.gotSpec.AgentSessionID != "agy-native" {
 		t.Fatalf("restore spec = %+v", launcher.gotSpec)
 	}
-	if len(launcher.gotSpec.PreviousRuns) != 1 || launcher.gotSpec.PreviousRuns[0].ID != "opencode-run" {
-		t.Fatalf("previous runs = %+v, want only opencode history", launcher.gotSpec.PreviousRuns)
+	if len(launcher.gotSpec.PreviousRuns) != 1 || launcher.gotSpec.PreviousRuns[0].ID != "agy-run" {
+		t.Fatalf("previous runs = %+v, want only agy history", launcher.gotSpec.PreviousRuns)
 	}
-	if store.review.Harness != domain.ReviewerOpenCode || store.review.ReviewerHandleID != "opencode-pane" || store.review.AgentSessionID != "opencode-native" {
-		t.Fatalf("active review row = %+v, want restored opencode", store.review)
+	if store.review.Harness != domain.ReviewerAgy || store.review.ReviewerHandleID != "agy-pane" || store.review.AgentSessionID != "agy-native" {
+		t.Fatalf("active review row = %+v, want restored agy", store.review)
 	}
 }
 
@@ -1649,14 +1572,14 @@ func TestSwitchReviewerKeepsDefaultReviewerInheritanceWhenSavingConfig(t *testin
 	worker.ReviewerHarness = store.reviewerConfigUpdates[0].harness
 	worker.ReviewerConfig = store.reviewerConfigUpdates[0].config
 	eng.projects = fakeProjects{cfg: domain.ProjectConfig{Reviewers: []domain.ReviewerConfig{{
-		Harness: domain.ReviewerOpenCode,
+		Harness: domain.ReviewerAgy,
 	}}}}
 	selected, selectedConfig, err := eng.reviewerSelection(context.Background(), worker)
 	if err != nil {
 		t.Fatalf("reviewerSelection after project change: %v", err)
 	}
-	if selected != domain.ReviewerOpenCode || selectedConfig.Model != "claude-3.7" {
-		t.Fatalf("selection after project reviewer change = (%q, %+v), want inherited opencode config", selected, selectedConfig)
+	if selected != domain.ReviewerAgy || selectedConfig.Model != "claude-3.7" {
+		t.Fatalf("selection after project reviewer change = (%q, %+v), want inherited agy config", selected, selectedConfig)
 	}
 }
 
@@ -2664,11 +2587,11 @@ func TestTriggerRestoresWhenRecordedReviewerDead(t *testing.T) {
 
 func TestTriggerSpawnsFreshPassForNonReusableReviewer(t *testing.T) {
 	store := &fakeStore{
-		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAuggie, ReviewerHandleID: "review-mer-1"},
+		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy, ReviewerHandleID: "review-mer-1"},
 		runs:   []domain.ReviewRun{{ID: "run-0", SessionID: "mer-1", PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha0", Status: domain.ReviewRunCompleted}},
 	}
 	launcher := &fakeLauncher{alive: true, handle: "review-mer-1", reusableSet: true, reusable: false}
-	projects := fakeProjects{cfg: domain.ProjectConfig{Reviewers: []domain.ReviewerConfig{{Harness: domain.ReviewerAuggie}}}}
+	projects := fakeProjects{cfg: domain.ProjectConfig{Reviewers: []domain.ReviewerConfig{{Harness: domain.ReviewerAgy}}}}
 	eng := newEngineForTest(store, fakeSessions{rec: liveWorker(), ok: true}, prAt("sha1"), projects, launcher)
 
 	res, err := trigger(context.Background(), eng, "mer-1", "", domain.AgentConfig{})
@@ -2679,10 +2602,10 @@ func TestTriggerSpawnsFreshPassForNonReusableReviewer(t *testing.T) {
 		t.Fatalf("expected a fresh review run for sha1, got %+v", res)
 	}
 	if !launcher.spawned || launcher.restored || launcher.notified || launcher.aliveChecked {
-		t.Fatalf("Auggie reviewer should spawn fresh without alive/restore/notify reuse: %+v", launcher)
+		t.Fatalf("non-reusable reviewer should spawn fresh without alive/restore/notify reuse: %+v", launcher)
 	}
-	if launcher.gotSpec.Harness != domain.ReviewerAuggie {
-		t.Fatalf("spawn harness = %q, want auggie", launcher.gotSpec.Harness)
+	if launcher.gotSpec.Harness != domain.ReviewerAgy {
+		t.Fatalf("spawn harness = %q, want agy", launcher.gotSpec.Harness)
 	}
 }
 
@@ -3062,7 +2985,7 @@ func TestAutoTriggerRevalidatesDraftBeforeRunCreation(t *testing.T) {
 		{name: "retryable failure", status: domain.ReviewRunFailed},
 		{name: "approved with changed config", status: domain.ReviewRunCompleted, verdict: domain.VerdictApproved, config: domain.AgentConfig{Model: "other-model"}},
 		{name: "changes requested with changed config", status: domain.ReviewRunCompleted, verdict: domain.VerdictChangesRequested, config: domain.AgentConfig{Model: "other-model"}},
-		{name: "different reviewer", status: domain.ReviewRunCompleted, verdict: domain.VerdictApproved, harness: domain.ReviewerOpenCode},
+		{name: "different reviewer", status: domain.ReviewRunCompleted, verdict: domain.VerdictApproved, harness: domain.ReviewerAgy},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			store := &fakeStore{}
@@ -3382,14 +3305,14 @@ func TestTriggerUsesSessionReviewerHarnessBeforeProjectDefault(t *testing.T) {
 	projects := fakeProjects{cfg: domain.ProjectConfig{Reviewers: []domain.ReviewerConfig{{Harness: domain.ReviewerCodex}}}}
 	launcher := &fakeLauncher{handle: "review-mer-1"}
 	worker := liveWorker()
-	worker.ReviewerHarness = domain.ReviewerOpenCode
+	worker.ReviewerHarness = domain.ReviewerAgy
 	eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), projects, launcher)
 
 	res, err := trigger(context.Background(), eng, "mer-1", "", domain.AgentConfig{})
 	if err != nil {
 		t.Fatalf("Trigger: %v", err)
 	}
-	if res.Run.Harness != domain.ReviewerOpenCode || launcher.gotSpec.Harness != domain.ReviewerOpenCode {
+	if res.Run.Harness != domain.ReviewerAgy || launcher.gotSpec.Harness != domain.ReviewerAgy {
 		t.Fatalf("session harness not used: run=%+v spec=%+v", res.Run, launcher.gotSpec)
 	}
 }
@@ -3426,9 +3349,9 @@ func TestListReturnsHandleAndRuns(t *testing.T) {
 
 func TestListMarksRunningReviewFailedWhenReviewerExited(t *testing.T) {
 	store := &fakeStore{
-		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAider, ReviewerHandleID: "review-mer-1", ReviewerActivityState: domain.ActivityActive},
+		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy, ReviewerHandleID: "review-mer-1", ReviewerActivityState: domain.ActivityActive},
 		runs: []domain.ReviewRun{{
-			ID: "run-1", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAider,
+			ID: "run-1", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy,
 			PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunRunning,
 		}},
 	}
@@ -3452,9 +3375,9 @@ func TestListMarksRunningReviewFailedWhenReviewerExited(t *testing.T) {
 
 func TestListDoesNotTreatReviewerProbeFailureAsExit(t *testing.T) {
 	store := &fakeStore{
-		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAider, ReviewerHandleID: "review-mer-1", ReviewerActivityState: domain.ActivityActive},
+		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy, ReviewerHandleID: "review-mer-1", ReviewerActivityState: domain.ActivityActive},
 		runs: []domain.ReviewRun{{
-			ID: "run-1", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAider,
+			ID: "run-1", ReviewID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy,
 			PRURL: "https://github.com/o/r/pull/1", TargetSHA: "sha1", Status: domain.ReviewRunRunning,
 		}},
 	}
@@ -3472,12 +3395,12 @@ func TestListDoesNotTreatReviewerProbeFailureAsExit(t *testing.T) {
 
 func TestListReturnsActiveOneShotOverrideHandle(t *testing.T) {
 	store := &fakeStore{
-		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerOpenCode, ReviewerHandleID: "opencode-pane"},
+		review: &domain.Review{ID: "rev-1", SessionID: "mer-1", Harness: domain.ReviewerAgy, ReviewerHandleID: "agy-pane"},
 		runs: []domain.ReviewRun{{
 			ID:        "run-1",
 			ReviewID:  "rev-1",
 			SessionID: "mer-1",
-			Harness:   domain.ReviewerOpenCode,
+			Harness:   domain.ReviewerAgy,
 			PRURL:     "https://github.com/o/r/pull/1",
 			TargetSHA: "sha1",
 			Status:    domain.ReviewRunRunning,
@@ -3491,8 +3414,8 @@ func TestListReturnsActiveOneShotOverrideHandle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if got.ReviewerHandleID != "opencode-pane" || got.ReviewerHarness != domain.ReviewerOpenCode {
-		t.Fatalf("list = %+v, want active opencode override handle", got)
+	if got.ReviewerHandleID != "agy-pane" || got.ReviewerHarness != domain.ReviewerAgy {
+		t.Fatalf("list = %+v, want active agy override handle", got)
 	}
 }
 

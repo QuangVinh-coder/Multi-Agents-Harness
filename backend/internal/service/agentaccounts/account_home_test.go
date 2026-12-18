@@ -34,7 +34,7 @@ func TestAccountHomeResolvesTheChosenOrDefaultAccountWithoutBinding(t *testing.T
 	if _, err := svc.AccountHome(ctx, domain.HarnessClaudeCode, "gone"); !errors.Is(err, ports.ErrAgentAccountUnknown) {
 		t.Fatalf("AccountHome(unknown) error = %v, want ErrAgentAccountUnknown", err)
 	}
-	if home, err := svc.AccountHome(ctx, domain.HarnessAider, ""); err != nil || home != "" {
+	if home, err := svc.AccountHome(ctx, domain.HarnessFake, ""); err != nil || home != "" {
 		t.Fatalf("harness without accounts = %q, %v; want the computer's own", home, err)
 	}
 	if len(store.bindings) != 0 {

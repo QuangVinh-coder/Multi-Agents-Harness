@@ -35,17 +35,12 @@ describe("trackerIssueLink", () => {
 	it.each([
 		["acme/project#42", "https://github.com/acme/project.git", "https://github.com/acme/project/issues/42", "acme/project", 42],
 		["https://github.com/acme/project/issues/42", undefined, "https://github.com/acme/project/issues/42", "acme/project", 42],
-		["https://gitlab.com/group/sub/repo/-/issues/7", undefined, "https://gitlab.com/group/sub/repo/-/issues/7", "group/sub/repo", 7],
 		["acme/project#42", "git@github.com:acme/project.git", "https://github.com/acme/project/issues/42", "acme/project", 42],
-		["group/sub/repo#7", "https://gitlab.com:8443/group/sub/repo.git", "https://gitlab.com:8443/group/sub/repo/-/issues/7", "group/sub/repo", 7],
 	])("links manual issue %s with repository %s", (issueId, repository, url, repo, number) => {
 		expect(trackerIssueLink(issueId, repository)).toEqual({ number, repo, url });
 	});
 
 	it.each([
-		["group/repo#7", "https://gitlab.com/group/repo.git", undefined, "https://gitlab.com/group/repo/-/issues/7"],
-		["group/sub/repo#7", "git@gitlab.com:group/sub/repo.git", undefined, "https://gitlab.com/group/sub/repo/-/issues/7"],
-		["other/sub/repo#7", "http://gitlab.local:8080/group/repo.git", "gitlab", "http://gitlab.local:8080/other/sub/repo/-/issues/7"],
 		["team/app#5", "https://acme.ghe.com/team/app.git", undefined, "https://acme.ghe.com/team/app/issues/5"],
 		["team/app#5", "https://code.acme.test:8443/team/app.git", "github", "https://code.acme.test:8443/team/app/issues/5"],
 		["team/app#5", "https://code.example.com/team/app.git", undefined, undefined],
@@ -62,19 +57,16 @@ describe("trackerIssueLink", () => {
 	it.each([
 		["https://example.com/acme/project/issues/42", undefined],
 		["https://example.com/acme/project/issues/42", "https://github.com/acme/project.git"],
-		["https://gitlab.local:8443/group/repo/-/issues/7", undefined],
-		["https://gitlab.local:8443/group/repo/-/issues/7", "https://gitlab.local/group/repo.git"],
 		["https://github.com/acme/project/-/issues/42", undefined],
-		["https://gitlab.com/group/repo/issues/7", undefined],
 	])("leaves issue URL %s unlinked with repository %s", (issueId, repository) => {
-		expect(trackerIssueLink(issueId, repository, "gitlab")).toBeUndefined();
+		expect(trackerIssueLink(issueId, repository, "github")).toBeUndefined();
 	});
 
-	it("links an issue URL on the project's own self-hosted forge", () => {
-		expect(trackerIssueLink("https://gitlab.local:8443/group/repo/-/issues/7", "https://gitlab.local:8443/group/repo.git", "gitlab")).toEqual({
+	it("links an issue URL on the project's own self-hosted GitHub Enterprise forge", () => {
+		expect(trackerIssueLink("https://ghe.local:8443/acme/repo/issues/7", "https://ghe.local:8443/acme/repo.git", "github")).toEqual({
 			number: 7,
-			repo: "group/repo",
-			url: "https://gitlab.local:8443/group/repo/-/issues/7",
+			repo: "acme/repo",
+			url: "https://ghe.local:8443/acme/repo/issues/7",
 		});
 	});
 
@@ -83,7 +75,7 @@ describe("trackerIssueLink", () => {
 	});
 
 	it("keeps an explicit HTTP browser origin", () => {
-		expect(trackerIssueLink("acme/project#42", "http://gitlab.com:8080/acme/project.git")?.url).toBe("http://gitlab.com:8080/acme/project/-/issues/42");
+		expect(trackerIssueLink("acme/project#42", "http://github.com:8080/acme/project.git")?.url).toBe("http://github.com:8080/acme/project/issues/42");
 	});
 
 	it.each(["https://bitbucket.org/acme/project.git", "https://code.example.com/acme/project.git"])("leaves an unproven browser origin unlinked: %s", (repository) => {
@@ -91,24 +83,19 @@ describe("trackerIssueLink", () => {
 	});
 
 	it("leaves a self-hosted SSH browser port unresolved", () => {
-		expect(trackerIssueLink("acme/project#42", "ssh://git@gitlab.local:2222/acme/project.git", "gitlab")).toBeUndefined();
+		expect(trackerIssueLink("acme/project#42", "ssh://git@ghe.local:2222/acme/project.git", "github")).toBeUndefined();
 	});
 
 	it("uses explicit provider metadata for a self-hosted repository", () => {
-		expect(trackerIssueLink("acme/project#42", "https://code.example.com:8443/acme/project.git", "gitlab")?.url).toBe("https://code.example.com:8443/acme/project/-/issues/42");
+		expect(trackerIssueLink("acme/project#42", "https://code.example.com:8443/acme/project.git", "github")?.url).toBe("https://code.example.com:8443/acme/project/issues/42");
 	});
 
 	it.each([
 		["github:acme/project#42", { number: 42, repo: "acme/project", url: "https://github.com/acme/project/issues/42" }],
 		["github:acme/.github#3", { number: 3, repo: "acme/.github", url: "https://github.com/acme/.github/issues/3" }],
-		["gitlab:group/sub/repo#7", { number: 7, repo: "group/sub/repo", url: "https://gitlab.com/group/sub/repo/-/issues/7" }],
 		[
 			"github:team/app#12@acme.ghe.com",
 			{ number: 12, repo: "team/app", url: "https://acme.ghe.com/team/app/issues/12" },
-		],
-		[
-			"gitlab:group/repo#7@gitlab.local:8443",
-			{ number: 7, repo: "group/repo", url: "https://gitlab.local:8443/group/repo/-/issues/7" },
 		],
 	])("links intake id %s to its forge page", (issueId, link) => {
 		expect(trackerIssueLink(issueId)).toEqual({ ...link, intake: true });
@@ -416,8 +403,8 @@ describe("orchestratorAgentSettingChanged", () => {
 	});
 
 	it("reads a later change to the setting as drift until the orchestrator runs that agent", () => {
-		expect(orchestratorAgentSettingChanged({ orchestratorAgent: "goose" }, { provider: "claude-code", roleAgent: "codex" })).toBe(true);
-		expect(orchestratorAgentSettingChanged({ orchestratorAgent: "goose" }, { provider: "goose", roleAgent: "codex" })).toBe(false);
+		expect(orchestratorAgentSettingChanged({ orchestratorAgent: "agy" }, { provider: "claude-code", roleAgent: "codex" })).toBe(true);
+		expect(orchestratorAgentSettingChanged({ orchestratorAgent: "agy" }, { provider: "agy", roleAgent: "codex" })).toBe(false);
 	});
 
 	it("reports nothing without a configured agent or an orchestrator", () => {
@@ -429,9 +416,6 @@ describe("orchestratorAgentSettingChanged", () => {
 describe("toAgentProvider", () => {
 	it.each(AGENT_OPTIONS)("passes through the shared provider %s", (provider) => {
 		expect(toAgentProvider(provider)).toBe(provider);
-	});
-	it("passes through Prime Agent", () => {
-		expect(toAgentProvider("prime-agent")).toBe("prime-agent");
 	});
 
 	it("defaults unknown and undefined providers to codex", () => {

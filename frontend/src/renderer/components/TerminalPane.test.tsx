@@ -325,24 +325,24 @@ function activeXterm(): HTMLElement {
 }
 
 describe("TerminalPane empty states", () => {
-	it("does not send Cursor theme protocol to a standalone shell owned by a Cursor session", () => {
-		const cursorSession = { ...worker, provider: "cursor" } satisfies WorkspaceSession;
+	it("does not send Cursor theme protocol to a standalone shell", () => {
+		const workerSession = { ...worker, provider: "codex" } satisfies WorkspaceSession;
 		const shell = {
 			handleId: "shell-handle",
-			sessionId: cursorSession.id,
+			sessionId: workerSession.id,
 			workingDir: "/repo/my-app",
 			title: "Terminal 1",
 			createdAt: "2026-10-02T00:00:00Z",
 		} satisfies ShellTerminal;
 		const view = renderCachedPane({
-			session: cursorSession,
-			sessions: [cursorSession],
+			session: workerSession,
+			sessions: [workerSession],
 			shellTerminals: [shell],
 			terminalTarget: {
 				generation: shell.createdAt,
 				kind: "shell",
 				handleId: shell.handleId,
-				sessionId: cursorSession.id,
+				sessionId: workerSession.id,
 				title: shell.title,
 			},
 		});

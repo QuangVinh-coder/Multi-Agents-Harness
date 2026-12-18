@@ -20,8 +20,8 @@ func TestForSessionWithholdsSubscriptionKeysSavedForOtherHarnesses(t *testing.T)
 	if err != nil || inject["ANTHROPIC_API_KEY"] != "" || !reflect.DeepEqual(withhold, []string{"ANTHROPIC_API_KEY"}) || inject["OPENAI_API_KEY"] != "oai" || inject["GROQ_API_KEY"] != "groq" {
 		t.Fatalf("claude-code inject=%v withhold=%v err=%v", inject, withhold, err)
 	}
-	if inject, withhold, _ := ForSession(dir, "goose"); len(withhold) != 0 || len(inject) != 3 {
-		t.Fatalf("goose inject=%v withhold=%v", inject, withhold)
+	if inject, withhold, _ := ForSession(dir, "agy"); len(withhold) != 0 || len(inject) != 3 {
+		t.Fatalf("agy inject=%v withhold=%v", inject, withhold)
 	}
 	if inject, withhold, _ := ForSession(dir, ""); len(withhold) != 0 || len(inject) != 3 {
 		t.Fatalf("unknown harness inject=%v withhold=%v", inject, withhold)
@@ -51,13 +51,13 @@ func TestReleaseHarnessDropsOnlyThatHarnessesClaim(t *testing.T) {
 	if err := Save(ctx, dir, "ANTHROPIC_API_KEY", "ant"); err != nil {
 		t.Fatal(err)
 	}
-	for _, harness := range []string{"claude-code", "crush"} {
+	for _, harness := range []string{"claude-code", "agy"} {
 		if err := ClaimForHarness(ctx, dir, "ANTHROPIC_API_KEY", harness); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A harness that owns no subscription variable has nothing to release.
-	if released, err := ReleaseHarness(ctx, dir, "goose"); err != nil || released != "" {
+	if released, err := ReleaseHarness(ctx, dir, "agy"); err != nil || released != "" {
 		t.Fatalf("released=%q err=%v", released, err)
 	}
 	if released, err := ReleaseHarness(ctx, dir, "claude-code"); err != nil || released != "ANTHROPIC_API_KEY" {
@@ -67,11 +67,11 @@ func TestReleaseHarnessDropsOnlyThatHarnessesClaim(t *testing.T) {
 		t.Fatalf("Claude Code still receives its released key: withhold=%v", withhold)
 	}
 	// The key stays saved, and other harnesses keep receiving it.
-	if inject, withhold, _ := ForSession(dir, "crush"); len(withhold) != 0 || inject["ANTHROPIC_API_KEY"] != "ant" {
-		t.Fatalf("crush inject=%v withhold=%v", inject, withhold)
+	if inject, withhold, _ := ForSession(dir, "agy"); len(withhold) != 0 || inject["ANTHROPIC_API_KEY"] != "ant" {
+		t.Fatalf("agy inject=%v withhold=%v", inject, withhold)
 	}
 	claims, err := loadClaims(dir)
-	if err != nil || !reflect.DeepEqual(claims["ANTHROPIC_API_KEY"], []string{"crush"}) {
+	if err != nil || !reflect.DeepEqual(claims["ANTHROPIC_API_KEY"], []string{"agy"}) {
 		t.Fatalf("claims=%v err=%v", claims, err)
 	}
 	// Releasing again is a no-op, and says nothing was released.
@@ -106,8 +106,8 @@ func TestWithheldKeepsTheUsersValueAndFailsClosed(t *testing.T) {
 	if got := Withheld(dir, "codex"); !reflect.DeepEqual(got, map[string]string{"OPENAI_API_KEY": ""}) {
 		t.Fatalf("Withheld(codex) = %v", got)
 	}
-	if got := Withheld(dir, "goose"); len(got) != 0 {
-		t.Fatalf("Withheld(goose) = %v", got)
+	if got := Withheld(dir, "agy"); len(got) != 0 {
+		t.Fatalf("Withheld(agy) = %v", got)
 	}
 	// A claimed key reaches its harness's sessions, but never its sign-in.
 	if err := ClaimForHarness(ctx, dir, "OPENAI_API_KEY", "codex"); err != nil {
@@ -154,7 +154,7 @@ func TestHoldBackAddsWithheldKeysWithoutReplacingSetOnes(t *testing.T) {
 	if got := HoldBack(t.Context(), env, dir, "claude-code"); got["ANTHROPIC_API_KEY"] != "launch-own" || got["CLAUDE_CODE_OAUTH_TOKEN"] != "tok" {
 		t.Fatalf("HoldBack replaced a value the work set: %v", got)
 	}
-	if got := HoldBack(t.Context(), nil, dir, "goose"); got != nil {
+	if got := HoldBack(t.Context(), nil, dir, "agy"); got != nil {
 		t.Fatalf("HoldBack for a harness without subscription keys = %v, want nil", got)
 	}
 	if got := HoldBack(t.Context(), nil, "", "claude-code"); got != nil {

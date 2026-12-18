@@ -1335,39 +1335,6 @@ func TestHooks_NonSwitchingHarnessDoesNotReportConversationFacts(t *testing.T) {
 	}
 }
 
-func TestHookSemanticAcceptanceFacts(t *testing.T) {
-	wrapped := domain.WrapReportDelivery("report-batch:abc123", "worker finished")
-	for _, harness := range []domain.AgentHarness{
-		domain.HarnessOpenCode,
-		domain.HarnessGrok,
-		domain.HarnessKilocode,
-		domain.HarnessOMP,
-		domain.HarnessPi,
-		domain.HarnessAmp,
-		domain.HarnessPrimeAgent,
-		domain.HarnessMiniMaxCode,
-	} {
-		t.Run(string(harness), func(t *testing.T) {
-			got := hookSemanticAcceptanceFacts(
-				"user-prompt-submit",
-				[]byte(`{"prompt":`+mustJSONString(t, wrapped)+`}`),
-			)
-			if got.CoordinationID != "report-batch:abc123" ||
-				got.CheckpointOrigin != domain.ConversationCheckpointOriginCoordination {
-				t.Fatalf("semantic acceptance = %#v", got)
-			}
-			if got.LatestUserPrompt != "" {
-				t.Fatalf("accepted report leaked into user prompt: %#v", got)
-			}
-		})
-	}
-
-	ordinary := hookSemanticAcceptanceFacts("user-prompt-submit", []byte(`{"prompt":"private prompt"}`))
-	if ordinary != (hookConversationSnapshot{}) {
-		t.Fatalf("ordinary prompt became a semantic checkpoint: %#v", ordinary)
-	}
-}
-
 func TestHookConversationFactsExcludesAOCoordinationUserTurns(t *testing.T) {
 	for _, prompt := range []string{
 		"<ao-handoff-request>\nprepare context",
@@ -2005,24 +1972,6 @@ func TestActivityMetaDoesNotLiftOtherAgentsToolCallID(t *testing.T) {
 	_, id = activityMeta([]byte(`{"tool_call_id":"unrelated","tool_use_id":"toolu_1"}`))
 	if id != "toolu_1" {
 		t.Fatalf("tool_use_id was not preserved: %q", id)
-	}
-}
-
-func TestKimiApprovalIncompleteIdentityUsesCompatibilityPath(t *testing.T) {
-	for _, payload := range []string{
-		`{}`, `not json`,
-		`{"session_id":"s","agent_id":"main","turn_id":1}`,
-		`{"id":"a","agent_id":"main","turn_id":1}`,
-		`{"id":"a","session_id":"s","turn_id":1}`,
-		`{"id":"a","session_id":"s","agent_id":"main"}`,
-		`{"id":"a","session_id":"s","agent_id":"main","turn_id":-1}`,
-		`{"id":"a","session_id":"s","agent_id":"main","turn_id":1.5}`,
-		`{"id":"a\u0000b","session_id":"s","agent_id":"main","turn_id":1}`,
-		`{"id":"` + strings.Repeat("a", 257) + `","session_id":"s","agent_id":"main","turn_id":1}`,
-	} {
-		if id := kimiApprovalID([]byte(payload)); id != "" {
-			t.Fatalf("incomplete identity produced correlation %q for %s", id, payload)
-		}
 	}
 }
 
@@ -2900,110 +2849,6 @@ func TestHooks_DaemonErrorIsSwallowed(t *testing.T) {
 	}
 }
 
-func TestHooks_CursorBeforeShellDefaultModeReportsBlocked(t *testing.T) {
-	t.Setenv("AO_SESSION_ID", "ao-7")
-	t.Setenv("AO_PERMISSION_MODE", "default")
-	cfg := setConfigEnv(t)
-	srv, capture := activityServer(t, http.StatusOK, `{"ok":true}`)
-	writeRunFileFor(t, cfg, srv)
-
-	stdout, _, err := executeCLI(t, Deps{
-		In:           strings.NewReader(`{"command":"git status"}`),
-		ProcessAlive: func(int) bool { return true },
-	}, "hooks", "cursor", "before-shell-execution")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := capturedState(t, capture); got != "blocked" {
-		t.Fatalf("state = %q, want blocked", got)
-	}
-	var out cursorPermissionHookOutput
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &out); err != nil {
-		t.Fatalf("decode stdout: %v\nstdout=%q", err, stdout)
-	}
-	if out.Permission != "ask" {
-		t.Fatalf("permission = %q, want ask", out.Permission)
-	}
-}
-
-func TestHooks_CursorBeforeShellAutoModeReportsActive(t *testing.T) {
-	t.Setenv("AO_SESSION_ID", "ao-7")
-	t.Setenv("AO_PERMISSION_MODE", "auto")
-	cfg := setConfigEnv(t)
-	srv, capture := activityServer(t, http.StatusOK, `{"ok":true}`)
-	writeRunFileFor(t, cfg, srv)
-
-	stdout, _, err := executeCLI(t, Deps{
-		In:           strings.NewReader(`{"command":"git status"}`),
-		ProcessAlive: func(int) bool { return true },
-	}, "hooks", "cursor", "before-shell-execution")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := capturedState(t, capture); got != "active" {
-		t.Fatalf("state = %q, want active", got)
-	}
-	var out cursorPermissionHookOutput
-	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &out); err != nil {
-		t.Fatalf("decode stdout: %v\nstdout=%q", err, stdout)
-	}
-	if out.Permission != "allow" {
-		t.Fatalf("permission = %q, want allow", out.Permission)
-	}
-}
-
-func TestHooks_CursorAskFailsClosedWhenBlockedActivityWriteFails(t *testing.T) {
-	tests := []struct {
-		name        string
-		status      int
-		closeServer bool
-	}{
-		{name: "daemon 500", status: http.StatusInternalServerError},
-		{name: "daemon unreachable", status: http.StatusOK, closeServer: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("AO_SESSION_ID", "ao-7")
-			t.Setenv("AO_PERMISSION_MODE", "default")
-			cfg := setConfigEnv(t)
-			srv, _ := activityServer(t, tt.status, `{"ok":false,"code":"WRITE_FAILED","message":"write failed"}`)
-			writeRunFileFor(t, cfg, srv)
-			if tt.closeServer {
-				srv.Close()
-			}
-
-			stdout, _, err := executeCLI(t, Deps{
-				In:           strings.NewReader(`{"command":"git push"}`),
-				ProcessAlive: func(int) bool { return true },
-			}, "hooks", "cursor", "before-shell-execution")
-			if err == nil {
-				t.Fatal("permission hook error = nil, want fail-closed error")
-			}
-			if strings.TrimSpace(stdout) != "" {
-				t.Fatalf("permission hook stdout = %q, want no permission response", stdout)
-			}
-		})
-	}
-}
-
-func TestHooks_CursorAfterShellExecutionReportsActive(t *testing.T) {
-	t.Setenv("AO_SESSION_ID", "ao-7")
-	cfg := setConfigEnv(t)
-	srv, capture := activityServer(t, http.StatusOK, `{"ok":true}`)
-	writeRunFileFor(t, cfg, srv)
-
-	_, _, err := executeCLI(t, Deps{
-		In:           strings.NewReader(`{"command":"git status","output":"ok"}`),
-		ProcessAlive: func(int) bool { return true },
-	}, "hooks", "cursor", "after-shell-execution")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := capturedState(t, capture); got != "active" {
-		t.Fatalf("state = %q, want active", got)
-	}
-}
-
 func TestHooks_CursorTerminalFailureReportsCorrelatedCompletion(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -3216,7 +3061,7 @@ func TestHooks_ReviewerPermissionRequestAnswersInsteadOfBlocking(t *testing.T) {
 }
 
 func TestHooksSessionDeliveryPreservesCoordinationOrigin(t *testing.T) {
-	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessMiniMaxCode} {
+	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessCodex} {
 		t.Run(string(harness), func(t *testing.T) {
 			t.Setenv("AO_SESSION_ID", "ao-worker")
 			t.Setenv("AO_RUNTIME_LAUNCH_ID", "launch-1")

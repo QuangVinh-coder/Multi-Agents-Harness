@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"time"
 
 	telemetryadapter "github.com/aoagents/agent-orchestrator/backend/internal/adapters/telemetry"
@@ -56,51 +55,15 @@ func newRateLimitedRemote(remote ports.EventSink) *telemetryadapter.RateLimitedS
 	return rateLimited
 }
 
-// newTelemetrySink also returns the live telemetry identity (nil when the data
-// dir is unknown), shared with the remote sink so a sign-in or opt-out seen by
-// the identity routes is what the exporter stamps and honors.
+// newTelemetrySink returns the local SQLite telemetry sink (when enabled) and
+// the local identity store. Outbound remote telemetry export (PostHog) is
+// disabled in Multi-Agents-Harness.
 func newTelemetrySink(cfg config.Config, store *sqlite.Store, log *slog.Logger) (ports.EventSink, ports.TelemetryIdentityStore, bool) {
 	if !cfg.Telemetry.Events {
 		return telemetryadapter.NoopSink{}, standaloneIdentity(cfg, log), false
 	}
 	local := telemetryadapter.NewLocalSQLiteSink(store, log, cfg.Telemetry.LocalRetention)
-	if cfg.Telemetry.Remote != config.TelemetryRemotePostHog {
-		return local, standaloneIdentity(cfg, log), false
-	}
-	remote, err := telemetryadapter.NewPostHogSink(cfg.DataDir, cfg.Telemetry.PostHogKey, cfg.Telemetry.PostHogHost,
-		cfg.Telemetry.AppVersion, cfg.Agent, nil, log)
-	if err != nil {
-		log.Warn("telemetry remote sink disabled", "remote", cfg.Telemetry.Remote, "error", err)
-		return local, standaloneIdentity(cfg, log), false
-	}
-	remote.SetExecutionEnvironment(cfg.Telemetry.IsCI, cfg.Telemetry.IsContainer)
-	// app-state.json and update-settings.json live beside running.json.
-	if cfg.RunFilePath != "" {
-		remote.SetInstallStateDir(filepath.Dir(cfg.RunFilePath))
-	}
-	remote.SetLifetimeSessions(store.LifetimeSessions)
-	// Both wrap only the billed remote sink; local storage keeps every event
-	// unaggregated and unfiltered for debugging regardless of PostHog volume.
-	// Aggregation sits in front: burst-prone event names get folded into one
-	// rollup per minute before they ever reach the rate limiter, which then
-	// applies the generous tier to those same names as a structural backstop
-	// rather than the primary cost control, and still does the real limiting
-	// job for every event name that isn't aggregated.
-	rateLimited := newRateLimitedRemote(remote)
-	aggregated := telemetryadapter.NewAggregatingSink(rateLimited, aggregatedEventNames, time.Minute)
-	// Keep the full local error stream. Remote HTTP 5xx carries only a count
-	// per minute; the rate limit is a backstop. CLI usage is one
-	// event per command path and error kind per completed UTC day.
-	daily := telemetryadapter.NewDailySummarySink(aggregated, filepath.Join(cfg.DataDir, "telemetry", "cli-usage-daily.json"))
-	remote.Identity().OnInstallRetired(daily.Discard)
-	// Opt-out is enforced ahead of aggregation: events folded into a rollup
-	// while opted out could flush after an opt back in.
-	gated := telemetryadapter.NewOptOutSink(daily, remote.Identity().ExportSuppressed)
-	// The kill switch sits outermost on the remote chain so a silenced stream
-	// costs nothing downstream: no aggregation window, no rate-limit slot, no
-	// export. Local storage is unaffected, so silenced events stay debuggable.
-	denied := telemetryadapter.NewDenylistSink(gated, cfg.Telemetry.DisabledEvents)
-	return telemetryadapter.NewOnboardingSink(telemetryadapter.NewFanoutSink(local, denied), remote.Identity()), remote.Identity(), true
+	return local, standaloneIdentity(cfg, log), false
 }
 
 const writeLockHeldEvent = "ao.daemon.write_lock_held"
@@ -163,7 +126,7 @@ func startGitHubLoginResolver(ctx context.Context, cfg config.Config, ident port
 				return
 			case <-time.After(delay):
 			}
-			scm := newMultiSCMProvider(cfg.GitLab, log)
+			scm := newMultiSCMProvider(log)
 			if scm == nil {
 				continue
 			}

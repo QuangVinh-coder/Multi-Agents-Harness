@@ -346,10 +346,6 @@ export function useSessionInterfaceSwitch(sessionId: string, session: WorkspaceS
 	}, [interfaceSwitch.transition?.phase, owner, session?.mode, switchIntent]);
 	const request = useCallback(() => {
 		interfaceSwitch.resetStartError();
-		if (session?.provider === "hermes") {
-			setDialogScope({ owner, targetMode: target });
-			return;
-		}
 		if (!busy) {
 			void begin("drain", target);
 			return;
@@ -393,7 +389,7 @@ export function useSessionInterfaceSwitch(sessionId: string, session: WorkspaceS
 	const showStatus = activeTransition;
 	const switchControl = session && showAction ? <span className="group inline-flex shrink-0"><SessionInterfaceSwitchButton
 		target={target}
-		mayStartFresh={session.provider === "hermes"}
+		mayStartFresh={false}
 		supported={showStatus || (Boolean(interfaceSwitch.status?.supported) && !chatLeaveLocked)}
 		disabledReason={disabledReason}
 		pending={interfaceSwitch.starting || activeTransition || chatLeaveLocked}
@@ -441,7 +437,7 @@ export function useSessionInterfaceSwitch(sessionId: string, session: WorkspaceS
 		<SessionInterfaceSwitchDialog
 			open={dialogOpen}
 			target={dialogScope?.targetMode ?? target}
-			mayStartFresh={session?.provider === "hermes"}
+			mayStartFresh={false}
 			requireExplicitTerminalStop={false}
 			waitingForInput={waitingForInput || dialogScope?.sourceWaitingForInput}
 			busy={interfaceSwitch.starting}

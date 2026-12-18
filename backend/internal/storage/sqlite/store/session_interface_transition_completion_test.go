@@ -18,7 +18,7 @@ func TestCompleteSessionInterfaceTransitionKeepsNoticeAtomicAndRecoverable(t *te
 	st := sqlitetest.MustOpenAt(t, dataDir)
 	seedProject(t, st, "atomic-switch")
 	rec := sampleRecord("atomic-switch")
-	rec.Harness = domain.HarnessHermes
+	rec.Harness = domain.HarnessAgy
 	session, err := st.CreateSession(ctx, rec)
 	if err != nil {
 		t.Fatal(err)

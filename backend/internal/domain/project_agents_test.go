@@ -36,7 +36,7 @@ func TestPreferredProjectAgent(t *testing.T) {
 		{
 			name: "priority decides among confirmed agents; configured counts as signed in",
 			agents: []AgentReadinessSnapshot{
-				readinessSnapshot("cursor", AgentInstallationInstalled, AgentAuthenticationAuthorized),
+				readinessSnapshot("agy", AgentInstallationInstalled, AgentAuthenticationAuthorized),
 				readinessSnapshot("claude-code", AgentInstallationInstalled, AgentAuthenticationConfigured),
 			},
 			want: HarnessClaudeCode,
@@ -46,9 +46,9 @@ func TestPreferredProjectAgent(t *testing.T) {
 			agents: []AgentReadinessSnapshot{
 				readinessSnapshot("claude-code", AgentInstallationNotInstalled, AgentAuthenticationUnknown),
 				readinessSnapshot("codex", AgentInstallationInstalled, AgentAuthenticationUnauthorized),
-				readinessSnapshot("aider", AgentInstallationUnknown, AgentAuthenticationUnknown),
+				readinessSnapshot("agy", AgentInstallationUnknown, AgentAuthenticationUnknown),
 			},
-			want: HarnessAider,
+			want: HarnessAgy,
 		},
 		{
 			name: "no launchable agent",
@@ -74,9 +74,9 @@ func TestPreferredInstalledProjectAgent(t *testing.T) {
 	if got := PreferredInstalledProjectAgent(unchecked); got != "" {
 		t.Fatalf("with no agent found installed, PreferredInstalledProjectAgent = %q, want none", got)
 	}
-	found := append(unchecked, readinessSnapshot("cursor", AgentInstallationInstalled, AgentAuthenticationUnknown))
-	if got := PreferredInstalledProjectAgent(found); got != HarnessCursor {
-		t.Fatalf("PreferredInstalledProjectAgent = %q, want the installed agent %q", got, HarnessCursor)
+	found := append(unchecked, readinessSnapshot("agy", AgentInstallationInstalled, AgentAuthenticationUnknown))
+	if got := PreferredInstalledProjectAgent(found); got != HarnessAgy {
+		t.Fatalf("PreferredInstalledProjectAgent = %q, want the installed agent %q", got, HarnessAgy)
 	}
 	signedOut := []AgentReadinessSnapshot{readinessSnapshot("codex", AgentInstallationInstalled, AgentAuthenticationUnauthorized)}
 	if got := PreferredInstalledProjectAgent(signedOut); got != "" {
@@ -109,7 +109,7 @@ func TestFillRoleAgentsKeepsChosenRoles(t *testing.T) {
 	if cfg.Worker.Harness != HarnessClaudeCode || cfg.Orchestrator.Harness != HarnessCodex {
 		t.Fatalf("FillRoleAgents = worker %q orchestrator %q", cfg.Worker.Harness, cfg.Orchestrator.Harness)
 	}
-	if cfg.FillRoleAgents(HarnessCursor) {
+	if cfg.FillRoleAgents(HarnessAgy) {
 		t.Fatal("a fully configured project must not change")
 	}
 	if (&ProjectConfig{}).FillRoleAgents("") {

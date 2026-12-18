@@ -291,7 +291,7 @@ func TestReopenRefusesLiveUnknownOrUnresumable(t *testing.T) {
 	rt := newFakeShellRuntime()
 	live := sessionShell("shellterm-live")
 	rt.aliveByHandle[live.HandleID] = true
-	st := &fakeShellTerminalStore{records: []ShellTerminalRecord{live, endedSessionShell("shellterm-plain", domain.HarnessAider)}}
+	st := &fakeShellTerminalStore{records: []ShellTerminalRecord{live, endedSessionShell("shellterm-plain", domain.HarnessAgy)}}
 	svc := reopenTestService(t, rt, st, t.TempDir())
 	for _, tc := range []struct {
 		in   ReopenShellTerminalInput
@@ -566,7 +566,7 @@ func TestAgentResumeCommand(t *testing.T) {
 		{domain.HarnessClaudeCode, "x; rm -rf ~", "claude --resume"},
 		{domain.HarnessCodex, id, "codex resume -c check_for_update_on_startup=false " + id},
 		{domain.HarnessCodex, "", "codex resume -c check_for_update_on_startup=false"},
-		{domain.HarnessAider, id, ""},
+		{domain.HarnessAgy, id, ""},
 	} {
 		if got := agentResumeCommand(tc.harness, tc.id); got != tc.want {
 			t.Errorf("agentResumeCommand(%s, %q) = %q, want %q", tc.harness, tc.id, got, tc.want)

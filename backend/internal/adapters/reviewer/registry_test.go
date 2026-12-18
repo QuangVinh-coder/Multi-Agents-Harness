@@ -13,11 +13,6 @@ import (
 // adapter is a known reviewer harness, and every known harness has an adapter.
 func TestRegistryMatchesDomainVocabulary(t *testing.T) {
 	registered := map[domain.ReviewerHarness]bool{}
-	oneShotReviewers := map[domain.ReviewerHarness]bool{
-		domain.ReviewerAider:  true,
-		domain.ReviewerAuggie: true,
-		domain.ReviewerDroid:  true,
-	}
 	for _, a := range Constructors() {
 		h := a.Harness()
 		if !h.IsKnown() {
@@ -36,21 +31,21 @@ func TestRegistryMatchesDomainVocabulary(t *testing.T) {
 			t.Errorf("reviewer harness %q cancel spec: %v", h, err)
 		} else {
 			switch h {
-			case domain.ReviewerCodex, domain.ReviewerKiro, domain.ReviewerPi, domain.ReviewerMuse:
+			case domain.ReviewerCodex:
 				if spec.Mode != ports.ReviewCancelInput {
 					t.Errorf("reviewer harness %q cancel mode = %q, want %q", h, spec.Mode, ports.ReviewCancelInput)
 				}
 				if spec.Input != "\x1b" || len(spec.Inputs) != 0 {
 					t.Errorf("reviewer harness %q cancel input = %q inputs=%#v, want single escape", h, spec.Input, spec.Inputs)
 				}
-			case domain.ReviewerClaudeCode, domain.ReviewerOpenCode, domain.ReviewerOpenCodeV2:
+			case domain.ReviewerClaudeCode:
 				if spec.Mode != ports.ReviewCancelInput {
 					t.Errorf("reviewer harness %q cancel mode = %q, want %q", h, spec.Mode, ports.ReviewCancelInput)
 				}
 				if len(spec.Inputs) != 2 || spec.Inputs[0] != "\x1b" || spec.Inputs[1] != "\x1b" {
 					t.Errorf("reviewer harness %q cancel inputs = %#v, want double escape", h, spec.Inputs)
 				}
-			case domain.ReviewerAgy, domain.ReviewerDevin, domain.ReviewerDroid:
+			case domain.ReviewerAgy:
 				if spec.Mode != ports.ReviewCancelInterrupt {
 					t.Errorf("reviewer harness %q cancel mode = %q, want %q", h, spec.Mode, ports.ReviewCancelInterrupt)
 				}
@@ -58,18 +53,13 @@ func TestRegistryMatchesDomainVocabulary(t *testing.T) {
 					t.Errorf("reviewer harness %q cancel interrupts = %d, want 1", h, spec.Interrupts)
 				}
 			default:
-				if spec.Mode != ports.ReviewCancelInterrupt {
-					t.Errorf("reviewer harness %q cancel mode = %q, want %q", h, spec.Mode, ports.ReviewCancelInterrupt)
-				}
-				if spec.Interrupts != 2 {
-					t.Errorf("reviewer harness %q cancel interrupts = %d, want 2", h, spec.Interrupts)
-				}
+				t.Errorf("unexpected reviewer harness %q", h)
 			}
 		}
 		policy, hasPolicy := a.(ports.ReviewerReusePolicy)
 		reusable := !hasPolicy || policy.ReviewProcessReusable()
-		if oneShotReviewers[h] == reusable {
-			t.Errorf("reviewer harness %q reusable = %v, want %v", h, reusable, !oneShotReviewers[h])
+		if !reusable {
+			t.Errorf("reviewer harness %q reusable = false, want true", h)
 		}
 		registered[h] = true
 	}
@@ -93,7 +83,7 @@ func TestNewResolverResolvesShippedReviewers(t *testing.T) {
 	if _, ok := resolver.Reviewer("nope"); ok {
 		t.Error("resolver returned an adapter for an unknown harness")
 	}
-	for _, removed := range []domain.ReviewerHarness{"continue", "goose", "vibe", "qwen"} {
+	for _, removed := range []domain.ReviewerHarness{"aider", "opencode", "opencode-v2", "cursor", "continue", "goose", "vibe", "qwen"} {
 		if _, ok := resolver.Reviewer(removed); ok {
 			t.Errorf("resolver returned removed reviewer %q", removed)
 		}
@@ -116,7 +106,7 @@ func TestResolverInvalidatesOneReviewersBinary(t *testing.T) {
 	}}
 
 	resolver.InvalidateBinaryResolution(domain.HarnessCodex)
-	resolver.InvalidateBinaryResolution(domain.HarnessAider)
+	resolver.InvalidateBinaryResolution(domain.HarnessAgy)
 
 	if codex.invalidated != 1 || claude.invalidated != 0 {
 		t.Fatalf("invalidations codex=%d claude=%d, want 1 and 0", codex.invalidated, claude.invalidated)
@@ -126,8 +116,7 @@ func TestResolverInvalidatesOneReviewersBinary(t *testing.T) {
 // Every reviewer built on a caching worker plugin forwards the invalidation.
 func TestCachingReviewersForwardBinaryInvalidation(t *testing.T) {
 	for _, harness := range []domain.ReviewerHarness{
-		domain.ReviewerClaudeCode, domain.ReviewerCodex, domain.ReviewerCopilot, domain.ReviewerCursor,
-		domain.ReviewerKimchi, domain.ReviewerOpenCode, domain.ReviewerKiloCode, domain.ReviewerOpenCodeV2,
+		domain.ReviewerClaudeCode, domain.ReviewerCodex,
 	} {
 		resolver, err := NewResolver()
 		if err != nil {
@@ -146,15 +135,15 @@ func TestResolverGuaranteesReadOnlyFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, h := range []domain.ReviewerHarness{
-		domain.ReviewerAgy, domain.ReviewerCodex, domain.ReviewerClaudeCode, domain.ReviewerOpenCode, domain.ReviewerOpenCodeV2, domain.ReviewerAider,
+		domain.ReviewerAgy, domain.ReviewerCodex, domain.ReviewerClaudeCode,
 	} {
 		if !resolver.GuaranteesReadOnly(h) {
 			t.Errorf("%s should guarantee read-only", h)
 		}
 	}
 	for _, h := range []domain.ReviewerHarness{
-		domain.ReviewerAuggie, domain.ReviewerAutohand, domain.ReviewerCline,
-		domain.ReviewerDevin, domain.ReviewerDroid, domain.ReviewerGrok, domain.ReviewerKimchi, domain.ReviewerKimi,
+		domain.ReviewerHarness("aider"),
+		domain.ReviewerHarness("opencode"),
 		domain.ReviewerHarness("unknown-harness"),
 	} {
 		if resolver.GuaranteesReadOnly(h) {

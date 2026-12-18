@@ -58,7 +58,7 @@ func (s *Service) ListPRs(ctx context.Context, id domain.SessionID) ([]domain.PR
 	return s.listPRFacts(ctx, id)
 }
 
-// ClaimPR attaches a live pull request (GitHub PR or GitLab MR) to a worker session and persists the current SCM facts atomically.
+// ClaimPR attaches a live GitHub pull request to a worker session and persists the current SCM facts atomically.
 func (s *Service) ClaimPR(ctx context.Context, id domain.SessionID, ref string, opts ClaimPROptions) (ClaimPRResult, error) {
 	rec, ok, err := s.store.GetSession(ctx, id)
 	if err != nil {
@@ -303,8 +303,7 @@ func scmRepoForClaim(prURL string) (ports.SCMRepo, error) {
 }
 
 // providerKey maps a hostname to the normalized provider key used by the
-// multi-provider dispatcher. GitHub hosts return "github"; everything else is
-// treated as GitLab to match the multi-provider's registration order.
+// SCM dispatcher. GitHub hosts return "github".
 func providerKey(host string) string {
 	return domain.RepositoryProvider(host)
 }
@@ -488,13 +487,9 @@ func normalizePRRef(ref, repoOrigin string) (string, int, error) {
 	return prURLFromParts(host, owner, repo, n), n, nil
 }
 
-// prURLFromParts constructs the canonical PR/MR URL for a provider.
-// GitHub uses /pull/N; GitLab uses /-/merge_requests/N.
+// prURLFromParts constructs the canonical GitHub PR URL.
 func prURLFromParts(host, owner, repo string, number int) string {
-	if providerKey(host) == "github" {
-		return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
-	}
-	return fmt.Sprintf("https://%s/%s/%s/-/merge_requests/%d", host, owner, repo, number)
+	return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
 }
 
 func requireSameRepo(prURL, repoOrigin string) error {
@@ -509,10 +504,6 @@ func requireSameRepo(prURL, repoOrigin string) error {
 	if err != nil {
 		return ErrInvalidPRRef
 	}
-	// Compare provider (derived from host) + host + full namespace. Same
-	// owner/repo name on GitHub and GitLab must not validate, and a
-	// gitlab.com origin must not accept a self-managed GitLab MR (review
-	// finding #6).
 	if !strings.EqualFold(prHost, originHost) {
 		return ErrProjectMismatch
 	}
@@ -543,26 +534,6 @@ func parsePRURL(raw string) (host, owner, name string, number int, err error) {
 			return "", "", "", 0, ErrInvalidPRRef
 		}
 		return host, parts[0], strings.TrimSuffix(parts[1], ".git"), n, nil
-	}
-
-	// GitLab: /owner/repo/-/merge_requests/N → parts[2] == "-", parts[3] == "merge_requests"
-	// Supports nested groups: /group/subgroup/repo/-/merge_requests/N
-	if providerKey(host) == "gitlab" && len(parts) >= 5 && parts[len(parts)-2] == "merge_requests" && parts[len(parts)-3] == "-" {
-		n, parseErr := strconv.Atoi(parts[len(parts)-1])
-		if parseErr != nil || n <= 0 {
-			return "", "", "", 0, ErrInvalidPRRef
-		}
-		// owner = everything before "-"; name = the last segment before "-"
-		repoParts := parts[:len(parts)-3]
-		if len(repoParts) < 2 {
-			return "", "", "", 0, ErrInvalidPRRef
-		}
-		if _, err := domain.ParseRepositoryIdentity("https://" + host + "/" + strings.Join(repoParts, "/")); err != nil {
-			return "", "", "", 0, ErrInvalidPRRef
-		}
-		owner = strings.Join(repoParts[:len(repoParts)-1], "/")
-		name = strings.TrimSuffix(repoParts[len(repoParts)-1], ".git")
-		return host, owner, name, n, nil
 	}
 
 	return "", "", "", 0, ErrInvalidPRRef

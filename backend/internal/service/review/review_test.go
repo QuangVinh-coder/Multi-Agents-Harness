@@ -399,17 +399,17 @@ func TestSubmitCompletesALaunchingRunAndRejectsAFinalOne(t *testing.T) {
 func TestApplyReviewActivitySignalPersistsNativeReviewerSessionID(t *testing.T) {
 	st := &fakeStore{
 		reviewOK: true,
-		review:   domain.Review{ID: "review-1", SessionID: "worker-1", Harness: domain.ReviewerOpenCode, AgentSessionID: "old-native"},
+		review:   domain.Review{ID: "review-1", SessionID: "worker-1", Harness: domain.ReviewerAgy, AgentSessionID: "old-native"},
 	}
 	svc := New(nil, st)
 
 	if err := svc.ApplyReviewActivitySignal(context.Background(), "review-1", ActivitySignal{
 		Event:          "session-start",
-		AgentSessionID: "opencode-native-2",
+		AgentSessionID: "agy-native-2",
 	}); err != nil {
 		t.Fatalf("ApplyReviewActivitySignal: %v", err)
 	}
-	if st.activityUpdates != 1 || st.review.AgentSessionID != "opencode-native-2" {
+	if st.activityUpdates != 1 || st.review.AgentSessionID != "agy-native-2" {
 		t.Fatalf("activity update calls=%d review=%+v", st.activityUpdates, st.review)
 	}
 	if st.review.SessionID != "worker-1" {
@@ -420,7 +420,7 @@ func TestApplyReviewActivitySignalPersistsNativeReviewerSessionID(t *testing.T) 
 func TestApplyReviewActivitySignalPersistsReviewerActivityState(t *testing.T) {
 	st := &fakeStore{
 		reviewOK: true,
-		review:   domain.Review{ID: "review-1", SessionID: "worker-1", Harness: domain.ReviewerOpenCode},
+		review:   domain.Review{ID: "review-1", SessionID: "worker-1", Harness: domain.ReviewerAgy},
 	}
 	svc := New(nil, st)
 
@@ -441,7 +441,7 @@ func TestApplyReviewActivitySignalIgnoresStaleLaunchGeneration(t *testing.T) {
 		review: domain.Review{
 			ID:                    "review-1",
 			SessionID:             "worker-1",
-			Harness:               domain.ReviewerOpenCode,
+			Harness:               domain.ReviewerAgy,
 			ReviewerLaunchID:      "launch-current",
 			ReviewerActivityState: domain.ActivityActive,
 		},
@@ -469,7 +469,7 @@ func TestApplyReviewActivitySignalIgnoresMissingLaunchIDAfterGenerationClaimed(t
 		review: domain.Review{
 			ID:                    "review-1",
 			SessionID:             "worker-1",
-			Harness:               domain.ReviewerOpenCode,
+			Harness:               domain.ReviewerAgy,
 			ReviewerLaunchID:      "launch-current",
 			ReviewerActivityState: domain.ActivityActive,
 			AgentSessionID:        "native-current",

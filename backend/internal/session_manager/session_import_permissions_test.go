@@ -24,7 +24,7 @@ func (l permissionModesLauncher) PermissionModes(_ context.Context, harness doma
 // instead of failing on the project default.
 func TestImportedChatPermissionsFollowTheHarness(t *testing.T) {
 	m := &Manager{chat: permissionModesLauncher{modes: map[domain.AgentHarness][]ports.PermissionMode{
-		domain.HarnessPi:         {ports.PermissionModeBypassPermissions},
+		domain.HarnessAgy:         {ports.PermissionModeBypassPermissions},
 		domain.HarnessClaudeCode: {ports.PermissionModeAuto, ports.PermissionModeBypassPermissions},
 	}}}
 	imported := func(harness domain.AgentHarness) domain.SessionRecord {
@@ -33,18 +33,18 @@ func TestImportedChatPermissionsFollowTheHarness(t *testing.T) {
 		return rec
 	}
 	ctx := context.Background()
-	if got := m.importedChatPermissions(ctx, imported(domain.HarnessPi), ports.PermissionModeAuto); got != ports.PermissionModeBypassPermissions {
+	if got := m.importedChatPermissions(ctx, imported(domain.HarnessAgy), ports.PermissionModeAuto); got != ports.PermissionModeBypassPermissions {
 		t.Fatalf("imported Pi chat permissions = %q, want bypass", got)
 	}
 	if got := m.importedChatPermissions(ctx, imported(domain.HarnessClaudeCode), ports.PermissionModeAuto); got != ports.PermissionModeAuto {
 		t.Fatalf("a mode the harness accepts was replaced: %q", got)
 	}
-	chosen := imported(domain.HarnessPi)
+	chosen := imported(domain.HarnessAgy)
 	chosen.Metadata.Permissions = ports.PermissionModeAuto
 	if got := m.importedChatPermissions(ctx, chosen, ports.PermissionModeAuto); got != ports.PermissionModeAuto {
 		t.Fatalf("a mode the session chose was replaced: %q", got)
 	}
-	if got := m.importedChatPermissions(ctx, domain.SessionRecord{Harness: domain.HarnessPi}, ports.PermissionModeAuto); got != ports.PermissionModeAuto {
+	if got := m.importedChatPermissions(ctx, domain.SessionRecord{Harness: domain.HarnessAgy}, ports.PermissionModeAuto); got != ports.PermissionModeAuto {
 		t.Fatalf("a native session's mode was replaced: %q", got)
 	}
 }

@@ -122,7 +122,7 @@ func TestHookTurnHistoryFactsForwardsOpenCodeAndGrokText(t *testing.T) {
 		{"mistyped payload", "stop", `{"agent_id":7,"last_assistant_message":"child done"}`, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			facts := hookConversationFacts(domain.HarnessOpenCode, tt.event, []byte(tt.payload))
+			facts := hookConversationFacts(domain.HarnessAgy, tt.event, []byte(tt.payload))
 			request, response := facts.TurnUserRequest, facts.FinalAssistantMessage
 			if request != tt.request || response != tt.response {
 				t.Fatalf("got request %q response %q, want %q and %q", request, response, tt.request, tt.response)

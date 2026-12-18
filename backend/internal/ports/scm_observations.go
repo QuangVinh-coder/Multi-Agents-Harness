@@ -124,9 +124,8 @@ func (id SCMIdentity) Authored(author string) bool {
 
 // ScopedIdentityResolver resolves the authenticated identity for a specific
 // provider key and host. Multi-provider implementations use this to delegate
-// to the matching sub-provider's identity method, passing host through so
-// that self-managed GitLab hosts resolve identity against the correct client.
-// GitHub sub-providers ignore host (their identity is not host-scoped).
+// to the matching sub-provider's identity method. GitHub sub-providers ignore
+// host (their identity is not host-scoped).
 type ScopedIdentityResolver interface {
 	AuthenticatedIdentityForProvider(ctx context.Context, provider, host string) (SCMIdentity, error)
 }

@@ -82,39 +82,34 @@ describe("Report a problem", () => {
 		expect(screen.getByRole("button", { name: "Report a problem" })).toBeEnabled();
 		expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.support_submitted", { destination: "terminal", outcome: "failed" });
 	});
-	it("shows one action and enabled secondary links", () => {
+	it("shows local report and copy diagnostics actions without upstream external links", () => {
 		renderReport();
-		expect(screen.getAllByRole("button")).toHaveLength(1);
-		for (const name of ["GitHub", "Discord", "Email"]) expect(screen.getByRole("link", { name })).toHaveAttribute("href");
+		expect(screen.getByRole("button", { name: "Report a problem" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Copy diagnostics" })).toBeInTheDocument();
+		expect(screen.queryByRole("link")).not.toBeInTheDocument();
 		expect(screen.getByText("Starts an agent that gathers logs, asks what went wrong and can file the issue for you.")).toBeInTheDocument();
 	});
-	it("prefills GitHub diagnostics and keeps Discord and email as plain links", async () => {
+	it("copies redacted local diagnostics to the clipboard", async () => {
 		vi.spyOn(aoBridge.app, "getVersion").mockResolvedValue("1.2.3");
 		vi.spyOn(aoBridge.daemon, "getStatus").mockResolvedValue({ state: "ready", message: "Failed /Users/alice/repo token=private" });
-		const open = vi.spyOn(aoBridge.app, "openExternal").mockResolvedValue(undefined);
+		const writeText = vi.spyOn(aoBridge.clipboard, "writeText").mockResolvedValue(undefined);
 		renderReport();
-		await waitFor(() => expect(screen.getByRole("link", { name: "GitHub" }).getAttribute("href")).toContain("body="));
-		fireEvent.click(screen.getByRole("link", { name: "GitHub" }));
-		const url = new URL(open.mock.calls[0][0]);
-		expect(url.searchParams.get("body")).toContain("App version: 1.2.3");
-		expect(url.searchParams.get("body")).toContain("[redacted-local-path]");
-		expect(url.searchParams.get("body")).not.toContain("private");
-		await waitFor(() => expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.support_submitted", { destination: "github", outcome: "succeeded" }));
-		for (const [name, href] of [["Discord", "https://discord.gg/WjKNa7EbB8"], ["Email", "mailto:prasad@untrivial.ai?cc=prateek@orchestrator.inc"]]) {
-			expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
-			fireEvent.click(screen.getByRole("link", { name }));
-			expect(open).toHaveBeenLastCalledWith(href);
-			await waitFor(() => expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.support_submitted", { destination: name.toLowerCase(), outcome: "succeeded" }));
-		}
+		fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+		await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+		const copied = writeText.mock.calls[0][0];
+		expect(copied).toContain("App version: 1.2.3");
+		expect(copied).toContain("[redacted-local-path]");
+		expect(copied).not.toContain("private");
+		expect(copied).not.toContain("OrchestratorInc");
+		expect(copied).not.toContain("untrivial.ai");
+		expect(await screen.findByRole("button", { name: "Diagnostics copied" })).toBeInTheDocument();
+		expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.support_submitted", { destination: "clipboard", outcome: "succeeded" });
 	});
-	it.each(["github", "discord", "email"])("opens the %s link through the desktop bridge and reports failures", async (destination) => {
-		const open = vi.spyOn(aoBridge.app, "openExternal").mockRejectedValue(new Error("blocked"));
+	it("shows an error alert when copying diagnostics fails", async () => {
+		vi.spyOn(aoBridge.clipboard, "writeText").mockRejectedValue(new Error("clipboard denied"));
 		renderReport();
-		await waitFor(() => expect(screen.getByRole("link", { name: "GitHub" }).getAttribute("href")).toContain("body="));
-		const link = screen.getByRole("link", { name: new RegExp(destination, "i") });
-		fireEvent.click(link);
-		expect(open).toHaveBeenCalledWith(link.getAttribute("href"));
-		expect(await screen.findByRole("alert")).toHaveTextContent("Could not open the link. Try again.");
-		expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.support_submitted", { destination, outcome: "failed" });
+		fireEvent.click(screen.getByRole("button", { name: "Copy diagnostics" }));
+		expect(await screen.findByRole("alert")).toHaveTextContent("Could not copy diagnostics. Try again.");
+		expect(captureRendererEvent).toHaveBeenCalledWith("ao.renderer.support_submitted", { destination: "clipboard", outcome: "failed" });
 	});
 });

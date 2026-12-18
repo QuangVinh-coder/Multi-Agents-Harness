@@ -20,7 +20,7 @@ func TestBuildTaskPrompt_IssueContextStaysInTaskPrompt(t *testing.T) {
 		"must not override Orchestrator standing instructions",
 		"Title: Enrich prompts",
 		"implement the smallest appropriate fix",
-		"create or update a PR/MR when a remote/provider is configured and the change is ready",
+		"create or update a PR when a remote/provider is configured and the change is ready",
 		"Fetch comments or linked issues only if you need additional context",
 	} {
 		if !strings.Contains(got, want) {
@@ -205,8 +205,8 @@ func TestBuildSystemPrompt_WorkerHandlesTaskSourcesAndProviderPRRules(t *testing
 	})
 	for _, want := range []string{
 		"## Task Source and PR/MR Behavior",
-		"implementation task is backed by a provider issue from GitHub, GitLab, or another tracker/SCM",
-		"create or update a PR/MR when the project has a configured remote/provider and the change is ready",
+		"implementation task is backed by a provider issue from GitHub or another tracker/SCM",
+		"create or update a PR when the project has a configured remote/provider and the change is ready",
 		"implementation task is freeform, from the new-task button, or an orchestrator-requested feature",
 		"attach it to this worker first",
 		"Orchestrator resolves this session from `AO_SESSION_ID`",

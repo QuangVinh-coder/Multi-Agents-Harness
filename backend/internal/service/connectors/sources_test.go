@@ -74,11 +74,6 @@ func TestNativeNamesReadTheAgentsOwnConfiguration(t *testing.T) {
 	if got := NativeNames(context.Background(), domain.HarnessClaudeCode, "", map[string]string{"CLAUDE_CONFIG_DIR": other}); !got["account-only"] || got["Linear"] {
 		t.Errorf("account folder names = %v", got)
 	}
-	writeSource(t, filepath.Join(home, ".cursor", "mcp.json"), `{"mcpServers": {"Figma": {"url": "https://mcp.figma.com/mcp"}}}`)
-	writeSource(t, filepath.Join(project, ".cursor", "mcp.json"), `{"mcpServers": {"repo-cursor": {"command": "x"}}}`)
-	if got := NativeNames(context.Background(), domain.HarnessCursor, project, nil); !got["figma"] || !got["repo-cursor"] || got["Linear"] {
-		t.Errorf("cursor names = %v", got)
-	}
 }
 
 func TestImportListsCandidatesWithoutValuesAndAddsTheChosenOnes(t *testing.T) {

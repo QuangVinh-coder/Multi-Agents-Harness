@@ -161,9 +161,7 @@ func TestSkillsForAnAgentThatTakesNoFolder(t *testing.T) {
 		return text
 	}
 	for harness, want := range map[domain.AgentHarness][]string{
-		domain.HarnessDroid:  {"from-agents", "from-claude"},
-		domain.HarnessGemini: {"from-claude"},
-		domain.HarnessCursor: nil, // its docs say it reads every folder
+		domain.HarnessAgy: {"from-agents", "from-claude"},
 	} {
 		text := prompt(harness)
 		m.syncSkills(context.Background(), fakeAgent{}, rec.ID, t.TempDir(), nil)
@@ -179,7 +177,7 @@ func TestSkillsForAnAgentThatTakesNoFolder(t *testing.T) {
 		}
 	}
 	m.SetSkillSharingEnabled(func(context.Context) bool { return false })
-	if strings.Contains(prompt(domain.HarnessDroid), "## User skills") {
+	if strings.Contains(prompt(domain.HarnessAgy), "## User skills") {
 		t.Fatal("the prompt mentions skills while the setting is off")
 	}
 	m.SetSkillSharingEnabled(func(context.Context) bool { return true })

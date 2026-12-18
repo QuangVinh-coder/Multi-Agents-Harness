@@ -123,7 +123,7 @@ func TestSwitchTargetWithoutANativeSessionYetRestoresFromTheHandoff(t *testing.T
 		Workspace: &fakeWorkspace{}, Store: store, Messenger: &fakeMessenger{}, Lifecycle: &fakeLCM{store: st},
 		LookPath: func(string) (string, error) { return "/bin/true", nil }})
 	const handoff = "HANDOFF: original task done; the user wants a follow-up"
-	if err := m.SwitchTUIProvider(ctx, rec.ID, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessMuse, HandoffNote: handoff}); err != nil {
+	if err := m.SwitchTUIProvider(ctx, rec.ID, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy, HandoffNote: handoff}); err != nil {
 		t.Fatal(err)
 	}
 	// The target stays alive but reports no native session before it exits.
@@ -228,7 +228,7 @@ func TestForcedTUISwitchInterruptsAWorkingAgent(t *testing.T) {
 		LookPath: func(string) (string, error) { return "/bin/true", nil }})
 
 	var refusal *domain.ProviderSwitchError
-	err := m.SwitchTUIProvider(ctx, rec.ID, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessMuse})
+	err := m.SwitchTUIProvider(ctx, rec.ID, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy})
 	if !errors.As(err, &refusal) || refusal.Kind != domain.ProviderSwitchRefusalBusy {
 		t.Fatalf("plain switch = %v, want a busy refusal", err)
 	}
@@ -236,13 +236,13 @@ func TestForcedTUISwitchInterruptsAWorkingAgent(t *testing.T) {
 	if !errors.As(err, &refusal) || refusal.Kind != domain.ProviderSwitchRefusalAlreadyActive || !errors.Is(err, domain.ErrProviderAlreadyActive) {
 		t.Fatalf("switch to the running agent = %v, want already_active", err)
 	}
-	if err := m.SwitchTUIProvider(ctx, rec.ID, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessMuse, Force: true}); err != nil {
+	if err := m.SwitchTUIProvider(ctx, rec.ID, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy, Force: true}); err != nil {
 		t.Fatalf("forced switch: %v", err)
 	}
 	if len(runtime.interrupts) != 1 {
 		t.Fatalf("interrupts = %v, want the working agent interrupted once", runtime.interrupts)
 	}
-	if got := st.sessions[rec.ID].Harness; got != domain.HarnessMuse {
+	if got := st.sessions[rec.ID].Harness; got != domain.HarnessAgy {
 		t.Fatalf("harness = %q, want the switch target", got)
 	}
 }

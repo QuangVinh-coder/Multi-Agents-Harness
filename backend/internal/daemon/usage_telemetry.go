@@ -286,7 +286,7 @@ func workerPRDetail(projectTelemetryID string, fact sqlitestore.UsagePRFact) map
 	if fact.Harness != "" {
 		payload["harness"] = fact.Harness
 	}
-	if fact.Provider == "github" || fact.Provider == "gitlab" {
+	if fact.Provider == "github" {
 		payload["scm_provider"] = fact.Provider
 	}
 	return payload

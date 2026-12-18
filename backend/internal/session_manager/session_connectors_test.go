@@ -46,9 +46,6 @@ func TestSessionMCPServersAddConnectorsAfterTheAOServer(t *testing.T) {
 	if asked.SessionID != "mer-1" || asked.ProjectID != "p1" || asked.Harness != domain.HarnessClaudeCode || asked.Workspace != "/work" {
 		t.Fatalf("asked = %+v", asked)
 	}
-	if got := m.sessionMCPServers(context.Background(), domain.HarnessUnreal, "p1", "/work", env); got != nil {
-		t.Fatalf("unreal agent got tool servers: %+v", got)
-	}
 	if got := m.sessionMCPServers(context.Background(), domain.HarnessCodex, "p1", "/work", nil); len(got) != 1 {
 		t.Fatalf("a session with no ID got connectors: %+v", got)
 	}
@@ -94,7 +91,7 @@ func TestTerminalConnectorsGoAfterTheAgentBinary(t *testing.T) {
 	if env["AO_CONNECTOR_TOKEN"] != "t-1" || agent.token != "t-1" || agent.file != file || len(agent.servers) != 1 || agent.servers[0].Name != "linear" {
 		t.Fatalf("env = %v, agent = %+v", env, agent)
 	}
-	if got := m.terminalConnectors(ctx, &recordingAgent{}, domain.HarnessAider, "mer-1", "p1", "/work", argv, env); !slices.Equal(got, argv) {
+	if got := m.terminalConnectors(ctx, &recordingAgent{}, domain.HarnessAgy, "mer-1", "p1", "/work", argv, env); !slices.Equal(got, argv) {
 		t.Fatalf("an agent without connector arguments: argv = %v", got)
 	}
 }
@@ -113,7 +110,7 @@ func TestASessionGetsNoConnectorsWhenTheDaemonCannotStartItsHelper(t *testing.T)
 			{Name: "paper", Type: "stdio", URL: "http://127.0.0.1:1/mcp/s/mer-1/connectors/paper/launch", Headers: map[string]string{"Authorization": "Bearer t"}},
 		}
 	})
-	if got := m.connectorServers(context.Background(), domain.HarnessCursor, "p1", "/work", map[string]string{EnvSessionID: "mer-1"}); len(got) != 0 {
+	if got := m.connectorServers(context.Background(), domain.HarnessAgy, "p1", "/work", map[string]string{EnvSessionID: "mer-1"}); len(got) != 0 {
 		t.Fatalf("connectors without the helper = %+v", got)
 	}
 }

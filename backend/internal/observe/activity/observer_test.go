@@ -9,18 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/aider"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/cline"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/continueagent"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/crush"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hermes"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/kimi"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/kiro"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/memcode"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/minimaxcode"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/muse"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -77,7 +67,7 @@ func (a *pollingResolverAgent) ResolveNativeSessionID(_ context.Context, cfg por
 // observer passes the session's runtime environment from the session manager.
 func TestPollResolvesNativeIdentityInTheSessionEnvironment(t *testing.T) {
 	now := time.Unix(500, 0).UTC()
-	session := activeSession(now, domain.HarnessCodewhale)
+	session := activeSession(now, domain.HarnessAgy)
 	agent := &pollingResolverAgent{state: domain.ActivityIdle, resolvedID: "native-id"}
 	sink := &fakeSink{}
 	observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, &fakeRuntime{}, fakeAgents{session.Harness: agent}, Config{DataDir: t.TempDir(), Clock: func() time.Time { return now }, Logger: testLogger()})
@@ -107,7 +97,7 @@ func TestPollResolvesNativeIdentityInTheSessionEnvironment(t *testing.T) {
 
 func TestPollOnlyResolvesOrdinaryNativeIdentityOnStateChange(t *testing.T) {
 	now := time.Unix(500, 0).UTC()
-	session := activeSession(now, domain.HarnessCodewhale)
+	session := activeSession(now, domain.HarnessAgy)
 	agent := &pollingResolverAgent{state: domain.ActivityActive, resolvedID: "native-id"}
 	sink := &fakeSink{}
 	observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, &fakeRuntime{}, fakeAgents{session.Harness: agent}, Config{DataDir: t.TempDir(), Clock: func() time.Time { return now }, Logger: testLogger()})
@@ -143,7 +133,7 @@ func TestPollReconcilesActivityWhenNativeIdentityResolutionFails(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			now := time.Unix(500, 0).UTC()
-			session := activeSession(now, domain.HarnessHermes)
+			session := activeSession(now, domain.HarnessAgy)
 			session.Activity.State = tt.current
 			session.Metadata.AgentSessionID = "previous-native-id"
 			agent := &pollingResolverAgent{
@@ -256,53 +246,11 @@ func TestPollKeepsGenuineLongCodexTurnActive(t *testing.T) {
 	}
 }
 
-func TestPollContinuouslyReconcilesMuse(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	tests := []struct {
-		name    string
-		current domain.ActivityState
-		output  string
-		want    domain.ActivityState
-		event   string
-	}{
-		{"fresh active to waiting", domain.ActivityActive, "◆ Request user input AO Muse Fix  1m 02s)\n", domain.ActivityWaitingInput, "terminal-waiting-input"},
-		{"waiting to active", domain.ActivityWaitingInput, "◇ Finishing up (25s · esc to interrupt)\n", domain.ActivityActive, "terminal-active"},
-		{"idle to waiting", domain.ActivityIdle, "Enter to select · ↑/↓ to move · Tab for an optional note · Esc to interrupt\n", domain.ActivityWaitingInput, "terminal-waiting-input"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			session := activeSession(now, domain.HarnessMuse)
-			session.Activity = domain.Activity{State: tt.current, LastActivityAt: now.Add(-time.Second)}
-			session.UpdatedAt = now.Add(-time.Second)
-			sink := &fakeSink{}
-			observer := New(
-				fakeSessions{rows: []domain.SessionRecord{session}},
-				sink,
-				&fakeRuntime{output: tt.output},
-				fakeAgents{domain.HarnessMuse: muse.New()},
-				Config{Clock: func() time.Time { return now }, Logger: testLogger()},
-			)
-
-			if err := observer.Poll(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if len(sink.signals) != 1 || sink.signals[0].State != tt.want || sink.signals[0].Event != tt.event {
-				t.Fatalf("unexpected reconciliation: %+v", sink.signals)
-			}
-		})
-	}
-}
-
 func TestPollPreservesHookBlockedContinuousDetectors(t *testing.T) {
 	for _, tt := range []struct {
 		harness domain.AgentHarness
 		agent   ports.Agent
 	}{
-		{domain.HarnessAider, aider.New()},
-		{domain.HarnessCline, cline.New()},
-		{domain.HarnessContinue, continueagent.New()},
-		{domain.HarnessKiro, kiro.New()},
-		{domain.HarnessMuse, muse.New()},
 		{domain.HarnessFake, unrenderedWaitingAgent{}},
 	} {
 		t.Run(string(tt.harness), func(t *testing.T) {
@@ -317,39 +265,6 @@ func TestPollPreservesHookBlockedContinuousDetectors(t *testing.T) {
 			}
 			if runtime.calls != 0 || len(sink.signals) != 0 {
 				t.Fatalf("hook-owned block was sampled or reconciled: output calls=%d signals=%+v", runtime.calls, sink.signals)
-			}
-		})
-	}
-}
-
-func TestPollReconcilesWaitingCrushAfterUserResponds(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		output string
-		want   domain.ActivityState
-	}{
-		{name: "resumed active", output: "> Working!\n", want: domain.ActivityActive},
-		{name: "resumed idle", output: "> Ready?\n", want: domain.ActivityIdle},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			now := time.Unix(500, 0).UTC()
-			session := activeSession(now, domain.HarnessCrush)
-			session.Activity = domain.Activity{State: domain.ActivityWaitingInput, LastActivityAt: now.Add(-time.Second)}
-			session.UpdatedAt = now.Add(-time.Second)
-			sink := &fakeSink{}
-			observer := New(
-				fakeSessions{rows: []domain.SessionRecord{session}},
-				sink,
-				&fakeRuntime{output: tt.output},
-				fakeAgents{domain.HarnessCrush: crush.New()},
-				Config{Clock: func() time.Time { return now }, Logger: testLogger()},
-			)
-
-			if err := observer.Poll(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if len(sink.signals) != 1 || sink.signals[0].State != tt.want {
-				t.Fatalf("unexpected reconciliation: %+v", sink.signals)
 			}
 		})
 	}
@@ -628,10 +543,10 @@ func (renderedWaitingAgent) RequiresRenderedActivity() bool           { return t
 
 func TestRenderedModalResolutionKeepsBoundaryEvent(t *testing.T) {
 	now := time.Unix(500, 0).UTC()
-	rec := activeSession(now, domain.HarnessHermes)
+	rec := activeSession(now, domain.HarnessAgy)
 	rec.Activity.State = domain.ActivityBlocked
 	sink := &fakeSink{}
-	observer := New(fakeSessions{rows: []domain.SessionRecord{rec}}, sink, &renderedRuntime{}, fakeAgents{domain.HarnessHermes: renderedWaitingAgent{}}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
+	observer := New(fakeSessions{rows: []domain.SessionRecord{rec}}, sink, &renderedRuntime{}, fakeAgents{domain.HarnessAgy: renderedWaitingAgent{}}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
 	if err := observer.Poll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -643,207 +558,7 @@ func TestRenderedModalResolutionKeepsBoundaryEvent(t *testing.T) {
 func (r *renderedRuntime) GetStyledOutput(context.Context, ports.RuntimeHandle, int) (string, error) {
 	return r.rendered, r.renderedErr
 }
-func TestRenderedAdapterNeverUsesOldRingComposer(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	rec := activeSession(now, domain.HarnessHermes)
-	sink := &fakeSink{}
-	runtime := &renderedRuntime{fakeRuntime: fakeRuntime{output: "❯ \n"}, renderedErr: errors.New("surface unavailable")}
-	observer := New(fakeSessions{rows: []domain.SessionRecord{rec}}, sink, runtime, fakeAgents{domain.HarnessHermes: hermes.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(sink.signals) != 0 || runtime.calls != 0 {
-		t.Fatal("fell back to stale output ring")
-	}
-	runtime.renderedErr = nil
-	runtime.rendered = "Confirm: Allow this command?\n[1] Allow once"
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(sink.signals) != 0 {
-		t.Fatalf("quoted modal text emitted activity: %+v", sink.signals)
-	}
-	runtime.rendered += "\n⚠ ❯"
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(sink.signals) != 1 || sink.signals[0].State != domain.ActivityBlocked {
-		t.Fatalf("signals=%+v", sink.signals)
-	}
-	rec.Activity.State = domain.ActivityBlocked
-	observer.sessions = fakeSessions{rows: []domain.SessionRecord{rec}}
-	runtime.rendered = "────────────────────────────────────────\n❯ \n────────────────────────────────────────"
-	sink.signals = nil
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(sink.signals) != 1 || sink.signals[0].State != domain.ActivityIdle || sink.signals[0].Event != "permission-resolved" {
-		t.Fatalf("blocked recovery=%+v", sink.signals)
-	}
-}
 
-type renderedMemcodeRuntime struct {
-	*fakeRuntime
-	rendered    string
-	styledCalls int
-}
-
-func (r *renderedMemcodeRuntime) GetStyledOutput(context.Context, ports.RuntimeHandle, int) (string, error) {
-	r.styledCalls++
-	return r.rendered, r.err
-}
-
-func TestMemcodeDecisionObservationBlocksAndResolvesOnlyOnCurrentChrome(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	card := "Do you want to proceed?\n❯ 1. Yes\n→  Ask memcode…   ·   $ = shell\nmemcode · model · ask"
-	idle := "○ idle\n→  Ask memcode…   ·   $ = shell\nmemcode · model · ask"
-	for _, tc := range []struct {
-		name    string
-		current domain.ActivityState
-		output  string
-		want    domain.ActivityState
-		event   string
-	}{{"approval", domain.ActivityActive, card, domain.ActivityBlocked, "terminal-blocked"}, {"resolved", domain.ActivityBlocked, idle, domain.ActivityIdle, "permission-resolved"}, {"still blocked", domain.ActivityBlocked, card, "", ""}, {"unknown cannot resolve", domain.ActivityBlocked, "loading", "", ""}} {
-		t.Run(tc.name, func(t *testing.T) {
-			session := activeSession(now, domain.HarnessMemcode)
-			session.Activity.State = tc.current
-			sink := &fakeSink{}
-			observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, &renderedMemcodeRuntime{fakeRuntime: &fakeRuntime{output: "stale raw history"}, rendered: tc.output}, fakeAgents{domain.HarnessMemcode: memcode.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-			if err := observer.Poll(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if tc.want == "" {
-				if len(sink.signals) != 0 {
-					t.Fatal(sink.signals)
-				}
-				return
-			}
-			if len(sink.signals) != 1 || sink.signals[0].State != tc.want || sink.signals[0].Event != tc.event || sink.signals[0].LaunchID != "launch-1" {
-				t.Fatal(sink.signals)
-			}
-		})
-	}
-}
-
-func TestMemcodeObservationUsesCurrentRenderedScreen(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	session := activeSession(now, domain.HarnessMemcode)
-	sink := &fakeSink{}
-	rt := &renderedMemcodeRuntime{fakeRuntime: &fakeRuntime{output: "⠋ Thinking… (1s · esc to interrupt)"}, rendered: "○ idle\n→  Ask memcode…   ·   $ = shell\nmemcode · model · ask"}
-	observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, rt, fakeAgents{domain.HarnessMemcode: memcode.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if rt.calls != 0 || rt.styledCalls != 1 || len(sink.signals) != 1 || sink.signals[0].State != domain.ActivityIdle {
-		t.Fatal(rt.calls, rt.styledCalls, sink.signals)
-	}
-	rawSink := &fakeSink{}
-	observer = New(fakeSessions{rows: []domain.SessionRecord{session}}, rawSink, &fakeRuntime{output: rt.rendered}, fakeAgents{domain.HarnessMemcode: memcode.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(rawSink.signals) != 1 || rawSink.signals[0].State != domain.ActivityIdle {
-		t.Fatal("raw output fallback did not detect current chrome", rawSink.signals)
-	}
-}
-
-// kimiComposer is the bottom of a Kimi Code 2.4 screen: the composer box,
-// which stays on screen while a turn runs, and the footer.
-const kimiComposer = " ╭──────────────────────────╮\n" +
-	" │ >                        │\n" +
-	" ╰──────────────────────────╯\n" +
-	" kimi-for-coding  ~/project\n" +
-	"                 context: 1% (266/128k)\n"
-
-// A Kimi turn whose end hook never reached AO stays active until the
-// rendered screen proves Kimi is back at its composer. The raw ring still
-// holds the last spinner redraw, so it must not be read.
-func TestPollReconcilesStaleKimiFromRenderedScreen(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	session := activeSession(now, domain.HarnessKimi)
-	sink := &fakeSink{}
-	rt := &renderedMemcodeRuntime{
-		fakeRuntime: &fakeRuntime{output: "\x1b[2K\x1b[1G  ⠧ Working… · Tip: @: mention files"},
-		rendered: " ❯ fix the importer\n" +
-			"   Error: [provider.auth_error] 401 The API Key appears to be invalid or may have expired.\n" + kimiComposer,
-	}
-	observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, rt,
-		fakeAgents{domain.HarnessKimi: kimi.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-	if err := observer.Poll(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if rt.calls != 0 || rt.styledCalls != 1 {
-		t.Fatalf("output reads raw=%d styled=%d, want only the rendered screen", rt.calls, rt.styledCalls)
-	}
-	if len(sink.signals) != 1 || sink.signals[0].State != domain.ActivityIdle || sink.signals[0].Event != "terminal-idle" {
-		t.Fatalf("signals = %+v, want one terminal-idle", sink.signals)
-	}
-}
-
-type fakeRechecks map[domain.SessionID]bool
-
-func (f fakeRechecks) TerminalActivityRecheckDue(id domain.SessionID, _ time.Time) bool { return f[id] }
-
-// A Kimi StopFailure taken for a child's may have been the parent's own. The
-// screen settles it before the session goes stale, but only when asked.
-func TestPollRechecksFreshKimiActivityOnlyWhenAsked(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	for name, tc := range map[string]struct {
-		due         bool
-		wantSignals int
-	}{
-		"asked":     {due: true, wantSignals: 1},
-		"not asked": {due: false, wantSignals: 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			session := activeSession(now, domain.HarnessKimi)
-			session.Activity.LastActivityAt = now.Add(-10 * time.Second)
-			sink := &fakeSink{}
-			rt := &renderedMemcodeRuntime{fakeRuntime: &fakeRuntime{}, rendered: " ● Done.\n" + kimiComposer}
-			observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, rt,
-				fakeAgents{domain.HarnessKimi: kimi.New()}, Config{
-					Clock: func() time.Time { return now }, Logger: testLogger(),
-					Rechecks: fakeRechecks{session.ID: tc.due},
-				})
-			if err := observer.Poll(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if len(sink.signals) != tc.wantSignals {
-				t.Fatalf("signals = %+v, want %d", sink.signals, tc.wantSignals)
-			}
-			if tc.wantSignals == 1 && (sink.signals[0].State != domain.ActivityIdle || sink.signals[0].Event != "terminal-idle") {
-				t.Fatalf("signal = %+v, want terminal-idle", sink.signals[0])
-			}
-			if !tc.due && rt.styledCalls != 0 {
-				t.Fatalf("read the screen %d times without a recheck", rt.styledCalls)
-			}
-		})
-	}
-}
-
-func TestPollKeepsGenuineLongKimiTurnActive(t *testing.T) {
-	now := time.Unix(500, 0).UTC()
-	for name, activity := range map[string]string{
-		"streaming":    "  ⠧ Working… · Tip: ctrl-s to add guidance without waiting for the turn to finish\n",
-		"running tool": " ● Running a command · $ go test ./...\n  🌒 · Tip: @: mention files\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			sink := &fakeSink{}
-			rt := &renderedMemcodeRuntime{fakeRuntime: &fakeRuntime{}, rendered: activity + kimiComposer}
-			observer := New(fakeSessions{rows: []domain.SessionRecord{activeSession(now, domain.HarnessKimi)}}, sink, rt,
-				fakeAgents{domain.HarnessKimi: kimi.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-			if err := observer.Poll(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if len(sink.signals) != 0 {
-				t.Fatalf("long active turn emitted reconciliation: %+v", sink.signals)
-			}
-		})
-	}
-}
-
-// raw Tail excludes MiniMax's non-newline-terminated footer; the rendered
-// snapshot includes it and contains only the current composer.
 type styledRuntime struct {
 	fakeRuntime
 	surface      string
@@ -894,51 +609,13 @@ func TestPollRetainsClaudeAndCodexReconciliationOnOlderHosts(t *testing.T) {
 	}
 }
 
-func TestPollUsesCurrentMiniMaxSurface(t *testing.T) {
-	const draft = "Stopped · message restored to the Composer.\n───\n› cancelled request\n───\n"
-	const footer = "workspace │ Auto │ ✦ glm-5.3-flash"
-	for _, tt := range []struct {
-		name, raw, surface string
-		err                error
-		want               domain.ActivityState
-	}{
-		{name: "non-newline footer", raw: draft, surface: draft + footer, want: domain.ActivityIdle},
-		{name: "current active beats raw stopped", raw: draft + footer, surface: "Loading · Esc stop\n───\n› draft\n───\n" + footer},
-		{name: "unknown surface does not use old raw", raw: draft + footer, surface: "unknown screen"},
-		{name: "capture error does not use old raw", raw: draft + footer, err: errors.New("capture failed")},
-		{name: "old host does not use old raw", raw: draft + footer, err: ports.ErrStyledTerminalOutputUnavailable},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			now := time.Unix(500, 0).UTC()
-			session := activeSession(now, domain.HarnessMiniMaxCode)
-			session.Activity.LastActivityAt = now.Add(-time.Second)
-			sink := &fakeSink{}
-			runtime := &styledRuntime{fakeRuntime: fakeRuntime{output: tt.raw}, surface: tt.surface, surfaceErr: tt.err}
-			observer := New(fakeSessions{rows: []domain.SessionRecord{session}}, sink, runtime, fakeAgents{domain.HarnessMiniMaxCode: minimaxcode.New()}, Config{Clock: func() time.Time { return now }, Logger: testLogger()})
-			if err := observer.Poll(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			if tt.want == "" {
-				if len(sink.signals) != 0 {
-					t.Fatalf("unproven surface changed activity: %+v", sink.signals)
-				}
-			} else if len(sink.signals) != 1 || sink.signals[0].State != tt.want {
-				t.Fatalf("signals=%+v want %s", sink.signals, tt.want)
-			}
-			if runtime.calls != 0 || runtime.surfaceCalls != 1 {
-				t.Fatalf("raw calls=%d surface calls=%d", runtime.calls, runtime.surfaceCalls)
-			}
-		})
-	}
-}
-
 // The daemon starts the observer before the session manager exists. Polling
 // waits for StartAfter, which the daemon closes only after installing the
 // session environment: a state change read earlier would resolve its native
 // identity without it, and a steady session is not looked up again.
 func TestStartWaitsForTheSessionEnvironment(t *testing.T) {
 	now := time.Unix(500, 0).UTC()
-	session := activeSession(now, domain.HarnessCodewhale)
+	session := activeSession(now, domain.HarnessAgy)
 	agent := &pollingResolverAgent{state: domain.ActivityIdle, resolvedID: "native-id"}
 	applied := make(chan struct{}, 1)
 	sink := &fakeSink{applied: func() {
@@ -975,7 +652,7 @@ func TestStartWaitsForTheSessionEnvironment(t *testing.T) {
 
 func TestStartWithoutStartAfterPollsAtOnce(t *testing.T) {
 	now := time.Unix(500, 0).UTC()
-	session := activeSession(now, domain.HarnessCodewhale)
+	session := activeSession(now, domain.HarnessAgy)
 	agent := &pollingResolverAgent{state: domain.ActivityIdle, resolvedID: "native-id"}
 	applied := make(chan struct{}, 1)
 	sink := &fakeSink{applied: func() {

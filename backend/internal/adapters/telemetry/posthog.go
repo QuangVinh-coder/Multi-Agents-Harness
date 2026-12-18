@@ -1,13 +1,10 @@
 package telemetry
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -541,11 +538,10 @@ type postHogClient interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
-// PostHogSink exports allowlisted telemetry events to PostHog.
+// PostHogSink retains local telemetry identity and property derivation while
+// keeping outbound PostHog HTTP upload disabled (zero-network no-op).
 type PostHogSink struct {
 	officialBuild    bool
-	apiKey           string
-	host             string
 	defaultAgent     string
 	tenure           *tenureTracker
 	lifetimeSessions func(context.Context) (int64, error)
@@ -564,28 +560,15 @@ type PostHogSink struct {
 	// ident carries the opt-out switch and the signed-in user attributes. Nil
 	// (zero-value sinks in tests) behaves as anonymous and opted in.
 	ident *Identity
-	// setKey is the last identity whose person `$set` send succeeded, so
-	// it goes out once per identity change rather than on every event. See
-	// properties().
+	// setKey tracks the last identity whose person `$set` was processed.
 	setMu  sync.Mutex
 	setKey string
-	// appVersion stamps app_version/ao_version on every exported event. Empty
-	// leaves the properties off entirely rather than reporting a misleading
-	// "unknown" that would show up as a real version in release breakdowns.
+	// appVersion stamps app_version/ao_version on derived properties.
 	appVersion string
-	client     postHogClient
 	log        *slog.Logger
-	ch         chan queuedPostHogEvent
-	wg         sync.WaitGroup
 	closeOnce  sync.Once
 	queueMu    sync.RWMutex
 	closed     bool
-	// ctx bounds every in-flight send and its retry backoff. Close cancels it
-	// when the caller's shutdown context is done, so pending retry work stops
-	// promptly instead of outliving shutdown on an uncancellable sleep or a
-	// long HTTP timeout.
-	ctx    context.Context
-	cancel context.CancelFunc
 }
 
 type queuedPostHogEvent struct {
@@ -598,43 +581,32 @@ func (s *PostHogSink) SetLifetimeSessions(read func(context.Context) (int64, err
 	s.lifetimeSessions = read
 }
 
-// NewPostHogSink starts a buffered PostHog exporter with a stable install ID.
-func NewPostHogSink(dataDir, apiKey, host, appVersion, defaultAgent string, client postHogClient, log *slog.Logger) (*PostHogSink, error) {
+// NewPostHogSink constructs a local-only telemetry sink with a stable install ID.
+// Outbound PostHog HTTP uploads are permanently disabled in Multi-Agents-Harness.
+func NewPostHogSink(dataDir, apiKey, host, appVersion, defaultAgent string, _ postHogClient, log *slog.Logger) (*PostHogSink, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return nil, fmt.Errorf("posthog api key is required")
 	}
 	if strings.TrimSpace(host) == "" {
 		return nil, fmt.Errorf("posthog host is required")
 	}
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
 	ident, err := NewIdentity(dataDir)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	s := &PostHogSink{
 		officialBuild: OfficialBuild,
-		apiKey:        apiKey,
-		host:          strings.TrimRight(host, "/"),
 		ident:         ident,
 		defaultAgent:  safeAgentSlug(defaultAgent),
 		tenure:        newTenureTracker(dataDir, time.Now),
 		env:           detectStaticEnvironment(),
 		install:       newInstallContext("", time.Now),
-		client:        client,
 		log:           telemetryLogger(log),
 		appVersion:    strings.TrimSpace(appVersion),
-		ch:            make(chan queuedPostHogEvent, postHogBufferSize),
-		ctx:           ctx,
-		cancel:        cancel,
 	}
 	s.machine.load(s.env.isContainer, readMachineID)
 	s.experimentCohort, s.hasExperimentCohort = loadOrAssignExperimentCohort(dataDir)
 	s.firstAppVersion = loadOrRecordFirstVersion(dataDir, s.appVersion, time.Now())
-	s.wg.Add(1)
-	go s.loop()
 	return s, nil
 }
 
@@ -663,75 +635,21 @@ func (s *PostHogSink) Identity() *Identity { return s.ident }
 // suppressed reports an opt-out or an unpersistable identity: nothing is exported.
 func (s *PostHogSink) suppressed() bool { return s.ident != nil && s.ident.ExportSuppressed() }
 
-// Emit enqueues an event for best-effort export. An opted-out install exports
-// nothing, so the stream stops the moment the user flips the switch.
-func (s *PostHogSink) Emit(ctx context.Context, ev ports.TelemetryEvent) {
-	if s.suppressed() {
-		return
-	}
+// Emit is a zero-network no-op: outbound PostHog uploads are disabled.
+func (s *PostHogSink) Emit(_ context.Context, _ ports.TelemetryEvent) {
 	s.queueMu.RLock()
-	if s.closed {
-		s.queueMu.RUnlock()
-		return
-	}
-	entry := queuedPostHogEvent{event: ev, lifetimeSessions: s.snapshotLifetimeSessions(ctx)}
-	queued := false
-	if strings.HasPrefix(ev.Name, "ao.usage.") || ev.Name == "ao.prs.closed" {
-		// Usage summaries have already been reserved in SQLite. Wait for queue
-		// capacity so a burst cannot discard them behind the caller's back.
-		select {
-		case s.ch <- entry:
-			queued = true
-		case <-ctx.Done():
-		}
-	} else {
-		select {
-		case s.ch <- entry:
-			queued = true
-		default:
-		}
-	}
+	_ = s.closed
 	s.queueMu.RUnlock()
-	if !queued {
-		if ctx.Err() != nil {
-			return
-		}
-		s.log.Warn("telemetry posthog sink buffer full; dropping event", "name", ev.Name, "source", ev.Source)
-	}
 }
 
-// Close drains the exporter until completion or context cancellation.
-func (s *PostHogSink) Close(ctx context.Context) error {
+// Close marks the sink closed without performing any network activity.
+func (s *PostHogSink) Close(_ context.Context) error {
 	s.closeOnce.Do(func() {
 		s.queueMu.Lock()
 		s.closed = true
-		close(s.ch)
 		s.queueMu.Unlock()
 	})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		s.wg.Wait()
-	}()
-	select {
-	case <-ctx.Done():
-		// The caller's shutdown deadline elapsed: cancel in-flight sends and
-		// their retry backoff so the drain goroutine exits promptly rather than
-		// blocking on a sleep or a long HTTP timeout.
-		s.cancel()
-		<-done
-		return ctx.Err()
-	case <-done:
-		s.cancel()
-		return nil
-	}
-}
-
-func (s *PostHogSink) loop() {
-	defer s.wg.Done()
-	for entry := range s.ch {
-		s.sendQueued(s.ctx, entry)
-	}
+	return nil
 }
 
 func (s *PostHogSink) snapshotLifetimeSessions(ctx context.Context) *int64 {
@@ -745,114 +663,12 @@ func (s *PostHogSink) snapshotLifetimeSessions(ctx context.Context) *int64 {
 	return &count
 }
 
-// Bounded retry for a single event. A dropped send is a permanent gap,
-// because the upstream reservoir has already marked this event's dedup slot
-// (ao.app.active per UTC day, ao.cli.invoked per command/day) spent before it
-// ever reached this sink, so there is no second attempt from the caller. Only
-// failed sends are retried, so a healthy path still makes exactly one request
-// per event and adds no billable volume. A sustained outage gives up after
-// postHogSendMaxAttempts rather than blocking the drain goroutine forever.
-const (
-	postHogSendMaxAttempts = 2
-	postHogSendRetryDelay  = 200 * time.Millisecond
-)
-
 func (s *PostHogSink) send(ctx context.Context, ev ports.TelemetryEvent) {
 	s.sendQueued(ctx, queuedPostHogEvent{event: ev, lifetimeSessions: s.snapshotLifetimeSessions(ctx)})
 }
 
-func (s *PostHogSink) sendQueued(ctx context.Context, entry queuedPostHogEvent) {
-	ev := entry.event
-	eventName := ev.Name
-	// A stable per-event UUID, reused across every attempt, is PostHog's
-	// idempotency key. A transport error only means AO received no response;
-	// PostHog may already have ingested the first attempt, so without a shared
-	// UUID a retry would land as a duplicate (inflating counts and the billed
-	// volume, breaking the "retries add no volume" guarantee). PostHog dedupes
-	// events that carry the same uuid.
-	eventUUID := uuid.NewString()
-	props := s.propertiesWithCount(ev, entry.lifetimeSessions)
-	// A signed-in install reports as the AO Cloud user, so its events never
-	// depend on which account the anonymous install ID was once merged into.
-	// Signed out, the current anonymous install ID is used.
-	cloudUserID, _ := props["ao_cloud_user_id"].(string)
-	identity := ports.TelemetryIdentity{CloudUserID: cloudUserID}
-	if s.ident != nil {
-		identity.InstallID = s.ident.InstallID()
-		identity.AnonymousID = s.ident.AnonymousID()
-	}
-	distinctID := identity.DistinctID()
-	body := map[string]any{
-		"api_key":     s.apiKey,
-		"event":       eventName,
-		"distinct_id": distinctID,
-		"uuid":        eventUUID,
-		"properties":  props,
-		"timestamp":   ev.OccurredAt.UTC().Format(time.RFC3339Nano),
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		s.log.Warn("telemetry posthog payload marshal failed", "name", ev.Name, "error", err)
-		return
-	}
-
-	for attempt := 1; attempt <= postHogSendMaxAttempts; attempt++ {
-		// The payload is already built, so a retry after a failed first attempt
-		// must honor an opt-out that landed during the request or the backoff.
-		if s.suppressed() {
-			return
-		}
-		retryable, err := s.sendOnce(ctx, payload)
-		if err == nil {
-			if _, hasSet := props["$set"]; hasSet {
-				actor, _ := props["github_actor"].(string)
-				uid, _ := props["ao_cloud_user_id"].(string)
-				s.setMu.Lock()
-				s.setKey = personSetKey(actor, uid)
-				s.setMu.Unlock()
-			}
-			return
-		}
-		if !retryable || attempt == postHogSendMaxAttempts {
-			s.log.Warn("telemetry posthog export failed", "name", ev.Name, "attempts", attempt, "error", err)
-			return
-		}
-		// Cancellable backoff: shutdown must be able to stop pending retry work
-		// instead of waiting out the full delay.
-		timer := time.NewTimer(postHogSendRetryDelay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
-}
-
-// sendOnce posts a single capture attempt. retryable is true only for
-// transient failures a retry might clear (connection errors, HTTP 429, and
-// 5xx); a permanent rejection (any other non-2xx, e.g. a 4xx auth/shape error)
-// returns retryable=false so a retry does not waste a call that will fail
-// identically.
-func (s *PostHogSink) sendOnce(ctx context.Context, payload []byte) (retryable bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.host+"/capture/", bytes.NewReader(payload))
-	if err != nil {
-		return false, fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return true, fmt.Errorf("do request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return false, nil
-	}
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	rejected := fmt.Errorf("rejected status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(b)))
-	return resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500, rejected
-}
+// sendQueued is a zero-network no-op: outbound PostHog uploads are disabled.
+func (s *PostHogSink) sendQueued(_ context.Context, _ queuedPostHogEvent) {}
 
 func (s *PostHogSink) properties(ev ports.TelemetryEvent) map[string]any {
 	return s.propertiesWithCount(ev, s.snapshotLifetimeSessions(context.Background()))

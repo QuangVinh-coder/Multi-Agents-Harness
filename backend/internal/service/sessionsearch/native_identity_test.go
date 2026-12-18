@@ -2,7 +2,6 @@ package sessionsearch_test
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,63 +244,6 @@ func TestRenamedNativeSessionIsFoundByItsNewName(t *testing.T) {
 	}
 }
 
-// Found in review: OpenCode sessions were matched on their directory alone, so
-// two AO sessions in one workspace both indexed the newest provider session.
-// Each reads the provider session it recorded.
-func TestOpenCodeSessionsSharingADirectoryReadTheirOwnHistory(t *testing.T) {
-	ctx := context.Background()
-	dataHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dataHome, "opencode"), 0o750); err != nil {
-		t.Fatalf("mkdir opencode dir: %v", err)
-	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dataHome, "opencode", "opencode.db"))
-	if err != nil {
-		t.Fatalf("open fixture database: %v", err)
-	}
-	for _, statement := range []string{
-		`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT NOT NULL, directory TEXT,
-			time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)`,
-		`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-			type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
-			time_updated INTEGER NOT NULL, data TEXT NOT NULL)`,
-		`INSERT INTO session VALUES ('oc-older', 'Older', '/tmp/proj', 1, 1), ('oc-newer', 'Newer', '/tmp/proj', 2, 2)`,
-		`INSERT INTO session_message VALUES
-			('m1', 'oc-older', 'user', 1, 1, 1, '{"text":"zzalpha only in the older session"}'),
-			('m2', 'oc-newer', 'user', 1, 2, 2, '{"text":"zzbravo only in the newer session"}')`,
-	} {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("seed opencode: %v", err)
-		}
-	}
-	_ = db.Close()
-
-	f := newFixture(t, sessionsearch.TranscriptRoots{OpenCodeData: dataHome})
-	seedTUIProject(t, f.store, "proj")
-	ids := map[string]string{}
-	for _, native := range []string{"oc-older", "oc-newer"} {
-		session, err := f.store.CreateSession(ctx, domain.SessionRecord{
-			ID: domain.SessionID("sess-" + native), ProjectID: "proj", Kind: domain.KindWorker,
-			Harness: domain.HarnessOpenCode, Mode: domain.SessionModeTUI,
-			Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: testNow},
-			Metadata:  domain.SessionMetadata{WorkspacePath: "/tmp/proj", AgentSessionID: native},
-			CreatedAt: testNow, UpdatedAt: testNow,
-		})
-		if err != nil {
-			t.Fatalf("CreateSession: %v", err)
-		}
-		ids[native] = string(session.ID)
-	}
-	if _, err := f.svc.IndexAll(ctx); err != nil {
-		t.Fatalf("IndexAll: %v", err)
-	}
-	for word, native := range map[string]string{"zzalpha": "oc-older", "zzbravo": "oc-newer"} {
-		got := search(t, f.svc, word).Results
-		if len(got) != 1 || got[0].SessionID != ids[native] {
-			t.Fatalf("%s = %s, want only %s", word, describe(got), ids[native])
-		}
-	}
-}
-
 // Found in review: a cached miss with an unchanged identity skipped discovery
 // for good, so a transcript removed and then restored in place, with nothing
 // about the session changed, never became searchable again.
@@ -365,70 +307,6 @@ func TestTranscriptCreatedAfterAMissIsFoundOnRecheck(t *testing.T) {
 	}
 }
 
-// Found in review: the OpenCode cursor was kept when the resolved provider
-// session changed, so a recorded id replacing a directory match read the new
-// session from the old one's position and kept the old one's history.
-func TestOpenCodeSourceRestartsWhenItsProviderSessionChanges(t *testing.T) {
-	ctx := context.Background()
-	dataHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dataHome, "opencode"), 0o750); err != nil {
-		t.Fatalf("mkdir opencode dir: %v", err)
-	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dataHome, "opencode", "opencode.db"))
-	if err != nil {
-		t.Fatalf("open fixture database: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	exec := func(statement string) {
-		t.Helper()
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("seed opencode: %v", err)
-		}
-	}
-	exec(`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT NOT NULL, directory TEXT,
-		time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)`)
-	exec(`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-		type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
-		time_updated INTEGER NOT NULL, data TEXT NOT NULL)`)
-	// Session A is the only one in the directory, so the AO session, whose own
-	// provider id OpenCode does not have yet, falls back to it.
-	exec(`INSERT INTO session VALUES ('oc-a', 'A', '/tmp/proj', 1, 1)`)
-	exec(`INSERT INTO session_message VALUES ('a1', 'oc-a', 'user', 1, 1, 1, '{"text":"zzalpha from session a"}')`)
-
-	f := newFixture(t, sessionsearch.TranscriptRoots{OpenCodeData: dataHome})
-	seedTUIProject(t, f.store, "proj")
-	session, err := f.store.CreateSession(ctx, domain.SessionRecord{
-		ID: "sess-opencode-b", ProjectID: "proj", Kind: domain.KindWorker,
-		Harness: domain.HarnessOpenCode, Mode: domain.SessionModeTUI,
-		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: testNow},
-		Metadata:  domain.SessionMetadata{WorkspacePath: "/tmp/proj", AgentSessionID: "oc-b"},
-		CreatedAt: testNow, UpdatedAt: testNow,
-	})
-	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-	if _, err := f.svc.IndexAll(ctx); err != nil {
-		t.Fatalf("IndexAll: %v", err)
-	}
-	if got := search(t, f.svc, "zzalpha").Results; len(got) != 1 {
-		t.Fatalf("directory fallback = %s, want session a indexed", describe(got))
-	}
-
-	// The session's own provider session appears; its first message is at the
-	// position session a was read to.
-	exec(`INSERT INTO session VALUES ('oc-b', 'B', '/tmp/proj', 2, 2)`)
-	exec(`INSERT INTO session_message VALUES ('b1', 'oc-b', 'user', 1, 2, 2, '{"text":"zzbravo from session b"}')`)
-	if _, err := f.svc.Sweep(ctx); err != nil {
-		t.Fatalf("Sweep: %v", err)
-	}
-	if got := search(t, f.svc, "zzbravo").Results; len(got) != 1 || got[0].SessionID != string(session.ID) {
-		t.Fatalf("session b = %s, want it read from the start", describe(got))
-	}
-	if got := search(t, f.svc, "zzalpha").Results; len(got) != 0 {
-		t.Fatalf("session a's history is still indexed under this session: %s", describe(got))
-	}
-}
-
 // Found in review: a legacy rollout whose item stream starts past the head
 // the format probe reads was read on with the legacy parser, which skips item
 // records, and the cursor moved past them for good.
@@ -481,8 +359,8 @@ func TestCoverageNoteSkipsHarnessesOfDeletedSessions(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, sessionsearch.TranscriptRoots{})
 	seedTUIProject(t, f.store, "proj")
-	gone := seedTUI(t, f.store, "proj", "sess-aider", domain.HarnessAider)
-	seedTUI(t, f.store, "proj", "sess-gemini", domain.HarnessGemini)
+	gone := seedTUI(t, f.store, "proj", "sess-fake", domain.HarnessFake)
+	seedTUI(t, f.store, "proj", "sess-agy", domain.HarnessAgy)
 	if _, err := f.svc.IndexAll(ctx); err != nil {
 		t.Fatalf("IndexAll: %v", err)
 	}
@@ -497,7 +375,7 @@ func TestCoverageNoteSkipsHarnessesOfDeletedSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Coverage: %v", err)
 	}
-	if strings.Join(coverage.UnindexedHarnesses, ",") != "gemini" {
+	if strings.Join(coverage.UnindexedHarnesses, ",") != "agy" {
 		t.Fatalf("unindexed harnesses = %v, want only the kept session's", coverage.UnindexedHarnesses)
 	}
 }
@@ -581,86 +459,5 @@ func TestCodexSourceFalselySwitchedByAnEarlierReaderIsReadAgain(t *testing.T) {
 	}
 	if got := search(t, f.svc, "zzRecoveredNeedle").Results; len(got) != 1 {
 		t.Fatalf("legacy message of a falsely switched source = %s, want it indexed again", describe(got))
-	}
-}
-
-// Found in review: OpenCode updates a row in place while a reply is written,
-// keeping its seq, so a row read early was never read again once finished.
-func TestOpenCodeRowUpdatedInPlaceIsIndexedAgain(t *testing.T) {
-	ctx := context.Background()
-	dataHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dataHome, "opencode"), 0o750); err != nil {
-		t.Fatalf("mkdir opencode dir: %v", err)
-	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(dataHome, "opencode", "opencode.db"))
-	if err != nil {
-		t.Fatalf("open fixture database: %v", err)
-	}
-	defer func() { _ = db.Close() }()
-	exec := func(statement string) {
-		t.Helper()
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("seed opencode: %v", err)
-		}
-	}
-	exec(`CREATE TABLE session (id TEXT PRIMARY KEY, title TEXT NOT NULL, directory TEXT,
-		time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL)`)
-	exec(`CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
-		type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL,
-		time_updated INTEGER NOT NULL, data TEXT NOT NULL)`)
-	exec(`INSERT INTO session VALUES ('oc-live', 'Live', '/tmp/proj', 1, 1)`)
-	exec(`INSERT INTO session_message VALUES ('m1', 'oc-live', 'user', 1, 1, 1, '{"text":"why is the cache cold"}')`)
-	exec(`INSERT INTO session_message VALUES ('m2', 'oc-live', 'assistant', 2, 2, 2, '{"text":"zzPartialNeedle so far"}')`)
-	// A long reply whose second chunk holds a word, with a tool part, and a row
-	// that will end up producing nothing.
-	long := strings.Repeat("filler words for the first chunk ", 300) + " zzSecondChunkNeedle"
-	exec(`INSERT INTO session_message VALUES ('m3', 'oc-live', 'assistant', 3, 3, 3, '{"text":"` + long +
-		`","content":[{"type":"tool","name":"bash","state":{"input":{"command":"grep zzToolNeedle"},"content":"no match"}}]}')`)
-	exec(`INSERT INTO session_message VALUES ('m4', 'oc-live', 'assistant', 4, 4, 4, '{"text":"zzVanishingNeedle"}')`)
-
-	f := newFixture(t, sessionsearch.TranscriptRoots{OpenCodeData: dataHome})
-	seedTUIProject(t, f.store, "proj")
-	if _, err := f.store.CreateSession(ctx, domain.SessionRecord{
-		ID: "sess-opencode-live", ProjectID: "proj", Kind: domain.KindWorker,
-		Harness: domain.HarnessOpenCode, Mode: domain.SessionModeTUI,
-		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: testNow},
-		Metadata:  domain.SessionMetadata{WorkspacePath: "/tmp/proj", AgentSessionID: "oc-live"},
-		CreatedAt: testNow, UpdatedAt: testNow,
-	}); err != nil {
-		t.Fatalf("CreateSession: %v", err)
-	}
-	if _, err := f.svc.IndexAll(ctx); err != nil {
-		t.Fatalf("IndexAll: %v", err)
-	}
-	if got := search(t, f.svc, "zzSecondChunkNeedle").Results; len(got) != 1 {
-		t.Fatalf("second chunk before the rewrite = %s, want it indexed", describe(got))
-	}
-	// The reply finishes: the same row, its seq unchanged. The long reply is
-	// rewritten short without its tool part, and the last row empties.
-	exec(`UPDATE session_message SET data = '{"text":"the zzFinishedNeedle answer"}', time_updated = 5 WHERE id = 'm2'`)
-	exec(`UPDATE session_message SET data = '{"text":"a short reply"}', time_updated = 6 WHERE id = 'm3'`)
-	exec(`UPDATE session_message SET data = '{"text":""}', time_updated = 7 WHERE id = 'm4'`)
-	if _, err := f.svc.Sweep(ctx); err != nil {
-		t.Fatalf("Sweep: %v", err)
-	}
-	if got := search(t, f.svc, "zzFinishedNeedle").Results; len(got) != 1 {
-		t.Fatalf("finished reply = %s, want it indexed", describe(got))
-	}
-	for _, gone := range []string{"zzPartialNeedle", "zzSecondChunkNeedle", "zzToolNeedle", "zzVanishingNeedle"} {
-		if got := search(t, f.svc, gone).Results; len(got) != 0 {
-			t.Fatalf("%s = %s, want text the rewritten rows no longer have gone", gone, describe(got))
-		}
-	}
-	if got := search(t, f.svc, "short reply").Results; len(got) != 1 {
-		t.Fatalf("rewritten long reply = %s, want its new text", describe(got))
-	}
-	// Update times are whole numbers: a row can change again within the latest
-	// one seen (7), and that change must be read too.
-	exec(`UPDATE session_message SET data = '{"text":"zzSameTickNeedle"}' WHERE id = 'm4'`)
-	if _, err := f.svc.Sweep(ctx); err != nil {
-		t.Fatalf("Sweep: %v", err)
-	}
-	if got := search(t, f.svc, "zzSameTickNeedle").Results; len(got) != 1 {
-		t.Fatalf("change within the latest update time = %s, want it indexed", describe(got))
 	}
 }

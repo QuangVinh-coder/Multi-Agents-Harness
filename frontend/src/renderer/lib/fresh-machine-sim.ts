@@ -61,7 +61,7 @@ const json = (body: unknown, status = 200) =>
 
 /** Installs that fail, so the failure path can be walked too: the download is
  * refused, as on a network that blocks the installer's site. */
-const FAILING_INSTALLS = new Set(["aider"]);
+const FAILING_INSTALLS = new Set<string>();
 
 /** A pretend install: it downloads, then installs, reporting progress as a
  * real installer's output would, and succeeds after FAKE_INSTALL_MS (or, for

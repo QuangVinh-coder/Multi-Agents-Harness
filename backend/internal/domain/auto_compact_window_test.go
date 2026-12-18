@@ -12,12 +12,11 @@ func TestAutoCompactWindowProblemNamesWhatTheAgentCannotTake(t *testing.T) {
 		{HarnessClaudeCode, "200k", true},
 		{HarnessClaudeCode, "500k", true},
 		{HarnessClaudeCode, "1m", true},
-		{HarnessOpenCode, "off", true},
-		{HarnessOpenCodeV2, "off", true},
 		{HarnessCodex, "1m", false},
-		{HarnessOpenCode, "200k", false},
+		{HarnessAgy, "200k", false},
 		{HarnessClaudeCode, "off", false},
 		{HarnessCodex, "off", false},
+		{HarnessAgy, "off", false},
 		{HarnessClaudeCode, "2m", false},
 	} {
 		if problem := AutoCompactWindowProblem(tc.harness, tc.window); (problem == "") != tc.ok {
@@ -27,7 +26,7 @@ func TestAutoCompactWindowProblemNamesWhatTheAgentCannotTake(t *testing.T) {
 }
 
 func TestOnlyCodexTakesFastMode(t *testing.T) {
-	if !CanUseFastMode(HarnessCodex) || CanUseFastMode(HarnessClaudeCode) || CanUseFastMode(HarnessOpenCode) {
+	if !CanUseFastMode(HarnessCodex) || CanUseFastMode(HarnessClaudeCode) || CanUseFastMode(HarnessAgy) {
 		t.Fatal("Fast mode reaches Codex only")
 	}
 }

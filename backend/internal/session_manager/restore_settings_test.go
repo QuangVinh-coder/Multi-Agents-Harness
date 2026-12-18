@@ -186,15 +186,6 @@ func TestRestoreWithSettingsRefusesBeforeAnyChange(t *testing.T) {
 	}
 }
 
-func TestResolveRestoreSettingsRefusesModelOutsideStaticCatalog(t *testing.T) {
-	f := newTerminatedSession(t, domain.SessionModeTUI)
-	rec := f.rec
-	rec.Harness = domain.HarnessAmp
-	if _, _, err := f.manager.resolveRestoreSettings(context.Background(), rec, RestoreSettings{Model: "no-such-mode"}); !errors.Is(err, ErrUnsupportedModel) {
-		t.Fatalf("err = %v, want ErrUnsupportedModel", err)
-	}
-}
-
 func TestRestoreWithSettingsRefusesLiveSession(t *testing.T) {
 	f := newTerminatedSession(t, domain.SessionModeChat)
 	ctx := context.Background()

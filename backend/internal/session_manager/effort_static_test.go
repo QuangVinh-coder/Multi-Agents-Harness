@@ -14,13 +14,10 @@ func TestCheckEffortOffline(t *testing.T) {
 		effort  string
 		refused bool
 	}{
-		{harness: domain.HarnessAider, effort: "high", refused: true},
-		{harness: domain.HarnessKiro, effort: "turbo", refused: true},
+		{harness: domain.HarnessAgy, effort: "high", refused: true},
 		{harness: domain.HarnessClaudeCode, effort: "minimal", refused: true},
-		{harness: domain.HarnessAider, effort: "  "},
+		{harness: domain.HarnessAgy, effort: "  "},
 		{harness: "", effort: "turbo"},
-		{harness: domain.HarnessGrok, effort: "high"},
-		{harness: domain.HarnessKiro, effort: " High "},
 		{harness: domain.HarnessClaudeCode, effort: "xhigh"},
 		{harness: domain.HarnessCodex, effort: "anything-the-catalog-decides"},
 	} {

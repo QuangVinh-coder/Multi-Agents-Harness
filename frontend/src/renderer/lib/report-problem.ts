@@ -23,7 +23,6 @@ export const REPORT_PROBLEM_PROMPT = "Use the bug-triage skill to help me report
 const REDACTED_LOCAL_PATH = "[redacted-local-path]";
 const REDACTED_LOCAL_URL = "[redacted-local-url]";
 const REDACTED_SECRET = "[redacted-secret]";
-const GITHUB_NEW_ISSUE_URL = "https://github.com/OrchestratorInc/agent-orchestrator/issues/new";
 
 const LOCAL_URL_PATTERN =
 	/(?:\bfile:\/\/\/\S+|\bapp:\/\/renderer\/\S+|\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?\S*)/gi;
@@ -126,11 +125,8 @@ export async function collectReportProblemDiagnostics(now = new Date()): Promise
 	};
 }
 
-export function reportProblemDestinationUrl(diagnostics: ReportProblemDiagnostics): string {
-	const url = new URL(GITHUB_NEW_ISSUE_URL);
-	url.searchParams.set("title", "Report a problem");
-	url.searchParams.set("body", `## What happened?\n\n\n## Safe diagnostics\n${formatDiagnostics(diagnostics)}`);
-	return url.toString();
+export function formatReportProblemDiagnostics(diagnostics: ReportProblemDiagnostics): string {
+	return `## Safe diagnostics\n${formatDiagnostics(diagnostics)}`;
 }
 
 // Reports go to support in another timezone, so pair the reporter's local

@@ -182,7 +182,7 @@ func TestSharedSkillThatIsGoneIsLeftAsWritten(t *testing.T) {
 }
 
 func TestSharedSkillInstructionsGoWithASideQuestion(t *testing.T) {
-	h := newSideWorkflow(t, "", domain.HarnessOpenCode)
+	h := newSideWorkflow(t, "", domain.HarnessAgy)
 	shareSkills(t, h.harness, shareSkill(t, "deploy", "Ship it with ./ship.sh"))
 	side := h.side(t, "skills", true)
 	if _, err := h.svc.SendSideQuestion(t.Context(), testSession, side.ID, ports.ChatUserMessage{Text: "/deploy now", ClientMessageID: "first"}); err != nil {

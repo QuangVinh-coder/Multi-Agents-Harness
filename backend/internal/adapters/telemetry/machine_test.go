@@ -38,7 +38,7 @@ func TestMachineIDHashRidesEveryEvent(t *testing.T) {
 	orig := readMachineID
 	readMachineID = func() string { return "" }
 	t.Cleanup(func() { readMachineID = orig })
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "0.20.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
+	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "0.20.0", "", roundTripClient(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	}), nil)
 	if err != nil {

@@ -36,7 +36,6 @@ export function repositoryOwnerAvatar(repo: string, canonical?: CanonicalGitHubR
 		const idUrl = canonicalOwner ? githubAvatarUrl(canonical?.ownerAvatarUrl) : null;
 		return { owner, url: idUrl ?? `https://avatars.githubusercontent.com/${encodedOwner}?s=64` };
 	}
-	if (host === "gitlab.com") return { owner, url: `https://gitlab.com/-/avatar?username=${encodedOwner}` };
 	if (host === "bitbucket.org") return { owner, url: `https://bitbucket.org/account/${encodedOwner}/avatar/64/` };
 	// Any other host (self-hosted, an SSH alias, a local path) gets no avatar:
 	// sending it to a third-party lookup would leak internal host and org names.

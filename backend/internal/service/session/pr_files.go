@@ -418,9 +418,6 @@ func ensurePRRevisionObjects(ctx context.Context, root, remote string, pr domain
 	}
 	if !headExists {
 		providerRef := "refs/pull/" + strconv.Itoa(pr.Number) + "/head"
-		if strings.EqualFold(pr.Provider, "gitlab") {
-			providerRef = "refs/merge-requests/" + strconv.Itoa(pr.Number) + "/head"
-		}
 		refspecs = append(refspecs, "+"+providerRef+":"+refPrefix+"/head")
 	}
 	if strings.TrimSpace(remote) != "" && len(refspecs) > 0 {

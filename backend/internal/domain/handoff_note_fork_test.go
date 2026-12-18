@@ -8,7 +8,7 @@ import (
 
 func TestBuildHandoffNoteForAForkNamesTheOriginalAndItsHistory(t *testing.T) {
 	got := BuildHandoffNote(HandoffNoteInput{
-		SourceHarness: HarnessCopilot, TargetHarness: HarnessCopilot,
+		SourceHarness: HarnessAgy, TargetHarness: HarnessAgy,
 		Fork:  &HandoffFork{SourceSessionID: "app-7", SourceTitle: "Importer"},
 		Turns: handoffTestTurns(3), Terminal: true,
 	})

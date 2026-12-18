@@ -20,15 +20,12 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	kimiadapter "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/kimi"
-
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/nativeconfig"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 )
 
-// recentDays is the window of activity a chat needs to be offered. Neither
-// limit applies to Conductor chats: a user leaving Conductor brings them all.
+// recentDays is the window of activity a chat needs to be offered.
 const (
 	recentDays         = 30
 	maxChatsPerProject = 100
@@ -76,7 +73,6 @@ type selection struct {
 	candidate Candidate
 	source    transcript
 	cacheKey  string
-	conductor bool
 }
 
 // sourceFiles is one native conversation on disk; Codex may split it into segments.
@@ -511,15 +507,11 @@ func codexSegments(paths []string) []string {
 }
 
 // nativeID names the conversation as its reader will: the JSONL file name for
-// Claude and Qwen, the UUID after the timestamp for Pi, OMP and Kimchi, and
-// otherwise the key discovery set, such as Codex's thread id.
+// Claude, and otherwise the key discovery set, such as Codex's thread id.
 func (f sourceFiles) nativeID() string {
 	if len(f.paths) > 0 {
-		switch f.harness {
-		case domain.HarnessClaudeCode, domain.HarnessQwen:
+		if f.harness == domain.HarnessClaudeCode {
 			return strings.TrimSuffix(filepath.Base(f.paths[0]), ".jsonl")
-		case domain.HarnessPi, domain.HarnessOMP, domain.HarnessKimchi:
-			return piFamilyNativeID(f.paths[0])
 		}
 	}
 	return f.key
@@ -585,9 +577,6 @@ func (s *Service) Scan(ctx context.Context) (Preview, error) {
 		// Every scan reads the histories modified within recentDays; unchanged
 		// ones come from the cache, keyed by size and mtime.
 		recent := s.now().AddDate(0, 0, -recentDays)
-		if harness == conductorSource {
-			recent = time.Time{}
-		}
 		results := make([]parsed, len(files))
 		group, groupCtx := errgroup.WithContext(ctx)
 		group.SetLimit(max(1, runtime.GOMAXPROCS(0)/2))
@@ -597,8 +586,7 @@ func (s *Service) Scan(ctx context.Context) (Preview, error) {
 				continue
 			}
 			// AO's own sessions are never offered; skip reading their histories.
-			// A Conductor chat is checked once read: it imports from another root.
-			if _, own := managed[file.nativeID()]; own && harness != conductorSource {
+			if _, own := managed[file.nativeID()]; own {
 				if _, wasImported := imported[[2]string{file.root, file.nativeID()}]; !wasImported {
 					results[i] = parsed{err: errManagedByAO}
 					continue
@@ -632,14 +620,9 @@ func (s *Service) Scan(ctx context.Context) (Preview, error) {
 			if source.last.Before(recent) {
 				continue
 			}
-			// A Conductor chat read from its agent's own history is the same
-			// candidate as that agent's, and keeps Conductor's title and limits.
-			conductor, shown, idHarness := harness == conductorSource, cmp.Or(importer.as, harness), harness
-			if conductor && source.harness != conductorSource {
-				shown, idHarness = source.harness, source.harness
-			}
-			id := candidateID(idHarness, source.root, source.nativeID)
-			if prior, ok := selected[id]; ok && (prior.conductor || !conductor) && (prior.conductor != conductor || !source.last.After(prior.source.last)) {
+			shown := cmp.Or(importer.as, harness)
+			id := candidateID(harness, source.root, source.nativeID)
+			if prior, ok := selected[id]; ok && !source.last.After(prior.source.last) {
 				continue
 			}
 			dest := dests.destination(source.folder())
@@ -656,7 +639,7 @@ func (s *Service) Scan(ctx context.Context) (Preview, error) {
 			} else if _, own := managed[source.nativeID]; own {
 				continue
 			}
-			selected[id] = selection{candidate: c, source: source, cacheKey: file.cacheKey(), conductor: conductor}
+			selected[id] = selection{candidate: c, source: source, cacheKey: file.cacheKey()}
 		}
 	}
 	for _, item := range selected {
@@ -668,7 +651,7 @@ func (s *Service) Scan(ctx context.Context) (Preview, error) {
 	listed := map[[2]string]int{}
 	kept := preview.Candidates[:0]
 	for _, c := range preview.Candidates {
-		if c.SessionID == "" && !selected[c.ID].conductor {
+		if c.SessionID == "" {
 			key := [2]string{string(c.ProjectID), c.Folder}
 			listed[key]++
 			if listed[key] > maxChatsPerProject {
@@ -686,36 +669,17 @@ func (s *Service) Scan(ctx context.Context) (Preview, error) {
 // RefreshArchive rereads an imported conversation just before its first open,
 // so turns added in another app since the import stay in the visible history.
 // Once native preparation is checkpointed, retain the matching archive on
-// retries: later source turns need not exist in the pinned native copy. Kilo
-// and CodeWhale refresh their verified prepared copies until adoption.
+// retries: later source turns need not exist in the pinned native copy.
 func (s *Service) RefreshArchive(ctx context.Context, rec domain.SessionRecord) error {
 	source := rec.Metadata.ImportSource
 	if source == nil || source.Adopted {
 		return nil
 	}
-	preparedKilo := rec.Harness == domain.HarnessKilocode && source.ResumeNativeID != ""
-	preparedCodewhale := rec.Harness == domain.HarnessCodewhale && source.ResumeNativeID != ""
-	preparedNative := preparedKilo || preparedCodewhale
-	if !preparedNative && (source.ResumeNativeID != "" || source.ResumeCwd != "") {
+	if source.ResumeNativeID != "" || source.ResumeCwd != "" {
 		return nil
 	}
 	root, nativeID, cwd := source.ConfigDir, source.NativeID, source.CWD
 	paths := []string{rec.Metadata.NativeTranscriptPath}
-	if preparedNative {
-		if source.ResumeConfigDir == "" || source.ResumeCwd == "" {
-			return errors.New("prepared native history has an incomplete binding")
-		}
-		root, nativeID, cwd = source.ResumeConfigDir, source.ResumeNativeID, source.ResumeCwd
-		if preparedKilo {
-			// Kilo's reader takes the row ID, not its db/id locator path.
-			paths = []string{nativeID}
-		} else {
-			if source.ResumeTranscriptPath == "" {
-				return errors.New("prepared CodeWhale history has no snapshot path")
-			}
-			paths = []string{source.ResumeTranscriptPath}
-		}
-	}
 	dests, err := s.destinations(ctx)
 	if err != nil {
 		return err
@@ -738,11 +702,8 @@ func (s *Service) RefreshArchive(ctx context.Context, rec domain.SessionRecord) 
 	if fresh.nativeID != nativeID {
 		return errors.New("the source no longer holds this conversation")
 	}
-	if preparedNative && canonical(fresh.cwd) != canonical(cwd) {
-		return errors.New("prepared native history no longer matches its workspace")
-	}
 	if len(fresh.messages) == 0 {
-		if !preparedNative && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeTUI && fresh.cwd == cwd {
+		if domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeTUI && fresh.cwd == cwd {
 			return nil // A native server-side conversation need not expose a transcript.
 		}
 		return errors.New("the source no longer holds readable conversation history")
@@ -785,12 +746,6 @@ func (s *Service) importOne(ctx context.Context, dests *destinations, id string,
 			versions[source.harness] = err
 		}
 		if err != nil {
-			result.Error = err.Error()
-			return result
-		}
-	}
-	if source.harness == domain.HarnessKimi {
-		if err := kimiadapter.CheckImportedOAuth(ctx, source.root, source.model); err != nil {
 			result.Error = err.Error()
 			return result
 		}

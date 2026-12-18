@@ -107,12 +107,12 @@ type AgentLaunchOptions struct {
 // AutoCompactTokens is each compaction window choice as a token count.
 var AutoCompactTokens = map[string]int{"200k": 200_000, "500k": 500_000, "1m": 1_000_000}
 
-// AutoCompactOff turns an agent's own compaction off, on agents that can (OpenCode).
+// AutoCompactOff turns an agent's own compaction off, on agents that can.
 const AutoCompactOff = "off"
 
 // CanTurnOffAutoCompact reports whether AutoCompactOff reaches the harness when it starts.
-func CanTurnOffAutoCompact(harness AgentHarness) bool {
-	return harness == HarnessOpenCode || harness == HarnessOpenCodeV2
+func CanTurnOffAutoCompact(_ AgentHarness) bool {
+	return false
 }
 
 // AutoCompactWindowProblem says why harness cannot take an auto-compaction

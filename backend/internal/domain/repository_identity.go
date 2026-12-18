@@ -19,8 +19,8 @@ type RepositoryIdentity struct {
 	Name      string
 }
 
-// RepositoryProvider follows the SCM dispatcher: recognized GitHub hosts use
-// GitHub; other hosts use GitLab, including self-managed installations.
+// RepositoryProvider maps recognized GitHub hosts to "github" and returns ""
+// for unrecognized hosts.
 func RepositoryProvider(host string) string {
 	if hostname, _, err := net.SplitHostPort(host); err == nil {
 		host = hostname
@@ -29,7 +29,7 @@ func RepositoryProvider(host string) string {
 	if host == "github.com" || host == "www.github.com" || host == "api.github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
 		return "github"
 	}
-	return "gitlab"
+	return ""
 }
 
 // ParseRepositoryIdentity accepts repository URLs and Git SSH remotes, never PR URLs.

@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"net/url"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -10,24 +9,17 @@ import (
 // TrackerProvider identifies an issue-tracker provider implementation.
 type TrackerProvider string
 
-// TrackerProviderGitHub and TrackerProviderGitLab are the supported issue-tracker
-// providers.
+// TrackerProviderGitHub is the supported issue-tracker provider.
 const (
 	TrackerProviderGitHub TrackerProvider = "github"
-	TrackerProviderGitLab TrackerProvider = "gitlab"
 )
 
 // TrackerID identifies one issue. Native is the provider's own canonical form
-// ("owner/repo#123" for GitHub, "group/project#123" for GitLab) and is
-// parsed by the adapter.
-//
-// Host is the GitLab instance host (e.g. "gitlab.example.com"). The zero value
-// "" means the default host gitlab.com, so all existing call sites that
-// construct TrackerID without setting Host continue to work unchanged.
+// ("owner/repo#123" for GitHub) and is parsed by the adapter.
 type TrackerID struct {
 	Provider TrackerProvider `json:"provider"`
 	Native   string          `json:"native"`
-	// Host is the GitLab instance host; "" means gitlab.com.
+	// Host is an optional instance host override; "" means github.com.
 	Host string `json:"host,omitempty"`
 }
 
@@ -58,16 +50,11 @@ type Issue struct {
 }
 
 // TrackerRepo identifies a repository for cross-issue queries like Tracker.List.
-// Native is the provider's canonical owner/project form, e.g. "owner/repo"
-// for GitHub or "group/project" for GitLab.
-//
-// Host is the GitLab instance host (e.g. "gitlab.example.com"). The zero value
-// "" means the default host gitlab.com, so all existing call sites that
-// construct TrackerRepo without setting Host continue to work unchanged.
+// Native is the provider's canonical owner/repo form, e.g. "owner/repo" for GitHub.
 type TrackerRepo struct {
 	Provider TrackerProvider `json:"provider"`
 	Native   string          `json:"native"`
-	// Host is the GitLab instance host; "" means gitlab.com.
+	// Host is an optional instance host override; "" means github.com.
 	Host string `json:"host,omitempty"`
 }
 
@@ -102,12 +89,11 @@ type ListFilter struct {
 // cannot accidentally drain an entire issue backlog.
 type TrackerIntakeConfig struct {
 	Enabled bool `json:"enabled,omitempty"`
-	// Provider defaults to github when Enabled is true. Supported values:
-	// "github" and "gitlab".
-	Provider TrackerProvider `json:"provider,omitempty" enum:"github,gitlab"`
-	// Repo is the provider-native repository key ("owner/repo" for GitHub,
-	// "group/project" for GitLab). When empty, the intake loop derives it from
-	// the project's repo origin URL.
+	// Provider defaults to github when Enabled is true. Supported value:
+	// "github".
+	Provider TrackerProvider `json:"provider,omitempty" enum:"github"`
+	// Repo is the provider-native repository key ("owner/repo" for GitHub).
+	// When empty, the intake loop derives it from the project's repo origin URL.
 	Repo string `json:"repo,omitempty"`
 	// Assignee narrows eligible issues to one assignee. Provider-specific values
 	// such as "*" are passed through unchanged.
@@ -123,41 +109,19 @@ func (c TrackerIntakeConfig) WithDefaults() TrackerIntakeConfig {
 	return c
 }
 
-// InferTrackerProvider guesses the tracker provider from a repo origin URL.
-// GitHub hosts (github.com, *.github.com, *.ghe.io) map to github; any other
-// host maps to gitlab (self-managed GitLab uses arbitrary hostnames). The
-// empty-string fallback is github for backward compatibility.
-func InferTrackerProvider(repoURL string) TrackerProvider {
-	raw := strings.TrimSpace(repoURL)
-	if raw == "" {
-		return TrackerProviderGitHub
-	}
-	// SSH form git@host:path → normalise to https://host/path
-	if strings.HasPrefix(raw, "git@") {
-		if _, rest, ok := strings.Cut(raw, "@"); ok {
-			if host, path, ok := strings.Cut(rest, ":"); ok {
-				raw = "https://" + host + "/" + path
-			}
-		}
-	}
-	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Host == "" {
-		return TrackerProviderGitHub
-	}
-	host := strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
-	if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
-		return TrackerProviderGitHub
-	}
-	return TrackerProviderGitLab
+// InferTrackerProvider returns the tracker provider for a repo origin URL.
+// Only GitHub is supported.
+func InferTrackerProvider(_ string) TrackerProvider {
+	return TrackerProviderGitHub
 }
 
 // Validate rejects accidental broad intake and unknown providers. An empty
-// provider is accepted here and inferred from the repo URL at use time.
+// provider is accepted here and inferred at use time.
 func (c TrackerIntakeConfig) Validate() error {
 	if !c.Enabled {
 		return nil
 	}
-	if c.Provider != "" && c.Provider != TrackerProviderGitHub && c.Provider != TrackerProviderGitLab {
+	if c.Provider != "" && c.Provider != TrackerProviderGitHub {
 		return errors.Errorf("trackerIntake.provider: unsupported provider %q", c.Provider)
 	}
 	if err := validateNoWhitespaceField("trackerIntake.repo", c.Repo); err != nil {

@@ -647,7 +647,7 @@ func TestRecheckSessionAccountSeesALoginThatDied(t *testing.T) {
 		t.Fatalf("new task after the default's login died: %q %v", store.bindings["s2"], err)
 	}
 	// A harness without accounts has nothing to read.
-	svc.RecheckSessionAccount(ctx, "s1", domain.HarnessGemini)
+	svc.RecheckSessionAccount(ctx, "s1", domain.HarnessFake)
 }
 
 func TestRunsOnComputerLoginFollowsTheDefaultAndThePick(t *testing.T) {
@@ -675,7 +675,7 @@ func TestRunsOnComputerLoginFollowsTheDefaultAndThePick(t *testing.T) {
 	}
 	check("", false)
 	check("device-claude", true)
-	if !svc.RunsOnComputerLogin(ctx, domain.HarnessGemini, "") {
+	if !svc.RunsOnComputerLogin(ctx, domain.HarnessFake, "") {
 		t.Fatal("a harness without accounts runs on the computer's login")
 	}
 }

@@ -16,28 +16,31 @@ vi.mock("../../lib/host-clients", () => ({ clientForSessionHost: () => ({ GET: u
 vi.mock("../../hooks/useAgentReadinessQuery", () => ({ useAgentReadinessQuery: () => ({ data: { agents: readiness.agents } }) }));
 const hostSettings = vi.hoisted(() => ({ value: undefined as { chatHarnesses: string[] } | undefined }));
 vi.mock("../../hooks/useSettings", () => ({ useSettings: () => ({ settings: hostSettings.value }) }));
+const modelCatalogOverride = vi.hoisted(() => ({ agyError: false, codexDeployments: false }));
 vi.mock("../../hooks/useAgentModelsQuery", () => ({
 	agentModelsQueryOptions: (agent: string) => ({
 		queryKey: ["agent-models", agent],
-		queryFn: async () => agent === "droid" ? {
+		queryFn: async () => agent === "agy" && modelCatalogOverride.agyError ? {
 			models: [], refreshState: "error",
-			refreshError: "droid failed to start: Cannot find module 'tree-sitter'\n    at Module._resolveFilename",
+			refreshError: "agy failed to start: Cannot find module 'tree-sitter'\n    at Module._resolveFilename",
 		} : ({
 			models: agent === "codex"
-				? [{ id: "gpt-x", label: "GPT X", isDefault: true, efforts: ["low", "high"], defaultEffort: "high" }, { id: "gpt-y", label: "GPT Y", efforts: ["low", "high"], defaultEffort: "high" }]
-				: agent === "cursor"
-					? ["claude-opus-4-8-high", "claude-opus-4-8-thinking-high"].map((id) => ({ id, label: id }))
-					: agent === "agy"
-						? [
-							{ id: "gemini-3-pro-high", label: "gemini-3-pro-high" },
-							{ id: "gemini-3-pro-low", label: "gemini-3-pro-low", unavailableReason: "Needs a newer AGY" },
-						]
-					: agent === "opencode"
-						? [
-							{ id: "fireworks/accounts/fireworks/models/kimi", label: "kimi" },
-							{ id: "fireworks/accounts/team/models/kimi", label: "team/kimi" },
-						]
-						: agent === "claude-code"
+				? [
+					{ id: "gpt-x", label: "GPT X", isDefault: true, efforts: ["low", "high"], defaultEffort: "high" },
+					{ id: "gpt-y", label: "GPT Y", efforts: ["low", "high"], defaultEffort: "high" },
+					...(modelCatalogOverride.codexDeployments ? [
+						{ id: "fireworks/accounts/fireworks/models/kimi", label: "kimi" },
+						{ id: "fireworks/accounts/team/models/kimi", label: "team/kimi" },
+					] : []),
+				]
+				: agent === "agy"
+					? [
+						{ id: "gemini-3-pro-high", label: "gemini-3-pro-high" },
+						{ id: "gemini-3-pro-low", label: "gemini-3-pro-low", unavailableReason: "Needs a newer AGY" },
+						{ id: "claude-opus-4-8-high", label: "claude-opus-4-8-high" },
+						{ id: "claude-opus-4-8-thinking-high", label: "claude-opus-4-8-thinking-high" },
+					]
+					: agent === "claude-code"
 						? [{ id: "opus", label: "Opus", isDefault: true, efforts: ["high", "xhigh", "max"], defaultEffort: "high" }]
 						: [],
 		}),
@@ -75,6 +78,8 @@ function open(pending?: PendingAgentSwitch, terminal = false, harness = "claude-
 describe("AgentModelPicker", () => {
 	beforeEach(() => {
 		useUiStore.setState({ developerMode: false });
+		modelCatalogOverride.agyError = false;
+		modelCatalogOverride.codexDeployments = false;
 		unavailableGet.mockReset().mockResolvedValue({ data: { agents: [] }, error: undefined });
 		readiness.agents = [];
 		hostSettings.value = undefined;
@@ -153,6 +158,7 @@ describe("AgentModelPicker", () => {
 	// Another agent's names are cut to their last part, so an account's
 	// deployment reads the same as the public model it is named after.
 	it("tells another agent's deployment apart from the public model", async () => {
+		modelCatalogOverride.codexDeployments = true;
 		const user = userEvent.setup();
 		open();
 		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
@@ -344,18 +350,17 @@ describe("AgentModelPicker", () => {
 		}));
 	});
 
-	it("starts a switch to Cursor on the variant last picked by its own id", async () => {
+	it("starts a switch to AGY on the variant last picked by its own id", async () => {
 		const user = userEvent.setup();
-		// A running Cursor chat lists its variants as they are, so its pick is a variant id.
-		rememberLastModel("cursor", "claude-opus-4-8-thinking-high");
+		rememberLastModel("agy", "claude-opus-4-8-thinking-high");
 		const { onPendingChange } = open();
 		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
 		const search = screen.getByPlaceholderText("Search agents and models");
 		await user.type(search, "opus");
-		await screen.findByRole("menuitemradio", { name: /Cursor$/ });
+		await screen.findByRole("menuitemradio", { name: /AGY$/ });
 		await user.clear(search);
-		await user.click(screen.getByRole("radio", { name: "Cursor" }));
-		expect(onPendingChange).toHaveBeenCalledWith(expect.objectContaining({ harness: "cursor", model: "claude-opus-4-8-thinking-high", thinking: true }));
+		await user.click(screen.getByRole("radio", { name: "AGY" }));
+		expect(onPendingChange).toHaveBeenCalledWith(expect.objectContaining({ harness: "agy", model: "claude-opus-4-8-thinking-high", thinking: true }));
 	});
 
 	it("starts a switch on the agent's defaults when its remembered variant cannot run now", async () => {
@@ -730,22 +735,21 @@ describe("AgentModelPicker", () => {
 	});
 
 	it("offers every agent the host has a Chat driver for, and checks each one's chat adapter", async () => {
-		hostSettings.value = { chatHarnesses: ["claude-code", "codex", "grok", "agy", "hermes"] };
-		unavailableGet.mockResolvedValue({ data: { agents: [{ agent: "hermes", reason: "hermes-acp is not installed" }] }, error: undefined });
+		hostSettings.value = { chatHarnesses: ["claude-code", "codex", "agy"] };
+		unavailableGet.mockResolvedValue({ data: { agents: [{ agent: "agy", reason: "agy-acp is not installed" }] }, error: undefined });
 		const user = userEvent.setup();
 		open();
 		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
-		expect(unavailableGet).toHaveBeenCalledWith("/api/v1/agents/chat/unavailable", { params: { query: { agents: "claude-code,codex,agy,grok,hermes" } } });
+		expect(unavailableGet).toHaveBeenCalledWith("/api/v1/agents/chat/unavailable", { params: { query: { agents: "claude-code,codex,agy" } } });
 		const rail = within(screen.getByRole("radiogroup", { name: "Agents" }));
-		await vi.waitFor(() => expect(rail.queryByRole("radio", { name: /^Hermes/ })).not.toBeInTheDocument());
+		await vi.waitFor(() => expect(rail.queryByRole("radio", { name: /^AGY/ })).not.toBeInTheDocument());
 		expect(rail.getAllByRole("radio").map((radio) => radio.getAttribute("aria-label") ?? radio.textContent))
-			.toEqual(["Claude Code", "Codex", "AGY", "Grok"]);
+			.toEqual(["Claude Code", "Codex"]);
 	});
 
 	it("hides agents that are not installed or signed in", async () => {
 		readiness.agents = [
 			agentReadiness("codex", "Codex", { authentication: "unauthorized" }),
-			agentReadiness("cursor", "Cursor", { installation: "not_installed" }),
 		] satisfies AgentReadinessSnapshot[];
 		const user = userEvent.setup();
 		open();
@@ -753,10 +757,9 @@ describe("AgentModelPicker", () => {
 		const rail = within(screen.getByRole("radiogroup", { name: "Agents" }));
 		// Not there at all, under any name, rather than there without a reason.
 		expect(rail.queryByRole("radio", { name: /^Codex/ })).not.toBeInTheDocument();
-		expect(rail.queryByRole("radio", { name: /^Cursor/ })).not.toBeInTheDocument();
 		expect(rail.getAllByRole("radio")[0]).toHaveAccessibleName("Claude Code");
 		// Usable agents stay: only the unusable ones are left out.
-		expect(rail.getByRole("radio", { name: "OpenCode" })).not.toHaveAttribute("aria-disabled");
+		expect(rail.getByRole("radio", { name: "AGY" })).not.toHaveAttribute("aria-disabled");
 	});
 
 	it("keeps a pending agent that stops being usable on the rail, dimmed, with none of its models pickable", async () => {
@@ -800,18 +803,19 @@ describe("AgentModelPicker", () => {
 	});
 
 	it("says why the pending agent has no models", async () => {
+		modelCatalogOverride.agyError = true;
 		const user = userEvent.setup();
-		open({ harness: "droid" });
+		open({ harness: "agy" });
 		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
-		expect(await screen.findByText("Couldn't load Droid's models: droid failed to start: Cannot find module 'tree-sitter'")).toBeInTheDocument();
+		expect(await screen.findByText("Couldn't load AGY's models: agy failed to start: Cannot find module 'tree-sitter'")).toBeInTheDocument();
 	});
 
-	it("offers Cursor's thinking when a terminal switches to it", async () => {
+	it("offers AGY's thinking when a terminal switches to it", async () => {
 		const user = userEvent.setup();
-		const { onPendingChange } = open({ harness: "cursor", model: "claude-opus-4-8-high" }, true);
+		const { onPendingChange } = open({ harness: "agy", model: "claude-opus-4-8-high" }, true);
 		await user.click(screen.getByRole("button", { name: "Agent running in this terminal" }));
 		await user.click(await screen.findByText("Thinking"));
-		expect(onPendingChange).toHaveBeenCalledWith(expect.objectContaining({ harness: "cursor", model: "claude-opus-4-8-thinking-high" }));
+		expect(onPendingChange).toHaveBeenCalledWith(expect.objectContaining({ harness: "agy", model: "claude-opus-4-8-thinking-high" }));
 	});
 
 	it("keeps Home, End and the wrap among the agents, reaching the gear only past the last one", async () => {
@@ -869,16 +873,6 @@ describe("AgentModelPicker", () => {
 		expect(screen.getByRole("radio", { name: "Codex" })).toBeInTheDocument();
 		expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
 		expect(screen.getByText("Switch to another agent")).toBeInTheDocument();
-	});
-
-	it("greys out DeepSeek for a terminal and says why", async () => {
-		const user = userEvent.setup();
-		const { onPendingChange } = open(undefined, true);
-		await user.click(screen.getByRole("button", { name: "Agent running in this terminal" }));
-		const deepseek = screen.getByRole("radio", { name: /^DeepSeek · .*exits in a terminal/ });
-		expect(deepseek).toHaveAttribute("aria-disabled", "true");
-		fireEvent.click(deepseek);
-		expect(onPendingChange).not.toHaveBeenCalled();
 	});
 
 	it("offers other agents with Developer Mode off", async () => {
@@ -1030,21 +1024,10 @@ describe("AgentModelPicker", () => {
 		expect(within(compact).getAllByRole("radio").map((radio) => radio.textContent)).toEqual(["Auto"]);
 	});
 
-	it("offers OpenCode's auto-compact on or off on a chat switch to it", async () => {
-		const user = userEvent.setup();
-		const { onPendingChange } = open({ harness: "opencode-v2" }, false, "claude-code");
-		await user.click(screen.getByRole("button", { name: /Agent, model and reasoning effort/ }));
-		const compact = screen.getByRole("radiogroup", { name: "Auto-compact" });
-		expect(within(compact).getAllByRole("radio").map((radio) => radio.textContent)).toEqual(["Auto", "Off"]);
-		await user.click(within(compact).getByRole("radio", { name: "Off" }));
-		expect(onPendingChange).toHaveBeenCalledWith(expect.objectContaining({ harness: "opencode-v2", autoCompactWindow: "off" }));
-	});
-
 	it("sets auto-compact only where the agent reads it", () => {
 		expect(autoCompactKind("claude-code", "opus")).toBe("window");
 		expect(autoCompactKind("claude-code", "claude-haiku-4-5")).toBeUndefined();
-		expect(autoCompactKind("opencode-v2")).toBe("toggle");
-		expect(autoCompactKind("opencode", "", true)).toBeUndefined();
+		expect(autoCompactKind("codex")).toBeUndefined();
 		expect(autoCompactKind("agy")).toBeUndefined();
 	});
 

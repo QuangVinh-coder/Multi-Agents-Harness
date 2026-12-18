@@ -150,7 +150,7 @@ func TestGrokBackgroundSubagentFilesOnTheTurnThatLaunchedIt(t *testing.T) {
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
 	}
 	driver := New(Config{
-		Harness:            domain.HarnessGrok,
+		Harness:            domain.HarnessClaudeCode,
 		Capabilities:       ports.ChatCapabilities{ports.ChatCapabilityStreaming: true, ports.ChatCapabilityTools: true},
 		Probe:              func(context.Context) error { return nil },
 		Launch:             func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },
@@ -698,7 +698,7 @@ func TestGrokChildSurvivesALiveReconnect(t *testing.T) {
 		}
 	}()
 	driver := New(Config{
-		Harness:            domain.HarnessGrok,
+		Harness:            domain.HarnessClaudeCode,
 		Capabilities:       ports.ChatCapabilities{ports.ChatCapabilityStreaming: true, ports.ChatCapabilityResume: true},
 		Launch:             func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },
 		AnnouncedSubagents: &AnnouncedSubagents{Launch: grokLikeLaunch, Notifications: []string{grokNotification}},
@@ -868,7 +868,7 @@ func TestKimchiSubagentFilesUnderItsLaunch(t *testing.T) {
 		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
 	}
 	driver := New(Config{
-		Harness:            domain.HarnessKimchi,
+		Harness:            domain.HarnessClaudeCode,
 		Capabilities:       ports.ChatCapabilities{ports.ChatCapabilityStreaming: true, ports.ChatCapabilityTools: true},
 		Probe:              func(context.Context) error { return nil },
 		Launch:             func(context.Context, LaunchConfig) (Launch, error) { return Launch{Command: "fake"}, nil },

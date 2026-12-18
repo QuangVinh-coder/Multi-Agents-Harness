@@ -52,18 +52,6 @@ it("shows only the reading status until the first scan returns", async () => {
 	expect(screen.queryByRole("button", { name: "Scan again" })).not.toBeInTheDocument();
 	expect(screen.queryByRole("checkbox", { name: "Select all shown conversations" })).not.toBeInTheDocument();
 });
-it("offers continuable Droid histories for import", async () => {
-	api.GET.mockResolvedValue({ data: { candidates: [{ ...chat, id: "droid-1", title: "Droid history", projectId: "project", harness: "droid" }] } });
-	renderPanel("droid");
-	expect(await screen.findByRole("checkbox", { name: "Import Droid history" })).toBeChecked();
-});
-it("lists OMP chats for import", async () => {
-	api.GET.mockResolvedValue({
-		data: { candidates: [{ ...chat, id: "omp-1", title: "OMP chat", projectId: "project", harness: "omp" }] },
-	});
-	renderPanel("omp");
-	expect(await screen.findByRole("checkbox", { name: "Import OMP chat" })).toBeInTheDocument();
-});
 it("lists only this agent's chats, preselects the ones not imported and imports only the selection", async () => {
 	renderPanel();
 	const recent = await screen.findByRole("checkbox", { name: "Import Fix parser" });
@@ -188,16 +176,16 @@ it("stops before importing when a folder cannot be added", async () => {
 	await waitFor(() => expect(api.POST).toHaveBeenCalledTimes(1));
 });
 
-it("imports only selected Copilot chats through the existing import flow", async () => {
+it("imports only selected AGY chats through the existing import flow", async () => {
 	api.GET.mockResolvedValue({ data: { candidates: [
-		{ ...chat, id: "copilot-chat", title: "Copilot parser work", harness: "copilot", projectId: "project" },
+		{ ...chat, id: "agy-chat", title: "AGY parser work", harness: "agy", projectId: "project" },
 		{ ...chat, id: "other-chat", title: "Another agent", harness: "claude-code", projectId: "project" },
 	] } });
-	api.POST.mockResolvedValue({ data: { results: [{ id: "copilot-chat", status: "created", sessionId: "project-copilot-1" }] } });
-	renderPanel("copilot");
-	expect(await screen.findByRole("checkbox", { name: "Import Copilot parser work" })).toBeChecked();
+	api.POST.mockResolvedValue({ data: { results: [{ id: "agy-chat", status: "created", sessionId: "project-agy-1" }] } });
+	renderPanel("agy");
+	expect(await screen.findByRole("checkbox", { name: "Import AGY parser work" })).toBeChecked();
 	expect(screen.queryByText("Another agent")).not.toBeInTheDocument();
 	fireEvent.click(screen.getByRole("button", { name: "Import 1 conversation" }));
 	expect(await screen.findByText("1 conversation imported.")).toBeInTheDocument();
-	expect(api.POST).toHaveBeenCalledWith("/api/v1/session-import", { body: { ids: ["copilot-chat"] } });
+	expect(api.POST).toHaveBeenCalledWith("/api/v1/session-import", { body: { ids: ["agy-chat"] } });
 });

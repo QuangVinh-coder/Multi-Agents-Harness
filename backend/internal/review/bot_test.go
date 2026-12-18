@@ -37,12 +37,12 @@ func botWorker() domain.SessionRecord {
 func TestReviewerSelectionBotWorkerUsesBotReviewer(t *testing.T) {
 	worker := botWorker()
 	projects := botProjects{bot: domain.Bot{ID: "bot-1", Settings: domain.BotSettings{Reviewers: []domain.ReviewerConfig{{
-		Harness: domain.ReviewerOpenCode, AgentConfig: domain.AgentConfig{Model: "m1"},
+		Harness: domain.ReviewerAgy, AgentConfig: domain.AgentConfig{Model: "m1"},
 	}}}}}
 	eng := newEngineForTest(&fakeStore{}, fakeSessions{rec: worker, ok: true}, prAt("sha1"), projects, &fakeLauncher{})
 	harness, config, err := eng.reviewerSelection(context.Background(), worker)
-	if err != nil || harness != domain.ReviewerOpenCode || config.Model != "m1" {
-		t.Fatalf("selection = %q %+v %v, want the bot's opencode reviewer", harness, config, err)
+	if err != nil || harness != domain.ReviewerAgy || config.Model != "m1" {
+		t.Fatalf("selection = %q %+v %v, want the bot's agy reviewer", harness, config, err)
 	}
 }
 

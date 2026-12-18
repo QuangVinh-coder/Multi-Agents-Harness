@@ -48,7 +48,7 @@ func TestRecordAgentChoiceRecordsTheProjectsCurrentRoleAgent(t *testing.T) {
 	}}
 	base.sessions["p-orchestrator"] = domain.SessionRecord{
 		ID: "p-orchestrator", ProjectID: "p", Kind: domain.KindOrchestrator, Harness: domain.HarnessClaudeCode,
-		Metadata: domain.SessionMetadata{RoleAgent: domain.HarnessGrok},
+		Metadata: domain.SessionMetadata{RoleAgent: domain.HarnessAgy},
 	}
 	base.sessions["p-1"] = domain.SessionRecord{ID: "p-1", ProjectID: "p", Kind: domain.KindWorker, Harness: domain.HarnessCodex}
 	store := &roleAgentRecordingStore{fakeStore: base, roleAgents: map[domain.SessionID]domain.AgentHarness{}}

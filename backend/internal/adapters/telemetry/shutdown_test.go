@@ -38,7 +38,7 @@ func newShutdownTestSink(t *testing.T, kind string, consume func(context.Context
 		sink = NewLocalSQLiteSink(shutdownLocalStore(consume), log, DefaultRetention)
 	} else {
 		var err error
-		sink, err = NewPostHogSink(t.TempDir(), "phc_test", "https://posthog.test", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
+		sink, err = NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
 			defer req.Body.Close()
 			if err := consume(req.Context()); err != nil {
 				return nil, err
@@ -84,7 +84,13 @@ func TestDestinationSinkEmitAfterCloseIsDropped(t *testing.T) {
 func TestDestinationSinkConcurrentEmitAndClose(t *testing.T) {
 	for _, kind := range []string{"local", "posthog"} {
 		t.Run(kind, func(t *testing.T) {
-			sink, _ := newShutdownTestSink(t, kind, func(context.Context) error { return nil })
+			var httpCalls atomic.Int32
+			sink, _ := newShutdownTestSink(t, kind, func(context.Context) error {
+				if kind == "posthog" {
+					httpCalls.Add(1)
+				}
+				return nil
+			})
 			start := make(chan struct{})
 			const producers = 8
 			panics := make(chan any, producers)
@@ -115,56 +121,55 @@ func TestDestinationSinkConcurrentEmitAndClose(t *testing.T) {
 			for p := range panics {
 				t.Errorf("Emit concurrent with Close panicked: %v", p)
 			}
+			if got := httpCalls.Load(); got != 0 {
+				t.Errorf("posthog made %d HTTP calls, want 0", got)
+			}
 		})
 	}
 }
 
-func TestDestinationSinkCloseDrainsQueueAndFullBufferDoesNotBlock(t *testing.T) {
-	for _, kind := range []string{"local", "posthog"} {
-		t.Run(kind, func(t *testing.T) {
-			started := make(chan struct{})
-			release := make(chan struct{})
-			var startOnce, releaseOnce sync.Once
-			var consumed atomic.Int32
-			sink, capacity := newShutdownTestSink(t, kind, func(context.Context) error {
-				startOnce.Do(func() { close(started) })
-				<-release
-				consumed.Add(1)
-				return nil
-			})
-			unblock := func() { releaseOnce.Do(func() { close(release) }) }
-			t.Cleanup(unblock) // Release the worker before the sink's cleanup, even after a failure.
-			sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.test.first"})
-			waitShutdownSignal(t, started)
-			filled := make(chan struct{})
-			go func() {
-				defer close(filled)
-				for range capacity + 1 {
-					sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.test.queued"})
-				}
-			}()
-			waitShutdownSignal(t, filled)
-			const closers = 4
-			results := make(chan error, closers)
-			for range closers {
-				go func() { results <- sink.Close(context.Background()) }()
-			}
-			select {
-			case err := <-results:
-				t.Fatalf("Close returned before worker was released: %v", err)
-			case <-time.After(50 * time.Millisecond):
-			}
-			unblock()
-			for range closers {
-				waitShutdownClose(t, results)
-			}
-			if got, want := consumed.Load(), int32(capacity+1); got != want {
-				t.Errorf("consumed = %d, want %d (in-flight event plus full queue)", got, want)
-			}
-			if err := sink.Close(context.Background()); err != nil {
-				t.Errorf("repeated Close: %v", err)
-			}
-		})
+func TestLocalSQLiteSinkCloseDrainsQueueAndFullBufferDoesNotBlock(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	var consumed atomic.Int32
+	sink, capacity := newShutdownTestSink(t, "local", func(context.Context) error {
+		startOnce.Do(func() { close(started) })
+		<-release
+		consumed.Add(1)
+		return nil
+	})
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock) // Release the worker before the sink's cleanup, even after a failure.
+	sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.test.first"})
+	waitShutdownSignal(t, started)
+	filled := make(chan struct{})
+	go func() {
+		defer close(filled)
+		for range capacity + 1 {
+			sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.test.queued"})
+		}
+	}()
+	waitShutdownSignal(t, filled)
+	const closers = 4
+	results := make(chan error, closers)
+	for range closers {
+		go func() { results <- sink.Close(context.Background()) }()
+	}
+	select {
+	case err := <-results:
+		t.Fatalf("Close returned before worker was released: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	unblock()
+	for range closers {
+		waitShutdownClose(t, results)
+	}
+	if got, want := consumed.Load(), int32(capacity+1); got != want {
+		t.Errorf("consumed = %d, want %d (in-flight event plus full queue)", got, want)
+	}
+	if err := sink.Close(context.Background()); err != nil {
+		t.Errorf("repeated Close: %v", err)
 	}
 }
 
@@ -198,40 +203,20 @@ func TestLocalSQLiteSinkCancelledCloseAllowsLaterDrain(t *testing.T) {
 	waitShutdownClose(t, closed)
 }
 
-func TestPostHogSinkCancelledCloseCancelsInFlightRequest(t *testing.T) {
-	started := make(chan struct{})
-	finished := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	sink, _ := newShutdownTestSink(t, "posthog", func(ctx context.Context) error {
-		close(started)
-		select {
-		case <-ctx.Done():
-		case <-release:
-		}
-		close(finished)
-		return ctx.Err()
+func TestPostHogSinkCloseIsImmediateAndMakesZeroRequests(t *testing.T) {
+	var called atomic.Int32
+	sink, _ := newShutdownTestSink(t, "posthog", func(context.Context) error {
+		called.Add(1)
+		return nil
 	})
-	// Cleanup must also release the fake if request cancellation regresses.
-	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
-	sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.test.blocked"})
-	waitShutdownSignal(t, started)
+	sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.test.noop"})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	closed := make(chan error, 1)
-	go func() { closed <- sink.Close(ctx) }()
-	select {
-	case err := <-closed:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("Close = %v, want context.Canceled", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close did not cancel its in-flight request")
+	if err := sink.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
-	select {
-	case <-finished:
-	default:
-		t.Fatal("Close returned before the request finished")
+	if got := called.Load(); got != 0 {
+		t.Fatalf("posthog HTTP calls = %d, want 0", got)
 	}
 }
 

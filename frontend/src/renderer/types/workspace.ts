@@ -290,24 +290,17 @@ export type WorkspaceSession = {
 };
 
 // The ids tracker intake stamps on sessions (trackerintake.CanonicalIssueID):
-// "github:owner/repo#12" and "gitlab:group/sub/repo#7", with "@host" when the
-// forge is not github.com or gitlab.com.
+// "github:owner/repo#12", with "@host" when the forge is not github.com.
 const GITHUB_ISSUE_ID = /^github:([\w.-]+\/[\w.-]+)#([1-9]\d*)(?:@([\w.-]+(?::\d+)?))?$/;
-const GITLAB_ISSUE_ID = /^gitlab:([\w.-]+(?:\/[\w.-]+)+)#([1-9]\d*)(?:@([\w.-]+(?::\d+)?))?$/;
 
 /** Resolve intake ids, full issue URLs and owner/repo#N refs; a bare number is never linked. */
-export function trackerIssueLink(issueId?: string, repository?: string, provider?: "github" | "gitlab"): BoardTrackerIssue | undefined {
+export function trackerIssueLink(issueId?: string, repository?: string, provider?: "github"): BoardTrackerIssue | undefined {
 	if (!issueId) return undefined;
 	issueId = issueId.trim();
 	const github = GITHUB_ISSUE_ID.exec(issueId);
 	if (github) {
 		const [, repo, number, host = "github.com"] = github;
 		return issueLink("github", repo, number, `https://${host}`, true);
-	}
-	const gitlab = GITLAB_ISSUE_ID.exec(issueId);
-	if (gitlab) {
-		const [, repo, number, host = "gitlab.com"] = gitlab;
-		return issueLink("gitlab", repo, number, `https://${host}`, true);
 	}
 	const project = repository ? projectForge(repository, provider) : undefined;
 	try {
@@ -316,18 +309,18 @@ export function trackerIssueLink(issueId?: string, repository?: string, provider
 			if (url.username || url.password) return undefined;
 			// Only a known forge, or the project's own forge, says whose issue this is.
 			const forge = knownForge(url.hostname) ?? (project && project.origin === url.origin ? project.forge : undefined);
-			const match = /^\/(.+?)\/(?:(-)\/)?issues\/([1-9]\d*)\/?$/.exec(url.pathname);
-			if (!forge || !match || (forge === "gitlab") !== Boolean(match[2])) return undefined;
-			return issueLink(forge, match[1], match[3], url.origin);
+			const match = /^\/(.+?)\/issues\/([1-9]\d*)\/?$/.exec(url.pathname);
+			if (!forge || !match) return undefined;
+			return issueLink(forge, match[1], match[2], url.origin);
 		}
 	} catch {
 		return undefined;
 	}
-	const ref = /^([\w.-]+(?:\/[\w.-]+)+)#([1-9]\d*)$/.exec(issueId);
+	const ref = /^([\w.-]+\/[\w.-]+)#([1-9]\d*)$/.exec(issueId);
 	return ref && project ? issueLink(project.forge, ref[1], ref[2], project.origin) : undefined;
 }
 
-/** The repository path ("owner/repo", "group/sub/repo") of a git remote URL. */
+/** The repository path ("owner/repo") of a git remote URL. */
 export function repositoryPath(repository: string): string | undefined {
 	return parseRepository(repository)?.path;
 }
@@ -343,31 +336,30 @@ function parseRepository(repository: string): { url: URL; path: string } | undef
 	}
 }
 
-function knownForge(hostname: string): "github" | "gitlab" | undefined {
+function knownForge(hostname: string): "github" | undefined {
 	const host = hostname.toLowerCase();
 	if (host === "github.com" || host.endsWith(".github.com") || host.endsWith(".ghe.io") || host.endsWith(".ghe.com")) return "github";
-	if (host === "gitlab.com" || host === "www.gitlab.com") return "gitlab";
 	return undefined;
 }
 
-function projectForge(repository: string, provider?: "github" | "gitlab"): { forge: "github" | "gitlab"; origin: string } | undefined {
+function projectForge(repository: string, provider?: "github"): { forge: "github"; origin: string } | undefined {
 	const parsed = parseRepository(repository);
 	if (!parsed) return undefined;
 	const { url } = parsed;
 	const host = url.hostname.toLowerCase();
 	const forge = knownForge(host) ?? provider;
 	if (!forge) return undefined;
-	if (url.protocol === "ssh:" && url.port && host !== "github.com" && host !== "gitlab.com") return undefined;
+	if (url.protocol === "ssh:" && url.port && host !== "github.com") return undefined;
 	// An SSH port says nothing about the browser's port.
 	return { forge, origin: url.protocol === "ssh:" ? `https://${url.hostname}` : url.origin };
 }
 
-function issueLink(provider: "github" | "gitlab", repo: string, rawNumber: string, origin: string, intake = false): BoardTrackerIssue | undefined {
+function issueLink(_provider: "github", repo: string, rawNumber: string, origin: string, intake = false): BoardTrackerIssue | undefined {
 	const number = Number(rawNumber);
 	const parts = repo.split("/");
-	if (!Number.isSafeInteger(number) || number <= 0 || parts.length < 2 || (provider === "github" && parts.length !== 2) || parts.some((part) => !/^[\w.-]+$/.test(part) || part === "." || part === "..")) return undefined;
+	if (!Number.isSafeInteger(number) || number <= 0 || parts.length !== 2 || parts.some((part) => !/^[\w.-]+$/.test(part) || part === "." || part === "..")) return undefined;
 	try {
-		const url = new URL(`/${repo}/${provider === "gitlab" ? "-/issues" : "issues"}/${number}`, origin);
+		const url = new URL(`/${repo}/issues/${number}`, origin);
 		return intake ? { number, repo, url: url.href, intake } : { number, repo, url: url.href };
 	} catch {
 		return undefined;

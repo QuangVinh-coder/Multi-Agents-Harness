@@ -12,8 +12,6 @@ import {
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, settingsDialogContentClass, settingsDialogFooterClass } from "./ui/dialog";
 
-export const EXIT_FEEDBACK_DOCS_URL = "https://github.com/OrchestratorInc/agent-orchestrator/blob/main/docs/telemetry.md#exit-feedback-prompt";
-
 type Dismissal = "skip" | "escape" | "second_close" | "timeout";
 
 /**
@@ -139,17 +137,7 @@ export function ExitFeedbackDialog({ version, onDone }: { version: ExitFeedbackV
 						className="min-h-16 w-full resize-none rounded-md border border-transparent bg-input/50 px-3 py-2 text-control leading-5 outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30"
 					/>
 					<DialogDescription className="text-caption leading-5 text-settings-muted">
-						{t("exitFeedback.disclosure")}{" "}
-						<a
-							href={EXIT_FEEDBACK_DOCS_URL}
-							className="underline underline-offset-2 hover:text-foreground"
-							onClick={(event) => {
-								event.preventDefault();
-								void aoBridge.app.openExternal(EXIT_FEEDBACK_DOCS_URL);
-							}}
-						>
-							{t("exitFeedback.whatWeCollect")}
-						</a>
+						{t("exitFeedback.disclosure")}
 					</DialogDescription>
 				</div>
 				<div className={cn(settingsDialogFooterClass, "px-3 py-2.5")}>

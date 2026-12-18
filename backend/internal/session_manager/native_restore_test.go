@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/memcode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionguard"
@@ -95,7 +94,7 @@ func interactiveManager(t *testing.T, terminated bool, a *interactiveTestAgent) 
 	m.runtime = &renderedRestoreRuntime{fakeRuntime: rt}
 	r := st.sessions["mer-1"]
 	r.IsTerminated = terminated
-	r.Harness = domain.HarnessMemcode
+	r.Harness = domain.HarnessAgy
 	r.Metadata.AgentSessionIDLaunchID = "launch-old"
 	st.sessions[r.ID] = r
 	m.lcm = &nativeBindingLCM{fakeLCM: &fakeLCM{store: st}}
@@ -119,25 +118,6 @@ func TestSupervisedLaunchKeepsEnvPrefixInFront(t *testing.T) {
 	want := []string{"env", "XDG_DATA_HOME=/data", `OPENCODE_CONFIG_CONTENT={"a":"b c"}`, "/opt/ao", "agent-process", "supervise", "--session", "mer-1", "--launch", "launch-1", "--", "opencode", "--standalone"}
 	if !reflect.DeepEqual(argv, want) {
 		t.Fatalf("supervised argv = %#v, want %#v", argv, want)
-	}
-}
-
-func TestMemcodeNativeLaunchUsesProcessSupervisor(t *testing.T) {
-	m := New(Deps{
-		DataDir:    "/ao-data",
-		Executable: func() (string, error) { return "/opt/ao", nil },
-	})
-	env := map[string]string{}
-	argv, err := m.wrapAgentProcessWithLaunchID(memcode.New(), "mer-1", env, []string{"memcode", "run"}, "launch-1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"/opt/ao", "agent-process", "supervise", "--session", "mer-1", "--launch", "launch-1", "--", "memcode", "run"}
-	if !reflect.DeepEqual(argv, want) {
-		t.Fatalf("Memcode runtime argv = %#v, want %#v", argv, want)
-	}
-	if env[EnvSupervisedProcess] != "1" || env[EnvRuntimeLaunchID] != "launch-1" || env["AO_MEMCODE_GENERATION"] != "launch-1" {
-		t.Fatalf("Memcode supervised launch env = %#v", env)
 	}
 }
 
@@ -443,7 +423,7 @@ func TestFailedNativeIdentityReconcilesDeadStaleTUIReplacement(t *testing.T) {
 	m.runtime = &renderedRestoreRuntime{fakeRuntime: rt}
 	m.lcm = &nativeBindingLCM{fakeLCM: &fakeLCM{store: st}}
 	rec := st.sessions["mer-1"]
-	rec.Harness = domain.HarnessMemcode
+	rec.Harness = domain.HarnessAgy
 	rec.Activity.State = domain.ActivityIdle
 	rec.Metadata.AgentSessionIDLaunchID = "launch-old"
 	rec.StaleBinary = &domain.SessionStaleBinary{Version: "new", Since: time.Now()}

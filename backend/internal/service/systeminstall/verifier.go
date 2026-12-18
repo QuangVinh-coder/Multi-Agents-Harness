@@ -93,9 +93,6 @@ func (v *Verifier) Verify(ctx context.Context, target Target) (VerifyResult, err
 
 // versionArgs is the native version command; most CLIs take --version, but
 // Docker Agent only has a `version` subcommand and rejects the flag.
-func versionArgs(target Target) []string {
-	if target == TargetDockerAgent {
-		return []string{"version"}
-	}
+func versionArgs(_ Target) []string {
 	return []string{"--version"}
 }

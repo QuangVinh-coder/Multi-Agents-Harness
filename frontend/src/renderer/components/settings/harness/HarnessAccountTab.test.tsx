@@ -9,12 +9,17 @@ import { agentReadiness } from "../../../test/agent-readiness-fixtures";
 import { describeHarness } from "./describe-harness";
 import { HarnessAccountTab } from "./HarnessAccountTab";
 
+vi.mock("../../../hooks/useAgentAccounts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../../hooks/useAgentAccounts")>()),
+	agentAccountProviderFor: () => null,
+}));
+
 afterEach(cleanup);
 
 function details(freshness: "fresh" | "stale" = "fresh") {
 	return describeHarness({
-		agentId: "goose", t: appI18n.t.bind(appI18n) as TFunction, language: "en",
-		readinessAgent: agentReadiness("goose", "goose", { authentication: "authorized", freshness }),
+		agentId: "agy", t: appI18n.t.bind(appI18n) as TFunction, language: "en",
+		readinessAgent: agentReadiness("agy", "AGY", { authentication: "authorized", freshness }),
 		authPlan: { available: true, action: "login" } as AgentAuthPlan,
 		installed: true, pending: false, readinessPending: false, readinessFailed: false,
 		authPlansPending: false, authPlansFailed: false, authWorkflow: null,
@@ -54,7 +59,7 @@ describe("HarnessAccountTab sign-in row", () => {
 
 describe("HarnessAccountTab diagnostics", () => {
 	function withDiagnostics() {
-		const job = { agentId: "goose", status: "failed", method: "npm", error: "install failed" } as unknown as InstallJob;
+		const job = { agentId: "agy", status: "failed", method: "npm", error: "install failed" } as unknown as InstallJob;
 		return { ...details(), hasDiagnostics: true, job };
 	}
 

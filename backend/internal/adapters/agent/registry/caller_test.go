@@ -22,14 +22,12 @@ func TestDetectCaller(t *testing.T) {
 		{name: "nothing set", env: map[string]string{}},
 		{name: "AI_AGENT registry id", env: map[string]string{"AI_AGENT": "codex"}, want: domain.HarnessCodex, wantEnv: "AI_AGENT", found: true},
 		{name: "AI_AGENT with version suffix", env: map[string]string{"AI_AGENT": "claude-code_2-1-326_agent"}, want: domain.HarnessClaudeCode, wantEnv: "AI_AGENT", found: true},
-		{name: "AI_AGENT alias", env: map[string]string{"AI_AGENT": "github-copilot"}, want: domain.HarnessCopilot, wantEnv: "AI_AGENT", found: true},
-		{name: "AI_AGENT beats tags", env: map[string]string{"AI_AGENT": "gemini", "CLAUDECODE": "1"}, want: domain.HarnessGemini, wantEnv: "AI_AGENT", found: true},
+		{name: "AI_AGENT alias", env: map[string]string{"AI_AGENT": "codex-cli"}, want: domain.HarnessCodex, wantEnv: "AI_AGENT", found: true},
+		{name: "AI_AGENT beats tags", env: map[string]string{"AI_AGENT": "agy", "CLAUDECODE": "1"}, want: domain.HarnessAgy, wantEnv: "AI_AGENT", found: true},
 		{name: "unknown AI_AGENT falls through to tags", env: map[string]string{"AI_AGENT": "some-ide", "CODEX_THREAD_ID": "t1"}, want: domain.HarnessCodex, wantEnv: "CODEX_THREAD_ID", found: true},
 		{name: "unknown AI_AGENT alone", env: map[string]string{"AI_AGENT": "some-ide"}},
 		{name: "CLAUDECODE", env: map[string]string{"CLAUDECODE": "1"}, want: domain.HarnessClaudeCode, wantEnv: "CLAUDECODE", found: true},
-		{name: "tag set to 0 is ignored", env: map[string]string{"CLAUDECODE": "0", "GEMINI_CLI": "1"}, want: domain.HarnessGemini, wantEnv: "GEMINI_CLI", found: true},
-		{name: "cursor", env: map[string]string{"CURSOR_AGENT": "1"}, want: domain.HarnessCursor, wantEnv: "CURSOR_AGENT", found: true},
-		{name: "opencode", env: map[string]string{"OPENCODE": "1"}, want: domain.HarnessOpenCode, wantEnv: "OPENCODE", found: true},
+		{name: "tag set to 0 is ignored", env: map[string]string{"CLAUDECODE": "0", "CODEX_CI": "1"}, want: domain.HarnessCodex, wantEnv: "CODEX_CI", found: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

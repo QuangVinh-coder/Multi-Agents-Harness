@@ -425,71 +425,6 @@ func notifyControllerReady(
 // claudeAutoCompactWindowEnv is the token count at which Claude Code compacts on its own.
 const claudeAutoCompactWindowEnv = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
-// openCodeConfigContentEnv is OpenCode's inline config, merged over its config files.
-const openCodeConfigContentEnv = "OPENCODE_CONFIG_CONTENT"
-
-// withOpenCodeAutoCompactOff returns a copy of env whose inline OpenCode config
-// turns compaction off.
-func withOpenCodeAutoCompactOff(env map[string]string) (map[string]string, error) {
-	content, err := openCodeConfigWithoutAutoCompact(env[openCodeConfigContentEnv])
-	if err != nil {
-		return nil, errors.Errorf("turn off OpenCode auto-compaction: %w", err)
-	}
-	out := make(map[string]string, len(env)+1)
-	for key, value := range env {
-		out[key] = value
-	}
-	out[openCodeConfigContentEnv] = content
-	return out, nil
-}
-
-// openCodeConfigWithoutAutoCompact returns the project's inline OpenCode config
-// with compaction.auto set false, keeping everything else it sets.
-func openCodeConfigWithoutAutoCompact(content string) (string, error) {
-	config := map[string]any{}
-	if strings.TrimSpace(content) != "" {
-		if err := json.Unmarshal([]byte(content), &config); err != nil {
-			return "", errors.Errorf("%s must be a JSON object: %w", openCodeConfigContentEnv, err)
-		}
-		if config == nil {
-			config = map[string]any{}
-		}
-	}
-	compaction, ok := config["compaction"].(map[string]any)
-	if !ok {
-		compaction = map[string]any{}
-	}
-	compaction["auto"] = false
-	config["compaction"] = compaction
-	out, err := json.Marshal(config)
-	if err != nil {
-		return "", err
-	}
-	return string(out), nil
-}
-
-// openCodeConfigWithAutoCompactRestored undoes openCodeConfigWithoutAutoCompact,
-// leaving OpenCode's own default. Content it cannot read is returned unchanged.
-func openCodeConfigWithAutoCompactRestored(content string) string {
-	var config map[string]any
-	if err := json.Unmarshal([]byte(content), &config); err != nil || config == nil {
-		return content
-	}
-	compaction, ok := config["compaction"].(map[string]any)
-	if !ok || compaction["auto"] != false {
-		return content
-	}
-	delete(compaction, "auto")
-	if len(compaction) == 0 {
-		delete(config, "compaction")
-	}
-	out, err := json.Marshal(config)
-	if err != nil {
-		return content
-	}
-	return string(out)
-}
-
 func cloneStartConfig(cfg StartConfig) StartConfig {
 	cloned := cfg
 	if cfg.AwakeReconnectTarget != nil {
@@ -980,20 +915,15 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			conversation.Settings.AutoCompactWindow = cfg.AutoCompactWindow
 		}
 	}
-	// A switch to Claude Code or OpenCode sets its auto-compaction, Auto (empty) included.
-	if cfg.ProviderSwitch != nil && (cfg.Harness == domain.HarnessClaudeCode || domain.CanTurnOffAutoCompact(cfg.Harness)) {
+	// A switch to Claude Code sets its auto-compaction, Auto (empty) included.
+	if cfg.ProviderSwitch != nil && cfg.Harness == domain.HarnessClaudeCode {
 		// The switch's config is the source's, which may still carry what AO set
-		// for an earlier start: Claude Code's window, or OpenCode's compaction
-		// turned off. Drop that so the new choice, Auto included, is what starts;
-		// a project's own window stays.
+		// for an earlier start: Claude Code's window. Drop that so the new choice,
+		// Auto included, is what starts; a project's own window stays.
 		if previous := domain.AutoCompactTokens[conversation.Settings.AutoCompactWindow]; previous > 0 &&
 			cfg.Env[claudeAutoCompactWindowEnv] == fmt.Sprint(previous) {
 			cfg.Env = cloneStartConfig(cfg).Env
 			delete(cfg.Env, claudeAutoCompactWindowEnv)
-		}
-		if content, ok := cfg.Env[openCodeConfigContentEnv]; ok && conversation.Settings.AutoCompactWindow == domain.AutoCompactOff {
-			cfg.Env = cloneStartConfig(cfg).Env
-			cfg.Env[openCodeConfigContentEnv] = openCodeConfigWithAutoCompactRestored(content)
 		}
 		conversation.Settings.AutoCompactWindow = cfg.ProviderSwitch.AutoCompactWindow
 	}
@@ -1003,18 +933,6 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if tokens := domain.AutoCompactTokens[conversation.Settings.AutoCompactWindow]; cfg.Harness == domain.HarnessClaudeCode && tokens > 0 {
 		cfg.Env = cloneStartConfig(cfg).Env
 		cfg.Env[claudeAutoCompactWindowEnv] = fmt.Sprint(tokens)
-	}
-	// OpenCode reads its compaction setting from its config when it starts; Auto
-	// leaves whatever the project's config says.
-	// The environment a persistent host prepares at launch replaces this one, so it
-	// is turned off there too.
-	compactionOff := conversation.Settings.AutoCompactWindow == domain.AutoCompactOff && domain.CanTurnOffAutoCompact(cfg.Harness)
-	if compactionOff {
-		env, err := withOpenCodeAutoCompactOff(cfg.Env)
-		if err != nil {
-			return nil, err
-		}
-		cfg.Env = env
 	}
 	// A fork's first start resumes the provider conversation copied for it,
 	// into a conversation with no settings saved yet: it starts with the
@@ -1054,9 +972,6 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			env, prepareErr := cfg.PrepareControllerEnv(prepareCtx, cfg.ExpectedControllerOwner)
 			if prepareErr != nil {
 				return nil, errors.Errorf("prepare chat controller environment: %w", prepareErr)
-			}
-			if compactionOff {
-				return withOpenCodeAutoCompactOff(env)
 			}
 			return env, nil
 		}
@@ -1175,18 +1090,6 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if freshReplacement {
 		// No native history exists to import; continue as a fresh start.
 		cfg.ProviderConversationID = ""
-	}
-	if !liveReconnect && isOpenCodeHarness(cfg.Harness) && conversation.Settings.OpenCodeMode != "" {
-		if err := restoreOpenCodeMode(ctx, conv, conversation.Settings.OpenCodeMode); err != nil {
-			_ = cleanupUnpublishedConversation(conv, cfg.ProviderConversationID == "")
-			return nil, err
-		}
-	}
-	if !liveReconnect && cfg.Harness == domain.HarnessCopilot && cfg.ProviderConversationID != "" {
-		if err := sanitizeCopilotLoadedMode(ctx, conv); err != nil {
-			_ = cleanupUnpublishedConversation(conv, cfg.ProviderConversationID == "")
-			return nil, err
-		}
 	}
 	var liveRows ConversationRows
 	if liveReconnect {
@@ -3119,11 +3022,6 @@ func (s *Service) SetConfigOption(
 	if !ok {
 		return nil, ErrConfigOptionsUnsupported
 	}
-	if record.Harness == domain.HarnessCopilot {
-		if err := copilotConfigOptionAllowed(configID, value); err != nil {
-			return nil, err
-		}
-	}
 	controller.configMu.Lock()
 	defer controller.configMu.Unlock()
 	previous := controller.Settings()
@@ -3153,13 +3051,6 @@ func (s *Service) SetConfigOption(
 			settings.ReasoningEffort = ""
 		}
 	}
-	if isOpenCodeHarness(record.Harness) && configID == "mode" {
-		for _, option := range options {
-			if option.ID == "mode" {
-				settings.OpenCodeMode = option.Current.Select
-			}
-		}
-	}
 	if settings != previous {
 		if err := controller.SetSettings(ctx, settings); err != nil {
 			return nil, err
@@ -3170,29 +3061,6 @@ func (s *Service) SetConfigOption(
 		s.persistPickedSelection(id, previous, settings)
 	}
 	return options, nil
-}
-
-func isOpenCodeHarness(harness domain.AgentHarness) bool {
-	return harness == domain.HarnessOpenCode || harness == domain.HarnessOpenCodeV2
-}
-
-// Restore the provider-owned choice before publishing a controller. A rejected
-// Plan restore must not silently leave a usable controller in Build mode.
-func restoreOpenCodeMode(ctx context.Context, conv ports.ChatConversation, mode string) error {
-	configurer, ok := conv.(ports.ChatConfigOptionController)
-	if !ok {
-		return errors.Errorf("restore OpenCode mode %q: %w", mode, ErrConfigOptionsUnsupported)
-	}
-	options, err := configurer.SetConfigOption(ctx, "mode", ports.ChatConfigOptionValue{Select: mode})
-	if err != nil {
-		return errors.Errorf("restore OpenCode mode %q: %w", mode, err)
-	}
-	for _, option := range options {
-		if option.ID == "mode" && option.Current.Select == mode {
-			return nil
-		}
-	}
-	return errors.Errorf("restore OpenCode mode %q: provider did not confirm selected mode", mode)
 }
 
 // explicitModeApproval applies a mode the user picked through the config-option
@@ -3511,25 +3379,9 @@ func (s *Service) StopChat(ctx context.Context, id domain.SessionID) error {
 // permissionConfigOptions annotates only provider controls whose semantics are
 // known. In particular, plan and dontAsk are not AO approval policies.
 func permissionConfigOptions(harness domain.AgentHarness, options []ports.ChatConfigOption) []ports.ChatConfigOption {
-	if harness == domain.HarnessCopilot {
-		options = copilotComposerOptions(options)
-	}
 	out := append([]ports.ChatConfigOption(nil), options...)
 	for i := range out {
 		out[i].Choices = append([]ports.ChatConfigOptionChoice(nil), out[i].Choices...)
-		if harness == domain.HarnessCommandCode && out[i].ID == "mode" {
-			choices := out[i].Choices[:0]
-			for _, choice := range out[i].Choices {
-				mode, ok := commandCodeApprovalMode(choice.Value)
-				if !ok {
-					continue
-				}
-				choice.PermissionMode = mode
-				choices = append(choices, choice)
-			}
-			out[i].Choices = choices
-			continue
-		}
 		for j := range out[i].Choices {
 			choice := &out[i].Choices[j]
 			choice.PermissionMode = ""
@@ -3548,15 +3400,6 @@ func permissionConfigOptions(harness domain.AgentHarness, options []ports.ChatCo
 				case "bypassPermissions":
 					choice.PermissionMode = domain.PermissionModeBypassPermissions
 				}
-			case domain.HarnessOpenCode, domain.HarnessOpenCodeV2:
-				// AO's own permission tiers, injected as OpenCode agents. OpenCode
-				// reports an agent's key as its display name, so they are relabelled
-				// here into the vocabulary the rest of AO uses. Its native build and
-				// plan agents are execution modes and stay unannotated.
-				if mode, label, ok := openCodeApprovalTier(choice.Value); ok {
-					choice.PermissionMode = mode
-					choice.Name = label
-				}
 			case domain.HarnessAgy:
 				// Antigravity's modes are approval tiers, relabelled into AO's
 				// vocabulary so the composer reads as the usual approval control.
@@ -3570,128 +3413,6 @@ func permissionConfigOptions(harness domain.AgentHarness, options []ports.ChatCo
 	return out
 }
 
-// copilotComposerOptions removes the Copilot controls that would bypass AO's
-// approval state. AO drives "allow_all" from the session's approval mode, and
-// Autopilot turns allow-all on inside Copilot without AO knowing, so neither
-// is offered as a provider control. Agent and Plan remain execution modes.
-func copilotComposerOptions(options []ports.ChatConfigOption) []ports.ChatConfigOption {
-	out := make([]ports.ChatConfigOption, 0, len(options))
-	for _, option := range options {
-		if option.ID == copilotAllowAllOption {
-			continue
-		}
-		if option.ID == "mode" {
-			choices := make([]ports.ChatConfigOptionChoice, 0, len(option.Choices))
-			for _, choice := range option.Choices {
-				if !isCopilotAutopilot(choice.Value) {
-					choices = append(choices, choice)
-				}
-			}
-			option.Choices = choices
-		}
-		out = append(out, option)
-	}
-	return out
-}
-
-func copilotDefaultModeChoice(choices []ports.ChatConfigOptionChoice) string {
-	for _, choice := range choices {
-		if isCopilotAutopilot(choice.Value) {
-			continue
-		}
-		if strings.EqualFold(choice.Name, "agent") || strings.HasSuffix(choice.Value, "#agent") || choice.Value == "agent" {
-			return choice.Value
-		}
-	}
-	for _, choice := range choices {
-		if strings.EqualFold(choice.Name, "plan") || strings.HasSuffix(choice.Value, "#plan") || choice.Value == "plan" {
-			return choice.Value
-		}
-	}
-	return ""
-}
-
-// sanitizeCopilotLoadedMode resets Copilot's mode to Agent if a resumed native
-// session was left in Autopilot. Autopilot enables allow-all inside Copilot
-// without AO's knowledge, which would let turns bypass default approvals.
-func sanitizeCopilotLoadedMode(ctx context.Context, conv ports.ChatConversation) error {
-	configurer, ok := conv.(ports.ChatConfigOptionController)
-	if !ok {
-		return errors.Errorf("read Copilot session mode: config options unavailable for resumed conversation")
-	}
-	options, err := configurer.ListConfigOptions(ctx)
-	if err != nil {
-		return errors.Errorf("read Copilot session mode: %w", err)
-	}
-	modeFound := false
-	for _, option := range options {
-		if option.ID == "mode" {
-			modeFound = true
-		}
-		if option.ID == "mode" && isCopilotAutopilot(option.Current.Select) {
-			target := copilotDefaultModeChoice(option.Choices)
-			if target == "" {
-				return errors.Errorf("%w: Copilot session is in Autopilot mode and has no safe mode fallback", ports.ErrChatConfigOptionInvalid)
-			}
-			updated, err := configurer.SetConfigOption(ctx, "mode", ports.ChatConfigOptionValue{Select: target})
-			if err != nil {
-				return errors.Errorf("reset Copilot Autopilot mode to %q: %w", target, err)
-			}
-			updatedModeFound := false
-			for _, opt := range updated {
-				if opt.ID != "mode" {
-					continue
-				}
-				updatedModeFound = true
-				if opt.Current.Select != target {
-					return errors.Errorf("reset Copilot Autopilot mode: provider reports %q, want %q", opt.Current.Select, target)
-				}
-			}
-			if !updatedModeFound {
-				return errors.Errorf("reset Copilot Autopilot mode: provider did not report the resulting mode")
-			}
-			return nil
-		}
-	}
-	if !modeFound {
-		return errors.Errorf("read Copilot session mode: mode option unavailable for resumed conversation")
-	}
-	return nil
-}
-
-// copilotConfigOptionAllowed refuses the Copilot settings AO owns or hides.
-func copilotConfigOptionAllowed(configID string, value ports.ChatConfigOptionValue) error {
-	if configID == copilotAllowAllOption {
-		return errors.Errorf("%w: Copilot's allow_all follows the session's approval mode", ports.ErrChatConfigOptionInvalid)
-	}
-	if configID == "mode" && isCopilotAutopilot(value.Select) {
-		return errors.Errorf("%w: Copilot Autopilot bypasses Orchestrator approvals; choose bypass permissions instead", ports.ErrChatConfigOptionInvalid)
-	}
-	return nil
-}
-
-const copilotAllowAllOption = "allow_all"
-
-// isCopilotAutopilot matches Copilot's Autopilot mode id, which it reports as
-// the ACP session-modes URI ending in #autopilot.
-func isCopilotAutopilot(value string) bool {
-	value = strings.TrimSpace(value)
-	return value == "autopilot" || strings.HasSuffix(value, "#autopilot")
-}
-
-func commandCodeApprovalMode(value string) (domain.PermissionMode, bool) {
-	switch value {
-	case "default":
-		return domain.PermissionModeDefault, true
-	case "auto-accept":
-		return domain.PermissionModeAuto, true
-	case "bypass":
-		return domain.PermissionModeBypassPermissions, true
-	default:
-		return "", false
-	}
-}
-
 // agyApprovalTier maps Antigravity's ACP modes onto AO's approval tiers. AO's
 // auto and bypass both select yolo, Antigravity's only run-without-asking mode,
 // which the menu presents as AO's auto.
@@ -3703,21 +3424,6 @@ func agyApprovalTier(value string) (domain.PermissionMode, string, bool) {
 		return domain.PermissionModeAcceptEdits, "Accept edits", true
 	case "yolo":
 		return domain.PermissionModeAuto, "Auto-approve", true
-	default:
-		return "", "", false
-	}
-}
-
-func openCodeApprovalTier(value string) (domain.PermissionMode, string, bool) {
-	switch value {
-	case "ao-default":
-		return domain.PermissionModeDefault, "Use agent permissions", true
-	case "ao-accept-edits":
-		return domain.PermissionModeAcceptEdits, "Accept edits", true
-	case "ao-auto":
-		return domain.PermissionModeAuto, "Auto-approve", true
-	case "ao-bypass":
-		return domain.PermissionModeBypassPermissions, "Bypass permissions", true
 	default:
 		return "", "", false
 	}

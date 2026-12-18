@@ -414,7 +414,7 @@ func TestCoordinator_ReadOnlyAdapterFailClosedToNeedsYou(t *testing.T) {
 		SessionID:        sid,
 		ExecutorProvider: "openai",
 		ExecutorModel:    "gpt-5.4",
-		ReviewerProvider: string(domain.ReviewerGrok),
+		ReviewerProvider: "grok",
 		ReviewerModel:    "grok-code-fast",
 	})
 	require.NoError(t, err)

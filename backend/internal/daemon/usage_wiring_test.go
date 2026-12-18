@@ -11,16 +11,13 @@ import (
 	usagesvc "github.com/aoagents/agent-orchestrator/backend/internal/service/usage"
 )
 
-// TestUsagePipelineWatchRootsIncludesKimiWrites catches daemon wiring that
-// registers Kimi sources but omits their managed root from the file watcher.
-func TestUsagePipelineWatchRootsIncludesKimiWrites(t *testing.T) {
-	kimiHome := filepath.Join(t.TempDir(), "kimi")
-	wireDir := filepath.Join(kimiHome, "sessions", "native-1", "agents", "main")
-	if err := os.MkdirAll(wireDir, 0o700); err != nil {
+func TestUsagePipelineWatchRootsIncludesAgyWrites(t *testing.T) {
+	agyDir := filepath.Join(t.TempDir(), "agy-conversations")
+	if err := os.MkdirAll(agyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	wirePath := filepath.Join(wireDir, "wire.jsonl")
-	if err := os.WriteFile(wirePath, []byte("{}\n"), 0o600); err != nil {
+	convPath := filepath.Join(agyDir, "conv.pb")
+	if err := os.WriteFile(convPath, []byte("initial\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -28,20 +25,8 @@ func TestUsagePipelineWatchRootsIncludesKimiWrites(t *testing.T) {
 		ClaudeProjects:      t.TempDir(),
 		CodexSessions:       t.TempDir(),
 		CodexArchived:       t.TempDir(),
-		KimiHome:            kimiHome,
-		PiSessions:          t.TempDir(),
-		PiAgentSessions:     t.TempDir(),
-		QwenUsage:           t.TempDir(),
-		OMPSessions:         t.TempDir(),
-		KimchiSessions:      t.TempDir(),
-		GooseSessions:       t.TempDir(),
-		OpenCodeData:        t.TempDir(),
-		KiloData:            t.TempDir(),
-		PrimeAgentSessions:  t.TempDir(),
-		GrokSessions:        t.TempDir(),
-		AgyCLIConversations: t.TempDir(),
+		AgyCLIConversations: agyDir,
 		AgyACPConversations: t.TempDir(),
-		DeepSeekSessions:    t.TempDir(),
 	}
 	watcher, err := usagepipeline.NewTranscriptWatcher(
 		context.Background(), usagePipelineWatchRoots(roots),
@@ -49,7 +34,7 @@ func TestUsagePipelineWatchRootsIncludesKimiWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create usage watcher: %v", err)
 	}
-	if err := watcher.Rebuild(context.Background(), []string{wirePath}); err != nil {
+	if err := watcher.Rebuild(context.Background(), []string{convPath}); err != nil {
 		t.Fatalf("rebuild usage watcher: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -63,10 +48,10 @@ func TestUsagePipelineWatchRootsIncludesKimiWrites(t *testing.T) {
 		}
 	})
 
-	if err := os.WriteFile(wirePath, []byte("{\"updated\":true}\n"), 0o600); err != nil {
+	if err := os.WriteFile(convPath, []byte("updated\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantPath, err := filepath.EvalSymlinks(wirePath)
+	wantPath, err := filepath.EvalSymlinks(convPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +61,6 @@ func TestUsagePipelineWatchRootsIncludesKimiWrites(t *testing.T) {
 			t.Fatalf("usage event path = %q, want %q", event.Path, wantPath)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Kimi wire write did not reach the usage watcher")
+		t.Fatal("Agy conversation write did not reach the usage watcher")
 	}
 }

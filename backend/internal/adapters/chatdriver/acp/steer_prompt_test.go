@@ -391,7 +391,7 @@ func testAckSteerPrompt() *SteerPrompt {
 func startAckConversation(t *testing.T, agent *ackAgent) (*conversation, string) {
 	t.Helper()
 	driver := New(Config{
-		Harness: domain.HarnessHermes,
+		Harness: domain.HarnessClaudeCode,
 		Capabilities: ports.ChatCapabilities{
 			ports.ChatCapabilityStreaming: true, ports.ChatCapabilityInterrupt: true,
 		},

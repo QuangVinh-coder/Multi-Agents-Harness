@@ -1262,29 +1262,6 @@ describe("SessionInspector PR section", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("opens a GitLab merge request's tab from its title: AO reads no GitLab description yet", async () => {
-    function OpenTabs() {
-      const tabs = usePRTabs(sessionUiKey("sess-1"));
-      return <output data-testid="pr-tabs">{`${tabs.active ?? ""}|${tabs.request?.section ?? ""}`}</output>;
-    }
-    const summary = prSummary(7, "open", { url: "https://gitlab.com/acme/repo/-/merge_requests/7", htmlUrl: "https://gitlab.com/acme/repo/-/merge_requests/7", provider: "gitlab" });
-    const respond = commonGetsResponder();
-    getMock.mockImplementation(async (path: string) => path === "/api/v1/sessions/{sessionId}/pr" ? { data: { prs: [summary], linkedPrs: [] } } : respond(path));
-    renderWithQuery(
-      <><SessionInspector session={session([pr(7, "open", { url: summary.url })])} /><OpenTabs /></>,
-      undefined,
-      (client) => seedPRSummaries(client, [summary]),
-    );
-    const card = within(await screen.findByTestId("pr-card"));
-    const title = card.getByRole("button", { name: /^PR #7/ });
-    expect(title).not.toHaveAttribute("aria-haspopup");
-    // The title already opens the tab.
-    expect(card.queryByRole("button", { name: "Open tab" })).not.toBeInTheDocument();
-    await userEvent.click(title);
-    expect(screen.getByTestId("pr-tabs")).toHaveTextContent(`${summary.url}|summary`);
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
   it("shows a PR's description and comments in its tab; checks and labels stay on the card", async () => {
     const summary = { ...conversationPR(), description: "Adds the search box.", labels: [{ name: "bug" }], ci: { autoInjectCI: true, state: "passing" as const, failingChecks: [], checks: [{ name: "lint", status: "passed" as const }] } };
     servePRTab(summary);
@@ -1407,21 +1384,10 @@ describe("SessionInspector PR section", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: /^Squash and merge: PR #2/ })).toBeEnabled());
     });
 
-    it("marks the provider link with the GitHub logo only on a GitHub PR", async () => {
-      const { unmount } = serveStack({});
+    it("marks the provider link with the GitHub logo on a GitHub PR", async () => {
+      serveStack({});
       const github = await screen.findByRole("link", { name: "Open on GitHub" });
       expect(github.querySelector(".lucide-arrow-up-right")).toBeNull();
-      unmount();
-
-      serveStack({}, { provider: "gitlab" });
-      expect((await screen.findByRole("link", { name: "Open on GitHub" })).querySelector(".lucide-arrow-up-right")).not.toBeNull();
-    });
-
-    it("shows no stack for a GitLab PR, or ask for one", async () => {
-      serveStack({}, { provider: "gitlab" });
-      await screen.findByTestId("pr-tab-side");
-      expect(screen.queryByText("Stack")).not.toBeInTheDocument();
-      expect(getMock).not.toHaveBeenCalledWith("/api/v1/prs/{id}/stack", expect.anything());
     });
 
     it("keeps the full stack merge label in the PR's tab", async () => {
@@ -2366,13 +2332,13 @@ describe("SessionInspector PR section", () => {
   it.each([
     { activity: { state: "idle", lastActivityAt: "2026-06-15T10:00:00Z" } },
     { mode: "chat" },
-    { provider: "opencode" },
+    { provider: "agy" },
     { isTerminated: true },
   ] satisfies Partial<WorkspaceSession>[])("hides Stop turn for an ineligible session %j", (overrides) => {
     renderWithQuery(<SessionInspector session={session([pr(7, "open")], {
       mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" }, ...overrides,
     })} />, undefined, (client) => client.setQueryData(["agent-readiness"], {
-      agents: ["claude-code", "opencode"].map((id) => agentReadiness(id, id, { canStopTurn: id === "claude-code" })),
+      agents: ["claude-code", "agy"].map((id) => agentReadiness(id, id, { canStopTurn: id === "claude-code" })),
     }));
     expect(screen.queryByRole("button", { name: "Stop turn" })).not.toBeInTheDocument();
   });
@@ -3597,53 +3563,6 @@ describe("SessionInspector tabs", () => {
 
     expect((await screen.findAllByText("Reviewer"))[0]).toBeInTheDocument();
     expect(screen.queryByText("Pull request")).not.toBeInTheDocument();
-  });
-
-  it("offers the Device tab to local worker sessions only with Developer mode on", async () => {
-    mockCommonGets([], "", [reviewState(1, "needs_review")]);
-    renderWithQuery(<SessionInspector session={session([pr(1, "open")])} />);
-    expect(screen.queryByRole("tab", { name: "Device" })).not.toBeInTheDocument();
-
-    act(() => useUiStore.setState({ developerMode: true }));
-    expect(screen.getAllByRole("tab").map((el) => el.textContent?.trim())).toEqual(["Summary", "Files", "Reviews", "Browser", "Device"]);
-  });
-
-  it("keeps the Device tab's dot while a device the session holds is on", async () => {
-    const lease = (platform: "ios" | "android", booted: boolean, suspended?: boolean) => ({
-      sessionId: "ao-1", provider: "local", reason: "", openedAt: platform === "ios" ? "2026-12-03T00:00:00Z" : "2026-12-03T00:05:00Z",
-      agentDevice: { command: "/ao/agent-device", args: [] },
-      device: platform === "ios"
-        ? { id: "UDID-1", name: "iPhone 17 Pro", platform, version: "iOS 26.5", booted }
-        : { id: "emulator-5554", name: "Pixel 9", platform, version: "Android 16", booted },
-      ...(suspended ? { suspended } : {}),
-    });
-    let held = [lease("ios", true)];
-    const common = commonGetsResponder([], "", [reviewState(1, "needs_review")]);
-    getMock.mockImplementation(async (path: string, ...rest: unknown[]) => {
-      if (path === "/api/v1/devices") return { data: { available: true, enabled: true, state: "ready", devices: [], platforms: [] } };
-      if (path === "/api/v1/sessions/{sessionId}/device") return { data: { lease: held.at(-1) ?? null, leases: held } };
-      return (common as (path: string, ...rest: unknown[]) => unknown)(path, ...rest);
-    });
-    act(() => useUiStore.setState({ developerMode: true }));
-    let client!: QueryClient;
-    renderWithQuery(<SessionInspector session={session([pr(1, "open")])} />, undefined, (c) => {
-      client = c;
-    });
-    const dot = () => within(screen.getByRole("tab", { name: "Device" })).queryByTestId("browser-unseen-indicator");
-    // Each step flips the dot, so every check sees the new lease arrive.
-    const hold = async (next: typeof held, on: boolean) => {
-      held = next;
-      await act(() => client.invalidateQueries({ queryKey: ["session-device"] }));
-      await waitFor(() => (on ? expect(dot()).toBeInTheDocument() : expect(dot()).not.toBeInTheDocument()));
-    };
-    await waitFor(() => expect(dot()).toBeInTheDocument());
-
-    // Asleep, even while still listed as booted (shutting down): no dot.
-    await hold([lease("ios", true, true)], false);
-    // One device running beside one asleep: the dot is back.
-    await hold([lease("ios", false, true), lease("android", true)], true);
-    // Off without being put to sleep (shut down outside AO): no dot.
-    await hold([lease("ios", false)], false);
   });
 
   it("offers a Subagents tab after Side chat while the chat passes its panel", async () => {
@@ -5748,12 +5667,12 @@ describe("SessionInspector summary reviews", () => {
     postMock.mockResolvedValue({ data: { reviewerHandleId: "", reviews: [] }, response: { status: 200 } });
 
     renderWithQuery(
-      <SessionInspector session={session([pr(3, "open")], { reviewerHarness: "opencode", reviewerConfig: { effort: "high" } })} />,
+      <SessionInspector session={session([pr(3, "open")], { reviewerHarness: "codex", reviewerConfig: { effort: "high" } })} />,
     );
     await openReviewsSection();
 
     await openReviewerMenu("Agent");
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^opencode$/i }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^codex$/i }));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(postCallsFor("/api/v1/sessions/{sessionId}/reviews/switch")).toHaveLength(0);
   });
@@ -7389,7 +7308,7 @@ describe("SessionInspector modular sidebar", () => {
   it.each([
     ["off", { developerMode: false, modularSidebar: false }, ["Summary", "Files", "Reviews", "Browser"]],
     ["on without Developer mode", { developerMode: false, modularSidebar: true }, ["Summary", "Files", "Reviews", "Browser"]],
-    ["off in Developer mode", { developerMode: true, modularSidebar: false }, ["Summary", "Files", "Reviews", "Browser", "Device"]],
+    ["off in Developer mode", { developerMode: true, modularSidebar: false }, ["Summary", "Files", "Reviews", "Browser"]],
   ])("keeps classic static inspector tabs when Modular sidebar is %s", (_label, flags, expectedTabs) => {
     useUiStore.setState(flags);
     renderWithQuery(<SessionInspector session={session([], { outputType: "pr" })} />);

@@ -22,7 +22,7 @@ func TestAgentAccountProvidersMapToTheirHarness(t *testing.T) {
 			t.Fatalf("AgentAccountProviderFor(%s) = %q, %v, want %q", harness, back, ok, p)
 		}
 	}
-	if _, ok := AgentAccountProviderFor(HarnessGemini); ok {
-		t.Fatal("the Gemini CLI harness has accounts")
+	if _, ok := AgentAccountProviderFor(HarnessFake); ok {
+		t.Fatal("the fake harness has accounts")
 	}
 }

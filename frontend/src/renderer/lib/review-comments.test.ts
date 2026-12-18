@@ -494,32 +494,6 @@ describe("buildReviewBlocks", () => {
 		expect(block!.provider).toBeUndefined();
 	});
 
-	it("keeps two GitLab subgroup projects' MRs with one number apart", () => {
-		const mr = (path: string) => `https://gitlab.com/${path}/-/merge_requests/3`;
-		const gitlab = (path: string, title: string) => summary({ url: mr(path), htmlUrl: mr(path), repo: undefined, provider: "gitlab", title });
-		const blocks = buildReviewBlocks({
-			openPRs: [{ url: mr("team/sub/app"), number: 3 }, { url: mr("team/sub/web"), number: 3 }],
-			providerPRs: [gitlab("team/sub/app", "App MR"), gitlab("team/sub/web", "Web MR")],
-			reviewStates: [],
-			runs: [],
-		});
-		expect(blocks.map((block) => block.title)).toEqual(["App MR", "Web MR"]);
-		expect(new Set(blocks.map((block) => block.key)).size).toBe(2);
-		expect(blocks.map((block) => block.repository)).toEqual(["team/sub/app", "team/sub/web"]);
-	});
-
-	it("keeps a GitHub PR and a GitLab MR with one slug and number apart", () => {
-		const gitlabUrl = "https://gitlab.com/acme/repo/-/merge_requests/3";
-		const blocks = buildReviewBlocks({
-			openPRs: [{ url: PR_URL, number: 3 }, { url: gitlabUrl, number: 3 }],
-			providerPRs: [summary({ title: "GitHub PR" }), summary({ url: gitlabUrl, htmlUrl: gitlabUrl, provider: "gitlab", title: "GitLab MR" })],
-			reviewStates: [],
-			runs: [],
-		});
-		expect(blocks.map((block) => [block.title, block.webUrl])).toEqual([["GitHub PR", PR_URL], ["GitLab MR", gitlabUrl]]);
-		expect(new Set(blocks.map((block) => block.key)).size).toBe(2);
-	});
-
 	it("does not pair by number alone when two PRs share it", () => {
 		const [block] = buildReviewBlocks({
 			openPRs: [{ url: "https://example.com/pr/3", number: 3 }],

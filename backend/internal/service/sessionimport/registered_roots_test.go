@@ -37,10 +37,10 @@ func TestRegisteredDiscoveryRootsAreExplicitAndConfined(t *testing.T) {
 }
 
 func TestRepoLocalDiscoveryUsesEachNativeRoot(t *testing.T) {
-	old := harnessImporters[domain.HarnessGemini]
-	t.Cleanup(func() { harnessImporters[domain.HarnessGemini] = old })
+	old := harnessImporters[domain.HarnessAgy]
+	t.Cleanup(func() { harnessImporters[domain.HarnessAgy] = old })
 	repos := []string{t.TempDir(), t.TempDir()}
-	harnessImporters[domain.HarnessGemini] = harnessImporter{
+	harnessImporters[domain.HarnessAgy] = harnessImporter{
 		mode: domain.SessionModeTUI,
 		discoverRegistered: func(_ context.Context, roots []string) ([]sourceFiles, error) {
 			if len(roots) != 2 {
@@ -48,12 +48,12 @@ func TestRepoLocalDiscoveryUsesEachNativeRoot(t *testing.T) {
 			}
 			files := make([]sourceFiles, 0, len(roots))
 			for _, root := range roots {
-				files = append(files, sourceFiles{harness: domain.HarnessGemini, root: root, paths: []string{"native"}, key: "native"})
+				files = append(files, sourceFiles{harness: domain.HarnessAgy, root: root, paths: []string{"native"}, key: "native"})
 			}
 			return files, nil
 		},
 		read: func(_ context.Context, root string, paths ...string) (transcript, error) {
-			return transcript{harness: domain.HarnessGemini, root: root, path: paths[0], paths: paths, nativeID: "native", cwd: root, last: time.Now(), messages: []Message{{Role: domain.MessageRoleUser, Text: "synthetic"}}}, nil
+			return transcript{harness: domain.HarnessAgy, root: root, path: paths[0], paths: paths, nativeID: "native", cwd: root, last: time.Now(), messages: []Message{{Role: domain.MessageRoleUser, Text: "synthetic"}}}, nil
 		},
 	}
 	st := &importStore{projects: []domain.ProjectRecord{{ID: "one", Path: repos[0]}, {ID: "two", Path: repos[1]}}}

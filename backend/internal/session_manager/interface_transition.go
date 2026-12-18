@@ -771,16 +771,8 @@ func (m *Manager) handoffNativeConversationID(
 // start instead of failing: the Chat target opens a new conversation and the
 // native history stays in Terminal. Handoffs whose adapter CAN prove identity
 // keep the strict path, and Chat→TUI switches are untouched.
-func (m *Manager) hermesIdentityDegraded(rec domain.SessionRecord, mode domain.SessionMode) bool {
-	if rec.Harness != domain.HarnessHermes || mode != domain.SessionModeTUI {
-		return false
-	}
-	agent, ok := m.agents.Agent(rec.Harness)
-	if !ok {
-		return false
-	}
-	_, declared := agent.(ports.AgentInterfaceHandoff)
-	return !declared
+func (m *Manager) hermesIdentityDegraded(_ domain.SessionRecord, _ domain.SessionMode) bool {
+	return false
 }
 
 // degradedHandoffMarkerText is the boundary notice shown in the Chat timeline
@@ -818,16 +810,8 @@ func degradedHandoffMarkerTextFor(transition domain.SessionInterfaceTransition) 
 // still exists, so the switch degrades instead: resume the native terminal when
 // the adapter can still resolve it, else start a fresh TUI. Handoffs whose
 // adapter CAN prove identity keep the strict path.
-func (m *Manager) hermesChatToTUIDegraded(rec domain.SessionRecord) bool {
-	if rec.Harness != domain.HarnessHermes || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
-		return false
-	}
-	agent, ok := m.agents.Agent(rec.Harness)
-	if !ok {
-		return false
-	}
-	_, declared := agent.(ports.AgentInterfaceHandoff)
-	return !declared
+func (m *Manager) hermesChatToTUIDegraded(_ domain.SessionRecord) bool {
+	return false
 }
 
 // hermesNativeTerminalResume is the hermes adapter capability a degraded

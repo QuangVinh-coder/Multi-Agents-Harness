@@ -41,8 +41,7 @@ describe("threadsForCommit", () => {
 		expect(threadsForCommit([pr()], undefined)).toEqual([]);
 	});
 
-	it("leaves out GitLab notes, whose line may be from an older push, and threads with no file or no comments", () => {
-		expect(threadsForCommit([pr({ provider: "gitlab" })], "head")).toEqual([]);
+	it("leaves out threads with no file or no comments", () => {
 		expect(threadsForCommit([pr({ threads: [thread({ path: undefined }), thread({ comments: [] })] })], "head")).toEqual([]);
 	});
 });

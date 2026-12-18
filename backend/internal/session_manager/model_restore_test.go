@@ -31,8 +31,6 @@ var (
 	modelRestoreHarnesses = []domain.AgentHarness{
 		domain.HarnessClaudeCode,
 		domain.HarnessCodex,
-		domain.HarnessCommandCode,
-		domain.HarnessHermes,
 	}
 	modelRestoreKinds      = []domain.SessionKind{domain.KindWorker, domain.KindOrchestrator}
 	modelRestoreOperations = []string{"restore", "native_resume", "restore_all", "saved_prompt", "chat_restore", "chat_resume"}

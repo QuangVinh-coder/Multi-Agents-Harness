@@ -70,9 +70,9 @@ const (
 	// daemon validates it at startup, but worker/orchestrator spawns resolve from
 	// explicit requests or project role config instead of falling back to it.
 	DefaultAgent = "claude-code"
-	// DefaultTelemetryPostHogHost is the default PostHog ingestion host when
-	// remote telemetry is enabled and AO_TELEMETRY_POSTHOG_HOST is unset.
-	DefaultTelemetryPostHogHost = "https://us.i.posthog.com"
+	// DefaultTelemetryPostHogHost is blank by default so no external PostHog
+	// host is contacted unless explicitly configured via AO_TELEMETRY_POSTHOG_HOST.
+	DefaultTelemetryPostHogHost = ""
 )
 
 // TelemetryRemote selects the remote telemetry exporter.
@@ -116,21 +116,6 @@ type TelemetryConfig struct {
 	// LocalRetention controls how long local telemetry events are kept before
 	// pruning. Zero means use the default (30 days).
 	LocalRetention time.Duration
-}
-
-// GitLabConfig carries the self-managed GitLab host allowlist and per-host
-// token overrides. It is loaded once at daemon boot from environment variables
-// (no hot-reload), matching the existing config pattern. gitlab.com is always
-// allowed (hardcoded in the provider) and does not need to appear here.
-type GitLabConfig struct {
-	// AllowedHosts is the list of self-managed GitLab hosts (each may include a
-	// port, e.g. "gitlab.internal:8443"). gitlab.com is always allowed and is not
-	// included here.
-	AllowedHosts []string
-	// HostTokens maps a self-managed host to a token override. Hosts in
-	// AllowedHosts without an explicit entry fall back to the default token
-	// (AO_GITLAB_TOKEN / GITLAB_TOKEN / glab).
-	HostTokens map[string]string
 }
 
 // DefaultAllowedOrigins are the browser origins the daemon's CORS boundary
@@ -222,9 +207,6 @@ type Config struct {
 	// normalizes it. The desktop uses this to identify dev daemons after the
 	// process cwd is moved to the stable data dir.
 	StartupWorkingDirectory string
-	// GitLab carries the self-managed GitLab host allowlist and per-host
-	// token overrides, loaded once at boot from environment variables.
-	GitLab GitLabConfig
 	// TrackerIntake gates the issue-intake observer daemon-wide
 	// (AO_TRACKER_INTAKE).
 	TrackerIntake bool
@@ -279,8 +261,6 @@ func (c Config) Addr() string {
 //	AO_TELEMETRY_POSTHOG_KEY   PostHog project key
 //	AO_TELEMETRY_POSTHOG_HOST  PostHog host (default DefaultTelemetryPostHogHost)
 //	AO_TELEMETRY_RETENTION     local event retention (Go duration or days, default 30 days, min 1 day)
-//	AO_GITLAB_ALLOWED_HOSTS    comma-separated self-managed GitLab hosts (each may include :port)
-//	AO_GITLAB_HOST_TOKENS      host=token,host=token per-host token overrides
 //	AO_CLIENT                  client identity reported to clients (trimmed, default empty)
 //	AO_LOCAL_OFFERING          local offering off|on (default on)
 //	AO_AGENT_BROWSER_URL       the host's agent browser (loopback http URL, default none)
@@ -497,26 +477,6 @@ func Load() (Config, error) {
 		cfg.Telemetry.LocalRetention = d
 	}
 
-	if raw, ok := os.LookupEnv("AO_GITLAB_ALLOWED_HOSTS"); ok && raw != "" {
-		hosts := make([]string, 0, 4)
-		for _, h := range strings.Split(raw, ",") {
-			h = strings.TrimSpace(h)
-			if h == "" {
-				continue
-			}
-			hosts = append(hosts, h)
-		}
-		cfg.GitLab.AllowedHosts = hosts
-	}
-
-	if raw, ok := os.LookupEnv("AO_GITLAB_HOST_TOKENS"); ok && raw != "" {
-		tokens, err := parseHostTokenMap("AO_GITLAB_HOST_TOKENS", raw)
-		if err != nil {
-			return Config{}, err
-		}
-		cfg.GitLab.HostTokens = tokens
-	}
-
 	if raw, ok := os.LookupEnv("AO_TRACKER_INTAKE"); ok && strings.TrimSpace(raw) != "" {
 		v, err := parseToggleEnv("AO_TRACKER_INTAKE", raw)
 		if err != nil {
@@ -637,37 +597,6 @@ func parseTelemetryDisabledEvents(raw string) []string {
 		}
 	}
 	return names
-}
-
-// parseHostTokenMap parses a host=token,host=token map. Whitespace around
-// entries, hosts, and tokens is trimmed. Empty entries and entries without an
-// equals sign are skipped. A token containing an equals sign is rejected as
-// ambiguous (a token value with embedded '=' would be indistinguishable from
-// a malformed entry).
-func parseHostTokenMap(name, raw string) (map[string]string, error) {
-	tokens := make(map[string]string, 4)
-	for _, entry := range strings.Split(raw, ",") {
-		entry = strings.TrimSpace(entry)
-		if entry == "" {
-			continue
-		}
-		eq := strings.IndexByte(entry, '=')
-		if eq < 0 {
-			continue // skip entries without an equals sign
-		}
-		host := strings.TrimSpace(entry[:eq])
-		token := strings.TrimSpace(entry[eq+1:])
-		if host == "" {
-			continue
-		}
-		// Reject tokens containing '=' — they would be ambiguous on re-parse
-		// and likely indicate a malformed entry (e.g. host=token=with=equals).
-		if strings.ContainsRune(token, '=') {
-			return nil, fmt.Errorf("invalid %s entry %q: token contains '='", name, entry)
-		}
-		tokens[host] = token
-	}
-	return tokens, nil
 }
 
 // parseAgentBrowserURL accepts only a loopback http URL: the daemon proxies

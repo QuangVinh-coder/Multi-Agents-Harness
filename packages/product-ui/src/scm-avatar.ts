@@ -24,6 +24,5 @@ export function scmUserAvatarUrl(
 		}
 		return `${origin}/${encodedUserId}.png?size=64`;
 	}
-	if (provider === "gitlab") return `${origin}/-/avatar?username=${encodedUserId}`;
 	return undefined;
 }

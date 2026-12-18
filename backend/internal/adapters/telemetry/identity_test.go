@@ -18,7 +18,7 @@ import (
 
 func newTestSink(t *testing.T, dir string, requests chan map[string]any, hits *atomic.Int32) *PostHogSink {
 	t.Helper()
-	sink, err := NewPostHogSink(dir, "phc_test", "https://us.i.posthog.com", "1.2.3", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
+	sink, err := NewPostHogSink(dir, "phc_test", "https://example.test", "1.2.3", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		if hits != nil {
 			hits.Add(1)
@@ -81,23 +81,7 @@ func TestIdentityStampsEveryEventAndSetsPersonOnce(t *testing.T) {
 	if _, ok := set["email"]; ok {
 		t.Fatal("daemon must never $set email")
 	}
-	// The key advances only after the sender receives a successful response.
-	sink.send(context.Background(), ports.TelemetryEvent{Name: "ao.daemon.started", Source: "daemon"})
-
-	second := sink.properties(ports.TelemetryEvent{Name: "ao.http.5xx", Source: "httpd"})
-	if second["github_actor"] != "octocat" || second["ao_cloud_user_id"] != "user_01HABC" || second["$process_person_profile"] != true {
-		t.Fatalf("identity missing on later event: %#v", second)
-	}
-	if _, ok := second["$set"]; ok {
-		t.Fatal("$set resent for unchanged identity")
-	}
-	for _, key := range []string{"app_version", "ao_version"} {
-		if second[key] != "1.2.3" {
-			t.Fatalf("%s = %v, want 1.2.3", key, second[key])
-		}
-	}
-
-	// Sign-out drops the user but the person set is re-evaluated, not stale.
+	// Sign-out drops the user and clears cloud identity.
 	_ = sink.Identity().SetCloudUserID(context.Background(), "")
 	out := sink.properties(ports.TelemetryEvent{Name: "ao.http.5xx", Source: "httpd"})
 	if _, ok := out["ao_cloud_user_id"]; ok {
@@ -108,43 +92,6 @@ func TestIdentityStampsEveryEventAndSetsPersonOnce(t *testing.T) {
 	}
 	if out["install_id"] != stableInstallID || sink.Identity().InstallID() != stableInstallID {
 		t.Fatal("sign-out changed installation ID")
-	}
-}
-
-func TestPersonPropertiesAreRetriedAfterARejectedSend(t *testing.T) {
-	var sent []map[string]any
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		sent = append(sent, body)
-		status := http.StatusOK
-		if len(sent) == 1 {
-			status = http.StatusBadRequest
-		}
-		return &http.Response{StatusCode: status, Body: http.NoBody}, nil
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sink.Close(context.Background()) }()
-	if err := sink.Identity().SetCloudUserID(context.Background(), "user_A"); err != nil {
-		t.Fatal(err)
-	}
-	for range 3 {
-		sink.send(context.Background(), ports.TelemetryEvent{Name: "ao.daemon.started", Source: "daemon"})
-	}
-	if len(sent) != 3 {
-		t.Fatalf("sends = %d, want 3", len(sent))
-	}
-	for index, wantSet := range []bool{true, true, false} {
-		props := sent[index]["properties"].(map[string]any)
-		_, hasSet := props["$set"]
-		if hasSet != wantSet {
-			t.Fatalf("send %d has $set = %t, want %t", index, hasSet, wantSet)
-		}
 	}
 }
 
@@ -184,15 +131,18 @@ func TestOptOutStopsExportAndHidesIdentity(t *testing.T) {
 		t.Fatalf("opted-out install exported %d events", hits.Load())
 	}
 
-	// Opting back in resumes export.
+	// Opting back in clears opt-out in identity snapshot while PostHog stays zero-network.
 	if err := os.Remove(filepath.Join(dir, OptOutFile)); err != nil {
 		t.Fatal(err)
 	}
 	sink = newTestSink(t, dir, nil, &hits)
+	if sink.Identity().Snapshot().OptedOut {
+		t.Fatal("snapshot still opted out after removing opt-out file")
+	}
 	sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.daemon.started", Source: "daemon", OccurredAt: time.Now()})
 	_ = sink.Close(context.Background())
-	if hits.Load() != 1 {
-		t.Fatalf("export did not resume after opt-in: %d", hits.Load())
+	if hits.Load() != 0 {
+		t.Fatalf("PostHog sink made %d HTTP calls, want 0", hits.Load())
 	}
 }
 
@@ -331,48 +281,28 @@ func TestNoEmailInAnyPayloadAllowlist(t *testing.T) {
 	}
 }
 
-// drainDistinct returns the distinct_id of each captured request, in order.
-func drainDistinct(t *testing.T, requests chan map[string]any, n int) []string {
-	t.Helper()
-	out := make([]string, 0, n)
-	for len(out) < n {
-		select {
-		case body := <-requests:
-			id, _ := body["distinct_id"].(string)
-			out = append(out, id)
-		case <-time.After(2 * time.Second):
-			t.Fatalf("got %d requests, want %d", len(out), n)
-		}
-	}
-	return out
-}
-
 func TestAccountSwitchNeverReusesTheFirstAccountsInstallID(t *testing.T) {
 	dir := t.TempDir()
-	requests := make(chan map[string]any, 8)
-	sink := newTestSink(t, dir, requests, nil)
+	sink := newTestSink(t, dir, nil, nil)
 	defer func() { _ = sink.Close(context.Background()) }()
 	ident := sink.Identity()
 	install0 := ident.InstallID()
-	emit := func() {
-		sink.send(context.Background(), ports.TelemetryEvent{Name: "ao.daemon.started", Source: "daemon"})
-	}
 
-	emit() // anonymous: the install ID
+	if got := ident.Snapshot().DistinctID(); got != install0 {
+		t.Fatalf("anonymous distinct id = %q, want %q", got, install0)
+	}
 	_ = ident.SetCloudUserID(context.Background(), "user_A")
-	emit() // signed in: the account, not the install ID that identify() merges into A
+	if got := ident.Snapshot().DistinctID(); got != "user_A" {
+		t.Fatalf("signed-in distinct id = %q, want user_A", got)
+	}
 	_ = ident.SetCloudUserID(context.Background(), "")
 	install1 := ident.AnonymousID()
-	emit() // signed out: must not resolve to A
-	_ = ident.SetCloudUserID(context.Background(), "user_B")
-	emit()
-
-	got := drainDistinct(t, requests, 4)
-	if got[0] != install0 || got[1] != "user_A" || got[3] != "user_B" {
-		t.Fatalf("distinct ids = %v", got)
+	if install1 == install0 || ident.Snapshot().DistinctID() != install1 {
+		t.Fatalf("signed-out events reused the install ID bound to A: install0=%s install1=%s", install0, install1)
 	}
-	if install1 == install0 || got[2] != install1 {
-		t.Fatalf("signed-out events reused the install ID bound to A: %v (install0=%s install1=%s)", got, install0, install1)
+	_ = ident.SetCloudUserID(context.Background(), "user_B")
+	if got := ident.Snapshot().DistinctID(); got != "user_B" {
+		t.Fatalf("switched distinct id = %q, want user_B", got)
 	}
 	// The desktop bootstrap and the phone read the same ID from disk.
 	if disk, _ := loadOrCreateInstallID(dir); disk != install0 {
@@ -509,71 +439,6 @@ func TestOptOutSinkKeepsOptedOutEventsOutOfAggregateBuckets(t *testing.T) {
 
 	if got := len(rec.snapshot()); got != 0 {
 		t.Fatalf("opted-out event was exported after opt-in: %d event(s)", got)
-	}
-}
-
-func TestSendRechecksOptOutBeforeRetry(t *testing.T) {
-	dir := t.TempDir()
-	attempts := 0
-	sink, err := NewPostHogSink(dir, "phc_test", "https://example.test", "", "", roundTripClient(func(_ *http.Request) (*http.Response, error) {
-		attempts++
-		// The user opts out while the first request is in flight; it then fails
-		// transiently, so the retry would otherwise go out.
-		if err := os.WriteFile(filepath.Join(dir, OptOutFile), []byte("1\n"), 0o600); err != nil {
-			t.Error(err)
-		}
-		return &http.Response{StatusCode: http.StatusInternalServerError, Body: http.NoBody}, nil
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = sink.Close(context.Background()) }()
-
-	sink.send(context.Background(), activeEvent())
-	if attempts != 1 {
-		t.Fatalf("attempts = %d, want 1 (retry after opt-out must not be sent)", attempts)
-	}
-}
-
-func TestQueuedEventStopsAtSendGateAfterOptOut(t *testing.T) {
-	dir := t.TempDir()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var attempts atomic.Int32
-	sink, err := NewPostHogSink(dir, "phc_test", "https://example.test", "", "", roundTripClient(func(_ *http.Request) (*http.Response, error) {
-		if attempts.Add(1) == 1 {
-			close(started)
-			<-release
-		}
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-		_ = sink.Close(context.Background())
-	}()
-	sink.Emit(context.Background(), activeEvent())
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first send did not start")
-	}
-	sink.Emit(context.Background(), activeEvent())
-	if err := os.WriteFile(filepath.Join(dir, OptOutFile), []byte("1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	close(release)
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if got := attempts.Load(); got != 1 {
-		t.Fatalf("HTTP attempts = %d, want 1 after opt-out", got)
 	}
 }
 

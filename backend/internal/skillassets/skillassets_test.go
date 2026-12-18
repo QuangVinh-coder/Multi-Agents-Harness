@@ -175,14 +175,16 @@ func TestEmbeddedSetupGuidanceStartsOrchestratorAndHandsOffInApp(t *testing.T) {
 	}
 }
 
-func TestEmbeddedSpawnGuidanceListsOpenCodeV2(t *testing.T) {
+func TestEmbeddedSpawnGuidanceListsCoreHarnesses(t *testing.T) {
 	body, err := files.ReadFile("using-ao/commands/spawn.md")
 	if err != nil {
 		t.Fatalf("read embedded spawn guidance: %v", err)
 	}
 	text := string(body)
-	if !strings.Contains(text, "`opencode`, `opencode-v2`") {
-		t.Fatalf("spawn guidance does not distinguish OpenCode 1 and 2:\n%s", text)
+	for _, want := range []string{"`claude-code`", "`codex`", "`agy`"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("spawn guidance missing %s:\n%s", want, text)
+		}
 	}
 }
 
@@ -287,10 +289,10 @@ func TestEmbeddedRemoteBrowserGuidanceMatchesRemoteInterface(t *testing.T) {
 	}
 }
 
-// TestMaterialize_WritesIntoArbitraryDest covers the opencode adapter path:
-// materialize the skill into .opencode/skills/using-ao (not the data-dir layout).
+// TestMaterialize_WritesIntoArbitraryDest covers materializing the skill into
+// an arbitrary destination directory (not the data-dir layout).
 func TestMaterialize_WritesIntoArbitraryDest(t *testing.T) {
-	dest := filepath.Join(t.TempDir(), ".opencode", "skills", SkillName)
+	dest := filepath.Join(t.TempDir(), ".agents", "skills", SkillName)
 	if err := Materialize(dest); err != nil {
 		t.Fatalf("Materialize: %v", err)
 	}

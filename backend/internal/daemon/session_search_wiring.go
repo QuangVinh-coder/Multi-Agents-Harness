@@ -64,19 +64,10 @@ func sessionSearchRoots(stateDir string) (sessionsearch.TranscriptRoots, error) 
 	if err != nil {
 		return sessionsearch.TranscriptRoots{}, err
 	}
-	// OpenCode keeps its history in its own SQLite store under XDG_DATA_HOME.
-	// The v2 store is deliberately separate so OpenCode 1 and 2 never share a
-	// database; the indexer reads whichever exists.
-	dataHome, err := nativeconfig.Resolve(nil, "XDG_DATA_HOME", filepath.Join(".local", "share"))
-	if err != nil {
-		return sessionsearch.TranscriptRoots{}, err
-	}
 	return sessionsearch.TranscriptRoots{
 		ClaudeProjects: filepath.Join(claudeHome, "projects"),
 		CodexSessions:  filepath.Join(codexHome, "sessions"),
 		CodexArchived:  filepath.Join(codexHome, "archived_sessions"),
-		OpenCodeData:   dataHome,
-		OpenCodeV2Data: filepath.Join(dataHome, "opencode-v2-home"),
 		AOStateDir:     stateDir,
 	}, nil
 }

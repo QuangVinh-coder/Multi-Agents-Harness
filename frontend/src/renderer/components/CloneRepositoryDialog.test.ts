@@ -244,7 +244,6 @@ describe("clone repository input", () => {
 		"https://github.com/acme/two words.git",
 		"https://github.com/acme/web-app/pull/123",
 		"https://github.com/acme/web-app/issues/12",
-		"https://gitlab.com/acme/web-app/-/merge_requests/12",
 		"file:///tmp/bad%ZZ.git",
 	])("rejects unsafe or incomplete URL %s", (remoteUrl) => {
 		expect(repositoryNameFromGitUrl(remoteUrl)).toBeNull();

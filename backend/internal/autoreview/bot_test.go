@@ -31,14 +31,14 @@ func TestEvaluateSessionBotWorkerUsesBotReviewer(t *testing.T) {
 			session: domain.SessionRecord{ID: "b-1", BotID: "bot-1", Kind: domain.KindWorker, Harness: domain.HarnessCodex, AutoReviewEnabled: true, Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now.Add(-time.Minute)}},
 			prs:     []domain.PullRequest{{URL: "pr1", Number: 1, HeadSHA: "sha1"}},
 		},
-		bot: domain.Bot{ID: "bot-1", Settings: domain.BotSettings{Reviewers: []domain.ReviewerConfig{{Harness: domain.ReviewerOpenCode}}}},
+		bot: domain.Bot{ID: "bot-1", Settings: domain.BotSettings{Reviewers: []domain.ReviewerConfig{{Harness: domain.ReviewerAgy}}}},
 	}
 	trigger := &fakeTrigger{}
 	result, err := New(store, trigger, Config{Clock: func() time.Time { return now }}).EvaluateSession(context.Background(), "b-1")
 	if err != nil || !result.Triggered {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
-	if trigger.harness != domain.ReviewerOpenCode {
+	if trigger.harness != domain.ReviewerAgy {
 		t.Fatalf("harness=%q, want the bot's reviewer", trigger.harness)
 	}
 

@@ -39,7 +39,7 @@ var (
 func nativeRecord(workspace string) domain.SessionRecord {
 	return domain.SessionRecord{
 		ID:      "work-1",
-		Harness: domain.HarnessPrimeAgent,
+		Harness: domain.HarnessAgy,
 		Activity: domain.Activity{
 			State:          domain.ActivityIdle,
 			LastActivityAt: nativeSpawnedAt,
@@ -85,7 +85,7 @@ func turn(prompt, reply ports.NativeMessage) []ports.NativeMessage {
 func pollNative(t *testing.T, agent *nativeAgent, records ...domain.SessionRecord) []ports.ActivitySignal {
 	t.Helper()
 	sink := &fakeSink{}
-	observer := NewNativeSessionObserver(fakeSessions{rows: records}, sink, fakeAgents{domain.HarnessPrimeAgent: agent}, NativeSessionConfig{
+	observer := NewNativeSessionObserver(fakeSessions{rows: records}, sink, fakeAgents{domain.HarnessAgy: agent}, NativeSessionConfig{
 		DataDir: "/data",
 		Clock:   func() time.Time { return nativeNow },
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -115,7 +115,7 @@ func TestNativeSessionReportsATurnFinishedBetweenPolls(t *testing.T) {
 	}
 	for _, signal := range signals {
 		if !signal.Valid || signal.AgentSessionID != "native-1" || signal.TranscriptPath != snapshot.TranscriptPath ||
-			signal.LaunchID != "launch-1" || signal.ExpectedHarness != domain.HarnessPrimeAgent {
+			signal.LaunchID != "launch-1" || signal.ExpectedHarness != domain.HarnessAgy {
 			t.Fatalf("signal lost its identity: %#v", signal)
 		}
 	}
@@ -226,7 +226,7 @@ func TestNativeSessionStopsAfterARejectedSignal(t *testing.T) {
 	snapshot.Messages = turn(ports.NativeMessage{Text: "do it", At: nativeSpawnedAt.Add(2 * time.Second)}, ports.NativeMessage{Text: "done", At: nativeSpawnedAt.Add(3 * time.Second)})
 	sink := &fakeSink{err: errors.New("rejected")}
 	agent := &nativeAgent{snapshots: []ports.NativeSessionSnapshot{snapshot}, ok: true}
-	observer := NewNativeSessionObserver(fakeSessions{rows: []domain.SessionRecord{nativeRecord("/work")}}, sink, fakeAgents{domain.HarnessPrimeAgent: agent}, NativeSessionConfig{
+	observer := NewNativeSessionObserver(fakeSessions{rows: []domain.SessionRecord{nativeRecord("/work")}}, sink, fakeAgents{domain.HarnessAgy: agent}, NativeSessionConfig{
 		DataDir: "/data",
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
@@ -363,7 +363,7 @@ func newNativeLab(t *testing.T, workspace string) *nativeLab {
 		t.Fatal(err)
 	}
 	lab := &nativeLab{t: t, store: store, id: created.ID, agent: &nativeAgent{ok: true}, now: start}
-	lab.observer = NewNativeSessionObserver(store, lifecycle.New(store, nil), fakeAgents{domain.HarnessPrimeAgent: lab.agent}, NativeSessionConfig{
+	lab.observer = NewNativeSessionObserver(store, lifecycle.New(store, nil), fakeAgents{domain.HarnessAgy: lab.agent}, NativeSessionConfig{
 		DataDir: "/data",
 		Clock:   func() time.Time { return lab.now },
 		Logger:  slog.New(slog.NewTextHandler(io.Discard, nil)),

@@ -722,20 +722,11 @@ func serveEnv(base []string, port int, optedOut bool, version string) []string {
 			env[key] = value
 		}
 	}
-	remote := "posthog"
-	// Unreleased builds never export, matching the app's dev builds, so a dev
-	// loop or CI run does not count as an install.
-	if optedOut || doNotTrack(env["DO_NOT_TRACK"]) || version == "" || version == "dev" || strings.TrimSpace(servePostHogKey) == "" || telemetryadapter.RemoteEnvironmentSuppressed() {
-		remote = "off"
-	}
-	if optedOut || doNotTrack(env["DO_NOT_TRACK"]) {
-		// An opt-out beats an inherited AO_TELEMETRY_REMOTE.
-		env["AO_TELEMETRY_REMOTE"] = "off"
-	}
-	setDefault("AO_TELEMETRY_REMOTE", remote)
+	// Outbound PostHog telemetry is disabled in Multi-Agents-Harness.
+	env["AO_TELEMETRY_REMOTE"] = "off"
 	setDefault("AO_TELEMETRY_EVENTS", "on")
-	setDefault("AO_TELEMETRY_POSTHOG_KEY", servePostHogKey)
-	setDefault("AO_TELEMETRY_POSTHOG_HOST", config.DefaultTelemetryPostHogHost)
+	setDefault("AO_TELEMETRY_POSTHOG_KEY", "")
+	setDefault("AO_TELEMETRY_POSTHOG_HOST", "")
 	if version != "" && version != "dev" {
 		setDefault("AO_TELEMETRY_APP_VERSION", version)
 	}

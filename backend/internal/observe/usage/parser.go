@@ -45,26 +45,6 @@ func parseRecordsWithState(
 	case domain.UsageSourceCodexRollout:
 		parseCodex(source, records, state.Codex, &result)
 		result.pendingCodexSpawnCalls = len(state.Codex.PendingSpawnCallIDs)
-	case domain.UsageSourceKimiWire:
-		parseKimi(source, records, &result)
-	case domain.UsageSourcePiSession:
-		parsePi(source, records, &result)
-	case domain.UsageSourceOMPSession:
-		parsePiFamily(source, records, ompSessionDialect, &result)
-	case domain.UsageSourceKimchiSession:
-		parsePiFamily(source, records, kimchiSessionDialect, &result)
-	case domain.UsageSourcePrimeAgentSession:
-		parsePiFamily(source, records, primeAgentSessionDialect, &result)
-	case domain.UsageSourceQwenMonthly:
-		parseQwen(source, records, &result)
-	case domain.UsageSourceGooseLedger:
-		parseGoose(source, records, &result)
-	case domain.UsageSourceOpenCodeDB, domain.UsageSourceKiloDB:
-		parseOpenCode(source, records, &result)
-	case domain.UsageSourceGrokUsage:
-		parseGrok(source, records, &result)
-	case domain.UsageSourceDeepSeekSession:
-		parseDeepSeek(source, records, &result)
 	case domain.UsageSourceAgyConversation:
 		parseAgy(source, records, &result)
 	default:

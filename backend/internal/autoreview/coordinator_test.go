@@ -238,7 +238,7 @@ func TestEvaluateSessionRoutesSoleRunningReviewThroughEngine(t *testing.T) {
 		{name: "draft current head", draft: true, sha: "sha1", harness: domain.ReviewerClaudeCode, calls: 1, reason: "review_running"},
 		{name: "draft older head", draft: true, sha: "old", harness: domain.ReviewerClaudeCode, calls: 1, reason: "review_running"},
 		{name: "draft legacy harness older head", draft: true, sha: "old", calls: 1, reason: "review_running"},
-		{name: "draft other harness", draft: true, sha: "old", harness: domain.ReviewerOpenCode, reason: "draft_pr"},
+		{name: "draft other harness", draft: true, sha: "old", harness: domain.ReviewerAgy, reason: "draft_pr"},
 	}
 	for _, tt := range tests {
 		for _, status := range domain.ActiveReviewRunStatuses {
@@ -312,11 +312,10 @@ func TestEvaluateSessionReviewerHarnessPrecedence(t *testing.T) {
 		worker   domain.AgentHarness
 		expected domain.ReviewerHarness
 	}{
-		{name: "session wins", session: domain.ReviewerOpenCode, project: domain.ReviewerClaudeCode, worker: domain.AgentHarness("codex"), expected: domain.ReviewerOpenCode},
-		{name: "project fallback", project: domain.ReviewerOpenCode, worker: domain.AgentHarness("codex"), expected: domain.ReviewerOpenCode},
+		{name: "session wins", session: domain.ReviewerAgy, project: domain.ReviewerClaudeCode, worker: domain.AgentHarness("codex"), expected: domain.ReviewerAgy},
+		{name: "project fallback", project: domain.ReviewerAgy, worker: domain.AgentHarness("codex"), expected: domain.ReviewerAgy},
 		{name: "safe worker inheritance", worker: domain.HarnessCodex, expected: domain.ReviewerCodex},
-		{name: "known reviewer outside safe inheritance set", worker: domain.HarnessKimi, expected: domain.ReviewerClaudeCode},
-		{name: "non-reviewer worker fallback", worker: domain.HarnessAider, expected: domain.ReviewerClaudeCode},
+		{name: "unknown worker fallback", worker: domain.AgentHarness("unknown-worker"), expected: domain.ReviewerClaudeCode},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

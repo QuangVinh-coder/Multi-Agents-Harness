@@ -691,8 +691,6 @@ func (c *conversation) handleNotification(method string, params json.RawMessage)
 		err = c.handleClaudeSDKMessage(params)
 	case claudeMCPServersMethod:
 		err = c.handleClaudeMCPServers(params)
-	case openCodeChildUpdateMethod:
-		err = c.handleOpenCodeChildUpdate(params)
 	default:
 		// An agent's own notification that can announce subagents (Grok's);
 		// anything else on it goes on as before.
@@ -1028,7 +1026,6 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 		c.emitDiffs(turnID, tool.id, tool.content, emit)
 		c.observeChildLaunch(tool, sessionID)
 		c.observeRecordedLaunch(tool)
-		c.observeSubagentLaunch(turnID, tool, emit)
 		c.noteAnnouncedLaunch(tool, turnID)
 		c.observeStoredLaunch(tool, turnID, update.ToolCall.Content)
 		c.noteLaunchTurn(tool, turnID)
@@ -1050,7 +1047,6 @@ func (c *conversation) processUpdateFrom(params acpsdk.SessionNotification, even
 		c.emitDiffs(turnID, tool.id, tool.content, emit)
 		c.observeChildLaunch(tool, sessionID)
 		c.observeRecordedLaunch(tool)
-		c.observeSubagentLaunch(turnID, tool, emit)
 		c.noteAnnouncedLaunch(tool, turnID)
 		c.observeStoredLaunch(tool, turnID, update.ToolCallUpdate.Content)
 		c.noteLaunchTurn(tool, turnID)
@@ -1429,21 +1425,6 @@ func (c *conversation) toolEvent(turnID string, tool *toolState, completed bool)
 	if outputCut {
 		detailMap["outputTruncated"] = true
 	}
-	if c.harness == domain.HarnessHermes {
-		// Hermes omits tool payloads on delegation updates. Keep those fields
-		// absent, and use the timeline's arguments key without changing other
-		// ACP providers' persisted input contract.
-		delete(detailMap, "input")
-		if input, err := json.Marshal(tool.rawInput); err == nil && string(input) != "null" {
-			detailMap["arguments"] = cappedPayload(tool.rawInput)
-		}
-		if len(tool.locations) == 0 {
-			delete(detailMap, "locations")
-		}
-		if len(tool.content) == 0 {
-			delete(detailMap, "content")
-		}
-	}
 	if activityKind == domain.ActivityKindFileChange {
 		files := make([]map[string]any, 0)
 		for _, item := range tool.content {
@@ -1492,7 +1473,6 @@ func (c *conversation) toolEvent(turnID string, tool *toolState, completed bool)
 	if tool.parentID != "" {
 		detailMap["parentProviderItemId"] = c.providerItemID(tool.parentID)
 	}
-	openCodeLaunchDetail(c.harness, tool, detailMap)
 	if terminal := nestedMap(tool.meta, "terminal_info"); terminal != nil {
 		copyDetail(detailMap, terminal, "terminal_id", "terminalId")
 	}

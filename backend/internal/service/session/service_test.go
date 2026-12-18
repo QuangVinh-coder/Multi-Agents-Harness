@@ -961,11 +961,11 @@ func TestSessionSetReviewerHarnessPersistsPerSession(t *testing.T) {
 	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", Kind: domain.KindWorker}
 	st.sessions["mer-2"] = domain.SessionRecord{ID: "mer-2", ProjectID: "mer", Kind: domain.KindWorker}
 
-	sess, err := (&Service{store: st}).SetReviewerHarness(context.Background(), "mer-1", domain.ReviewerOpenCode, domain.AgentConfig{})
+	sess, err := (&Service{store: st}).SetReviewerHarness(context.Background(), "mer-1", domain.ReviewerAgy, domain.AgentConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sess.ReviewerHarness != domain.ReviewerOpenCode || st.sessions["mer-1"].ReviewerHarness != domain.ReviewerOpenCode {
+	if sess.ReviewerHarness != domain.ReviewerAgy || st.sessions["mer-1"].ReviewerHarness != domain.ReviewerAgy {
 		t.Fatalf("reviewer harness was not persisted: session=%+v stored=%+v", sess, st.sessions["mer-1"])
 	}
 	if got := st.sessions["mer-2"].ReviewerHarness; got != "" {
@@ -3703,141 +3703,6 @@ func TestSpawnIssueContextSkipsUnresolvableIssueRef(t *testing.T) {
 	}
 }
 
-// TestSpawnIssueContextRoutesGitLabProviderToGitLabTracker covers the
-// GitLab SCM-origin routing: when the project's SCM origin resolves to
-// GitLab, trackerIDForIssue constructs a GitLab TrackerID (not a GitHub one)
-// and the multi-tracker dispatches it to the GitLab adapter. The tracker IS
-// called — the old behavior (skip, no GitHub fallback) is replaced by
-// correct GitLab routing. fakeSCM.ParseRepository routes gitlab.com to
-// provider "gitlab" via providerKey.
-func TestSpawnIssueContextRoutesGitLabProviderToGitLabTracker(t *testing.T) {
-	st := newFakeStore()
-	st.projects["mer"] = domain.ProjectRecord{ID: "mer", RepoOriginURL: "https://gitlab.com/acme/repo.git"}
-	fc := &fakeCommander{}
-	tracker := &fakeTracker{issue: domain.Issue{
-		ID:    domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#42"},
-		Title: "GitLab issue",
-		Body:  "This should appear in a GitLab project's prompt.",
-		State: domain.IssueOpen,
-		URL:   "https://gitlab.com/acme/repo/-/issues/42",
-	}}
-	svc := NewWithDeps(Deps{Manager: fc, Store: st, Tracker: tracker, SCM: fakeSCM{}})
-
-	if _, _, _, err := svc.Spawn(context.Background(), ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, IssueID: "42"}); err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-	// The tracker must be called with a GitLab TrackerID — not skipped.
-	if len(tracker.ids) != 1 {
-		t.Fatalf("tracker calls = %d, want 1 (GitLab project must route to GitLab tracker)", len(tracker.ids))
-	}
-	if tracker.ids[0].Provider != domain.TrackerProviderGitLab {
-		t.Fatalf("tracker id provider = %q, want %q", tracker.ids[0].Provider, domain.TrackerProviderGitLab)
-	}
-	if tracker.ids[0].Native != "acme/repo#42" {
-		t.Fatalf("tracker id native = %q, want %q", tracker.ids[0].Native, "acme/repo#42")
-	}
-	// Issue context must be enriched with GitLab issue content.
-	if fc.spawnedCfg.IssueContext == "" {
-		t.Fatal("IssueContext empty, want GitLab issue enrichment")
-	}
-	for _, want := range []string{
-		"Issue: acme/repo#42",
-		"Title: GitLab issue",
-		"State: open",
-		"URL: https://gitlab.com/acme/repo/-/issues/42",
-		"Body:",
-	} {
-		if !strings.Contains(fc.spawnedCfg.IssueContext, want) {
-			t.Fatalf("IssueContext missing %q:\n%s", want, fc.spawnedCfg.IssueContext)
-		}
-	}
-}
-
-// TestSpawnIssueContextFromGitLabTracker verifies end-to-end enrichment when
-// the issue ID is a full GitLab issue URL
-// (https://gitlab.com/owner/repo/-/issues/N). The URL is parsed to the native
-// "owner/repo#N" form and dispatched to the GitLab tracker adapter.
-func TestSpawnIssueContextFromGitLabTracker(t *testing.T) {
-	st := newFakeStore()
-	st.projects["mer"] = domain.ProjectRecord{ID: "mer", RepoOriginURL: "https://gitlab.com/acme/repo.git"}
-	fc := &fakeCommander{}
-	tracker := &fakeTracker{issue: domain.Issue{
-		ID:        domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#42"},
-		Title:     "Fix GitLab CI",
-		Body:      "Pipeline is broken.",
-		State:     domain.IssueInProgress,
-		URL:       "https://gitlab.com/acme/repo/-/issues/42",
-		Labels:    []string{"bug", "ci"},
-		Assignees: []string{"dev"},
-	}}
-	svc := NewWithDeps(Deps{Manager: fc, Store: st, Tracker: tracker, SCM: fakeSCM{}})
-
-	if _, _, _, err := svc.Spawn(context.Background(), ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, IssueID: "https://gitlab.com/acme/repo/-/issues/42"}); err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-	if len(tracker.ids) != 1 {
-		t.Fatalf("tracker calls = %d, want 1", len(tracker.ids))
-	}
-	if tracker.ids[0].Provider != domain.TrackerProviderGitLab {
-		t.Fatalf("tracker id provider = %q, want %q", tracker.ids[0].Provider, domain.TrackerProviderGitLab)
-	}
-	if tracker.ids[0].Native != "acme/repo#42" {
-		t.Fatalf("tracker id native = %q, want %q", tracker.ids[0].Native, "acme/repo#42")
-	}
-	if tracker.ids[0].Host != "" {
-		t.Fatalf("tracker id host = %q, want empty (gitlab.com zero value)", tracker.ids[0].Host)
-	}
-	issueContext := fc.spawnedCfg.IssueContext
-	for _, want := range []string{
-		"Issue: acme/repo#42",
-		"Title: Fix GitLab CI",
-		"State: in_progress",
-		"URL: https://gitlab.com/acme/repo/-/issues/42",
-		"Labels: bug, ci",
-		"Assignees: dev",
-		"Body:",
-		"Pipeline is broken.",
-	} {
-		if !strings.Contains(issueContext, want) {
-			t.Fatalf("IssueContext missing %q:\n%s", want, issueContext)
-		}
-	}
-}
-
-// TestSpawnIssueContextFromSelfManagedGitLabTracker verifies that a
-// self-managed GitLab URL (https://gitlab.internal/...) produces a
-// TrackerID with Host set to "gitlab.internal" and is dispatched to the
-// GitLab tracker.
-func TestSpawnIssueContextFromSelfManagedGitLabTracker(t *testing.T) {
-	st := newFakeStore()
-	st.projects["mer"] = domain.ProjectRecord{ID: "mer", RepoOriginURL: "https://gitlab.internal/acme/repo.git"}
-	fc := &fakeCommander{}
-	tracker := &fakeTracker{issue: domain.Issue{
-		ID:    domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#42", Host: "gitlab.internal"},
-		Title: "Self-managed issue",
-		Body:  "Body text.",
-		State: domain.IssueOpen,
-		URL:   "https://gitlab.internal/acme/repo/-/issues/42",
-	}}
-	svc := NewWithDeps(Deps{Manager: fc, Store: st, Tracker: tracker, SCM: fakeSCM{}})
-
-	if _, _, _, err := svc.Spawn(context.Background(), ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, IssueID: "https://gitlab.internal/acme/repo/-/issues/42"}); err != nil {
-		t.Fatalf("Spawn: %v", err)
-	}
-	if len(tracker.ids) != 1 {
-		t.Fatalf("tracker calls = %d, want 1", len(tracker.ids))
-	}
-	if tracker.ids[0].Provider != domain.TrackerProviderGitLab {
-		t.Fatalf("tracker id provider = %q, want %q", tracker.ids[0].Provider, domain.TrackerProviderGitLab)
-	}
-	if tracker.ids[0].Native != "acme/repo#42" {
-		t.Fatalf("tracker id native = %q, want %q", tracker.ids[0].Native, "acme/repo#42")
-	}
-	if tracker.ids[0].Host != "gitlab.internal" {
-		t.Fatalf("tracker id host = %q, want %q", tracker.ids[0].Host, "gitlab.internal")
-	}
-}
-
 func TestSpawnFailedEmitsDuration(t *testing.T) {
 	st := newFakeStore()
 	st.projects["mer"] = domain.ProjectRecord{ID: "mer"}
@@ -4280,7 +4145,7 @@ func TestToAPIErrorDefaultsUnownedErrorsToHTTP(t *testing.T) {
 
 func TestToAPIErrorPreservesMissingChatCapabilityRecoveryDetails(t *testing.T) {
 	mapped := toAPIError(fmt.Errorf("spawn: %w", &ports.ChatCapabilityError{
-		Harness:                domain.HarnessPi,
+		Harness:                domain.HarnessAgy,
 		Missing:                []ports.ChatCapability{ports.ChatCapabilityApprovals},
 		AllowedPermissionModes: []ports.PermissionMode{ports.PermissionModeBypassPermissions},
 	}))
@@ -5149,29 +5014,6 @@ func TestClaimPRSucceedsWhenOutputTypeReconcileFails(t *testing.T) {
 	}
 }
 
-func TestClaimPRGitLabMR(t *testing.T) {
-	st := newFakeStore()
-	st.sessions["gl-1"] = domain.SessionRecord{ID: "gl-1", ProjectID: "gl", Kind: domain.KindWorker, Metadata: domain.SessionMetadata{WorkspacePath: "/ws"}}
-	st.projects["gl"] = domain.ProjectRecord{ID: "gl", RepoOriginURL: "https://gitlab.com/castai/ctxd"}
-	st.pr["gl-1"] = domain.PRFacts{URL: "https://gitlab.com/castai/ctxd/-/merge_requests/9", Number: 9, CI: domain.CIPassing, UpdatedAt: time.Date(2026, 6, 4, 12, 0, 0, 0, time.UTC)}
-
-	obs := ports.SCMObservation{
-		Fetched:  true,
-		Provider: "gitlab",
-		Host:     "gitlab.com",
-		Repo:     "castai/ctxd",
-		PR:       ports.SCMPRObservation{URL: "https://gitlab.com/castai/ctxd/-/merge_requests/9", Number: 9},
-	}
-	svc := NewWithDeps(Deps{Store: st, PRClaimer: &fakePRClaimer{out: errorFreeClaimOutcome{ports.ClaimOutcome{}}}, SCM: fakeSCM{obs: obs}})
-	res, err := svc.ClaimPR(context.Background(), "gl-1", "https://gitlab.com/castai/ctxd/-/merge_requests/9", ClaimPROptions{AllowTakeover: true})
-	if err != nil {
-		t.Fatalf("claim gitlab MR: %v", err)
-	}
-	if len(res.PRs) != 1 || res.PRs[0].URL != "https://gitlab.com/castai/ctxd/-/merge_requests/9" {
-		t.Fatalf("claim result = %+v", res)
-	}
-}
-
 func TestClaimPRReviewFetchFailureProceedsWithPreserve(t *testing.T) {
 	st := newFakeStore()
 	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", Kind: domain.KindWorker, Metadata: domain.SessionMetadata{WorkspacePath: "/ws"}}
@@ -5240,7 +5082,7 @@ func TestClaimPRReviewFetchNotFoundErrors(t *testing.T) {
 	}
 }
 
-func TestNormalizePRRefGitLab(t *testing.T) {
+func TestNormalizePRRef(t *testing.T) {
 	cases := []struct {
 		name       string
 		ref        string
@@ -5249,27 +5091,6 @@ func TestNormalizePRRefGitLab(t *testing.T) {
 		wantNum    int
 		wantErr    bool
 	}{
-		{
-			name:       "gitlab MR URL",
-			ref:        "https://gitlab.com/castai/ctxd/-/merge_requests/9",
-			repoOrigin: "https://gitlab.com/castai/ctxd",
-			wantURL:    "https://gitlab.com/castai/ctxd/-/merge_requests/9",
-			wantNum:    9,
-		},
-		{
-			name:       "gitlab MR URL with nested groups",
-			ref:        "https://gitlab.com/group/subgroup/repo/-/merge_requests/42",
-			repoOrigin: "https://gitlab.com/group/subgroup/repo",
-			wantURL:    "https://gitlab.com/group/subgroup/repo/-/merge_requests/42",
-			wantNum:    42,
-		},
-		{
-			name:       "numeric ref with gitlab repo",
-			ref:        "9",
-			repoOrigin: "https://gitlab.com/castai/ctxd",
-			wantURL:    "https://gitlab.com/castai/ctxd/-/merge_requests/9",
-			wantNum:    9,
-		},
 		{
 			name:       "github PR URL unchanged",
 			ref:        "https://github.com/owner/repo/pull/42",
@@ -5316,28 +5137,18 @@ func TestNormalizePRRefGitLab(t *testing.T) {
 	}
 }
 
-func TestRequireSameRepoGitLab(t *testing.T) {
+func TestRequireSameRepo(t *testing.T) {
 	cases := []struct {
 		name       string
 		prURL      string
 		repoOrigin string
 		wantErr    error
 	}{
-		{"matching gitlab", "https://gitlab.com/castai/ctxd/-/merge_requests/9", "https://gitlab.com/castai/ctxd", nil},
 		{"matching github", "https://github.com/owner/repo/pull/42", "https://github.com/owner/repo", nil},
-		{"empty origin rejects", "https://gitlab.com/castai/ctxd/-/merge_requests/9", "", ErrProjectMismatch},
-		{"mismatch", "https://gitlab.com/castai/ctxd/-/merge_requests/9", "https://github.com/other/repo", ErrProjectMismatch},
-		{"gitlab mismatch repo", "https://gitlab.com/castai/ctxd/-/merge_requests/9", "https://gitlab.com/other/repo", ErrProjectMismatch},
-		// Cross-provider mismatch: same owner/repo name on GitHub and GitLab
-		// must not validate
-		{"cross-provider github origin vs gitlab mr", "https://gitlab.com/owner/repo/-/merge_requests/1", "https://github.com/owner/repo.git", ErrProjectMismatch},
-		{"cross-provider gitlab origin vs github pr", "https://github.com/owner/repo/pull/1", "https://gitlab.com/owner/repo.git", ErrProjectMismatch},
-		// Cross-host mismatch: gitlab.com origin vs self-managed gitlab MR
-		// must not validate even though both are GitLab
-		{"cross-host gitlab.com origin vs self-managed mr", "https://gitlab.mycompany.com/owner/repo/-/merge_requests/1", "https://gitlab.com/owner/repo.git", ErrProjectMismatch},
-		{"matching self-managed gitlab", "https://gitlab.mycompany.com/eng/team/-/merge_requests/3", "https://gitlab.mycompany.com/eng/team.git", nil},
-		// Nested namespaces must match end-to-end
-		{"matching nested namespace gitlab", "https://gitlab.com/group/subgroup/repo/-/merge_requests/5", "https://gitlab.com/group/subgroup/repo.git", nil},
+		{"empty origin rejects", "https://github.com/owner/repo/pull/42", "", ErrProjectMismatch},
+		{"mismatch", "https://github.com/owner/repo/pull/42", "https://github.com/other/repo", ErrProjectMismatch},
+		{"cross-host ghe vs github.com", "https://company.ghe.io/owner/repo/pull/1", "https://github.com/owner/repo.git", ErrProjectMismatch},
+		{"matching ghe", "https://company.ghe.io/eng/team/pull/3", "https://company.ghe.io/eng/team.git", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -5355,13 +5166,12 @@ func TestRequireSameRepoGitLab(t *testing.T) {
 	}
 }
 
-func TestScmRepoForClaimGitLab(t *testing.T) {
-	// The SCM target comes from the claimed URL, including its provider.
-	repo, err := scmRepoForClaim("https://gitlab.com/castai/ctxd/-/merge_requests/9")
+func TestScmRepoForClaim(t *testing.T) {
+	repo, err := scmRepoForClaim("https://github.com/acme/repo/pull/9")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if repo.Provider != "gitlab" || repo.Host != "gitlab.com" || repo.Owner != "castai" || repo.Name != "ctxd" {
+	if repo.Provider != "github" || repo.Host != "github.com" || repo.Owner != "acme" || repo.Name != "repo" {
 		t.Fatalf("repo = %+v", repo)
 	}
 }
@@ -5395,14 +5205,14 @@ func TestListPRListingKeepsExternalReportsLinkedAndDedupesTracked(t *testing.T) 
 	}}
 	st.reportedPRURLs["mer-1"] = []string{
 		"https://www.github.com/ACME/App/pull/007", // tracked through existing SCM facts
-		"https://gitlab.com/release/notes/-/merge_requests/9",
-		"https://gitlab.com/release/notes/-/merge_requests/9", // report retry
+		"https://github.com/release/notes/pull/9",
+		"https://github.com/release/notes/pull/9", // report retry
 	}
 	got, err := (&Service{store: st}).ListPRListing(context.Background(), "mer-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Tracked) != 1 || len(got.Linked) != 1 || got.Linked[0].URL != "https://gitlab.com/release/notes/-/merge_requests/9" {
+	if len(got.Tracked) != 1 || len(got.Linked) != 1 || got.Linked[0].URL != "https://github.com/release/notes/pull/9" {
 		t.Fatalf("listing = %+v", got)
 	}
 }

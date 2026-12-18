@@ -41,6 +41,7 @@ func allowDeviceEnvironment(t *testing.T) {
 func TestProviderKeysListSharedProvidersWithoutValues(t *testing.T) {
 	stubDeviceEnvironment(t)
 	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
 	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "sk-ant-test-secret-1234", false); err != nil {
@@ -57,7 +58,7 @@ func TestProviderKeysListSharedProvidersWithoutValues(t *testing.T) {
 		if key.Name != "ANTHROPIC_API_KEY" {
 			continue
 		}
-		if !key.Configured || key.Hint != "1234" || key.Device || !key.Checkable || len(key.Agents) < 2 {
+		if !key.Configured || key.Hint != "1234" || key.Device || !key.Checkable || len(key.Agents) < 1 {
 			t.Fatalf("Anthropic key = %+v", key)
 		}
 		return
@@ -67,80 +68,53 @@ func TestProviderKeysListSharedProvidersWithoutValues(t *testing.T) {
 
 func TestSaveProviderKeyPublishesOnlyWhenChosen(t *testing.T) {
 	published, withdrawn := stubDeviceEnvironment(t)
-	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	if _, err := svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "openai-secret", false); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "anthropic-secret", false); err != nil {
 		t.Fatal(err)
 	}
 	if len(published) != 0 || len(withdrawn) != 0 {
 		t.Fatalf("touched device environment: published %v, withdrawn %v", published, withdrawn)
 	}
 	// An empty secret keeps the saved key and only changes the device setting.
-	key, err := svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "", true)
-	if err != nil || !key.Device || published["OPENAI_API_KEY"] != "openai-secret" {
+	key, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", true)
+	if err != nil || !key.Device || published["ANTHROPIC_API_KEY"] != "anthropic-secret" {
 		t.Fatalf("publish = %+v, %v, %v", key, published, err)
 	}
-	key, err = svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "", false)
-	if _, ok := withdrawn["OPENAI_API_KEY"]; err != nil || key.Device || !ok {
+	key, err = svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", false)
+	if _, ok := withdrawn["ANTHROPIC_API_KEY"]; err != nil || key.Device || !ok {
 		t.Fatalf("withdraw = %+v, %v, %v", key, withdrawn, err)
 	}
 	if _, err := svc.SaveProviderKey(t.Context(), "PATH", "value", false); err == nil {
 		t.Fatal("accepted an unreviewed variable")
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "", false); err == nil {
+	if _, err := svc.RemoveProviderKey(t.Context(), "ANTHROPIC_API_KEY"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", false); err == nil {
 		t.Fatal("saved an empty key")
-	}
-}
-
-func TestRemoveProviderKeyWithdrawsOnlyWhatAOPublished(t *testing.T) {
-	_, withdrawn := stubDeviceEnvironment(t)
-	t.Setenv("LLM_API_KEY", "")
-	t.Setenv("LLM_MODEL", "")
-	t.Setenv("XAI_API_KEY", "")
-	dir := t.TempDir()
-	svc := NewWithAgentResolver(foundExecutable("openhands"), nil, nil, dir)
-	if _, err := svc.StartLoginWithOptions(t.Context(), "openhands", "env_LLM_API_KEY", "test-secret", LoginOptions{Model: "openai/gpt-5", Device: new(true)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.SaveProviderKey(t.Context(), "XAI_API_KEY", "xai-secret", false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RemoveProviderKey(t.Context(), "LLM_API_KEY"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.RemoveProviderKey(t.Context(), "XAI_API_KEY"); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := withdrawn["LLM_MODEL"]; !ok {
-		t.Fatalf("companion model stayed in the device environment: %v", withdrawn)
-	}
-	if _, ok := withdrawn["XAI_API_KEY"]; ok {
-		t.Fatal("withdrew a variable AO never published")
-	}
-	keys, err := providerkeys.Load(dir)
-	if err != nil || len(keys) != 0 || os.Getenv("LLM_API_KEY") != "" || os.Getenv("LLM_MODEL") != "" {
-		t.Fatalf("keys after removal = %v, %v", keys, err)
 	}
 }
 
 func TestEnvironmentLoginReusesSavedKey(t *testing.T) {
 	stubDeviceEnvironment(t)
-	t.Setenv("LLM_API_KEY", "")
-	t.Setenv("LLM_MODEL", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
-	svc := NewWithAgentResolver(foundExecutable("openhands"), nil, nil, dir)
-	if _, err := svc.StartLoginWithModel(t.Context(), "openhands", "env_LLM_API_KEY", "", "openai/gpt-5"); err == nil {
+	svc := NewWithAgentResolver(foundExecutable("claude"), nil, nil, dir)
+	if _, err := svc.StartLogin(t.Context(), "claude-code", "env_ANTHROPIC_API_KEY", ""); err == nil {
 		t.Fatal("accepted an empty key with nothing saved")
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "LLM_API_KEY", "saved-secret", false); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "saved-secret", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.StartLoginWithModel(t.Context(), "openhands", "env_LLM_API_KEY", "", "anthropic/claude-sonnet-4-5"); err != nil {
+	if _, err := svc.StartLogin(t.Context(), "claude-code", "env_ANTHROPIC_API_KEY", ""); err != nil {
 		t.Fatal(err)
 	}
 	keys, err := providerkeys.Load(dir)
-	if err != nil || keys["LLM_API_KEY"] != "saved-secret" || keys["LLM_MODEL"] != "anthropic/claude-sonnet-4-5" {
+	if err != nil || keys["ANTHROPIC_API_KEY"] != "saved-secret" {
 		t.Fatalf("keys = %v, %v", keys, err)
 	}
 	if _, err := svc.StartLoginWithOptions(t.Context(), "codex", "browser", "", LoginOptions{Device: new(true)}); err == nil {
@@ -151,6 +125,7 @@ func TestEnvironmentLoginReusesSavedKey(t *testing.T) {
 func TestHarnessPanelClaimsItsKey(t *testing.T) {
 	stubDeviceEnvironment(t)
 	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(foundExecutable("claude"), nil, nil, dir)
 	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "page-key", false); err != nil {
@@ -169,19 +144,20 @@ func TestHarnessPanelClaimsItsKey(t *testing.T) {
 
 func TestFailedSaveNeverLeavesAnUntrackedDeviceKey(t *testing.T) {
 	published, withdrawn := stubDeviceEnvironment(t)
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
 	// Make AO's key store unwritable after the device marker exists.
 	if err := os.WriteFile(filepath.Join(dir, "provider-api-keys.json"), []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-secret", true); err == nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-secret", true); err == nil {
 		t.Fatal("reported success with an unreadable key store")
 	}
 	device, _ := providerkeys.DeviceNames(dir)
-	if _, stillPublished := published["GROQ_API_KEY"]; stillPublished {
-		if _, ok := withdrawn["GROQ_API_KEY"]; !ok || device["GROQ_API_KEY"] {
+	if _, stillPublished := published["ANTHROPIC_API_KEY"]; stillPublished {
+		if _, ok := withdrawn["ANTHROPIC_API_KEY"]; !ok || device["ANTHROPIC_API_KEY"] {
 			t.Fatalf("published key left behind: published=%v withdrawn=%v device=%v", published, withdrawn, device)
 		}
 	}
@@ -190,17 +166,18 @@ func TestFailedSaveNeverLeavesAnUntrackedDeviceKey(t *testing.T) {
 func TestSaveProviderKeyLeavesTheUsersOwnDeviceValue(t *testing.T) {
 	stubDeviceEnvironment(t)
 	publishProviderKey = func(context.Context, string, string, string) error { return providerkeys.ErrUserValue }
-	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	_, err := svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "ao-secret", true)
+	_, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ao-secret", true)
 	var apiErr *apierr.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != "AGENT_AUTH_DEVICE_ENV_TAKEN" {
 		t.Fatalf("err = %v, want AGENT_AUTH_DEVICE_ENV_TAKEN", err)
 	}
 	keys, _ := providerkeys.Load(dir)
 	device, _ := providerkeys.DeviceNames(dir)
-	if keys["OPENAI_API_KEY"] != "" || device["OPENAI_API_KEY"] {
+	if keys["ANTHROPIC_API_KEY"] != "" || device["ANTHROPIC_API_KEY"] {
 		t.Fatalf("refused save left state: keys=%v device=%v", keys, device)
 	}
 }
@@ -212,16 +189,17 @@ func TestSaveProviderKeyReplacesOnlyAOsOwnDeviceCopy(t *testing.T) {
 		previous = append(previous, prior)
 		return nil
 	}
-	t.Setenv("OPENAI_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	svc := NewWithAgentResolver(nil, nil, nil, t.TempDir())
-	if _, err := svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "first-secret", false); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "first-secret", false); err != nil {
 		t.Fatal(err)
 	}
 	// A key saved without sharing was never AO's copy in the OS environment.
-	if _, err := svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "second-secret", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "second-secret", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "OPENAI_API_KEY", "third-secret", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "third-secret", true); err != nil {
 		t.Fatal(err)
 	}
 	if len(previous) != 2 || previous[0] != "" || previous[1] != "second-secret" {
@@ -236,14 +214,15 @@ func TestDeviceWithdrawalNeverBlocksRemoval(t *testing.T) {
 		withdrawnValue = value
 		return errors.New("no user bus")
 	}
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	key, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-secret", true)
+	key, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-secret", true)
 	if err != nil || !key.DeviceAvailable {
 		t.Fatalf("save = %+v, %v", key, err)
 	}
-	off, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "", false)
+	off, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", false)
 	if err != nil {
 		t.Fatalf("turning sharing off failed: %v", err)
 	}
@@ -251,13 +230,13 @@ func TestDeviceWithdrawalNeverBlocksRemoval(t *testing.T) {
 	if !off.WithdrawFailed {
 		t.Fatal("turning sharing off did not report the failed withdrawal")
 	}
-	if withdrawnValue != "groq-secret" {
+	if withdrawnValue != "ant-secret" {
 		t.Fatalf("withdrew %q, want AO's copy", withdrawnValue)
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", true); err != nil {
 		t.Fatal(err)
 	}
-	removed, err := svc.RemoveProviderKey(t.Context(), "GROQ_API_KEY")
+	removed, err := svc.RemoveProviderKey(t.Context(), "ANTHROPIC_API_KEY")
 	if err != nil {
 		t.Fatalf("removal failed: %v", err)
 	}
@@ -265,7 +244,7 @@ func TestDeviceWithdrawalNeverBlocksRemoval(t *testing.T) {
 		t.Fatalf("removal = %+v, want it done and the failed withdrawal reported", removed)
 	}
 	keys, err := providerkeys.Load(dir)
-	if err != nil || keys["GROQ_API_KEY"] != "" {
+	if err != nil || keys["ANTHROPIC_API_KEY"] != "" {
 		t.Fatalf("key survived removal: %v, %v", keys, err)
 	}
 }
@@ -275,10 +254,11 @@ func TestFailedSaveRestoresTheEarlierSharedValue(t *testing.T) {
 		t.Skip("needs a data directory the test user cannot write")
 	}
 	published, _ := stubDeviceEnvironment(t)
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-old", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-old", true); err != nil {
 		t.Fatal(err)
 	}
 	// The device marker is already set, so only the key store write fails.
@@ -286,29 +266,30 @@ func TestFailedSaveRestoresTheEarlierSharedValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-new", true); err == nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-new", true); err == nil {
 		t.Fatal("reported success with an unwritable key store")
 	}
 	keys, _ := providerkeys.Load(dir)
-	if keys["GROQ_API_KEY"] != "groq-old" || published["GROQ_API_KEY"] != "groq-old" {
-		t.Fatalf("store has %q but the user environment has %q", keys["GROQ_API_KEY"], published["GROQ_API_KEY"])
+	if keys["ANTHROPIC_API_KEY"] != "ant-old" || published["ANTHROPIC_API_KEY"] != "ant-old" {
+		t.Fatalf("store has %q but the user environment has %q", keys["ANTHROPIC_API_KEY"], published["ANTHROPIC_API_KEY"])
 	}
 }
 
 func TestFailedPublishNeverUnsetsAValueAONeverPublished(t *testing.T) {
 	_, withdrawn := stubDeviceEnvironment(t)
 	publishProviderKey = func(context.Context, string, string, string) error { return errors.New("no user bus") }
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-secret", true); err == nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-secret", true); err == nil {
 		t.Fatal("reported success without publishing")
 	}
 	// The user may already hold this exact value; AO put nothing there.
-	if _, ok := withdrawn["GROQ_API_KEY"]; ok {
+	if _, ok := withdrawn["ANTHROPIC_API_KEY"]; ok {
 		t.Fatal("withdrew a value AO never published")
 	}
-	if device, _ := providerkeys.DeviceNames(dir); device["GROQ_API_KEY"] {
+	if device, _ := providerkeys.DeviceNames(dir); device["ANTHROPIC_API_KEY"] {
 		t.Fatal("left a device marker for a key AO never published")
 	}
 }
@@ -327,9 +308,10 @@ func TestPublishUndoRunsAfterTheRequestEnds(t *testing.T) {
 		cancel()
 		return nil
 	}
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	svc := NewWithAgentResolver(nil, nil, nil, t.TempDir())
-	if _, err := svc.SaveProviderKey(ctx, "GROQ_API_KEY", "groq-secret", true); err == nil {
+	if _, err := svc.SaveProviderKey(ctx, "ANTHROPIC_API_KEY", "ant-secret", true); err == nil {
 		t.Fatal("saved after the request ended")
 	}
 	if cleanupErr != nil {
@@ -341,22 +323,23 @@ func TestSharingNeverRemovesTheUsersIdenticalValue(t *testing.T) {
 	_, withdrawn := stubDeviceEnvironment(t)
 	// The user's environment already holds exactly this key.
 	publishProviderKey = func(context.Context, string, string, string) error { return providerkeys.ErrAlreadySet }
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	key, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-secret", true)
+	key, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-secret", true)
 	if err != nil || !key.Device {
 		t.Fatalf("save = %+v, %v", key, err)
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "", false); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := withdrawn["GROQ_API_KEY"]; ok {
+	if _, ok := withdrawn["ANTHROPIC_API_KEY"]; ok {
 		t.Fatal("removed the user's own value from their environment")
 	}
 	users, _ := providerkeys.UserValueNames(dir)
 	device, _ := providerkeys.DeviceNames(dir)
-	if users["GROQ_API_KEY"] || device["GROQ_API_KEY"] {
+	if users["ANTHROPIC_API_KEY"] || device["ANTHROPIC_API_KEY"] {
 		t.Fatalf("markers left after sharing was turned off: users=%v device=%v", users, device)
 	}
 }
@@ -364,15 +347,16 @@ func TestSharingNeverRemovesTheUsersIdenticalValue(t *testing.T) {
 // A withdrawal that worked, or had nothing to withdraw, reports nothing.
 func TestSuccessfulWithdrawalReportsNoFailure(t *testing.T) {
 	stubDeviceEnvironment(t)
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	svc := NewWithAgentResolver(nil, nil, nil, t.TempDir())
-	if key, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-secret", true); err != nil || key.WithdrawFailed {
+	if key, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-secret", true); err != nil || key.WithdrawFailed {
 		t.Fatalf("save = %+v, %v", key, err)
 	}
-	if key, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "", false); err != nil || key.WithdrawFailed {
+	if key, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "", false); err != nil || key.WithdrawFailed {
 		t.Fatalf("turning sharing off = %+v, %v", key, err)
 	}
-	if key, err := svc.RemoveProviderKey(t.Context(), "GROQ_API_KEY"); err != nil || key.WithdrawFailed {
+	if key, err := svc.RemoveProviderKey(t.Context(), "ANTHROPIC_API_KEY"); err != nil || key.WithdrawFailed {
 		t.Fatalf("removal = %+v, %v", key, err)
 	}
 	keys, err := svc.ProviderKeys(t.Context())
@@ -404,25 +388,26 @@ func TestPublishingAReplacementTakesOverTheUsersName(t *testing.T) {
 		unpublished = append(unpublished, value)
 		return nil
 	}
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-users-own", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-users-own", true); err != nil {
 		t.Fatal(err)
 	}
-	if users, _ := providerkeys.UserValueNames(dir); !users["GROQ_API_KEY"] {
+	if users, _ := providerkeys.UserValueNames(dir); !users["ANTHROPIC_API_KEY"] {
 		t.Fatal("the user's identical value was not recorded as theirs")
 	}
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-replacement", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-replacement", true); err != nil {
 		t.Fatal(err)
 	}
-	if users, _ := providerkeys.UserValueNames(dir); users["GROQ_API_KEY"] {
+	if users, _ := providerkeys.UserValueNames(dir); users["ANTHROPIC_API_KEY"] {
 		t.Fatal("AO's published replacement is still marked as the user's")
 	}
-	if _, err := svc.RemoveProviderKey(t.Context(), "GROQ_API_KEY"); err != nil {
+	if _, err := svc.RemoveProviderKey(t.Context(), "ANTHROPIC_API_KEY"); err != nil {
 		t.Fatal(err)
 	}
-	if len(unpublished) != 1 || unpublished[0] != "groq-replacement" {
+	if len(unpublished) != 1 || unpublished[0] != "ant-replacement" {
 		t.Fatalf("withdrew %q, want AO's replacement", unpublished)
 	}
 }
@@ -447,23 +432,24 @@ func TestFailedReplacementSaveGivesTheNameBackToTheUser(t *testing.T) {
 		unpublished = append(unpublished, value)
 		return nil
 	}
-	t.Setenv("GROQ_API_KEY", "")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dir := t.TempDir()
 	svc := NewWithAgentResolver(nil, nil, nil, dir)
-	if _, err := svc.SaveProviderKey(t.Context(), "GROQ_API_KEY", "groq-users-own", true); err != nil {
+	if _, err := svc.SaveProviderKey(t.Context(), "ANTHROPIC_API_KEY", "ant-users-own", true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.SaveProviderKey(ctx, "GROQ_API_KEY", "groq-replacement", true); err == nil {
+	if _, err := svc.SaveProviderKey(ctx, "ANTHROPIC_API_KEY", "ant-replacement", true); err == nil {
 		t.Fatal("saved after the request ended")
 	}
-	if users, _ := providerkeys.UserValueNames(dir); !users["GROQ_API_KEY"] {
+	if users, _ := providerkeys.UserValueNames(dir); !users["ANTHROPIC_API_KEY"] {
 		t.Fatal("the failed save did not give the name back to the user")
 	}
-	if len(unpublished) == 0 || unpublished[len(unpublished)-1] != "groq-replacement" {
+	if len(unpublished) == 0 || unpublished[len(unpublished)-1] != "ant-replacement" {
 		t.Fatalf("withdrew %q, want AO's replacement taken back out", unpublished)
 	}
-	if keys, _ := providerkeys.Load(dir); keys["GROQ_API_KEY"] != "groq-users-own" {
-		t.Fatalf("stored key = %q, want the earlier one", keys["GROQ_API_KEY"])
+	if keys, _ := providerkeys.Load(dir); keys["ANTHROPIC_API_KEY"] != "ant-users-own" {
+		t.Fatalf("stored key = %q, want the earlier one", keys["ANTHROPIC_API_KEY"])
 	}
 }
 
@@ -472,22 +458,22 @@ func TestFailedReplacementSaveGivesTheNameBackToTheUser(t *testing.T) {
 func TestKeyLoginReportsAWithdrawalThatFailed(t *testing.T) {
 	stubDeviceEnvironment(t)
 	unpublishProviderKey = func(context.Context, string, string) error { return errors.New("no user bus") }
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Cleanup(func() { _ = providerkeys.RestoreInherited("OPENAI_API_KEY") })
-	svc := NewWithAgentResolver(foundExecutable("goose"), nil, nil, t.TempDir())
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
+	svc := NewWithAgentResolver(foundExecutable("claude"), nil, nil, t.TempDir())
 	t.Cleanup(svc.Close)
-	shared, err := svc.StartLoginWithOptions(t.Context(), "goose", "env_OPENAI_API_KEY", "sk-goose-secret", LoginOptions{Device: new(true)})
+	shared, err := svc.StartLoginWithOptions(t.Context(), "claude-code", "env_ANTHROPIC_API_KEY", "sk-ant-secret", LoginOptions{Device: new(true)})
 	if err != nil || shared.Status != "succeeded" || shared.WithdrawFailed {
 		t.Fatalf("sharing = %+v, %v", shared, err)
 	}
-	off, err := svc.StartLoginWithOptions(t.Context(), "goose", "env_OPENAI_API_KEY", "", LoginOptions{Device: new(false)})
+	off, err := svc.StartLoginWithOptions(t.Context(), "claude-code", "env_ANTHROPIC_API_KEY", "", LoginOptions{Device: new(false)})
 	if err != nil || off.Status != "succeeded" {
 		t.Fatalf("turning sharing off = %+v, %v; want it saved", off, err)
 	}
 	if !off.WithdrawFailed {
 		t.Fatal("the login did not report that AO's copy could not be withdrawn")
 	}
-	if found, err := svc.Login(t.Context(), "goose", off.ID); err != nil || !found.WithdrawFailed {
+	if found, err := svc.Login(t.Context(), "claude-code", off.ID); err != nil || !found.WithdrawFailed {
 		t.Fatalf("polled login = %+v, %v; want the warning kept", found, err)
 	}
 }

@@ -217,7 +217,7 @@ func TestHandoffNoteKeepsArtifactsWithinTheByteCap(t *testing.T) {
 // file hint) are over both caps on their own.
 func TestClipHandoffNoteEnforcesTheByteCap(t *testing.T) {
 	note := BuildHandoffNote(HandoffNoteInput{
-		HistoryFiles: []HandoffHistoryFile{{Harness: HarnessKimi, Path: "/h/kimi.jsonl", Read: strings.Repeat("📄", handoffNoteMaxChars*2)}},
+		HistoryFiles: []HandoffHistoryFile{{Harness: HarnessAgy, Path: "/h/agy.jsonl", Read: strings.Repeat("📄", handoffNoteMaxChars*2)}},
 		Turns:        []HandoffTurn{{UserRequest: "request", AgentResponse: "response"}},
 	})
 	if len(note) > handoffNoteMaxBytes || utf8.RuneCountInString(note) > handoffNoteMaxChars {
@@ -233,12 +233,12 @@ func TestBuildHandoffNoteCarriesTheSessionAndPointsAtItsHistory(t *testing.T) {
 		SwitchID: "switch-1", SourceHarness: HarnessClaudeCode, TargetHarness: HarnessCodex,
 		SessionTitle: "Importer", Branch: "feature/importer",
 		Artifacts: []SessionArtifactFile{{Path: "plan.md", Size: 3}}, ArtifactDir: "/data/a",
-		HistoryFiles: []HandoffHistoryFile{{Harness: HarnessKimi, Path: "/h/kimi.jsonl", Read: "Read the last lines."}},
+		HistoryFiles: []HandoffHistoryFile{{Harness: HarnessAgy, Path: "/h/agy.jsonl", Read: "Read the last lines."}},
 		Turns:        []HandoffTurn{{UserRequest: "ship it", AgentResponse: "shipped", Harness: HarnessClaudeCode}},
 	})
 	for _, want := range []string{
 		HandoffNotePrefix + ` switch-id="switch-1">`, "You are codex, taking over this Orchestrator-managed session from claude-code.",
-		"Title: Importer", "Git branch: feature/importer", "- plan.md (3 bytes", "- kimi: `/h/kimi.jsonl`. Read the last lines.",
+		"Title: Importer", "Git branch: feature/importer", "- plan.md (3 bytes", "- agy: `/h/agy.jsonl`. Read the last lines.",
 		"Assistant (claude-code):\nshipped", "## Earlier history\nRun `ao session history` to read the conversation in full",
 	} {
 		if !strings.Contains(note, want) {

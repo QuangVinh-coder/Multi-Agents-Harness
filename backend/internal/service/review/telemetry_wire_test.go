@@ -3,9 +3,6 @@ package review
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -17,11 +14,7 @@ import (
 	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
 )
 
-type wireRoundTripper func(*http.Request) (*http.Response, error)
-
-func (f wireRoundTripper) Do(req *http.Request) (*http.Response, error) { return f(req) }
-
-// captured is one PostHog capture request as it actually left the process.
+// captured is one telemetry event as it emerged from the export chain.
 type captured struct {
 	event string
 	props map[string]any
@@ -32,6 +25,18 @@ type wireRecorder struct {
 	mu     sync.Mutex
 	events []captured
 }
+
+func (r *wireRecorder) Emit(_ context.Context, ev ports.TelemetryEvent) {
+	raw, err := json.Marshal(ev.Payload)
+	if err != nil {
+		return
+	}
+	var props map[string]any
+	_ = json.Unmarshal(raw, &props)
+	r.add(captured{event: ev.Name, props: props, raw: string(raw)})
+}
+
+func (r *wireRecorder) Close(context.Context) error { return nil }
 
 func (r *wireRecorder) add(c captured) {
 	r.mu.Lock()
@@ -60,36 +65,13 @@ func (r *wireRecorder) names() []string {
 	return out
 }
 
-// newWireSink builds the same remote chain newTelemetrySink wires in the daemon
-// (denylist -> aggregation -> rate limit -> PostHog) in front of a fake
-// transport, so a test can assert what an emit site actually puts on the wire
-// rather than what it handed to a sink. flushEvery is long on purpose: the
-// aggregator is flushed by Close, never by the background ticker, so nothing
-// here depends on timing.
+// newWireSink builds the telemetry sink chain (denylist -> aggregation -> rate
+// limit -> recorder) so a test can assert what an emit site emits without
+// performing any outbound network requests.
 func newWireSink(t *testing.T) (ports.EventSink, *wireRecorder, func()) {
 	t.Helper()
 	rec := &wireRecorder{}
-	remote, err := telemetryadapter.NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "",
-		wireRoundTripper(func(req *http.Request) (*http.Response, error) {
-			defer req.Body.Close()
-			var body struct {
-				Event      string         `json:"event"`
-				Properties map[string]any `json:"properties"`
-			}
-			raw, err := io.ReadAll(req.Body)
-			if err != nil {
-				return nil, err
-			}
-			if err := json.Unmarshal(raw, &body); err != nil {
-				return nil, err
-			}
-			rec.add(captured{event: body.Event, props: body.Properties, raw: string(raw)})
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
-		}), slog.Default())
-	if err != nil {
-		t.Fatalf("NewPostHogSink: %v", err)
-	}
-	rateLimited := telemetryadapter.NewRateLimitedSink(remote, nil)
+	rateLimited := telemetryadapter.NewRateLimitedSink(rec, nil)
 	aggregated := telemetryadapter.NewAggregatingSink(rateLimited, nil, time.Hour)
 	sink := telemetryadapter.NewDenylistSink(aggregated, nil)
 	return sink, rec, func() {

@@ -9,6 +9,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
+const testSecondaryProvider = domain.TrackerProvider("secondary")
+
 // fakeTracker is a minimal ports.Tracker implementation for testing dispatch
 // routing. It records the IDs/repos it receives and returns canned results.
 type fakeTracker struct {
@@ -49,10 +51,10 @@ func ghIssue() domain.Issue {
 	}
 }
 
-func glIssue() domain.Issue {
+func secondaryIssue() domain.Issue {
 	return domain.Issue{
-		ID:    domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#2"},
-		Title: "gl issue",
+		ID:    domain.TrackerID{Provider: testSecondaryProvider, Native: "acme/repo#2"},
+		Title: "secondary issue",
 	}
 }
 
@@ -62,10 +64,10 @@ func glIssue() domain.Issue {
 
 func TestGet_RoutesByProvider(t *testing.T) {
 	gh := &fakeTracker{issue: ghIssue()}
-	gl := &fakeTracker{issue: glIssue()}
+	sec := &fakeTracker{issue: secondaryIssue()}
 	m := New(
 		NamedTracker{Key: "github", Tracker: gh},
-		NamedTracker{Key: "gitlab", Tracker: gl},
+		NamedTracker{Key: string(testSecondaryProvider), Tracker: sec},
 	)
 
 	// GitHub dispatch
@@ -76,39 +78,39 @@ func TestGet_RoutesByProvider(t *testing.T) {
 	if got.Title != "gh issue" {
 		t.Errorf("Get(github) = %q, want %q", got.Title, "gh issue")
 	}
-	if len(gh.getCalls) != 1 || len(gl.getCalls) != 0 {
-		t.Errorf("github called %d times, gitlab called %d times; want 1/0", len(gh.getCalls), len(gl.getCalls))
+	if len(gh.getCalls) != 1 || len(sec.getCalls) != 0 {
+		t.Errorf("github called %d times, secondary called %d times; want 1/0", len(gh.getCalls), len(sec.getCalls))
 	}
 
-	// GitLab dispatch
-	got, err = m.Get(context.Background(), domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#2"})
+	// Secondary provider dispatch
+	got, err = m.Get(context.Background(), domain.TrackerID{Provider: testSecondaryProvider, Native: "acme/repo#2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Title != "gl issue" {
-		t.Errorf("Get(gitlab) = %q, want %q", got.Title, "gl issue")
+	if got.Title != "secondary issue" {
+		t.Errorf("Get(secondary) = %q, want %q", got.Title, "secondary issue")
 	}
-	if len(gh.getCalls) != 1 || len(gl.getCalls) != 1 {
-		t.Errorf("github called %d times, gitlab called %d times; want 1/1", len(gh.getCalls), len(gl.getCalls))
+	if len(gh.getCalls) != 1 || len(sec.getCalls) != 1 {
+		t.Errorf("github called %d times, secondary called %d times; want 1/1", len(gh.getCalls), len(sec.getCalls))
 	}
 }
 
 func TestList_RoutesByProvider(t *testing.T) {
 	gh := &fakeTracker{issue: ghIssue()}
-	gl := &fakeTracker{issue: glIssue()}
+	sec := &fakeTracker{issue: secondaryIssue()}
 	m := New(
 		NamedTracker{Key: "github", Tracker: gh},
-		NamedTracker{Key: "gitlab", Tracker: gl},
+		NamedTracker{Key: string(testSecondaryProvider), Tracker: sec},
 	)
 
 	_, err := m.List(context.Background(),
-		domain.TrackerRepo{Provider: domain.TrackerProviderGitLab, Native: "acme/repo"},
+		domain.TrackerRepo{Provider: testSecondaryProvider, Native: "acme/repo"},
 		domain.ListFilter{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gh.listCalls) != 0 || len(gl.listCalls) != 1 {
-		t.Fatalf("github called %d times, gitlab called %d times; want 0/1", len(gh.listCalls), len(gl.listCalls))
+	if len(gh.listCalls) != 0 || len(sec.listCalls) != 1 {
+		t.Fatalf("github called %d times, secondary called %d times; want 0/1", len(gh.listCalls), len(sec.listCalls))
 	}
 
 	_, err = m.List(context.Background(),
@@ -117,8 +119,8 @@ func TestList_RoutesByProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(gh.listCalls) != 1 || len(gl.listCalls) != 1 {
-		t.Fatalf("github called %d times, gitlab called %d times; want 1/1", len(gh.listCalls), len(gl.listCalls))
+	if len(gh.listCalls) != 1 || len(sec.listCalls) != 1 {
+		t.Fatalf("github called %d times, secondary called %d times; want 1/1", len(gh.listCalls), len(sec.listCalls))
 	}
 }
 
@@ -129,7 +131,7 @@ func TestList_RoutesByProvider(t *testing.T) {
 func TestGet_UnknownProviderReturnsError(t *testing.T) {
 	m := New(NamedTracker{Key: "github", Tracker: &fakeTracker{}})
 
-	_, err := m.Get(context.Background(), domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#1"})
+	_, err := m.Get(context.Background(), domain.TrackerID{Provider: testSecondaryProvider, Native: "acme/repo#1"})
 	if err == nil {
 		t.Fatal("expected error for unknown provider")
 	}
@@ -139,7 +141,7 @@ func TestGet_UnknownProviderReturnsError(t *testing.T) {
 }
 
 func TestList_UnknownProviderReturnsError(t *testing.T) {
-	m := New(NamedTracker{Key: "gitlab", Tracker: &fakeTracker{}})
+	m := New(NamedTracker{Key: string(testSecondaryProvider), Tracker: &fakeTracker{}})
 
 	_, err := m.List(context.Background(),
 		domain.TrackerRepo{Provider: domain.TrackerProviderGitHub, Native: "acme/repo"},
@@ -157,16 +159,16 @@ func TestList_UnknownProviderReturnsError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSingleTracker_OnlyRegisteredProviderServes(t *testing.T) {
-	gl := &fakeTracker{issue: glIssue()}
-	m := New(NamedTracker{Key: "gitlab", Tracker: gl})
+	sec := &fakeTracker{issue: secondaryIssue()}
+	m := New(NamedTracker{Key: string(testSecondaryProvider), Tracker: sec})
 
-	// GitLab dispatch works
-	got, err := m.Get(context.Background(), domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#2"})
+	// Secondary dispatch works
+	got, err := m.Get(context.Background(), domain.TrackerID{Provider: testSecondaryProvider, Native: "acme/repo#2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Title != "gl issue" {
-		t.Errorf("Get(gitlab) = %q, want %q", got.Title, "gl issue")
+	if got.Title != "secondary issue" {
+		t.Errorf("Get(secondary) = %q, want %q", got.Title, "secondary issue")
 	}
 
 	// GitHub dispatch fails clearly — the unregistered provider is not nil-dereferenced
@@ -194,10 +196,10 @@ func TestSingleTracker_ListOnlyRegisteredProviderServes(t *testing.T) {
 	}
 
 	_, err = m.List(context.Background(),
-		domain.TrackerRepo{Provider: domain.TrackerProviderGitLab, Native: "acme/repo"},
+		domain.TrackerRepo{Provider: testSecondaryProvider, Native: "acme/repo"},
 		domain.ListFilter{})
 	if err == nil {
-		t.Fatal("expected error for unregistered gitlab provider")
+		t.Fatal("expected error for unregistered secondary provider")
 	}
 	if !errors.Is(err, ErrUnknownProvider) {
 		t.Errorf("err = %v, want errors.Is(err, ErrUnknownProvider)", err)
@@ -210,27 +212,27 @@ func TestSingleTracker_ListOnlyRegisteredProviderServes(t *testing.T) {
 
 func TestPreflight_ProbesAllTrackers(t *testing.T) {
 	gh := &fakeTracker{}
-	gl := &fakeTracker{}
+	sec := &fakeTracker{}
 	m := New(
 		NamedTracker{Key: "github", Tracker: gh},
-		NamedTracker{Key: "gitlab", Tracker: gl},
+		NamedTracker{Key: string(testSecondaryProvider), Tracker: sec},
 	)
 
 	if err := m.Preflight(context.Background()); err != nil {
 		t.Fatalf("Preflight: %v", err)
 	}
-	if !gh.prefCalled || !gl.prefCalled {
-		t.Errorf("preflight must probe all trackers: gh=%v gl=%v", gh.prefCalled, gl.prefCalled)
+	if !gh.prefCalled || !sec.prefCalled {
+		t.Errorf("preflight must probe all trackers: gh=%v sec=%v", gh.prefCalled, sec.prefCalled)
 	}
 }
 
 func TestPreflight_ReturnsFirstError(t *testing.T) {
 	preflightErr := errors.New("gh preflight failed")
 	gh := &fakeTracker{preflight: preflightErr}
-	gl := &fakeTracker{}
+	sec := &fakeTracker{}
 	m := New(
 		NamedTracker{Key: "github", Tracker: gh},
-		NamedTracker{Key: "gitlab", Tracker: gl},
+		NamedTracker{Key: string(testSecondaryProvider), Tracker: sec},
 	)
 
 	err := m.Preflight(context.Background())
@@ -266,11 +268,11 @@ func TestGet_PropagatesSubTrackerError(t *testing.T) {
 
 func TestList_PropagatesSubTrackerError(t *testing.T) {
 	customErr := errors.New("api down")
-	gl := &fakeTracker{listErr: customErr}
-	m := New(NamedTracker{Key: "gitlab", Tracker: gl})
+	sec := &fakeTracker{listErr: customErr}
+	m := New(NamedTracker{Key: string(testSecondaryProvider), Tracker: sec})
 
 	_, err := m.List(context.Background(),
-		domain.TrackerRepo{Provider: domain.TrackerProviderGitLab, Native: "acme/repo"},
+		domain.TrackerRepo{Provider: testSecondaryProvider, Native: "acme/repo"},
 		domain.ListFilter{})
 	if !errors.Is(err, customErr) {
 		t.Errorf("err = %v, want %v", err, customErr)
@@ -281,11 +283,11 @@ func TestList_PropagatesSubTrackerError(t *testing.T) {
 func TestErrUnknownProvider_MessageIsDescriptive(t *testing.T) {
 	m := New(NamedTracker{Key: "github", Tracker: &fakeTracker{}})
 
-	_, err := m.Get(context.Background(), domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "acme/repo#1"})
+	_, err := m.Get(context.Background(), domain.TrackerID{Provider: testSecondaryProvider, Native: "acme/repo#1"})
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if !strings.Contains(err.Error(), "gitlab") {
+	if !strings.Contains(err.Error(), string(testSecondaryProvider)) {
 		t.Errorf("error message %q should contain the provider name", err.Error())
 	}
 }

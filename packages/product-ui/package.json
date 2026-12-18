@@ -1,7 +1,7 @@
 {
 	"name": "@aoagents/product-ui",
 	"version": "0.1.0",
-	"description": "Portable product presentation models, helpers, and leaf components for Orchestrator clients",
+	"description": "Portable product presentation models, helpers, and leaf components for Multi-Agents-Harness clients",
 	"type": "module",
 	"sideEffects": false,
 	"main": "./dist/index.js",
@@ -46,10 +46,5 @@
 		"vite": "^8.0.16",
 		"vitest": "^4.1.8"
 	},
-	"license": "MIT",
-	"repository": {
-		"type": "git",
-		"url": "https://github.com/aoagents/agent-orchestrator.git",
-		"directory": "packages/product-ui"
-	}
+	"license": "MIT"
 }

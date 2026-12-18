@@ -2582,7 +2582,7 @@ describe("ProjectSettingsForm", () => {
 					defaultBranch: "main",
 					config: {
 						worker: { agent: "codex" },
-						orchestrator: { agent: "goose" },
+						orchestrator: { agent: "agy" },
 					},
 				},
 			},
@@ -2594,7 +2594,7 @@ describe("ProjectSettingsForm", () => {
 				id: "proj-1",
 				name: "Project One",
 				path: "/repo/project-one",
-				orchestratorAgent: "goose",
+				orchestratorAgent: "agy",
 				sessions: [
 					{
 						id: "proj-1-orchestrator",

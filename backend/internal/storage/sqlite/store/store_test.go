@@ -175,30 +175,21 @@ func TestClientRequestIdentitySurvivesNormalSessionReads(t *testing.T) {
 	}
 }
 
-func TestSessionCreateAllowsPrimeAgentHarness(t *testing.T) {
+func TestSessionCreateAllowsCoreHarnesses(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	seedProject(t, s, "mer")
-	rec := sampleRecord("mer")
-	rec.Harness = domain.HarnessPrimeAgent
-	if _, err := s.CreateSession(ctx, rec); err != nil {
-		t.Fatalf("create prime-agent-harness session: %v", err)
-	}
-}
-
-func TestSessionCreateAndReadFXHarness(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	seedProject(t, s, "fx-project")
-	rec := sampleRecord("fx-project")
-	rec.Harness = domain.HarnessFX
-	created, err := s.CreateSession(ctx, rec)
-	if err != nil {
-		t.Fatalf("create fx session: %v", err)
-	}
-	got, ok, err := s.GetSession(ctx, created.ID)
-	if err != nil || !ok || got.Harness != domain.HarnessFX {
-		t.Fatalf("read fx session = %+v, %v, %v", got, ok, err)
+	for _, harness := range domain.AllHarnesses {
+		rec := sampleRecord("mer")
+		rec.Harness = harness
+		created, err := s.CreateSession(ctx, rec)
+		if err != nil {
+			t.Fatalf("create %s session: %v", harness, err)
+		}
+		got, ok, err := s.GetSession(ctx, created.ID)
+		if err != nil || !ok || got.Harness != harness {
+			t.Fatalf("read %s session = %+v, %v, %v", harness, got, ok, err)
+		}
 	}
 }
 
@@ -702,19 +693,6 @@ func TestRecordSessionLatestUserPromptIsNarrowAndMonotonic(t *testing.T) {
 	}
 	if changed, err := s.RecordSessionLatestUserPrompt(ctx, created.ID, "must not resurrect", promptAt.Add(2*time.Second)); err != nil || changed {
 		t.Fatalf("terminated prompt write = changed %v, err %v", changed, err)
-	}
-}
-
-// Regression: the sessions.harness CHECK must allow the 'kimchi' harness (added
-// in migration 0054) so Kimchi sessions can be created.
-func TestSessionCreateAllowsKimchiHarness(t *testing.T) {
-	s := newTestStore(t)
-	ctx := context.Background()
-	seedProject(t, s, "mer")
-	rec := sampleRecord("mer")
-	rec.Harness = domain.HarnessKimchi
-	if _, err := s.CreateSession(ctx, rec); err != nil {
-		t.Fatalf("create kimchi-harness session: %v", err)
 	}
 }
 
@@ -2873,7 +2851,7 @@ func TestFillProjectRoleAgentsFillsOnlyEmptyRoles(t *testing.T) {
 	}
 
 	// Both roles named: nothing to change.
-	if _, changed, err := s.FillProjectRoleAgents(ctx, "half", domain.HarnessCursor); err != nil || changed {
+	if _, changed, err := s.FillProjectRoleAgents(ctx, "half", domain.HarnessAgy); err != nil || changed {
 		t.Fatalf("second fill: changed=%v err=%v", changed, err)
 	}
 }

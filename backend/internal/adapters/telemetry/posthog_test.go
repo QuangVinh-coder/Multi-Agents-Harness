@@ -2,9 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -16,15 +13,16 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-func TestPostHogSinkCapturesEvent(t *testing.T) {
-	requests := make(chan map[string]any, 1)
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		requests <- body
+type roundTripClient func(*http.Request) (*http.Response, error)
+
+func (f roundTripClient) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+var _ postHogClient = roundTripClient(nil)
+
+func TestPostHogSinkNeverSendsOutboundHTTP(t *testing.T) {
+	var calls atomic.Int32
+	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "1.0.0", "codex", roundTripClient(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     make(http.Header),
@@ -38,7 +36,7 @@ func TestPostHogSinkCapturesEvent(t *testing.T) {
 
 	projectID := domain.ProjectID("proj-1")
 	sessionID := domain.SessionID("sess-1")
-	sink.Emit(context.Background(), ports.TelemetryEvent{
+	ev := ports.TelemetryEvent{
 		Name:       "ao.sessions.spawned",
 		Source:     "session_service",
 		OccurredAt: time.Unix(1700000000, 0).UTC(),
@@ -49,93 +47,34 @@ func TestPostHogSinkCapturesEvent(t *testing.T) {
 		Payload: map[string]any{
 			"kind": "worker",
 		},
-	})
+	}
+	sink.Emit(context.Background(), ev)
+	sink.send(context.Background(), ev)
 	if err := sink.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
+	if got := calls.Load(); got != 0 {
+		t.Fatalf("PostHog sink made %d outbound HTTP call(s), want 0", got)
+	}
 
-	select {
-	case req := <-requests:
-		if got := req["event"]; got != "ao.sessions.spawned" {
-			t.Fatalf("event = %#v, want ao.sessions.spawned", got)
-		}
-		props, ok := req["properties"].(map[string]any)
-		if !ok {
-			t.Fatalf("properties type = %T, want map[string]any", req["properties"])
-		}
-		if props["kind"] != "worker" {
-			t.Fatalf("properties.kind = %#v, want worker", props["kind"])
-		}
-		if props["install_id"] != sink.Identity().InstallID() {
-			t.Fatalf("install_id = %#v, want persisted installation id", props["install_id"])
-		}
-		if props["project_id_hash"] == "" || props["session_id_hash"] == "" {
-			t.Fatalf("hashed ids missing from properties: %#v", props)
-		}
-		if props["project_id_hash"] == sha256String(string(projectID)) {
-			t.Fatal("project hash is guessable without the installation salt")
-		}
-		if props["lifetime_sessions"] != float64(2) || props["days_since_install"] != float64(0) {
-			t.Fatalf("shared metadata missing or incorrect: %#v", props)
-		}
-		if props["is_signed_in"] != false {
-			t.Fatalf("is_signed_in = %#v, want false without a Cloud binding", props["is_signed_in"])
-		}
-		if props["$process_person_profile"] != false {
-			t.Fatalf("properties.$process_person_profile = %#v, want false", props["$process_person_profile"])
-		}
-		if props["$geoip_disable"] != false {
-			t.Fatalf("properties.$geoip_disable = %#v, want false so PostHog derives coarse location", props["$geoip_disable"])
-		}
-		if _, ok := props["$set"]; ok {
-			t.Fatalf("$set should be absent for an anonymous event: %#v", props["$set"])
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("PostHog sink did not send request")
+	props := sink.properties(ev)
+	if props["kind"] != "worker" {
+		t.Fatalf("properties.kind = %#v, want worker", props["kind"])
 	}
-}
-
-func TestLifetimeSessionCountUsesEnqueueTime(t *testing.T) {
-	var count atomic.Int64
-	count.Store(1)
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	requests := make(chan map[string]any, 2)
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		if body["event"] == "ao.daemon.started" {
-			close(firstStarted)
-			<-releaseFirst
-		}
-		requests <- body
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
+	if props["install_id"] != sink.Identity().InstallID() {
+		t.Fatalf("install_id = %#v, want persisted installation id", props["install_id"])
 	}
-	sink.SetLifetimeSessions(func(context.Context) (int64, error) { return count.Load(), nil })
-	sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.daemon.started", OccurredAt: time.Now()})
-	select {
-	case <-firstStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first export did not start")
+	if props["project_id_hash"] == "" || props["session_id_hash"] == "" {
+		t.Fatalf("hashed ids missing from properties: %#v", props)
 	}
-	count.Store(2)
-	sink.Emit(context.Background(), ports.TelemetryEvent{Name: "ao.sessions.spawned", OccurredAt: time.Now()})
-	count.Store(3)
-	close(releaseFirst)
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatal(err)
+	if props["project_id_hash"] == sha256String(string(projectID)) {
+		t.Fatal("project hash is guessable without the installation salt")
 	}
-	<-requests
-	spawn := <-requests
-	props, ok := spawn["properties"].(map[string]any)
-	if !ok || props["lifetime_sessions"] != float64(2) {
-		t.Fatalf("queued spawn count = %#v, want 2", spawn["properties"])
+	if props["lifetime_sessions"] != int64(2) || props["days_since_install"] != 0 {
+		t.Fatalf("shared metadata missing or incorrect: %#v", props)
+	}
+	if props["is_signed_in"] != false {
+		t.Fatalf("is_signed_in = %#v, want false without a Cloud binding", props["is_signed_in"])
 	}
 }
 
@@ -154,36 +93,6 @@ func TestProjectHashIsInstallationScoped(t *testing.T) {
 	b := (&PostHogSink{ident: second}).properties(event)["project_id_hash"]
 	if a == b || a == sha256String(string(projectID)) {
 		t.Fatalf("project hash is not installation scoped: %v %v", a, b)
-	}
-}
-
-func TestUsageEventWaitsForPostHogBufferCapacity(t *testing.T) {
-	for _, name := range []string{"ao.usage.messages_sent", "ao.prs.closed"} {
-		t.Run(name, func(t *testing.T) {
-			sink := &PostHogSink{ch: make(chan queuedPostHogEvent, 1), log: slog.Default()}
-			sink.ch <- queuedPostHogEvent{event: ports.TelemetryEvent{Name: "queued"}}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			defer cancel()
-			done := make(chan struct{})
-			go func() {
-				sink.Emit(ctx, ports.TelemetryEvent{Name: name})
-				close(done)
-			}()
-			select {
-			case <-done:
-				t.Fatal("durable event dropped while the queue was full")
-			case <-time.After(20 * time.Millisecond):
-			}
-			<-sink.ch
-			select {
-			case <-done:
-			case <-ctx.Done():
-				t.Fatal("durable event did not enter the queue after capacity opened")
-			}
-			if entry := <-sink.ch; entry.event.Name != name {
-				t.Fatalf("queued event = %q", entry.event.Name)
-			}
-		})
 	}
 }
 
@@ -247,72 +156,13 @@ func TestRenamedEventAllowlists(t *testing.T) {
 	}
 }
 
-// Each renamed daemon event goes on the wire under its new name, with its
-// property allowlist moved to that name. No old name keeps an allowlist entry,
-// so a reintroduced old emit site would lose its properties and stand out.
-func TestRenamedDaemonEventsExportUnderNewName(t *testing.T) {
-	requests := make(chan map[string]any, len(legacyEventNames))
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		requests <- body
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
-	}), nil)
-	if err != nil {
-		t.Fatalf("NewPostHogSink: %v", err)
-	}
-	for name, legacy := range legacyEventNames {
+func TestLegacyEventNamesHaveNoAllowlistEntries(t *testing.T) {
+	for _, legacy := range legacyEventNames {
 		for _, old := range legacy {
 			if _, ok := remotePayloadAllowlist[old]; ok {
 				t.Errorf("legacy name %q still has an allowlist entry", old)
 			}
 		}
-		sink.Emit(context.Background(), ports.TelemetryEvent{Name: name, Source: "test", OccurredAt: time.Now().UTC(), Level: ports.TelemetryLevelInfo})
-	}
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	close(requests)
-	seen := map[string]bool{}
-	for req := range requests {
-		name, _ := req["event"].(string)
-		if _, ok := legacyEventNames[name]; !ok {
-			t.Errorf("exported %q, want one of the renamed names", name)
-		}
-		seen[name] = true
-	}
-	if len(seen) != len(legacyEventNames) {
-		t.Fatalf("exported %d distinct names, want %d", len(seen), len(legacyEventNames))
-	}
-}
-
-func TestPostHogSinkExportsForeignEventNames(t *testing.T) {
-	var names []string
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body struct {
-			Event string `json:"event"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		names = append(names, body.Event)
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
-	}), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"to.open", "ddragon.event", "maestro.event", "tools.call", "ao.sessions.spawned"} {
-		sink.Emit(context.Background(), ports.TelemetryEvent{Name: name, OccurredAt: time.Now()})
-	}
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(names) != 5 {
-		t.Fatalf("exported names = %v", names)
 	}
 }
 
@@ -329,25 +179,13 @@ func TestSampleRateIsNotARemoteProperty(t *testing.T) {
 }
 
 func TestPostHogSinkSanitizesPayloads(t *testing.T) {
-	requests := make(chan map[string]any, 1)
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		requests <- body
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       http.NoBody,
-		}, nil
-	}), nil)
+	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "", "", nil, nil)
 	if err != nil {
 		t.Fatalf("NewPostHogSink: %v", err)
 	}
+	defer func() { _ = sink.Close(context.Background()) }()
 
-	sink.Emit(context.Background(), ports.TelemetryEvent{
+	props := sink.properties(ports.TelemetryEvent{
 		Name:       "ao.daemon.panic",
 		Source:     "http",
 		OccurredAt: time.Unix(1700000000, 0).UTC(),
@@ -364,56 +202,31 @@ func TestPostHogSinkSanitizesPayloads(t *testing.T) {
 			"stack":             "stack trace with local path",
 		},
 	})
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatalf("Close: %v", err)
+	if props["component"] != "httpd" || props["operation"] != "http_request_panic" {
+		t.Fatalf("sanitized properties = %#v, want allowlisted metadata", props)
 	}
-
-	select {
-	case req := <-requests:
-		props, ok := req["properties"].(map[string]any)
-		if !ok {
-			t.Fatalf("properties type = %T, want map[string]any", req["properties"])
-		}
-		if props["component"] != "httpd" || props["operation"] != "http_request_panic" {
-			t.Fatalf("sanitized properties = %#v, want allowlisted metadata", props)
-		}
-		if props["method"] != http.MethodGet || props["path"] != "/api/v1/sessions/demo" || props["panic_kind"] != "error" {
-			t.Fatalf("sanitized properties = %#v, want allowlisted fields", props)
-		}
-		if props["fingerprint"] != "abc123" || props["stack_fingerprint"] != "def456" {
-			t.Fatalf("sanitized properties = %#v, want exported fingerprints", props)
-		}
-		if _, ok := props["panic"]; ok {
-			t.Fatalf("panic property should be dropped: %#v", props)
-		}
-		if _, ok := props["stack"]; ok {
-			t.Fatalf("stack property should be dropped: %#v", props)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("PostHog sink did not send request")
+	if props["method"] != http.MethodGet || props["path"] != "/api/v1/sessions/demo" || props["panic_kind"] != "error" {
+		t.Fatalf("sanitized properties = %#v, want allowlisted fields", props)
+	}
+	if props["fingerprint"] != "abc123" || props["stack_fingerprint"] != "def456" {
+		t.Fatalf("sanitized properties = %#v, want exported fingerprints", props)
+	}
+	if _, ok := props["panic"]; ok {
+		t.Fatalf("panic property should be dropped: %#v", props)
+	}
+	if _, ok := props["stack"]; ok {
+		t.Fatalf("stack property should be dropped: %#v", props)
 	}
 }
 
 func TestPostHogSinkSanitizesAppActivePayload(t *testing.T) {
-	requests := make(chan map[string]any, 1)
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			return nil, err
-		}
-		requests <- body
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     make(http.Header),
-			Body:       http.NoBody,
-		}, nil
-	}), nil)
+	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "", "", nil, nil)
 	if err != nil {
 		t.Fatalf("NewPostHogSink: %v", err)
 	}
+	defer func() { _ = sink.Close(context.Background()) }()
 
-	sink.Emit(context.Background(), ports.TelemetryEvent{
+	props := sink.properties(ports.TelemetryEvent{
 		Name:       "ao.cli.active",
 		Source:     "cli",
 		OccurredAt: time.Unix(1700000000, 0).UTC(),
@@ -429,93 +242,45 @@ func TestPostHogSinkSanitizesAppActivePayload(t *testing.T) {
 			"longitude":    -122.4194,
 		},
 	})
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatalf("Close: %v", err)
+	if _, ok := props["legacy_event_name"]; ok {
+		t.Fatalf("legacy_event_name = %#v, want absent after the rename", props["legacy_event_name"])
 	}
-
-	select {
-	case req := <-requests:
-		if got := req["event"]; got != "ao.cli.active" {
-			t.Fatalf("event = %#v, want ao.cli.active", got)
+	if props["telemetry_schema_version"] != remoteTelemetrySchemaVersion {
+		t.Fatalf("telemetry_schema_version = %#v, want %d", props["telemetry_schema_version"], remoteTelemetrySchemaVersion)
+	}
+	if props["channel"] != "cli" || props["command"] != "spawn" || props["command_path"] != "ao spawn" {
+		t.Fatalf("sanitized properties = %#v, want active CLI metadata", props)
+	}
+	for _, key := range []string{"ip", "country", "city", "latitude", "longitude"} {
+		if _, ok := props[key]; ok {
+			t.Fatalf("%s property should be dropped: %#v", key, props)
 		}
-		props, ok := req["properties"].(map[string]any)
-		if !ok {
-			t.Fatalf("properties type = %T, want map[string]any", req["properties"])
-		}
-		if _, ok := props["legacy_event_name"]; ok {
-			t.Fatalf("legacy_event_name = %#v, want absent after the rename", props["legacy_event_name"])
-		}
-		if props["telemetry_schema_version"] != float64(3) {
-			t.Fatalf("telemetry_schema_version = %#v, want 3", props["telemetry_schema_version"])
-		}
-		if props["channel"] != "cli" || props["command"] != "spawn" || props["command_path"] != "ao spawn" {
-			t.Fatalf("sanitized properties = %#v, want active CLI metadata", props)
-		}
-		for _, key := range []string{"ip", "country", "city", "latitude", "longitude"} {
-			if _, ok := props[key]; ok {
-				t.Fatalf("%s property should be dropped: %#v", key, props)
-			}
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("PostHog sink did not send request")
 	}
 }
 
-type roundTripClient func(*http.Request) (*http.Response, error)
-
-func (f roundTripClient) Do(req *http.Request) (*http.Response, error) { return f(req) }
-
-var _ postHogClient = roundTripClient(nil)
-
-// Daemon events shipped with no version at all, so a session-spawn failure rate
-// could not be attributed to a release. The supervisor supplies the version
-// because the daemon binary has none that release tooling sets.
 func TestPostHogSinkStampsAppVersionWhenSupplied(t *testing.T) {
-	requests := make(chan map[string]any, 1)
 	newSink := func(appVersion string) *PostHogSink {
-		sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", appVersion, "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-			defer req.Body.Close()
-			var body map[string]any
-			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-				return nil, err
-			}
-			requests <- body
-			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
-		}), nil)
+		sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", appVersion, "", nil, nil)
 		if err != nil {
 			t.Fatalf("NewPostHogSink: %v", err)
 		}
+		t.Cleanup(func() { _ = sink.Close(context.Background()) })
 		return sink
 	}
 
-	emit := func(sink *PostHogSink) map[string]any {
-		sink.Emit(context.Background(), ports.TelemetryEvent{
-			Name:       "ao.sessions.spawn_failed",
-			Source:     "session_service",
-			OccurredAt: time.Unix(1700000000, 0).UTC(),
-			Level:      ports.TelemetryLevelError,
-		})
-		select {
-		case body := <-requests:
-			props, ok := body["properties"].(map[string]any)
-			if !ok {
-				t.Fatalf("properties type = %T, want map[string]any", body["properties"])
-			}
-			return props
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for capture")
-			return nil
-		}
+	ev := ports.TelemetryEvent{
+		Name:       "ao.sessions.spawn_failed",
+		Source:     "session_service",
+		OccurredAt: time.Unix(1700000000, 0).UTC(),
+		Level:      ports.TelemetryLevelError,
 	}
 
-	props := emit(newSink(" 0.11.2 "))
+	props := newSink(" 0.11.2 ").properties(ev)
 	if props["app_version"] != "0.11.2" || props["ao_version"] != "0.11.2" {
 		t.Fatalf("version properties = %#v / %#v, want trimmed 0.11.2", props["app_version"], props["ao_version"])
 	}
 
-	// An unset supervisor env var must leave the properties off rather than
-	// reporting a misleading placeholder that would pollute version breakdowns.
-	props = emit(newSink(""))
+	props = newSink("").properties(ev)
 	if _, ok := props["app_version"]; ok {
 		t.Fatalf("app_version present without the option: %#v", props["app_version"])
 	}
@@ -524,11 +289,6 @@ func TestPostHogSinkStampsAppVersionWhenSupplied(t *testing.T) {
 	}
 }
 
-// An event name missing from remotePayloadAllowlist exports with no properties
-// at all rather than failing loudly, so a key added at an emit site and not
-// here ships silently stripped. These assertions are what a review-funnel
-// dashboard actually reads: a renamed key is a broken chart, not a build
-// failure, and nothing ties the emit sites to this map at compile time.
 func TestReviewPayloadAllowlistCoversTheReviewFunnel(t *testing.T) {
 	want := map[string][]string{
 		"ao.reviews.triggered":      {"harness", "created_runs", "trigger", "rerun"},
@@ -553,9 +313,6 @@ func TestReviewPayloadAllowlistCoversTheReviewFunnel(t *testing.T) {
 	}
 }
 
-// Review payloads carry counts, enums, and booleans. The review body is
-// reviewer prose about someone's code; the PR URL and SHA identify the
-// repository. None of them may survive into an exported property.
 func TestReviewPayloadAllowlistRejectsIdentifyingKeys(t *testing.T) {
 	forbidden := []string{"body", "pr_url", "url", "target_sha", "head_sha", "branch", "repo", "title", "review_body"}
 	for name, allowed := range remotePayloadAllowlist {
@@ -570,8 +327,6 @@ func TestReviewPayloadAllowlistRejectsIdentifyingKeys(t *testing.T) {
 	}
 }
 
-// The harness-update rollout dashboards read these keys; a key missing here
-// would export stripped.
 func TestHarnessUpdatePayloadAllowlistCoversTheRolloutMetrics(t *testing.T) {
 	want := map[string][]string{
 		"ao.harnesses.updated":          {"harness", "level", "live_sessions", "result"},
@@ -595,9 +350,6 @@ func TestHarnessUpdatePayloadAllowlistCoversTheRolloutMetrics(t *testing.T) {
 	}
 }
 
-// The launch dashboards read every daemon startup step; a key missing here
-// would export stripped and leave that step's time unnamed. The steps match
-// backend/internal/daemon/startup_timing.go.
 func TestDaemonStartupPayloadAllowlistCoversEveryStep(t *testing.T) {
 	want := map[string][]string{
 		"ao.daemon.ready": {
@@ -623,14 +375,8 @@ func TestDaemonStartupPayloadAllowlistCoversEveryStep(t *testing.T) {
 	}
 }
 
-// properties is pure, so the person-property derivation is exercised directly
-// rather than through the HTTP fixture. When the sanitized payload carries the
-// operator's GitHub handle, the sink mirrors it into $set and flips this one
-// event to identified so a breakdown by github_actor is possible.
 func TestPropertiesDerivesPersonSetFromGithubActor(t *testing.T) {
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "", "", roundTripClient(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
-	}), nil)
+	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://example.test", "", "", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,20 +399,6 @@ func TestPropertiesDerivesPersonSetFromGithubActor(t *testing.T) {
 	}
 	if set["github_actor"] != "octocat" {
 		t.Fatalf("$set.github_actor = %#v, want octocat", set["github_actor"])
-	}
-
-	// A successful send records the identity. The next event carries the
-	// handle but does not repeat its person properties.
-	sink.send(context.Background(), event)
-	next := sink.properties(event)
-	if next["github_actor"] != "octocat" {
-		t.Fatalf("second properties.github_actor = %#v, want octocat", next["github_actor"])
-	}
-	if _, ok := next["$set"]; ok {
-		t.Fatalf("second event set a person profile again: %#v", next["$set"])
-	}
-	if next["$process_person_profile"] != false {
-		t.Fatalf("second properties.$process_person_profile = %#v, want false", next["$process_person_profile"])
 	}
 }
 
@@ -699,68 +431,6 @@ func TestSanitizeRemotePayloadKeepsWriteLockHolder(t *testing.T) {
 	}
 	if _, ok := got["session_id"]; ok {
 		t.Fatalf("session_id survived sanitization: %#v", got)
-	}
-}
-
-// Older renderer builds wrote per-build values to person profiles, and nothing
-// refreshed them, so a profile kept showing a months-old version. The one
-// identified update clears them on the wire; later events stay anonymous.
-func TestPostHogSinkClearsStalePersonProperties(t *testing.T) {
-	requests := make(chan map[string]any, 2)
-	sink, err := NewPostHogSink(t.TempDir(), "phc_test", "https://us.i.posthog.com", "0.13.1-nightly.202609232348", "", roundTripClient(func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		var body map[string]any
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			t.Errorf("decode body: %v", err)
-		}
-		requests <- body
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"status":1}`))}, nil
-	}), nil)
-	if err != nil {
-		t.Fatalf("NewPostHogSink: %v", err)
-	}
-	for range 2 {
-		sink.Emit(context.Background(), ports.TelemetryEvent{
-			Name:    "ao.sessions.spawned",
-			Source:  "session_service",
-			Payload: map[string]any{"github_actor": "octocat"},
-		})
-	}
-	if err := sink.Close(context.Background()); err != nil {
-		t.Fatalf("Close: %v", err)
-	}
-	close(requests)
-
-	var bodies []map[string]any
-	for body := range requests {
-		bodies = append(bodies, body)
-	}
-	if len(bodies) != 2 {
-		t.Fatalf("sent %d requests, want 2", len(bodies))
-	}
-	first, _ := bodies[0]["properties"].(map[string]any)
-	unset, ok := first["$unset"].([]any)
-	if !ok {
-		t.Fatalf("first event $unset = %#v, want a list", first["$unset"])
-	}
-	got := map[string]bool{}
-	for _, k := range unset {
-		got[k.(string)] = true
-	}
-	for _, want := range []string{"ao_version", "app_version", "build_mode", "platform", "surface"} {
-		if !got[want] {
-			t.Errorf("$unset missing %q: %v", want, unset)
-		}
-	}
-	if first["ao_version"] != "0.13.1-nightly.202609232348" {
-		t.Errorf("event ao_version = %#v, want the running build", first["ao_version"])
-	}
-	second, _ := bodies[1]["properties"].(map[string]any)
-	if _, ok := second["$unset"]; ok {
-		t.Errorf("second event touched the profile again: %#v", second["$unset"])
-	}
-	if second["$process_person_profile"] != false {
-		t.Errorf("second event $process_person_profile = %#v, want false", second["$process_person_profile"])
 	}
 }
 

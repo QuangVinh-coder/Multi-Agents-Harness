@@ -68,13 +68,9 @@ func isNumericPRRef(ref string) bool {
 	return err == nil && n > 0
 }
 
-// cliPRURLFromParts constructs the canonical PR/MR URL for a provider.
-// GitHub uses /pull/N; GitLab uses /-/merge_requests/N.
+// cliPRURLFromParts constructs the canonical GitHub PR URL.
 func cliPRURLFromParts(host, owner, repo string, number int) string {
-	if isCLIGitHubHost(host) {
-		return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
-	}
-	return fmt.Sprintf("https://%s/%s/%s/-/merge_requests/%d", host, owner, repo, number)
+	return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
 }
 
 func cliParsePRURL(raw string) (host, owner, name string, number int, err error) {
@@ -97,23 +93,7 @@ func cliParsePRURL(raw string) (host, owner, name string, number int, err error)
 		return host, parts[0], strings.TrimSuffix(parts[1], ".git"), n, nil
 	}
 
-	// GitLab: /owner/repo/-/merge_requests/N
-	// Supports nested groups: /group/subgroup/repo/-/merge_requests/N
-	if !isCLIGitHubHost(host) && len(parts) >= 5 && parts[len(parts)-2] == "merge_requests" && parts[len(parts)-3] == "-" {
-		n, parseErr := strconv.Atoi(parts[len(parts)-1])
-		if parseErr != nil || n <= 0 {
-			return "", "", "", 0, errors.New("bad number")
-		}
-		repoParts := parts[:len(parts)-3]
-		if len(repoParts) < 2 {
-			return "", "", "", 0, errors.New("bad repo path")
-		}
-		owner = strings.Join(repoParts[:len(repoParts)-1], "/")
-		name = strings.TrimSuffix(repoParts[len(repoParts)-1], ".git")
-		return host, owner, name, n, nil
-	}
-
-	return "", "", "", 0, errors.New("not a PR/MR URL")
+	return "", "", "", 0, errors.New("not a GitHub PR URL")
 }
 
 func cliRepoFromURL(raw string) (host, owner, name string, err error) {

@@ -464,50 +464,6 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-func TestTrackerRepoGitLabSelfManagedHost(t *testing.T) {
-	project := domain.ProjectRecord{
-		ID:            "demo",
-		RepoOriginURL: "https://gitlab.internal/group/project.git",
-		Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{
-			Enabled:  true,
-			Provider: domain.TrackerProviderGitLab,
-			Assignee: "alice",
-		}},
-	}
-	repo, ok := trackerRepo(project, project.Config.TrackerIntake.WithDefaults())
-	if !ok {
-		t.Fatal("trackerRepo ok = false")
-	}
-	if repo.Provider != domain.TrackerProviderGitLab {
-		t.Errorf("Provider = %q, want gitlab", repo.Provider)
-	}
-	if repo.Host != "gitlab.internal" {
-		t.Errorf("Host = %q, want gitlab.internal", repo.Host)
-	}
-	if repo.Native != "group/project" {
-		t.Errorf("Native = %q, want group/project", repo.Native)
-	}
-}
-
-func TestTrackerRepoGitLabDotComHostEmpty(t *testing.T) {
-	project := domain.ProjectRecord{
-		ID:            "demo",
-		RepoOriginURL: "https://gitlab.com/group/project.git",
-		Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{
-			Enabled:  true,
-			Provider: domain.TrackerProviderGitLab,
-			Assignee: "alice",
-		}},
-	}
-	repo, ok := trackerRepo(project, project.Config.TrackerIntake.WithDefaults())
-	if !ok {
-		t.Fatal("trackerRepo ok = false")
-	}
-	if repo.Host != "" {
-		t.Errorf("Host = %q, want \"\" (gitlab.com zero value)", repo.Host)
-	}
-}
-
 func TestTrackerRepoGitHubHostEmpty(t *testing.T) {
 	project := domain.ProjectRecord{
 		ID:            "demo",
@@ -524,66 +480,6 @@ func TestTrackerRepoGitHubHostEmpty(t *testing.T) {
 	}
 	if repo.Host != "" {
 		t.Errorf("Host = %q, want \"\" (GitHub never uses Host)", repo.Host)
-	}
-}
-
-func TestTrackerRepoGitLabSelfManagedWithPort(t *testing.T) {
-	project := domain.ProjectRecord{
-		ID:            "demo",
-		RepoOriginURL: "https://gitlab.local:8443/group/project.git",
-		Config: domain.ProjectConfig{TrackerIntake: domain.TrackerIntakeConfig{
-			Enabled:  true,
-			Provider: domain.TrackerProviderGitLab,
-			Assignee: "alice",
-		}},
-	}
-	repo, ok := trackerRepo(project, project.Config.TrackerIntake.WithDefaults())
-	if !ok {
-		t.Fatal("trackerRepo ok = false")
-	}
-	if repo.Host != "gitlab.local:8443" {
-		t.Errorf("Host = %q, want gitlab.local:8443", repo.Host)
-	}
-}
-
-func TestParseRepoNativeGitLabNestedGroup(t *testing.T) {
-	// GitLab nested group: full namespace path must be preserved.
-	tests := []struct {
-		name   string
-		remote string
-		want   string
-	}{
-		{
-			name:   "https nested group",
-			remote: "https://gitlab.com/group/subgroup/repo.git",
-			want:   "group/subgroup/repo",
-		},
-		{
-			name:   "ssh nested group",
-			remote: "git@gitlab.com:group/subgroup/repo.git",
-			want:   "group/subgroup/repo",
-		},
-		{
-			name:   "deeply nested",
-			remote: "https://gitlab.internal/org/team/sub/repo.git",
-			want:   "org/team/sub/repo",
-		},
-		{
-			name:   "simple two-segment",
-			remote: "https://gitlab.com/group/project.git",
-			want:   "group/project",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, ok := parseRepoNative(tt.remote, domain.TrackerProviderGitLab)
-			if !ok {
-				t.Fatalf("parseRepoNative ok = false, want true")
-			}
-			if got != tt.want {
-				t.Errorf("parseRepoNative(%q, gitlab) = %q, want %q", tt.remote, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -622,27 +518,6 @@ func TestParseRepoNativeGitHubKeepsLastTwo(t *testing.T) {
 	}
 }
 
-func TestCleanRepoPathGitLabPreservesFullPath(t *testing.T) {
-	tests := []struct {
-		path string
-		want string
-	}{
-		{"group/subgroup/repo", "group/subgroup/repo"},
-		{"group/subgroup/repo.git", "group/subgroup/repo"},
-		{"/group/subgroup/repo/", "group/subgroup/repo"},
-		{"group/project", "group/project"},
-		{"single", ""},
-		{"", ""},
-		{"a/b/c/d/e", "a/b/c/d/e"},
-	}
-	for _, tt := range tests {
-		got := cleanRepoPath(tt.path, domain.TrackerProviderGitLab)
-		if got != tt.want {
-			t.Errorf("cleanRepoPath(%q, gitlab) = %q, want %q", tt.path, got, tt.want)
-		}
-	}
-}
-
 func TestCleanRepoPathGitHubLastTwoSegments(t *testing.T) {
 	tests := []struct {
 		path string
@@ -663,27 +538,12 @@ func TestCleanRepoPathGitHubLastTwoSegments(t *testing.T) {
 	}
 }
 
-func TestCanonicalIssueIDGitLabHostDisambiguates(t *testing.T) {
+func TestCanonicalIssueIDGitHub(t *testing.T) {
 	tests := []struct {
 		name string
 		id   domain.TrackerID
 		want domain.IssueID
 	}{
-		{
-			name: "gitlab.com zero host",
-			id:   domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "group/repo#7"},
-			want: "gitlab:group/repo#7",
-		},
-		{
-			name: "self-managed host",
-			id:   domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "group/repo#7", Host: "gitlab.internal"},
-			want: "gitlab:group/repo#7@gitlab.internal",
-		},
-		{
-			name: "self-managed with port",
-			id:   domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "group/repo#7", Host: "gitlab.local:8443"},
-			want: "gitlab:group/repo#7@gitlab.local:8443",
-		},
 		{
 			name: "github no host",
 			id:   domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: "acme/demo#12"},
@@ -691,7 +551,7 @@ func TestCanonicalIssueIDGitLabHostDisambiguates(t *testing.T) {
 		},
 		{
 			name: "empty native",
-			id:   domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: ""},
+			id:   domain.TrackerID{Provider: domain.TrackerProviderGitHub, Native: ""},
 			want: "",
 		},
 	}
@@ -702,13 +562,6 @@ func TestCanonicalIssueIDGitLabHostDisambiguates(t *testing.T) {
 				t.Errorf("CanonicalIssueID(%+v) = %q, want %q", tt.id, got, tt.want)
 			}
 		})
-	}
-
-	// The core assertion: same native, different hosts → different IDs.
-	dotCom := CanonicalIssueID(domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "group/repo#7"})
-	internal := CanonicalIssueID(domain.TrackerID{Provider: domain.TrackerProviderGitLab, Native: "group/repo#7", Host: "gitlab.internal"})
-	if dotCom == internal {
-		t.Fatalf("gitlab.com and self-managed with same native produced identical IssueID %q", dotCom)
 	}
 }
 

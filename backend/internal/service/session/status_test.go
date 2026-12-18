@@ -133,7 +133,7 @@ func TestChangesRequestedWithoutProofOfOlderHeadStaysRequested(t *testing.T) {
 		name string
 		host string
 	}{
-		{"GitLab requested_changes", "gitlab.com"},
+		{"Enterprise requested_changes", "company.ghe.io"},
 		{"GitHub bot current-head request", "github.com"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -373,7 +373,7 @@ func TestHarnessSignalsCapabilityGate(t *testing.T) {
 	if !s.harnessSignals(domain.HarnessCodex) {
 		t.Fatal("harnessSignals(codex) = false with codex-capable predicate")
 	}
-	if s.harnessSignals(domain.HarnessAmp) {
-		t.Fatal("harnessSignals(amp) = true with codex-only predicate")
+	if s.harnessSignals(domain.HarnessAgy) {
+		t.Fatal("harnessSignals(agy) = true with codex-only predicate")
 	}
 }

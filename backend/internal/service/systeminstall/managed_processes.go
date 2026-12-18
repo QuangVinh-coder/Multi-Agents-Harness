@@ -108,9 +108,6 @@ func (s *Service) managedProcessPath(path string) string {
 
 func (s *Service) managedReleaseHasProcess(snapshot managedProcessSnapshot, target Target, record managedRecord, release string) bool {
 	cli := record.CLI
-	if target == TargetOpencodeV2 {
-		cli = "opencode-v2"
-	}
 	for _, name := range snapshot.opaque {
 		// A loader's native child, such as copilot-win32-x64.exe, counts too.
 		if name == strings.ToLower(record.CLI)+".exe" || managedRuntimeExecutable(name) ||

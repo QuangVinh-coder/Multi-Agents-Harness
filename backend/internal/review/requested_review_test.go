@@ -321,18 +321,18 @@ func TestRestoreReviewerKeepsALiveParallelReviewerAndCancelsADeadOne(t *testing.
 		handle     string
 		wantStatus domain.ReviewRunStatus
 	}{
-		{"live", "opencode-pane", domain.ReviewRunRunning},
+		{"live", "agy-pane", domain.ReviewRunRunning},
 		{"torn down", "", domain.ReviewRunFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &fakeStore{
 				reviews: map[domain.ReviewerHarness]domain.Review{
 					domain.ReviewerClaudeCode: {ID: "rev-claude-code", SessionID: "mer-1", Harness: domain.ReviewerClaudeCode},
-					domain.ReviewerOpenCode:   {ID: "rev-opencode", SessionID: "mer-1", Harness: domain.ReviewerOpenCode, ReviewerHandleID: tc.handle},
+					domain.ReviewerAgy:        {ID: "rev-agy", SessionID: "mer-1", Harness: domain.ReviewerAgy, ReviewerHandleID: tc.handle},
 				},
 				runs: []domain.ReviewRun{
 					requestedRun("run-claude", domain.ReviewerClaudeCode, domain.ReviewRunCompleted, domain.VerdictApproved, 1),
-					requestedRun("run-opencode", domain.ReviewerOpenCode, domain.ReviewRunRunning, domain.VerdictNone, 2),
+					requestedRun("run-agy", domain.ReviewerAgy, domain.ReviewRunRunning, domain.VerdictNone, 2),
 				},
 			}
 			launcher := &fakeLauncher{alive: true, handle: "claude-pane"}
@@ -343,18 +343,18 @@ func TestRestoreReviewerKeepsALiveParallelReviewerAndCancelsADeadOne(t *testing.
 			}
 			var got domain.ReviewRun
 			for _, run := range store.runs {
-				if run.ID == "run-opencode" {
+				if run.ID == "run-agy" {
 					got = run
 				}
 			}
 			if got.Status != tc.wantStatus {
-				t.Fatalf("opencode run = %+v, want %s", got, tc.wantStatus)
+				t.Fatalf("agy run = %+v, want %s", got, tc.wantStatus)
 			}
 			if tc.wantStatus == domain.ReviewRunFailed && got.FailureReason != domain.ReviewFailureProcessExited {
-				t.Fatalf("opencode failure reason = %q, want process_exited", got.FailureReason)
+				t.Fatalf("agy failure reason = %q, want process_exited", got.FailureReason)
 			}
 			if strings.Contains(got.Body, "switched") {
-				t.Fatalf("opencode run body = %q, must not claim the reviewer was switched", got.Body)
+				t.Fatalf("agy run body = %q, must not claim the reviewer was switched", got.Body)
 			}
 			if tc.handle != "" && launcher.destroyCalls != 0 {
 				t.Fatalf("a live parallel reviewer was destroyed: %+v", launcher)

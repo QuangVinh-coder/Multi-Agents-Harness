@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,10 +21,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/activitydispatch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/copilot"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/cursor"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/memcode"
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/openinterpreter"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/pricing"
@@ -148,34 +143,6 @@ func hookCommandMayChangePR(payload []byte) bool {
 	return json.Unmarshal(normalizeHookPayload(payload), &p) == nil && domain.CommandMayChangePR(string(p.ToolInput.Command))
 }
 
-// kimiApprovalID reuses the existing opaque correlation slot for permission
-// callbacks only. Kimi generates a fresh approval UUID, independent of the tool
-// call; session/agent/turn scope also prevents reused IDs from matching a later
-// approval. Hashing the unambiguous tuple keeps the wire key bounded. Incomplete
-// payloads retain the ID-less compatibility path instead of guessing an ID.
-func kimiApprovalID(payload []byte) string {
-	var p struct {
-		ID        string      `json:"id"`
-		SessionID string      `json:"session_id"`
-		AgentID   string      `json:"agent_id"`
-		TurnID    json.Number `json:"turn_id"`
-	}
-	if json.Unmarshal(normalizeHookPayload(payload), &p) != nil {
-		return ""
-	}
-	for _, value := range []string{p.ID, p.SessionID, p.AgentID} {
-		if value == "" || len(value) > maxActivityMetaLen || domain.SanitizeControlChars(value) != value {
-			return ""
-		}
-	}
-	turn, err := p.TurnID.Int64()
-	if err != nil || turn < 0 {
-		return ""
-	}
-	key := p.SessionID + "\x00" + p.AgentID + "\x00" + strconv.FormatInt(turn, 10) + "\x00" + p.ID
-	return fmt.Sprintf("kimi-approval:%x", sha256.Sum256([]byte(key)))
-}
-
 // claudeSubagentFacts keeps native child identity separate from the resumable
 // main session id. A non-nil empty slice proves no children remain; nil means
 // Claude could not supply a task-registry snapshot and must not clear children.
@@ -271,13 +238,8 @@ func normalizeHookPayload(payload []byte) []byte {
 	return bytes.TrimPrefix(payload, []byte("\xef\xbb\xbf"))
 }
 
-// hookAgentSessionIDForHarness is shared by worker and reviewer hooks. Cline
-// must not inherit generic task/conversation aliases when its parser rejects them.
+// hookAgentSessionIDForHarness is shared by worker and reviewer hooks.
 func hookAgentSessionIDForHarness(agent string, payload []byte) string {
-	if agent == "cline" {
-		id, _ := activitydispatch.AgentSessionID(agent, payload)
-		return id
-	}
 	if activitydispatch.SupportsHarness(domain.AgentHarness(agent)) {
 		return hookAgentSessionID(payload)
 	}
@@ -356,7 +318,7 @@ func hookLaunchID(payload []byte) string {
 func hookUsageMetadata(agent string, payload []byte) *usageHookMetadata {
 	payload = normalizeHookPayload(payload)
 	harness := domain.AgentHarness(agent)
-	if harness != domain.HarnessClaudeCode && harness != domain.HarnessCodex && harness != domain.HarnessPi {
+	if harness != domain.HarnessClaudeCode && harness != domain.HarnessCodex {
 		return nil
 	}
 	var native struct {
@@ -374,15 +336,6 @@ func hookUsageMetadata(agent string, payload []byte) *usageHookMetadata {
 		ModelID:                strings.TrimSpace(native.Model),
 		SubagentID:             strings.TrimSpace(native.SubagentID),
 		SubagentTranscriptPath: strings.TrimSpace(native.SubagentTranscriptPath),
-	}
-	if harness == domain.HarnessPi {
-		meta.ModelID = ""
-		meta.SubagentID = ""
-		meta.SubagentTranscriptPath = ""
-		if meta.TranscriptPath == "" {
-			return nil
-		}
-		return meta
 	}
 	if meta.TranscriptPath == "" && meta.SubagentTranscriptPath == "" && meta.ModelID == "" {
 		return nil
@@ -503,10 +456,10 @@ func hookConversationFacts(agent domain.AgentHarness, event string, payload []by
 			userPrompt = observedPrompt
 			origin = domain.ConversationCheckpointOriginHuman
 		case "stop":
-			// Claude and Continue's Claude-compatible hooks report this field on
-			// Stop. Similar-looking fields from Codex do not carry the same
-			// main-turn guarantee and must not become hard replay checkpoints.
-			if agent == domain.HarnessClaudeCode || agent == domain.HarnessContinue {
+			// Claude hooks report this field on Stop. Similar-looking fields
+			// from Codex do not carry the same main-turn guarantee and must
+			// not become hard replay checkpoints.
+			if agent == domain.HarnessClaudeCode {
 				assistant = p.LastAssistantMessage
 			}
 			finalMessage = firstHookValue(p.LastAssistantMessage, p.LastAssistantCamel, p.PromptResponse, p.PromptResponseCamel)
@@ -647,10 +600,6 @@ type sessionStartHookOutput struct {
 		HookEventName     string `json:"hookEventName"`
 		AdditionalContext string `json:"additionalContext"`
 	} `json:"hookSpecificOutput"`
-}
-
-type cursorPermissionHookOutput struct {
-	Permission string `json:"permission"`
 }
 
 // claudePermissionHookOutput is Claude Code's PermissionRequest decision: the
@@ -914,63 +863,33 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 		// without a piped payload can't block on EOF.
 		return nil
 	}
-	if agent == "memcode" && strings.HasPrefix(event, "context-chunk-") {
-		if err := memcode.EmitInstructionChunk(c.deps.Out, event); err != nil {
-			c.reportHookFailure(agent, event, sessionID, err)
-		}
-		return nil
-	}
-	if agent == "memcode" && event == "session-start" {
-		reportAfterRestore, err := memcode.EmitStartWitness(c.deps.Out)
-		if err != nil {
-			c.reportHookFailure(agent, event, sessionID, err)
-			return nil
-		}
-		if os.Getenv("AO_MEMCODE_INTERACTIVE_RESTORE") == "1" && !reportAfterRestore {
-			return nil
-		}
-	}
-	if agent == "memcode" && event == "session-end" {
-		return nil
-	}
 	var payload []byte
-	if hookReadsStdin(agent, event) {
-		var err error
-		payload, err = c.readHookPayload(ctx)
-		if err != nil {
-			// Surface read errors for parity with the daemon-error path, but keep
-			// the empty payload and exit 0: a failed hook must not break the
-			// agent. The deriver tolerates an empty payload.
-			c.reportHookFailure(agent, event, sessionID, fmt.Errorf("read stdin: %w", err))
-		}
-		select {
-		case <-ctx.Done():
-			// The hook deadline passed while reading stdin, already logged
-			// above: nothing can be delivered in time.
-			return nil
-		default:
-		}
+	var err error
+	payload, err = c.readHookPayload(ctx)
+	if err != nil {
+		// Surface read errors for parity with the daemon-error path, but keep
+		// the empty payload and exit 0: a failed hook must not break the
+		// agent. The deriver tolerates an empty payload.
+		c.reportHookFailure(agent, event, sessionID, fmt.Errorf("read stdin: %w", err))
 	}
-	if agent == string(domain.HarnessOpenInterpreter) && !openinterpreter.IsRootHook(payload) {
+	select {
+	case <-ctx.Done():
+		// The hook deadline passed while reading stdin, already logged
+		// above: nothing can be delivered in time.
 		return nil
+	default:
 	}
 	if shouldEmitSessionStartContext(agent, event) {
 		c.emitSessionStartContext(agent, event, sessionID)
 	}
 	c.emitArtifactNudge(agent, event, sessionID, payload)
 	c.emitComputerUsePermissionNotice(agent, event, sessionID, payload)
-	if isCursorPermissionHook(agent, event) {
-		return c.runCursorPermissionHook(ctx, agent, event, sessionID, payload)
-	}
 
 	state, hasActivity := activitydispatch.Derive(agent, event, payload)
 	if agent == string(domain.HarnessAgy) && event == "stop" && !hasActivity {
 		return nil
 	}
 	agentSessionID := hookAgentSessionIDForHarness(agent, payload)
-	if agent == "memcode" && event == "session-start" {
-		agentSessionID = os.Getenv("MEMCODE_SESSION_ID")
-	}
 	usage := hookUsageMetadata(agent, payload)
 	var subagentID string
 	var runningSubagentIDs *[]string
@@ -998,44 +917,14 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 	}
 
 	toolName, toolUseID := activityMeta(payload)
-	if domain.AgentHarness(agent) == domain.HarnessKimi && (event == "permission-request" || event == "permission-resolved") {
-		toolUseID = kimiApprovalID(payload)
-	}
-	if domain.AgentHarness(agent) == domain.HarnessCursor && event == "post-tool-use-failure" {
-		if failureEvent, failureTool, ok := cursor.TerminalFailureCorrelation(payload); ok {
-			event = failureEvent
-			toolName = failureTool
-		}
-	}
 	conversation := hookConversationSnapshot{}
 	switch domain.AgentHarness(agent) {
-	case domain.HarnessClaudeCode, domain.HarnessCodex, domain.HarnessContinue:
+	case domain.HarnessClaudeCode, domain.HarnessCodex:
 		conversation = hookConversationFacts(domain.AgentHarness(agent), event, payload)
-	case domain.HarnessOpenCode, domain.HarnessGrok, domain.HarnessKilocode,
-		domain.HarnessOMP, domain.HarnessPi, domain.HarnessTau,
-		domain.HarnessAmp, domain.HarnessPrimeAgent, domain.HarnessMiniMaxCode:
-		conversation = hookSemanticAcceptanceFacts(event, payload)
-		if domain.AgentHarness(agent) == domain.HarnessPi {
-			conversation.TranscriptPath = hookConversationFacts(domain.HarnessPi, event, payload).TranscriptPath
-		}
 	}
 	// Every agent's turn text feeds the terminal turn history. It never becomes a replay checkpoint.
 	history := hookConversationFacts(domain.AgentHarness(agent), event, payload)
 	conversation.TurnUserRequest, conversation.FinalAssistantMessage = history.TurnUserRequest, history.FinalAssistantMessage
-	if domain.AgentHarness(agent) == domain.HarnessCopilot && event == "stop" && conversation.FinalAssistantMessage == "" {
-		// Copilot's stop hook names its event log instead of carrying the answer.
-		conversation.FinalAssistantMessage = capHookText(copilot.FinalAssistantMessage(payload), maxHookInteractionLen)
-	}
-	if domain.AgentHarness(agent) == domain.HarnessMastraCode && event == "stop" && conversation.FinalAssistantMessage == "" {
-		// Mastra's TUI Stop hook omits the answer. The daemon reads it from
-		// native history; the hook only forwards a reply the payload carries.
-		var reply struct {
-			AssistantMessage string `json:"assistant_message"`
-		}
-		if json.Unmarshal(payload, &reply) == nil {
-			conversation.FinalAssistantMessage = capHookText(strings.TrimSpace(reply.AssistantMessage), maxHookInteractionLen)
-		}
-	}
 	path := "sessions/" + url.PathEscape(sessionID) + "/activity"
 	req := setActivityAPIRequest{
 		ObservedAt:                   observedAt,
@@ -1092,29 +981,6 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 	return nil
 }
 
-// hookSemanticAcceptanceFacts extracts only AO's opaque delivery identity.
-// OpenCode and Grok expose accepted prompt text, but ordinary prompt content is
-// not part of their durable conversation-checkpoint contract.
-func hookSemanticAcceptanceFacts(event string, payload []byte) hookConversationSnapshot {
-	if event != "user-prompt-submit" {
-		return hookConversationSnapshot{}
-	}
-	var p struct {
-		Prompt string `json:"prompt"`
-	}
-	if json.Unmarshal(payload, &p) != nil {
-		return hookConversationSnapshot{}
-	}
-	id, ok := domain.CoordinationDeliveryID(p.Prompt)
-	if !ok {
-		return hookConversationSnapshot{}
-	}
-	return hookConversationSnapshot{
-		CheckpointOrigin: domain.ConversationCheckpointOriginCoordination,
-		CoordinationID:   id,
-	}
-}
-
 func (c *commandContext) postActivityHook(ctx context.Context, path string, req setActivityAPIRequest) error {
 	// busy keeps the last ACTIVITY_PROJECTION_BUSY answer. The daemon can take
 	// seconds to give it, so a resend may still end on the hook deadline; the
@@ -1148,49 +1014,6 @@ func (c *commandContext) postActivityHook(ctx context.Context, path string, req 
 	}
 }
 
-func isCursorPermissionHook(agent, event string) bool {
-	if domain.AgentHarness(agent) != domain.HarnessCursor {
-		return false
-	}
-	switch event {
-	case "before-shell-execution", "before-mcp-execution":
-		return true
-	default:
-		return false
-	}
-}
-
-func (c *commandContext) runCursorPermissionHook(ctx context.Context, agent, event, sessionID string, payload []byte) error {
-	mode := ports.PermissionMode(strings.TrimSpace(os.Getenv(cursor.EnvPermissionMode)))
-	decision := cursor.EvaluatePermission(mode, event, payload)
-
-	launchID := validLaunchID(os.Getenv("AO_RUNTIME_LAUNCH_ID"))
-	if launchID == "" {
-		launchID = validLaunchID(hookLaunchID(payload))
-	}
-
-	path := "sessions/" + url.PathEscape(sessionID) + "/activity"
-	req := setActivityAPIRequest{
-		State:          string(decision.State),
-		Event:          event,
-		ToolName:       cursor.HookToolName(event, payload),
-		AgentSessionID: hookAgentSessionID(payload),
-		LaunchID:       launchID,
-	}
-	if err := c.postActivityHook(ctx, path, req); err != nil {
-		c.reportHookFailure(agent, event, sessionID, err)
-		if decision.Permission == "ask" {
-			return fmt.Errorf("persist blocked Cursor activity: %w", err)
-		}
-	}
-
-	out := cursorPermissionHookOutput{Permission: decision.Permission}
-	if err := json.NewEncoder(c.deps.Out).Encode(out); err != nil {
-		c.reportHookFailure(agent, event, sessionID, fmt.Errorf("write permission response: %w", err))
-	}
-	return nil
-}
-
 func isAgyModernHookEvent(agent, event string) bool {
 	if domain.AgentHarness(agent) != domain.HarnessAgy {
 		return false
@@ -1204,20 +1027,16 @@ func isAgyModernHookEvent(agent, event string) bool {
 }
 
 func (c *commandContext) runReviewHook(ctx context.Context, agent, event, reviewSessionID string) error {
-	var payload []byte
-	if hookReadsStdin(agent, event) {
-		var err error
-		payload, err = c.readHookPayload(ctx)
-		if err != nil {
-			c.reportHookFailure(agent, event, reviewSessionID, fmt.Errorf("read stdin: %w", err))
-		}
-		select {
-		case <-ctx.Done():
-			// The hook deadline passed while reading stdin, already logged
-			// above: nothing can be delivered in time.
-			return nil
-		default:
-		}
+	payload, err := c.readHookPayload(ctx)
+	if err != nil {
+		c.reportHookFailure(agent, event, reviewSessionID, fmt.Errorf("read stdin: %w", err))
+	}
+	select {
+	case <-ctx.Done():
+		// The hook deadline passed while reading stdin, already logged
+		// above: nothing can be delivered in time.
+		return nil
+	default:
 	}
 	if domain.AgentHarness(agent) == domain.HarnessClaudeCode && event == "permission-request" {
 		// Answered here, so the reviewer never parks in blocked (#4810).
@@ -1284,13 +1103,6 @@ func (c *commandContext) readHookPayload(ctx context.Context) ([]byte, error) {
 	}
 }
 
-// Aider's notification callback is synchronous and inherits the interactive
-// PTY stdin, but its activity transition carries no payload. Reading stdin
-// here would wait for the next user prompt and stall Aider's redraw.
-func hookReadsStdin(agent, event string) bool {
-	return agent != "aider" || event != "notification"
-}
-
 func validLaunchID(value string) string {
 	value = strings.TrimSpace(value)
 	if !sessionIDPattern.MatchString(value) {
@@ -1299,30 +1111,8 @@ func validLaunchID(value string) string {
 	return value
 }
 
-// openHandsContextHookOutput is OpenHands' hook result shape: it reads
-// additionalContext from the top level and ignores hookSpecificOutput.
-type openHandsContextHookOutput struct {
-	AdditionalContext string `json:"additionalContext"`
-}
-
 func shouldEmitSessionStartContext(agent, event string) bool {
-	if agent == "gemini" {
-		return event == "user-prompt-submit"
-	}
-	if agent == string(domain.HarnessOpenHands) {
-		// OpenHands ignores SessionStart hook output and has no system-prompt
-		// flag; UserPromptSubmit context is appended to each user message.
-		return event == "user-prompt-submit"
-	}
-	if event != "session-start" {
-		return false
-	}
-	switch agent {
-	case "agy", "devin", "open-interpreter":
-		return true
-	default:
-		return false
-	}
+	return event == "session-start" && agent == "agy"
 }
 
 func (c *commandContext) emitSessionStartContext(agent, event, sessionID string) {
@@ -1340,19 +1130,10 @@ func (c *commandContext) emitSessionStartContext(agent, event, sessionID string)
 	if prompt == "" {
 		return
 	}
-	var out any
-	if agent == string(domain.HarnessOpenHands) {
-		out = openHandsContextHookOutput{AdditionalContext: prompt}
-	} else {
-		var start sessionStartHookOutput
-		start.HookSpecificOutput.HookEventName = "SessionStart"
-		if agent == "gemini" {
-			start.HookSpecificOutput.HookEventName = "BeforeAgent"
-		}
-		start.HookSpecificOutput.AdditionalContext = prompt
-		out = start
-	}
-	if err := json.NewEncoder(c.deps.Out).Encode(out); err != nil {
+	var start sessionStartHookOutput
+	start.HookSpecificOutput.HookEventName = "SessionStart"
+	start.HookSpecificOutput.AdditionalContext = prompt
+	if err := json.NewEncoder(c.deps.Out).Encode(start); err != nil {
 		c.reportHookFailure(agent, event, sessionID, fmt.Errorf("write session-start context: %w", err))
 	}
 }

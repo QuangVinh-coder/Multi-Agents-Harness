@@ -488,13 +488,7 @@ func (d *Driver) discoverConfigOptions(ctx context.Context, workingDir string, c
 	if err != nil {
 		return nil, normalizeACPError("ACP session/new", err)
 	}
-	var options []ports.ChatConfigOption
-	if d.cfg.Harness != domain.HarnessHermes {
-		options = normalizeConfigOptions(resp.ConfigOptions)
-	} else {
-		// Hermes lists its model catalog only in the legacy response field.
-		options = normalizeSessionOptions(d.suppressedModeOptions(resp.ConfigOptions), conv.legacyWire.modelState(), d.sessionModes(resp.Modes))
-	}
+	options := normalizeConfigOptions(resp.ConfigOptions)
 	if cleanup != nil {
 		cleanup.remove(ctx, conv, init, string(resp.SessionId), d.log)
 	}
@@ -1599,11 +1593,6 @@ func clientCapabilityMeta(harness domain.AgentHarness, airCapabilities []string)
 				"capabilities": airCapabilities,
 			},
 		},
-	}
-	if harness == domain.HarnessOpenCodeV2 {
-		// OpenCode 2 then streams each subagent's session to AO, including after
-		// the turn that launched it ends. See opencode_subagents.go.
-		meta[openCodeChildUpdatesCapability] = true
 	}
 	return meta
 }

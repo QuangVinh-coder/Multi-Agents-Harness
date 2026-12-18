@@ -27,9 +27,6 @@ export const QA_READ_ONLY_PROVIDERS = new Set([
 	"agy",
 	"codex",
 	"claude-code",
-	"opencode",
-	"opencode-v2",
-	"aider",
 ]);
 
 export const HARNESS_ROUTING_ROLES: ReadonlyArray<{

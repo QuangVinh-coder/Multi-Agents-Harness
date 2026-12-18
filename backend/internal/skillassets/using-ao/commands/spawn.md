@@ -23,7 +23,7 @@ ao spawn [flags]
 | `--permission string` | Permission mode for this session only: `default`, `accept-edits`, `auto`, or `bypass-permissions`; a spawn from a session in the same project cannot exceed the project's role setting, and an orchestrator cannot exceed its own mode when the project sets none | The project's role setting; when the project sets none, a worker spawned from an orchestrator takes the orchestrator's mode |
 | `--account string` | Claude Code, Codex or Antigravity (agy) account id to start on (from `ao account ls`); the account must be signed in | The agent's default account |
 | `--name string` | Display name shown in the sidebar (max 100 characters) | Required |
-| `--mode chat\|tui` | Initial session interface; Chat requires harness support (including Grok Build via native ACP) | Daemon default, otherwise Terminal UI |
+| `--mode chat\|tui` | Initial session interface; Chat requires harness support | Daemon default, otherwise Terminal UI |
 | `--output artifact` | Ask the worker for a file in its artifact directory instead of a PR | Ordinary task |
 | `--review` | Claim the PR to review it, not work on it: turn off automatic CI and review-comment fixing and native auto-review before the claim. Implies `--no-takeover` | Requires `--claim-pr` |
 | `--no-takeover` | Refuse if another active session owns the claimed PR (requires `--claim-pr`) | - |
@@ -31,15 +31,11 @@ ao spawn [flags]
 | `--standalone` | Spawn a projectless worker session in an Orchestrator-managed directory | Disabled when `--project` is set |
 | `--prompt string` | Initial prompt for the agent | - |
 | `--skip-agent-check` | Skip CLI readiness warnings; the daemon still validates launch readiness | - |
-| `--tracker-provider string` | Issue tracker provider: `github` or `gitlab` | `github` |
+| `--tracker-provider string` | Issue tracker provider: `github` | `github` |
 
 `--agent` is an alias for `--harness`.
 
-Available harnesses: `claude-code`, `codex`, `aider`, `opencode`, `opencode-v2`, `grok`, `droid`, `amp`, `agy`, `crush`, `cursor`, `qwen`, `gemini`, `copilot`, `goose`, `auggie`, `continue`, `devin`, `cline`, `kimi`, `muse`, `kiro`, `kilocode`, `vibe`, `pi`, `kimchi`, `prime-agent`, `autohand`, `omp`, `fx`, `unreal-agent`, `mimo-code`, `minimax-code`, `deepseek-harness`, `openhands`, `command-code`. Check `ao agent ls --refresh` for readiness on the installed build. `unreal-agent` is Chat-only; Gemini, MiMo Code, MiniMax Code, and OpenHands are Terminal UI-only.
-
-`fx` is experimental and Terminal UI only: spawn it with `--agent fx --mode tui`.
-
-`command-code` is Terminal UI only: spawn it with `--agent command-code --mode tui`.
+Available harnesses: `claude-code`, `codex`, `agy`. Check `ao agent ls --refresh` for readiness on the installed build.
 
 ## Examples
 
@@ -70,10 +66,4 @@ ao spawn --project agent-orchestrator --kind orchestrator --name "coordinate-fix
 # Spawn a standalone worker whose deliverable is an artifact file, not a PR
 ao spawn --standalone --agent claude-code --output artifact --name "q3-report" \
   --prompt "Write a one-page summary of Q3 incidents."
-```
-
-```bash
-# Associate a GitLab issue with a worker
-ao spawn --project my-gitlab-app --issue 42 --tracker-provider gitlab \
-  --name "fix-issue-42" --prompt "Fix GitLab issue 42."
 ```

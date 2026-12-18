@@ -200,37 +200,6 @@ func TestAParentTurnEndWaitsForItsChildren(t *testing.T) {
 	}
 }
 
-func TestAKimiFailureSurvivesARevisionMiss(t *testing.T) {
-	st := &activityRevisionConflictStore{fakeStore: newFakeStore()}
-	now := time.Unix(1_000, 0).UTC()
-	st.sessions["s-1"] = domain.SessionRecord{ID: "s-1", Harness: domain.HarnessKimi, Mode: domain.SessionModeTUI,
-		Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch", AgentSessionID: "kimi-1", AgentSessionIDLaunchID: "launch"}}
-	events := &fakeAgentEvents{}
-	m := New(st, nil, WithAgentEvents(events))
-	m.clock = func() time.Time { return now }
-	apply := func(signal ports.ActivitySignal) {
-		t.Helper()
-		now = now.Add(time.Second)
-		signal.Valid, signal.LaunchID, signal.AgentSessionID, signal.Timestamp = signal.State != "", "launch", "kimi-1", now
-		if err := m.ApplyActivitySignal(ctx, "s-1", signal); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apply(ports.ActivitySignal{Event: "user-prompt-submit", State: domain.ActivityActive})
-	apply(ports.ActivitySignal{Event: "subagent-start"})
-	apply(ports.ActivitySignal{Event: "stop-failure", State: domain.ActivityIdle})
-	st.conflictNext = true
-	observed := st.sessions["s-1"].Revision
-	apply(ports.ActivitySignal{Event: "terminal-idle", State: domain.ActivityIdle, ExpectedRevision: &observed})
-	if got := st.sessions["s-1"].Activity.State; got != domain.ActivityActive {
-		t.Fatalf("activity after the lost write = %q, want active", got)
-	}
-	apply(ports.ActivitySignal{Event: "terminal-idle", State: domain.ActivityIdle})
-	if got := strings.Join(events.ends, ","); got != "s-1:true" {
-		t.Fatalf("turn ends = %q, want the failed turn", got)
-	}
-}
-
 func TestHeldParentOutcomesKeepTheirOwnTime(t *testing.T) {
 	st := newFakeStore()
 	start := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)

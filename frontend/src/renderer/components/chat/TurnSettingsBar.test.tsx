@@ -861,26 +861,6 @@ describe("ACP session config options", () => {
 		expect(onChange).toHaveBeenCalledWith({ approvalMode: "auto" }, "approvalMode");
 	});
 
-	// Hermes' default session mode governs only its file-edit tool; ordinary
-	// shell commands still run without asking, so the hint copy must not read
-	// stronger than Hermes behaves.
-	it("describes what Hermes' Default actually gates in the approval menu", async () => {
-		const user = userEvent.setup();
-		render(
-			<TurnSettingsBar
-				harness="hermes"
-				models={[]}
-				settings={{ approvalMode: "default" }}
-				onChange={vi.fn()}
-				agentSwitch={{ projectId: "p", onPendingChange: vi.fn() }}
-			/>,
-		);
-
-		await user.click(screen.getByRole("button", { name: "Approval policy for the next turn" }));
-		expect(screen.getByText("Asks before file edits; shell commands run without asking")).toBeInTheDocument();
-		expect(screen.getByRole("menuitemradio", { name: /Use agent permissions/ })).toHaveAttribute("aria-checked", "true");
-	});
-
 	// A Cloud chat keeps its approval mode unless the change is marked as a pick
 	// from this menu, so the unified bar's rows must mark it like the plain rows do.
 	it("reports a pick from the unified bar's approval menu as an approval pick", async () => {
@@ -2085,14 +2065,14 @@ describe("permissions for the agent picked for the next message", () => {
 				models={[]}
 				settings={{ approvalMode: "auto" }}
 				onChange={vi.fn()}
-				agentSwitch={{ projectId: "p", pending: { harness: "pi" }, pendingPermissionModes: ["bypass-permissions"], onPendingChange: vi.fn() }}
+				agentSwitch={{ projectId: "p", pending: { harness: "agy" }, pendingPermissionModes: ["default"], onPendingChange: vi.fn() }}
 			/>,
 		);
-		const note = "Pi can't run in Auto-approve. It will start in Bypass permissions.";
+		const note = "AGY can't run in Auto-approve. It will start in Use agent permissions.";
 		await user.click(screen.getByRole("button", { name: note }));
 		expect(screen.getByRole("note")).toHaveTextContent(note);
 		expect(screen.getByRole("menuitemradio", { name: /Auto-approve/ })).toHaveAttribute("aria-disabled", "true");
-		expect(screen.getByRole("menuitemradio", { name: /Bypass permissions/ })).not.toHaveAttribute("aria-disabled");
+		expect(screen.getByRole("menuitemradio", { name: /Use agent permissions/ })).not.toHaveAttribute("aria-disabled");
 	});
 
 	it("leaves the control as it is when the pending agent runs in the chat's mode", () => {
@@ -2102,18 +2082,18 @@ describe("permissions for the agent picked for the next message", () => {
 				models={[]}
 				settings={{ approvalMode: "default" }}
 				onChange={vi.fn()}
-				agentSwitch={{ projectId: "p", pending: { harness: "kimi" }, pendingPermissionModes: ["default"], onPendingChange: vi.fn() }}
+				agentSwitch={{ projectId: "p", pending: { harness: "agy" }, pendingPermissionModes: ["default"], onPendingChange: vi.fn() }}
 			/>,
 		);
-		expect(screen.getByRole("button", { name: "Approval policy for Kimi" })).toHaveTextContent("Use agent permissions");
+		expect(screen.getByRole("button", { name: "Approval policy for AGY" })).toHaveTextContent("Use agent permissions");
 	});
 
 	it("goes back to the chat's own mode when leaving an agent that needed another", () => {
 		render(
 			<TurnSettingsBar
-				harness="pi"
+				harness="agy"
 				models={[]}
-				settings={{ approvalMode: "bypass-permissions" }}
+				settings={{ approvalMode: "default" }}
 				onChange={vi.fn()}
 				agentSwitch={{ projectId: "p", pending: { harness: "claude-code" }, chatPermissionMode: "accept-edits", onPendingChange: vi.fn() }}
 			/>,
@@ -2124,7 +2104,7 @@ describe("permissions for the agent picked for the next message", () => {
 	it("shows the pending agent's modes in place of the running agent's own mode option", async () => {
 		const user = userEvent.setup();
 		const onPendingChange = vi.fn();
-		const pending = { harness: "kimi" };
+		const pending = { harness: "agy" };
 		render(
 			<TurnSettingsBar
 				harness="claude-code"
@@ -2139,12 +2119,12 @@ describe("permissions for the agent picked for the next message", () => {
 				agentSwitch={{ projectId: "p", pending, pendingPermissionModes: ["default"], onPendingChange }}
 			/>,
 		);
-		// Claude Code's own option is gone; the control is Kimi's, and Kimi cannot bypass.
+		// Claude Code's own option is gone; the control is AGY's, and AGY cannot bypass.
 		expect(screen.queryByRole("button", { name: /Permission mode/ })).not.toBeInTheDocument();
-		const note = "Kimi can't run in Bypass permissions. It will start in Use agent permissions.";
+		const note = "AGY can't run in Bypass permissions. It will start in Use agent permissions.";
 		await user.click(screen.getByRole("button", { name: note }));
 		await user.click(screen.getByRole("menuitemradio", { name: /Use agent permissions/ }));
-		expect(onPendingChange).toHaveBeenCalledWith({ harness: "kimi", approvalMode: "default" });
+		expect(onPendingChange).toHaveBeenCalledWith({ harness: "agy", approvalMode: "default" });
 	});
 });
 

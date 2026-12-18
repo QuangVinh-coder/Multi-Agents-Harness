@@ -12,7 +12,6 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/opencode"
 	agentregistry "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/registry"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -20,25 +19,11 @@ import (
 )
 
 const (
-	defaultDisplayReadinessTTL  = 5 * time.Minute
-	defaultLaunchReadinessTTL   = 30 * time.Second
-	defaultInstallCheckTimeout  = 2 * time.Second
-	opencodeInstallCheckTimeout = 12 * time.Second
-	// Gemini's --version probe runs Node through the npm launcher; the adapter
-	// allows it 10s, and on Windows a warm probe alone takes several seconds.
-	geminiInstallCheckTimeout = 12 * time.Second
-	// Hermes is a Python CLI: a warm --version identity probe takes about two
-	// seconds, and the first run after an install compiles its bytecode.
-	hermesInstallCheckTimeout = 60 * time.Second
-	// The Hermes auth check resolves the binary, then runs `hermes status`,
-	// which inspects every provider and takes several seconds even when warm.
-	hermesAuthCheckTimeout = 45 * time.Second
-	// The Docker Agent auth check runs `docker-agent doctor`, then asks the
-	// provider to list models with the key; each has its own bound.
-	dockerAgentAuthCheckTimeout = 30 * time.Second
-	opencodeV2MigrationTimeout  = 30 * time.Minute
-	defaultAuthCheckTimeout     = 10 * time.Second
-	defaultReadinessWorkers     = 4
+	defaultDisplayReadinessTTL = 5 * time.Minute
+	defaultLaunchReadinessTTL  = 30 * time.Second
+	defaultInstallCheckTimeout = 2 * time.Second
+	defaultAuthCheckTimeout    = 10 * time.Second
+	defaultReadinessWorkers    = 4
 )
 
 var defaultReadinessRetryDelays = []time.Duration{15 * time.Second, time.Minute, 5 * time.Minute}
@@ -588,18 +573,7 @@ func (c *readinessCoordinator) runCheck(id string, purpose domain.AgentReadiness
 
 func (c *readinessCoordinator) checkInstallation(item agentregistry.HarnessAgent, presenceOnly bool) (domain.AgentInstallationObservation, bool) {
 	attempted := c.now()
-	timeout := c.installTimeout
-	if timeout == defaultInstallCheckTimeout {
-		switch item.Harness {
-		case domain.HarnessOpenCode, domain.HarnessOpenCodeV2:
-			timeout = opencodeInstallCheckTimeout
-		case domain.HarnessGemini:
-			timeout = geminiInstallCheckTimeout
-		case domain.HarnessHermes:
-			timeout = hermesInstallCheckTimeout
-		}
-	}
-	ctx, cancel := context.WithTimeout(c.ctx, timeout)
+	ctx, cancel := context.WithTimeout(c.ctx, c.installTimeout)
 	defer cancel()
 	var path string
 	var err error
@@ -618,14 +592,6 @@ func (c *readinessCoordinator) checkInstallation(item agentregistry.HarnessAgent
 	}
 	if errors.Is(err, ports.ErrAgentBinaryNotFound) {
 		return successfulInstallation(attempted, domain.AgentInstallationNotInstalled, domain.AgentReadinessReasonNotInstalled, item.Manifest.Name+" is not installed."), false
-	}
-	var incompatibleVersion *opencode.IncompatibleVersionError
-	if errors.As(err, &incompatibleVersion) {
-		message := item.Manifest.Name + " is not installed."
-		if replaced := incompatibleVersion.ReplacedOpenCode1Message(); replaced != "" {
-			message = replaced
-		}
-		return successfulInstallation(attempted, domain.AgentInstallationNotInstalled, domain.AgentReadinessReasonNotInstalled, message), false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return failedInstallation(attempted, domain.AgentReadinessReasonInstallCheckTimeout, "Installation check timed out."), true
@@ -665,27 +631,7 @@ func (c *readinessCoordinator) checkAuthentication(item agentregistry.HarnessAge
 	if !ok {
 		return successfulAuthentication(attempted, domain.AgentAuthenticationUnknown, domain.AgentReadinessReasonAuthCheckUnsupported, "Authentication checks are not supported for this harness."), false
 	}
-	timeout := c.authTimeout
-	if timeout == defaultAuthCheckTimeout {
-		switch item.Harness {
-		case domain.HarnessOpenCodeV2:
-			// First-use migration needs its own budget; the adapter bounds its auth CLI separately.
-			timeout = opencodeV2MigrationTimeout
-		case domain.HarnessHermes:
-			timeout = hermesAuthCheckTimeout
-		case domain.HarnessDockerAgent:
-			// `docker-agent doctor` (15s) then the provider key check (10s).
-			timeout = dockerAgentAuthCheckTimeout
-		case domain.HarnessMiMoCode:
-			// Allow separate credential detection (40s) and verification (20s) budgets.
-			timeout = 60 * time.Second
-		case domain.HarnessMiniMaxCode:
-			// `mcode provider list` has its own 20-second budget after the
-			// binary is resolved and its version probed.
-			timeout = 40 * time.Second
-		}
-	}
-	ctx, cancel := context.WithTimeout(evidenceCtx, timeout)
+	ctx, cancel := context.WithTimeout(evidenceCtx, c.authTimeout)
 	defer cancel()
 	var status ports.AgentAuthStatus
 	var account domain.AgentAccountIdentity

@@ -357,11 +357,8 @@ func (s *Service) computeUpdateAdvisory(ctx context.Context, target Target) (Upd
 // either updates that copy however the user placed it. Kimi's installer is
 // bound only to its default install (bindKimiInstallerUpdate), so a kimi
 // elsewhere gets manual-update guidance instead of an Update that is refused.
-func vendorMaintainable(goos string, target Target, resolvedPath, home string) bool {
+func vendorMaintainable(_ string, target Target, resolvedPath, _ string) bool {
 	_, ok := vendorUpdateCommands[target]
-	if installerUpdateTargets[target] {
-		_, ok = kimiInstallRoot(goos, resolvedPath, home)
-	}
 	return ok && resolvedPath != "" && vendorLayout(target, packageLayout(resolvedPath))
 }
 

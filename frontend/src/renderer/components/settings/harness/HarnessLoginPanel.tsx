@@ -24,9 +24,6 @@ const CATALOG_METHOD = "provider_key";
 // A native screen AO cannot read stays "waiting"; after this long the panel
 // offers the terminal instead of a silent spinner.
 const NATIVE_STALL_MS = 12_000;
-// Crush providers whose stored sign-in Crush itself removes when a key is
-// saved for them (backend crushSignInFields).
-const CRUSH_SIGN_IN_PROVIDERS = new Set(["openai", "xai", "anthropic"]);
 
 type MenuAction = "previous" | "next" | "select" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9";
 
@@ -137,12 +134,7 @@ export function HarnessLoginPanel({ agentId, methods, hostId, providerKeys, prov
 	const keyStateUnknown = (id?: string) => Boolean(!account && id && providerKeyName(id) && !providerKeys);
 	const selectedKey = providerKeyFor(selectedMethodId);
 	const savedKey = selectedKey?.configured ? selectedKey : undefined;
-	// The AO-stored key this method can remove. Gemini's own key method also
-	// saves GEMINI_API_KEY in AO's store for its sessions, so it can be removed
-	// here too, though that method takes no device setting and no empty save.
-	const removableKey = savedKey ?? (selectedMethodId === "gemini_api_key"
-		? providerKeys?.find((key) => key.name === "GEMINI_API_KEY" && key.configured)
-		: undefined);
+	const removableKey = savedKey;
 	// Start from the saved device setting so saving again never withdraws it silently.
 	useEffect(() => { setDevice(selectedKey?.device ?? false); }, [selectedKey?.name, selectedKey?.device]);
 	const needsModel = providerKeyNeedsModel(agentId, selectedMethodId);
@@ -309,7 +301,7 @@ export function HarnessLoginPanel({ agentId, methods, hostId, providerKeys, prov
 				}
 				setMethodId(next.method);
 				updateOperation(next);
-				if (targetKey || target?.id === "gemini_api_key") onProviderKeysChanged?.();
+				if (targetKey) onProviderKeysChanged?.();
 			});
 		} catch (err) {
 			if (mounted.current) {
@@ -549,7 +541,7 @@ export function HarnessLoginPanel({ agentId, methods, hostId, providerKeys, prov
 	const offersMethods = availableMethods.length > 0 || Boolean(endpoint);
 	// Beside other methods, native sign-in takes a lighter, compact row.
 	const secondaryMethod = (id: string) => id === "native" && availableMethods.length > 1;
-	const methodKey = (id: string) => id !== "browser" || agentId === "codex" ? id : agentId === "claude-code" ? "claude" : agentId === "cline" ? "cline" : `${agentId}_browser`;
+	const methodKey = (id: string) => id !== "browser" || agentId === "codex" ? id : agentId === "claude-code" ? "claude" : `${agentId}_browser`;
 	const selectedMethodKey = methodKey(selectedMethodId);
 	const methodLabel = t(`settings.harness.loginUi.methods.${selectedMethodKey}`, { defaultValue: method?.label ?? selectedMethodId });
 	const nativeOptions = operation?.nativeOptions ?? [];
@@ -569,12 +561,6 @@ export function HarnessLoginPanel({ agentId, methods, hostId, providerKeys, prov
 	const fieldTriggerClass = "h-control-form w-full justify-between rounded-md border border-(--color-border-settings-input) bg-(--color-bg-settings-input) px-3 text-control text-settings-label";
 	// The chosen catalog provider, so its key variable can show beside the key field.
 	const chosenProvider = catalog?.find((provider) => provider.id === catalogProvider);
-	// Gemini's own key method also saves GEMINI_API_KEY in AO's store, which
-	// AO passes to every agent that reads it.
-	const geminiSharedWith = agentId === "gemini" ? (providerKeys?.find((key) => key.name === "GEMINI_API_KEY")?.agents ?? []).filter((id) => id !== "gemini").map((id) => agentLabel(id)) : [];
-	const geminiSharedNote = geminiSharedWith.length > 3
-		? t("settings.harness.loginUi.geminiSharedMore", { names: geminiSharedWith.slice(0, 3).join(", "), extra: geminiSharedWith.length - 3 })
-		: geminiSharedWith.length > 0 ? t("settings.harness.loginUi.geminiShared", { names: geminiSharedWith.join(", ") }) : "";
 	// While a key form is open its errors show inside it, next to the field.
 	const errorInForm = Boolean(method?.secret) && !connected && !running && !verifying;
 
@@ -655,8 +641,6 @@ export function HarnessLoginPanel({ agentId, methods, hostId, providerKeys, prov
 							</div>
 						</>}
 						{agentId === "claude-code" && item.id === "env_ANTHROPIC_API_KEY" && <KeyWarning className="col-start-2">{t(account ? "settings.agentAccounts.apiKeyBilling" : "settings.apiKeys.claudeBilling")}</KeyWarning>}
-						{agentId === "crush" && item.id === CATALOG_METHOD && CRUSH_SIGN_IN_PROVIDERS.has(catalogProvider) && <KeyWarning className="col-start-2">{t("settings.harness.loginUi.crushSignOut", { provider: chosenProvider?.name ?? catalogProvider })}</KeyWarning>}
-						{item.id === "gemini_api_key" && geminiSharedNote && <p className="col-start-2 text-xs leading-4 text-settings-muted">{geminiSharedNote}</p>}
 						{error && <p role="alert" className="col-start-2 text-xs leading-4 text-error">{error}</p>}
 						{keyStateUnknown(item.id) && (providerKeysError
 							? <div role="alert" className="col-start-2 flex flex-wrap items-center gap-x-2 text-xs leading-4 text-error">

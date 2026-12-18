@@ -1622,7 +1622,7 @@ func TestProviderSwitchQueuedBehindAnotherStartsFromItsResult(t *testing.T) {
 		driver.beforeStart = nil
 		driver.mu.Unlock()
 		go func() {
-			second <- h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessOpenCode})
+			second <- h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy})
 		}()
 		time.Sleep(50 * time.Millisecond) // the second switch reaches the lock
 	}
@@ -1633,8 +1633,8 @@ func TestProviderSwitchQueuedBehindAnotherStartsFromItsResult(t *testing.T) {
 		t.Fatalf("second SwitchProvider: %v", err)
 	}
 	record, _, err := h.st.GetSession(ctx, testSession)
-	if err != nil || record.Harness != domain.HarnessOpenCode {
-		t.Fatalf("session after both switches = %q, %v; want opencode", record.Harness, err)
+	if err != nil || record.Harness != domain.HarnessAgy {
+		t.Fatalf("session after both switches = %q, %v; want agy", record.Harness, err)
 	}
 	if _, err := h.svc.Controller(testSession); err != nil {
 		t.Fatalf("no controller after both switches: %v", err)
@@ -1653,7 +1653,7 @@ func TestProviderSwitchRestoredTargetKeepsItsHandoffNote(t *testing.T) {
 	driver.startErr = errProviderSwitchTarget
 	driver.resumed[driver.fresh.providerConversationID] = driver.fresh
 	driver.mu.Unlock()
-	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessOpenCode}); err == nil {
+	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy}); err == nil {
 		t.Fatal("second SwitchProvider succeeded, want the target to fail")
 	}
 	driver.mu.Lock()
@@ -1726,7 +1726,7 @@ func TestProviderSwitchBackToClaudeOnAutoClearsTheSavedCompactionWindow(t *testi
 	ctx := context.Background()
 	for _, req := range []domain.ProviderSwitchRequest{
 		{TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "to-claude", AutoCompactWindow: "1m"},
-		{TargetHarness: domain.HarnessOpenCode, IdempotencyKey: "to-opencode"},
+		{TargetHarness: domain.HarnessAgy, IdempotencyKey: "to-agy"},
 		{TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "back-on-auto"},
 	} {
 		if err := h.svc.SwitchProvider(ctx, testSession, req); err != nil {
@@ -1741,58 +1741,17 @@ func TestProviderSwitchBackToClaudeOnAutoClearsTheSavedCompactionWindow(t *testi
 	}
 }
 
-func TestProviderSwitchToOpenCodeWithAutoCompactOffTurnsItsCompactionOff(t *testing.T) {
-	h, _, driver := newEditHarness(t, false)
-	ctx := context.Background()
-	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
-		TargetHarness: domain.HarnessOpenCodeV2, IdempotencyKey: "to-opencode-off", AutoCompactWindow: domain.AutoCompactOff,
-	}); err != nil {
-		t.Fatalf("switch to OpenCode: %v", err)
-	}
-	var config struct {
-		Compaction struct {
-			Auto *bool `json:"auto"`
-		} `json:"compaction"`
-	}
-	if err := json.Unmarshal([]byte(lastStart(driver).Env["OPENCODE_CONFIG_CONTENT"]), &config); err != nil {
-		t.Fatalf("OpenCode config: %v", err)
-	}
-	if config.Compaction.Auto == nil || *config.Compaction.Auto {
-		t.Fatalf("OpenCode compaction.auto = %v, want false", config.Compaction.Auto)
-	}
-	if conversation, err := h.st.ConversationForSession(ctx, testSession); err != nil || conversation.Settings.AutoCompactWindow != domain.AutoCompactOff {
-		t.Fatalf("saved auto-compact = %q, %v; want off", conversation.Settings.AutoCompactWindow, err)
-	}
-}
-
-func TestProviderSwitchBackToOpenCodeOnAutoTurnsItsCompactionBackOn(t *testing.T) {
-	h, _, driver := newEditHarness(t, false)
-	ctx := context.Background()
-	for _, req := range []domain.ProviderSwitchRequest{
-		{TargetHarness: domain.HarnessOpenCodeV2, IdempotencyKey: "to-opencode-off", AutoCompactWindow: domain.AutoCompactOff},
-		{TargetHarness: domain.HarnessCodex, IdempotencyKey: "to-codex"},
-		{TargetHarness: domain.HarnessOpenCodeV2, IdempotencyKey: "back-on-auto"},
-	} {
-		if err := h.svc.SwitchProvider(ctx, testSession, req); err != nil {
-			t.Fatalf("switch to %s: %v", req.TargetHarness, err)
-		}
-	}
-	if got := lastStart(driver).Env["OPENCODE_CONFIG_CONTENT"]; strings.Contains(got, "compaction") {
-		t.Fatalf("OpenCode config after switching back on Auto = %s, want no compaction setting", got)
-	}
-}
-
 func TestProviderSwitchTargetPermissionMode(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		target  domain.AgentHarness
-		refused ports.PermissionMode // a mode the target will not run in, like Kimi
+		refused ports.PermissionMode
 		picked  domain.PermissionMode
 		want    ports.PermissionMode
 	}{
 		{"under the chat's mode", domain.HarnessClaudeCode, "", "", ports.PermissionModeBypassPermissions},
-		{"default when it refuses the chat's", domain.HarnessKimi, ports.PermissionModeBypassPermissions, "", ports.PermissionModeDefault},
-		{"stale auto pick", domain.HarnessKimi, ports.PermissionModeAuto, domain.PermissionModeAuto, ports.PermissionModeDefault},
+		{"default when it refuses the chat's", domain.HarnessAgy, ports.PermissionModeBypassPermissions, "", ports.PermissionModeDefault},
+		{"stale auto pick", domain.HarnessAgy, ports.PermissionModeAuto, domain.PermissionModeAuto, ports.PermissionModeDefault},
 		{"the mode picked for it", domain.HarnessClaudeCode, "", domain.PermissionModeAcceptEdits, ports.PermissionModeAcceptEdits},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1832,12 +1791,12 @@ func TestProviderSwitchStartsATargetThatRunsOnlyBypassedWithPermissionsBypassed(
 	driver.mu.Lock()
 	driver.onlyMode = ports.PermissionModeBypassPermissions
 	driver.mu.Unlock()
-	modes, err := h.svc.PermissionModes(ctx, domain.HarnessPi)
+	modes, err := h.svc.PermissionModes(ctx, domain.HarnessAgy)
 	if err != nil || len(modes) != 1 || modes[0] != ports.PermissionModeBypassPermissions {
 		t.Fatalf("PermissionModes = %v, %v; want only bypass-permissions", modes, err)
 	}
 
-	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessPi}); err != nil {
+	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy}); err != nil {
 		t.Fatalf("SwitchProvider: %v", err)
 	}
 	if got := lastStart(driver).Permissions; got != ports.PermissionModeBypassPermissions {
@@ -2063,7 +2022,7 @@ func TestSwitchWithAMessageKeepsOtherSwitchesOutUntilItIsSent(t *testing.T) {
 	<-targetStarting
 	second := make(chan error, 1)
 	go func() {
-		second <- h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessOpenCode, IdempotencyKey: "second"})
+		second <- h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy, IdempotencyKey: "second"})
 	}()
 	select {
 	case err := <-second:
@@ -2134,7 +2093,7 @@ func TestRetryOfADeliveredMessageDoesNotSwitchBack(t *testing.T) {
 			t.Fatal("the first turn did not finish")
 		}
 	}
-	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessOpenCode, IdempotencyKey: "second"}); err != nil {
+	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{TargetHarness: domain.HarnessAgy, IdempotencyKey: "second"}); err != nil {
 		t.Fatal(err)
 	}
 	// The renderer sends a fresh switch key with each attempt, and the same delivery id.
@@ -2142,12 +2101,12 @@ func TestRetryOfADeliveredMessageDoesNotSwitchBack(t *testing.T) {
 	if err != nil || !retry.Switched || retry.Turn.ID != "" {
 		t.Fatalf("retry = %+v, %v; want a duplicate", retry, err)
 	}
-	if retry.State == nil || retry.State.Harness != domain.HarnessOpenCode || retry.State.ConversationID != first.State.ConversationID ||
+	if retry.State == nil || retry.State.Harness != domain.HarnessAgy || retry.State.ConversationID != first.State.ConversationID ||
 		retry.State.ActiveBranchID == first.State.ActiveBranchID || retry.State.LatestSequence <= first.State.LatestSequence {
-		t.Fatalf("retry state = %+v, want the later OpenCode state after %+v", retry.State, first.State)
+		t.Fatalf("retry state = %+v, want the later Agy state after %+v", retry.State, first.State)
 	}
-	if rec, _, _ := h.st.GetSession(ctx, testSession); rec.Harness != domain.HarnessOpenCode {
-		t.Fatalf("harness after the retry = %q, want the later switch's opencode", rec.Harness)
+	if rec, _, _ := h.st.GetSession(ctx, testSession); rec.Harness != domain.HarnessAgy {
+		t.Fatalf("harness after the retry = %q, want the later switch's agy", rec.Harness)
 	}
 }
 
@@ -2559,7 +2518,7 @@ func TestProviderSwitchBeforeFirstMessageIsSilent(t *testing.T) {
 	awaitIdleWithMessages(t, h, 2)
 
 	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
-		TargetHarness:  domain.HarnessOpenCode,
+		TargetHarness:  domain.HarnessAgy,
 		IdempotencyKey: "second-switch-after-turn",
 	}); err != nil {
 		t.Fatalf("second SwitchProvider: %v", err)
@@ -2644,8 +2603,8 @@ func TestSilentInitialSwitchToPiRestoresAutoPermissionsWhenLeavingPi(t *testing.
 	driver.mu.Unlock()
 
 	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
-		TargetHarness:  domain.HarnessPi,
-		IdempotencyKey: "silent-to-pi",
+		TargetHarness:  domain.HarnessAgy,
+		IdempotencyKey: "silent-to-agy",
 	}); err != nil {
 		t.Fatalf("SwitchProvider to Pi: %v", err)
 	}
@@ -2705,35 +2664,35 @@ func TestSilentSwitchChainDoesNotRestoreStaleBypassPermissionMode(t *testing.T) 
 	driver.refusedMode = ports.PermissionModeBypassPermissions
 	driver.mu.Unlock()
 	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
-		TargetHarness: domain.HarnessKimi, IdempotencyKey: "chain-1",
+		TargetHarness: domain.HarnessAgy, IdempotencyKey: "chain-1",
 	}); err != nil {
-		t.Fatalf("step 1 (to kimi): %v", err)
+		t.Fatalf("step 1 (to agy): %v", err)
 	}
 	if got := lastStart(driver).Permissions; got != ports.PermissionModeDefault {
 		t.Fatalf("step 1 permissions = %q, want default", got)
 	}
 
-	// 2. Switch Kimi -> OpenCode (accepts bypass, so bypass is restored).
+	// 2. Switch Agy -> Codex (accepts bypass, so bypass is restored).
 	driver.mu.Lock()
 	driver.refusedMode = ""
 	driver.mu.Unlock()
 	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
-		TargetHarness: domain.HarnessOpenCode, IdempotencyKey: "chain-2",
+		TargetHarness: domain.HarnessCodex, IdempotencyKey: "chain-2",
 	}); err != nil {
-		t.Fatalf("step 2 (to opencode): %v", err)
+		t.Fatalf("step 2 (to codex): %v", err)
 	}
 	if got := lastStart(driver).Permissions; got != ports.PermissionModeBypassPermissions {
 		t.Fatalf("step 2 permissions = %q, want bypass-permissions", got)
 	}
 
-	// 3. User explicitly picks default and switches OpenCode -> Kimi.
+	// 3. User explicitly picks default and switches Codex -> Agy.
 	driver.mu.Lock()
 	driver.refusedMode = ports.PermissionModeBypassPermissions
 	driver.mu.Unlock()
 	if err := h.svc.SwitchProvider(ctx, testSession, domain.ProviderSwitchRequest{
-		TargetHarness: domain.HarnessKimi, PermissionMode: domain.PermissionModeDefault, IdempotencyKey: "chain-3",
+		TargetHarness: domain.HarnessAgy, PermissionMode: domain.PermissionModeDefault, IdempotencyKey: "chain-3",
 	}); err != nil {
-		t.Fatalf("step 3 (to kimi default): %v", err)
+		t.Fatalf("step 3 (to agy default): %v", err)
 	}
 	if got := lastStart(driver).Permissions; got != ports.PermissionModeDefault {
 		t.Fatalf("step 3 permissions = %q, want default", got)

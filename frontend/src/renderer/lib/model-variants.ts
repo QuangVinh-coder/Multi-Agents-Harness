@@ -50,7 +50,7 @@ const VENDORS: Array<[RegExp, string]> = [
 
 /** Agents whose catalogs fold settings into the model id. */
 export function listsModelVariants(harness: string | undefined): boolean {
-	return harness === "cursor" || harness === "agy";
+	return harness === "agy";
 }
 
 /** The vendor a model belongs to, read from the start of its name. */
@@ -165,7 +165,7 @@ export function pickModelVariant(
 }
 
 const UPPERCASE_WORDS = new Set(["gpt", "glm", "ai", "api"]);
-const GROUP_NAMES: Record<string, string> = { openai: "OpenAI", xai: "xAI", deepseek: "DeepSeek", "z.ai": "Z.ai", opencode: "OpenCode", zai: "Z.ai" };
+const GROUP_NAMES: Record<string, string> = { openai: "OpenAI", xai: "xAI", deepseek: "DeepSeek", "z.ai": "Z.ai", zai: "Z.ai" };
 
 /** A readable name for a model listed only by id ("gpt-5.3-codex-spark" is "GPT-5.3 Codex Spark"); written-out labels are kept. */
 export function readableModelLabel(label: string): string {
@@ -190,15 +190,11 @@ export function providerQualifiedChoice<T extends { value: string; name: string;
 	if (slash <= 0 || choice.group || choice.groupName) return choice;
 	const provider = choice.value.slice(0, slash);
 	const namedByProvider = choice.name.toLowerCase().startsWith(`${provider.toLowerCase()}/`);
-	const isOpenCode = harness === "opencode" || harness === "opencode-v2";
-	if (!namedByProvider && !isOpenCode) return choice;
+	if (!namedByProvider) return choice;
 	return {
 		...choice,
-		name: namedByProvider ? readableModelLabel(choice.name.slice(slash + 1)) : choice.name,
-		// OpenCode's provider IDs are distinct routes, even its own opencode and
-		// opencode-go. Suppressing either group lets same-name choices collapse.
-		group: isOpenCode ? provider : modelGroupLabel(provider, harness),
-		...(isOpenCode ? { groupName: readableProviderName(provider) } : {}),
+		name: readableModelLabel(choice.name.slice(slash + 1)),
+		group: modelGroupLabel(provider, harness),
 	};
 }
 

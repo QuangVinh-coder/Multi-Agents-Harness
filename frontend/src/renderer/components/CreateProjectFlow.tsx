@@ -2039,7 +2039,6 @@ function repositoryAvatarFromGitUrl(remote: string): { owner: string; url: strin
 		const [owner] = parsed.pathname.split("/").filter(Boolean);
 		if (!owner) return null;
 		if (parsed.hostname === "github.com") return { owner, url: `https://github.com/${owner}.png?size=64` };
-		if (parsed.hostname === "gitlab.com") return { owner, url: `https://gitlab.com/${owner}/-/avatar` };
 		return null;
 	} catch {
 		return null;

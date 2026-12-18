@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -257,12 +256,12 @@ func TestCLIUsageErrorRouteEmitsTelemetry(t *testing.T) {
 	}
 }
 
-func TestCLIUsageErrorRouteHashesInvalidCommandsBeforeRemoteExport(t *testing.T) {
+func TestCLIUsageErrorRouteDoesNotExportToPostHog(t *testing.T) {
 	requests := make(chan map[string]any, 1)
 	sink, err := telemetryadapter.NewPostHogSink(
 		t.TempDir(),
 		"phc_test",
-		"https://us.i.posthog.com",
+		"https://example.invalid",
 		"",
 		"",
 		telemetryRoundTripper(func(req *http.Request) (*http.Response, error) {
@@ -303,22 +302,9 @@ func TestCLIUsageErrorRouteHashesInvalidCommandsBeforeRemoteExport(t *testing.T)
 	}
 
 	select {
-	case request := <-requests:
-		properties, ok := request["properties"].(map[string]any)
-		if !ok {
-			t.Fatalf("properties type = %T, want map[string]any", request["properties"])
-		}
-		for _, key := range []string{"command", "command_path"} {
-			value, ok := properties[key].(string)
-			if !ok || len(value) != len("sha256:")+16 || !strings.HasPrefix(value, "sha256:") {
-				t.Fatalf("properties.%s = %#v, want sha256:<16 hex>", key, properties[key])
-			}
-			if strings.Contains(value, rawCommand) {
-				t.Fatalf("properties.%s leaked raw command: %q", key, value)
-			}
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("PostHog sink did not send request")
+	case req := <-requests:
+		t.Fatalf("PostHog sink sent unexpected outbound request: %#v", req)
+	default:
 	}
 }
 

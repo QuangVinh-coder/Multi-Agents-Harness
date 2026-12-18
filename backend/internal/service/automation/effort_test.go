@@ -27,8 +27,7 @@ func TestCreateRefusesEffortTheHarnessCannotTake(t *testing.T) {
 		harness domain.AgentHarness
 		effort  string
 	}{
-		{name: "harness without effort", harness: domain.HarnessAider, effort: "high"},
-		{name: "not a Kiro level", harness: domain.HarnessKiro, effort: "turbo"},
+		{name: "harness without effort", harness: domain.HarnessAgy, effort: "high"},
 		{name: "no Claude model has it", harness: domain.HarnessClaudeCode, effort: "minimal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -50,14 +49,11 @@ func TestCreateAcceptsEffortsOnlyARunCanJudge(t *testing.T) {
 		effort  string
 	}{
 		{name: "Claude level", harness: domain.HarnessClaudeCode, effort: "high"},
-		{name: "Kiro level", harness: domain.HarnessKiro, effort: "none"},
 		// Codex levels come from the model catalog, which saving never reads.
 		{name: "Codex level", harness: domain.HarnessCodex, effort: "minimal"},
-		// Grok takes effort in Chat mode only, which the run decides.
-		{name: "Grok", harness: domain.HarnessGrok, effort: "high"},
 		// No harness: the project's default agent decides at run time.
 		{name: "project default harness", effort: "turbo"},
-		{name: "no effort on a harness without effort", harness: domain.HarnessAider},
+		{name: "no effort on a harness without effort", harness: domain.HarnessAgy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			created, err := New(Deps{Store: newFakeStore()}).Create(context.Background(), scheduledInput(tc.harness, tc.effort))
@@ -83,19 +79,19 @@ func TestUpdateChecksEffortAgainstTheResultingHarness(t *testing.T) {
 	bad := "turbo"
 	_, err = svc.Update(ctx, created.ID, UpdateInput{Effort: &bad})
 	requireUnsupportedEffort(t, err)
-	aider, high := domain.HarnessAider, "high"
-	_, err = svc.Update(ctx, created.ID, UpdateInput{Harness: &aider, Effort: &high})
+	agy, high := domain.HarnessAgy, "high"
+	_, err = svc.Update(ctx, created.ID, UpdateInput{Harness: &agy, Effort: &high})
 	requireUnsupportedEffort(t, err)
 	if stored := store.automations[created.ID]; stored.Harness != domain.HarnessClaudeCode || stored.Effort != "high" {
 		t.Fatalf("stored after refused updates = (%q, %q), want unchanged", stored.Harness, stored.Effort)
 	}
 
 	// Switching to a harness without effort clears the stored level.
-	updated, err := svc.Update(ctx, created.ID, UpdateInput{Harness: &aider})
+	updated, err := svc.Update(ctx, created.ID, UpdateInput{Harness: &agy})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Harness != aider || updated.Effort != "" {
+	if updated.Harness != agy || updated.Effort != "" {
 		t.Fatalf("after harness switch = (%q, %q)", updated.Harness, updated.Effort)
 	}
 	empty := ""
@@ -110,7 +106,7 @@ func TestUpdateKeepsAStoredEffortItDoesNotChange(t *testing.T) {
 	ctx := context.Background()
 	store := newFakeStore()
 	svc := New(Deps{Store: store})
-	created, err := svc.Create(ctx, scheduledInput(domain.HarnessAider, ""))
+	created, err := svc.Create(ctx, scheduledInput(domain.HarnessAgy, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +114,8 @@ func TestUpdateKeepsAStoredEffortItDoesNotChange(t *testing.T) {
 	legacy.Effort = "turbo"
 	store.automations[created.ID] = legacy
 
-	name, aider := "Renamed", domain.HarnessAider
-	updated, err := svc.Update(ctx, created.ID, UpdateInput{DisplayName: &name, Harness: &aider})
+	name, agy := "Renamed", domain.HarnessAgy
+	updated, err := svc.Update(ctx, created.ID, UpdateInput{DisplayName: &name, Harness: &agy})
 	if err != nil {
 		t.Fatal(err)
 	}

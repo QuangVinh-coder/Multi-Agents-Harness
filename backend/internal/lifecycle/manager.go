@@ -293,9 +293,6 @@ type Manager struct {
 	// This coordination is intentionally memory-only: a daemon crash leaves the
 	// durable session exited, so the user can safely retry the resume.
 	pendingLaunches map[domain.SessionID]pendingLaunch
-	// kimiChildren counts each Kimi session's open child agents (see
-	// kimiChildSignalLocked). Guarded by mu.
-	kimiChildren map[domain.SessionID]kimiChildState
 	// steerActive reports whether a harness can safely receive a write during an
 	// active turn (input steers the run) rather than only while idle. Supplied by
 	// the agent adapter via WithActiveSteering; the default answers false, so an
@@ -328,7 +325,6 @@ func New(store sessionStore, messenger ports.AgentMessenger, opts ...Option) *Ma
 		flights:                     map[domain.SessionID]*toolFlight{},
 		steps:                       map[domain.SessionID][]domain.SessionStep{},
 		pendingLaunches:             map[domain.SessionID]pendingLaunch{},
-		kimiChildren:                map[domain.SessionID]kimiChildState{},
 		steerActive:                 func(domain.AgentHarness) bool { return false },
 		startupSignalGatesInput:     func(domain.AgentHarness) bool { return false },
 		urgentNudgeWaitingInputSafe: func(domain.AgentHarness) bool { return false },
@@ -546,7 +542,6 @@ func (m *Manager) ApplyRuntimeObservation(ctx context.Context, id domain.Session
 		// m.mu — mutate holds it across this callback.
 		delete(m.flights, id)
 		delete(m.steps, id)
-		delete(m.kimiChildren, id)
 		terminated = true
 		beforeEnd = cur
 		return next, true
@@ -593,9 +588,7 @@ func (m *Manager) ApplyActivitySignal(ctx context.Context, id domain.SessionID, 
 	// Subagent answers, including prompt suggestions, are not root-conversation
 	// facts. Their usage is collected independently from lifecycle metadata.
 	s.SubagentID = strings.TrimSpace(s.SubagentID)
-	// Kimi's subagent-stop names no child; kimiChildSignalLocked consumes it
-	// after the launch fence.
-	if s.Event == "subagent-stop" && s.SubagentID == "" && s.ExpectedHarness != domain.HarnessKimi {
+	if s.Event == "subagent-stop" && s.SubagentID == "" {
 		return nil
 	}
 	s.AgentSessionID = strings.TrimSpace(s.AgentSessionID)
@@ -686,7 +679,6 @@ retryProjection:
 	if rec.IsTerminated {
 		delete(m.flights, id)
 		delete(m.steps, id)
-		delete(m.kimiChildren, id)
 		m.mu.Unlock()
 		return nil
 	}
@@ -762,21 +754,12 @@ retryProjection:
 		m.mu.Unlock()
 		return nil
 	}
-	kimiBeforeProjection, kimiTracked := m.kimiChildren[id]
-	kimiChild := m.kimiChildSignalLocked(rec, s, now)
-	if kimiChild.consumed {
-		m.mu.Unlock()
-		return nil
-	}
 	// Every ownership fence, the native thread's included, has accepted the
 	// signal. A revision retry reduces the same signal again, so the turn is
 	// recorded once.
 	if !terminalTurnRecorded && mode == domain.SessionModeTUI {
 		terminalTurnRecorded = true
 		m.recordTerminalTurn(ctx, rec, s, now)
-		if kimiChild.endsFailedTurn {
-			m.closeFailedTerminalTurn(ctx, rec, s, now)
-		}
 	}
 	resetConversationCheckpoint :=
 		nativeIdentityChanged ||
@@ -1065,11 +1048,6 @@ retryProjection:
 		}
 		m.restoreToolFlightLocked(id, toolFlightBeforeProjection)
 		m.restoreStepsLocked(id, stepsBeforeProjection)
-		if kimiTracked {
-			m.kimiChildren[id] = kimiBeforeProjection
-		} else {
-			delete(m.kimiChildren, id)
-		}
 		if err != nil {
 			return false, false, err
 		}
@@ -1223,7 +1201,7 @@ retryProjection:
 	if next.Activity.State == domain.ActivityIdle && (prevState != domain.ActivityIdle || completedIdleTurn) {
 		switch {
 		case !parentEnd.reduced:
-			m.reportTurnEnd(next, s.Event, kimiChild.endsFailedTurn)
+			m.reportTurnEnd(next, s.Event, false)
 		case parentEnd.event != "":
 			m.reportTurnEnd(next, parentEnd.event, false)
 		}
@@ -1268,14 +1246,6 @@ type toolFlight struct {
 	// after-execution event can clear only its own key, and the session remains
 	// blocked until every observed dialog has completed.
 	cursorPending map[string]int
-	// kimiApprovals retains pending (false) and completed (true) native approval
-	// identities. Completion must survive an empty pending set and turn boundaries
-	// because Kimi's independent hook processes may deliver a result first.
-	// kimiApprovalOrder is FIFO by first observation; duplicates never refresh it.
-	// See kimi_approvals.go for the bound, overflow and cleanup contract.
-	kimiApprovals        map[string]bool
-	kimiApprovalOrder    []string
-	kimiApprovalOverflow bool
 }
 
 func cloneToolFlight(flight *toolFlight) *toolFlight {
@@ -1283,12 +1253,9 @@ func cloneToolFlight(flight *toolFlight) *toolFlight {
 		return nil
 	}
 	clone := &toolFlight{
-		inflight:             make(map[string]string, len(flight.inflight)),
-		cursorPending:        make(map[string]int, len(flight.cursorPending)),
-		kimiApprovals:        make(map[string]bool, len(flight.kimiApprovals)),
-		kimiApprovalOrder:    append([]string(nil), flight.kimiApprovalOrder...),
-		kimiApprovalOverflow: flight.kimiApprovalOverflow,
-		blockedUnknown:       flight.blockedUnknown,
+		inflight:       make(map[string]string, len(flight.inflight)),
+		cursorPending:  make(map[string]int, len(flight.cursorPending)),
+		blockedUnknown: flight.blockedUnknown,
 	}
 	for id, name := range flight.inflight {
 		clone.inflight[id] = name
@@ -1301,9 +1268,6 @@ func cloneToolFlight(flight *toolFlight) *toolFlight {
 	}
 	for key, count := range flight.cursorPending {
 		clone.cursorPending[key] = count
-	}
-	for id, completed := range flight.kimiApprovals {
-		clone.kimiApprovals[id] = completed
 	}
 	return clone
 }
@@ -1415,22 +1379,6 @@ func (m *Manager) applyToolPrecedenceLocked(id domain.SessionID, harness domain.
 		}
 		return fl
 	}
-	if harness == domain.HarnessKimi {
-		if s.Event == "permission-request" || s.Event == "permission-resolved" {
-			return ensure().applyKimiApproval(s)
-		}
-		if isTurnBoundaryEvent(s.Event) && fl != nil {
-			// Settle observed requests, but keep completion evidence so delayed
-			// callbacks cannot re-arm a wait or revive a finished turn.
-			fl.settleKimiApprovals()
-			fl.inflight = map[string]string{}
-			fl.blockedCandidates = nil
-			fl.blockedUnknown = false
-			fl.cursorPending = nil
-			return s
-		}
-	}
-
 	// Tracking side effects happen regardless of what the state decision is.
 	switch s.Event {
 	case "pre-tool-use":
@@ -1478,11 +1426,8 @@ func (m *Manager) applyToolPrecedenceLocked(id domain.SessionID, harness domain.
 		// prevent.
 		f := ensure()
 		f.cursorPending = nil
-		isOpenCode := harness == domain.HarnessOpenCode || harness == domain.HarnessOpenCodeV2
-		accumulate := isOpenCode && s.Event == "permission-blocked"
-		if cur != domain.ActivityBlocked || !isOpenCode {
-			f.blockedUnknown = false
-		}
+		accumulate := false
+		f.blockedUnknown = false
 		correlated := false
 		if s.ToolUseID != "" {
 			// An id in the inflight map identifies the blocked tool directly —
@@ -1809,11 +1754,6 @@ func (m *Manager) markSpawned(
 				return nil, err
 			}
 		}
-		if rec.Harness == domain.HarnessKimi {
-			// A successful spawn commits a new provider process generation. Its
-			// approval callbacks must not inherit the prior launch's cache.
-			delete(m.flights, id)
-		}
 		return m.usageReactivator, nil
 	}()
 	if err != nil {
@@ -2018,7 +1958,6 @@ func (m *Manager) MarkTerminated(ctx context.Context, id domain.SessionID) error
 				cur.Activity = domain.Activity{State: domain.ActivityExited, LastActivityAt: now}
 				delete(m.flights, id) // runs under m.mu (mutate holds it)
 				delete(m.steps, id)
-				delete(m.kimiChildren, id)
 				outcome = terminationApplied
 				return cur, true
 			}
@@ -2181,4 +2120,10 @@ func applyActivityMetadata(meta *domain.SessionMetadata, signal ports.ActivitySi
 	if signal.TranscriptPath != "" {
 		meta.NativeTranscriptPath = signal.TranscriptPath
 	}
+}
+
+// TerminalActivityRecheckDue reports whether the activity observer should read
+// a session's screen early before its activity goes stale.
+func (m *Manager) TerminalActivityRecheckDue(domain.SessionID, time.Time) bool {
+	return false
 }

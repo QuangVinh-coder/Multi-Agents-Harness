@@ -106,9 +106,7 @@ export function TaskModelPicker({
 	const selectCatalogModel = (nextModel: string) => {
 		onModelChange(nextModel);
 	};
-	// Open Interpreter's native catalog can be empty or partial for a custom
-	// provider, so a local task still accepts a model ID it names directly.
-	const directEntry = !allowNativeSelection && ((agentId === "open-interpreter" && catalog?.customModelEntry === "direct") || acceptsLocalModelID(agentId, catalog));
+	const directEntry = !allowNativeSelection && acceptsLocalModelID(agentId, catalog);
 	const acceptsCustom = allowNativeSelection || directEntry;
 
 	return (

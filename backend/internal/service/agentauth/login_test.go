@@ -98,18 +98,18 @@ func TestEveryCommandPlanHasAnInlineLoginMethod(t *testing.T) {
 
 func TestGuidedNativeLoginDoesNotStartAnotherCommandAfterCleanupFailure(t *testing.T) {
 	pty := &guidedTerminalFake{closeErr: errors.New("child still running")}
-	svc := New(foundExecutable("opencode"), pty)
+	svc := New(foundExecutable("agy"), pty)
 	t.Cleanup(svc.Close)
-	started, err := svc.StartLogin(t.Context(), "opencode", "native", "")
+	started, err := svc.StartLogin(t.Context(), "agy", "native", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.CancelLogin(t.Context(), "opencode", started.ID)
+	_, err = svc.CancelLogin(t.Context(), "agy", started.ID)
 	var apiErr *apierr.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != "AGENT_AUTH_CANCEL_PENDING" {
 		t.Fatalf("cancel error=%v", err)
 	}
-	_, err = svc.StartLogin(t.Context(), "opencode", "native", "")
+	_, err = svc.StartLogin(t.Context(), "agy", "native", "")
 	if !errors.As(err, &apiErr) || apiErr.Code != "AGENT_AUTH_CLEANUP_PENDING" {
 		t.Fatalf("restart error=%v", err)
 	}
@@ -122,16 +122,20 @@ func TestGuidedNativeLoginDoesNotStartAnotherCommandAfterCleanupFailure(t *testi
 }
 
 func TestGuidedNativeLoginHidesTerminalAndCancels(t *testing.T) {
-	// No OpenCode catalog, so OpenCode keeps its fixed key methods.
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	pty := &guidedTerminalFake{output: "private credential=do-not-return\n> OpenAI\n"}
-	svc := New(foundExecutable("opencode"), pty)
+	svc := New(foundExecutable("agy"), pty)
 	t.Cleanup(svc.Close)
-	plan, err := svc.Plan(t.Context(), "opencode")
-	if err != nil || len(plan.Methods) < 4 || plan.Methods[3].ID != "native" {
+	plan, err := svc.Plan(t.Context(), "agy")
+	hasNative := false
+	for _, m := range plan.Methods {
+		if m.ID == "native" {
+			hasNative = true
+		}
+	}
+	if err != nil || !hasNative {
 		t.Fatalf("plan methods=%+v err=%v", plan.Methods, err)
 	}
-	started, err := svc.StartLogin(t.Context(), "opencode", "native", "")
+	started, err := svc.StartLogin(t.Context(), "agy", "native", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +145,7 @@ func TestGuidedNativeLoginHidesTerminalAndCancels(t *testing.T) {
 	var current LoginSnapshot
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		current, err = svc.Login(t.Context(), "opencode", started.ID)
+		current, err = svc.Login(t.Context(), "agy", started.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,15 +161,15 @@ func TestGuidedNativeLoginHidesTerminalAndCancels(t *testing.T) {
 	if strings.Contains(string(encoded), "do-not-return") || strings.Contains(string(encoded), "private-auth-pty") {
 		t.Fatalf("leaked terminal: %s", encoded)
 	}
-	if _, err := svc.ActOnLogin(t.Context(), "opencode", started.ID, "next", ""); err != nil {
+	if _, err := svc.ActOnLogin(t.Context(), "agy", started.ID, "next", ""); err != nil {
 		t.Fatal(err)
 	}
 	pty.mu.Lock()
-	if !reflect.DeepEqual(pty.keys, []string{"next"}) || !reflect.DeepEqual(pty.input.Argv[1:], []string{"auth", "login"}) {
+	if !reflect.DeepEqual(pty.keys, []string{"next"}) || !reflect.DeepEqual(pty.input.Argv, []string{"/test/bin/agy"}) {
 		t.Fatalf("keys=%v argv=%v", pty.keys, pty.input.Argv)
 	}
 	pty.mu.Unlock()
-	if _, err := svc.CancelLogin(t.Context(), "opencode", started.ID); err != nil {
+	if _, err := svc.CancelLogin(t.Context(), "agy", started.ID); err != nil {
 		t.Fatal(err)
 	}
 	pty.mu.Lock()
@@ -197,24 +201,6 @@ func TestNativePromptRecognizesNumberedMenus(t *testing.T) {
 	kind, selected, options, _ = nativePrompt("1) Anthropic\n2) Custom provider\n")
 	if kind != "terminal_required" || selected != "" || options != nil {
 		t.Fatalf("unreviewed numbered menu kind=%q options=%v", kind, options)
-	}
-}
-
-func TestCopilotAndKimiLoginLinksStayOnTheirHosts(t *testing.T) {
-	for _, tc := range []struct {
-		agent, url string
-		ok         bool
-	}{
-		{"copilot", "https://github.com/login/device", true},
-		{"copilot", "https://github.com/login/oauth/authorize?client_id=x", true},
-		{"copilot", "https://evil.example/login/device", false},
-		{"kimi", "https://auth.kimi.ai/device?user_code=ABCD-1234", true},
-		{"kimi", "https://auth.kimi.com/device?user_code=ABCD-1234", true},
-		{"kimi", "https://kimi.example.com/device", false},
-	} {
-		if got := safeLoginURL(tc.agent, tc.url); got != tc.ok {
-			t.Errorf("safeLoginURL(%s, %s) = %v", tc.agent, tc.url, got)
-		}
 	}
 }
 
@@ -285,19 +271,20 @@ func TestNativeSignInExitIsConfirmedByTheHarnessProbe(t *testing.T) {
 		{"inconclusive", domain.AgentAuthenticationUnknown, "failed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("GEMINI_API_KEY", "")
-			t.Cleanup(func() { _ = providerkeys.RestoreInherited("GEMINI_API_KEY") })
+			t.Setenv("ANTHROPIC_API_KEY", "")
+			t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 			dataDir := t.TempDir()
-			if err := providerkeys.Save(t.Context(), dataDir, "GEMINI_API_KEY", "ao-gemini-key"); err != nil {
+			if err := providerkeys.Save(t.Context(), dataDir, "ANTHROPIC_API_KEY", "ao-claude-key"); err != nil {
 				t.Fatal(err)
 			}
-			if err := providerkeys.ClaimForHarness(t.Context(), dataDir, "GEMINI_API_KEY", "gemini"); err != nil {
+			if err := providerkeys.ClaimForHarness(t.Context(), dataDir, "ANTHROPIC_API_KEY", "claude-code"); err != nil {
 				t.Fatal(err)
 			}
 			pty := &guidedTerminalFake{output: "Waiting for authentication...\n"}
-			svc := NewWithAgentResolver(foundExecutable("gemini"), &signInProberFake{state: tc.state}, pty, dataDir)
+			svc := NewWithAgentResolver(foundExecutable("claude"), &signInProberFake{state: tc.state}, pty, dataDir)
+			svc.selfExecutable = func() (string, error) { return "/test/bin/ao", nil }
 			t.Cleanup(svc.Close)
-			started, err := svc.StartLogin(t.Context(), "gemini", "native", "")
+			started, err := svc.StartLogin(t.Context(), "claude-code", "native", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,7 +294,7 @@ func TestNativeSignInExitIsConfirmedByTheHarnessProbe(t *testing.T) {
 			var current LoginSnapshot
 			deadline := time.Now().Add(5 * time.Second)
 			for time.Now().Before(deadline) {
-				if current, err = svc.Login(t.Context(), "gemini", started.ID); err != nil {
+				if current, err = svc.Login(t.Context(), "claude-code", started.ID); err != nil {
 					t.Fatal(err)
 				}
 				if current.Status != "running" {
@@ -318,7 +305,7 @@ func TestNativeSignInExitIsConfirmedByTheHarnessProbe(t *testing.T) {
 			if current.Status != tc.want {
 				t.Fatalf("status=%q, want %q", current.Status, tc.want)
 			}
-			_, withhold, err := providerkeys.ForSession(dataDir, "gemini")
+			_, withhold, err := providerkeys.ForSession(dataDir, "claude-code")
 			if err != nil || (len(withhold) == 0) != tc.claimKept {
 				t.Fatalf("claim kept=%v, want %v (err %v)", len(withhold) == 0, tc.claimKept, err)
 			}
@@ -346,20 +333,21 @@ func (f *claimProbeFake) EnsureAgentReadiness(ctx context.Context, id string, p 
 }
 
 func TestNativeSignInProbeRunsWithoutTheOldKeyClaim(t *testing.T) {
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Cleanup(func() { _ = providerkeys.RestoreInherited("GEMINI_API_KEY") })
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
 	dataDir := t.TempDir()
-	if err := providerkeys.Save(t.Context(), dataDir, "GEMINI_API_KEY", "ao-gemini-key"); err != nil {
+	if err := providerkeys.Save(t.Context(), dataDir, "ANTHROPIC_API_KEY", "ao-claude-key"); err != nil {
 		t.Fatal(err)
 	}
-	if err := providerkeys.ClaimForHarness(t.Context(), dataDir, "GEMINI_API_KEY", "gemini"); err != nil {
+	if err := providerkeys.ClaimForHarness(t.Context(), dataDir, "ANTHROPIC_API_KEY", "claude-code"); err != nil {
 		t.Fatal(err)
 	}
-	prober := &claimProbeFake{signInProberFake: signInProberFake{state: domain.AgentAuthenticationUnauthorized}, dataDir: dataDir, agentID: "gemini"}
+	prober := &claimProbeFake{signInProberFake: signInProberFake{state: domain.AgentAuthenticationUnauthorized}, dataDir: dataDir, agentID: "claude-code"}
 	pty := &guidedTerminalFake{output: "Waiting for authentication...\n"}
-	svc := NewWithAgentResolver(foundExecutable("gemini"), prober, pty, dataDir)
+	svc := NewWithAgentResolver(foundExecutable("claude"), prober, pty, dataDir)
+	svc.selfExecutable = func() (string, error) { return "/test/bin/ao", nil }
 	t.Cleanup(svc.Close)
-	started, err := svc.StartLogin(t.Context(), "gemini", "native", "")
+	started, err := svc.StartLogin(t.Context(), "claude-code", "native", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +356,7 @@ func TestNativeSignInProbeRunsWithoutTheOldKeyClaim(t *testing.T) {
 	pty.mu.Unlock()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if cur, err := svc.Login(t.Context(), "gemini", started.ID); err != nil || cur.Status != "running" {
+		if cur, err := svc.Login(t.Context(), "claude-code", started.ID); err != nil || cur.Status != "running" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
@@ -379,23 +367,23 @@ func TestNativeSignInProbeRunsWithoutTheOldKeyClaim(t *testing.T) {
 		t.Fatalf("probed=%v, key still passed during probe=%v", prober.probed, prober.stillSeen)
 	}
 	// A failed sign-in gives the claim back.
-	if _, withhold, _ := providerkeys.ForSession(dataDir, "gemini"); len(withhold) != 0 {
+	if _, withhold, _ := providerkeys.ForSession(dataDir, "claude-code"); len(withhold) != 0 {
 		t.Fatalf("claim was not restored after a failed sign-in: %v", withhold)
 	}
 }
 
 func TestGuidedNativeLoginDrivesNumberedMenuWithDigitsOnly(t *testing.T) {
 	pty := &guidedTerminalFake{output: "Select a provider\n1) Anthropic\n2) OpenAI\n"}
-	svc := New(foundExecutable("goose"), pty)
+	svc := New(foundExecutable("agy"), pty)
 	t.Cleanup(svc.Close)
-	started, err := svc.StartLogin(t.Context(), "goose", "native", "")
+	started, err := svc.StartLogin(t.Context(), "agy", "native", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var current LoginSnapshot
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		current, err = svc.Login(t.Context(), "goose", started.ID)
+		current, err = svc.Login(t.Context(), "agy", started.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -407,29 +395,29 @@ func TestGuidedNativeLoginDrivesNumberedMenuWithDigitsOnly(t *testing.T) {
 	if current.NativePrompt != "menu" || !reflect.DeepEqual(current.NativeOptions, []string{"Anthropic", "OpenAI"}) {
 		t.Fatalf("snapshot=%+v", current)
 	}
-	if _, err := svc.ActOnLogin(t.Context(), "goose", started.ID, "next", ""); err == nil {
+	if _, err := svc.ActOnLogin(t.Context(), "agy", started.ID, "next", ""); err == nil {
 		t.Fatal("accepted navigation on a numbered menu")
 	}
-	if _, err := svc.ActOnLogin(t.Context(), "goose", started.ID, "3", ""); err == nil {
+	if _, err := svc.ActOnLogin(t.Context(), "agy", started.ID, "3", ""); err == nil {
 		t.Fatal("accepted a digit outside the recognized options")
 	}
 	// A choice made on a menu that has since changed is refused.
 	var apiErr *apierr.Error
-	if _, err := svc.ActOnLogin(t.Context(), "goose", started.ID, "2", "Anthropic"); !errors.As(err, &apiErr) || apiErr.Code != "AGENT_AUTH_MENU_CHANGED" {
+	if _, err := svc.ActOnLogin(t.Context(), "agy", started.ID, "2", "Anthropic"); !errors.As(err, &apiErr) || apiErr.Code != "AGENT_AUTH_MENU_CHANGED" {
 		t.Fatalf("stale choice err=%v", err)
 	}
-	if _, err := svc.ActOnLogin(t.Context(), "goose", started.ID, "2", "OpenAI"); err != nil {
+	if _, err := svc.ActOnLogin(t.Context(), "agy", started.ID, "2", "OpenAI"); err != nil {
 		t.Fatal(err)
 	}
 	// A CLI that reads a line needs Enter after the digit.
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if current, _ = svc.Login(t.Context(), "goose", started.ID); current.NativePrompt == "menu" {
+		if current, _ = svc.Login(t.Context(), "agy", started.ID); current.NativePrompt == "menu" {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := svc.ActOnLogin(t.Context(), "goose", started.ID, "select", ""); err != nil {
+	if _, err := svc.ActOnLogin(t.Context(), "agy", started.ID, "select", ""); err != nil {
 		t.Fatalf("Enter on a numbered menu: %v", err)
 	}
 	pty.mu.Lock()
@@ -437,7 +425,7 @@ func TestGuidedNativeLoginDrivesNumberedMenuWithDigitsOnly(t *testing.T) {
 		t.Fatalf("keys=%v", pty.keys)
 	}
 	pty.mu.Unlock()
-	if _, err := svc.CancelLogin(t.Context(), "goose", started.ID); err != nil {
+	if _, err := svc.CancelLogin(t.Context(), "agy", started.ID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -456,32 +444,6 @@ func TestLoginMethodsInvokeOnlyFixedCommands(t *testing.T) {
 		{"claude-code", "console", []string{"auth", "login", "--console"}, false},
 		{"claude-code", "sso", []string{"auth", "login", "--sso"}, false},
 		{"claude-code", "setup_token", nil, true},
-		{"cline", "browser", []string{"auth", "cline"}, false},
-		{"kiro", "browser", []string{"login"}, false},
-		{"cursor", "browser", []string{"login"}, false},
-		{"continue", "browser", []string{"login"}, false},
-		{"grok", "browser", []string{"login"}, false},
-		{"command-code", "browser", []string{"login"}, false},
-		{"copilot", "browser", []string{"login", "--web-flow"}, false},
-		{"copilot", "device_code", []string{"login", "--device-code"}, false},
-		{"copilot", "copilot_token", []string{"login", "--with-token"}, true},
-		{"kimi", "device_code_global", []string{"login", "--region", "global"}, false},
-		{"kimi", "device_code_cn", []string{"login", "--region", "mainland-cn"}, false},
-		{"opencode", "anthropic_key", nil, true},
-		{"opencode", "openai_key", nil, true},
-		{"opencode", "openrouter_key", nil, true},
-		{"opencode-v2", "anthropic_key", nil, true},
-		{"opencode-v2", "openai_key", nil, true},
-		{"opencode-v2", "openrouter_key", nil, true},
-		{"codewhale", "codewhale_deepseek_key", []string{"auth", "set", "--provider", "deepseek", "--api-key-stdin"}, true},
-		{"codewhale", "codewhale_openai_key", []string{"auth", "set", "--provider", "openai", "--api-key-stdin"}, true},
-		{"codewhale", "codewhale_openrouter_key", []string{"auth", "set", "--provider", "openrouter", "--api-key-stdin"}, true},
-		{"aider", "aider_openai_key", nil, true},
-		{"aider", "aider_anthropic_key", nil, true},
-		{"aider", "aider_openrouter_key", nil, true},
-		{"aider", "aider_deepseek_key", nil, true},
-		{"aider", "aider_gemini_key", nil, true},
-		{"gemini", "gemini_api_key", nil, true},
 	} {
 		t.Run(tc.agent+"/"+tc.method, func(t *testing.T) {
 			args, secret, err := loginArgs(tc.agent, tc.method)
@@ -532,14 +494,6 @@ func TestLoginOutputExposesOnlyRecognizedPrompts(t *testing.T) {
 	for _, raw := range []string{"http://auth.openai.com/codex/device", "https://auth.openai.com.evil.test/codex/device", "https://evil@auth.openai.com/codex/device", "https://auth.openai.com:444/codex/device", "https://auth.openai.com/other", "https://claude.ai/oauth/authorize"} {
 		if safeLoginURL("codex", raw) {
 			t.Fatalf("accepted unsafe URL: %s", raw)
-		}
-	}
-	if !safeLoginURL("cline", "https://app.cline.bot/auth/cli") {
-		t.Fatal("rejected Cline's account host")
-	}
-	for _, raw := range []string{"http://app.cline.bot/auth/cli", "https://app.cline.bot.evil.test/auth/cli", "https://evil@app.cline.bot/auth/cli", "https://app.cline.bot:444/auth/cli"} {
-		if safeLoginURL("cline", raw) {
-			t.Fatalf("accepted unsafe Cline URL: %s", raw)
 		}
 	}
 }
@@ -616,64 +570,6 @@ func TestUILoginSecretUsesStdinAndDiscardsOutput(t *testing.T) {
 	data, _ := json.Marshal(result)
 	if strings.Contains(string(data), "test-secret") {
 		t.Fatalf("credential leaked: %s", data)
-	}
-}
-
-func TestCodewhaleProviderKeyUsesNativeStdinWithoutExposingOutput(t *testing.T) {
-	t.Setenv("AO_TEST_UI_LOGIN", "secret")
-	svc := New(foundExecutable("codewhale"), nil)
-	svc.commandContext = func(ctx context.Context, _ string, args ...string) *exec.Cmd {
-		if !reflect.DeepEqual(args, []string{"auth", "set", "--provider", "deepseek", "--api-key-stdin"}) {
-			t.Fatalf("unexpected Codewhale args: %v", args)
-		}
-		return process.CommandContext(ctx, os.Args[0], "-test.run=^TestUILoginHelper$")
-	}
-	t.Cleanup(svc.Close)
-	started, err := svc.StartLogin(t.Context(), "codewhale", "codewhale_deepseek_key", "test-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		result, err := svc.Login(t.Context(), "codewhale", started.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.Status != "running" {
-			data, _ := json.Marshal(result)
-			if result.Status != "succeeded" || result.LoginURL != "" || strings.Contains(string(data), "test-secret") {
-				t.Fatalf("result=%s", data)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("Codewhale credential import did not finish")
-}
-
-func TestOpenCodeV2KeyIsImportedAndSelectedInIsolatedNativeHome(t *testing.T) {
-	if _, err := os.Stat("/bin/sh"); err != nil {
-		t.Skip("needs /bin/sh")
-	}
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	svc := NewWithAgentResolver(foundExecutable("opencode"), nil, nil, t.TempDir())
-	t.Cleanup(svc.Close)
-	calls, capture := fakeOpenCodeV2Auth(t, svc, 0)
-	login, err := svc.StartLogin(t.Context(), "opencode-v2", "anthropic_key", "test-secret")
-	if err != nil || login.Status != "succeeded" {
-		t.Fatalf("login = %+v, %v", login, err)
-	}
-	checkOpenCodeV2Import(t, *calls, capture, "anthropic", "test-secret")
-
-	// A key OpenCode 2 stored but could not select is not reported as saved:
-	// the provider's earlier credential stays in use.
-	calls, _ = fakeOpenCodeV2Auth(t, svc, 1)
-	_, err = svc.StartLogin(t.Context(), "opencode-v2", "openai_key", "other-secret")
-	if err == nil || !strings.Contains(err.Error(), "could not switch") || !strings.Contains(err.Error(), "no such credential") || strings.Contains(err.Error(), "other-secret") {
-		t.Fatalf("failed switch = %v", err)
-	}
-	if len(*calls) != 2 {
-		t.Fatalf("calls = %v", *calls)
 	}
 }
 
@@ -1346,29 +1242,29 @@ func TestRecordSignInReleasesTheKeyClaimAndEarlierSetupToken(t *testing.T) {
 // A key save or CLI login started while a native sign-in still runs must not
 // drop that sign-in from the registry, where it could no longer be cancelled.
 func TestRunningNativeSignInBlocksAnotherLoginForTheHarness(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("GEMINI_CLI_HOME", home)
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Cleanup(func() { _ = providerkeys.RestoreInherited("GEMINI_API_KEY") })
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Cleanup(func() { _ = providerkeys.RestoreInherited("ANTHROPIC_API_KEY") })
+	dataDir := t.TempDir()
 	pty := &guidedTerminalFake{output: "Waiting for authentication...\n"}
-	svc := NewWithAgentResolver(foundExecutable("gemini"), &signInProberFake{state: domain.AgentAuthenticationUnknown}, pty, t.TempDir())
+	svc := NewWithAgentResolver(foundExecutable("claude"), &signInProberFake{state: domain.AgentAuthenticationUnknown}, pty, dataDir)
+	svc.selfExecutable = func() (string, error) { return "/test/bin/ao", nil }
 	t.Cleanup(svc.Close)
-	native, err := svc.StartLogin(t.Context(), "gemini", "native", "")
+	native, err := svc.StartLogin(t.Context(), "claude-code", "native", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = svc.StartLogin(t.Context(), "gemini", "gemini_api_key", "sk-gemini")
+	_, err = svc.StartLogin(t.Context(), "claude-code", "env_ANTHROPIC_API_KEY", "sk-ant-test")
 	var apiErr *apierr.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != "AGENT_AUTH_IN_PROGRESS" {
 		t.Fatalf("key save during a native sign-in = %v, want AGENT_AUTH_IN_PROGRESS", err)
 	}
-	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
-		t.Fatalf("Gemini's home changed while the native sign-in ran: %v, %v", entries, err)
+	if keys, err := providerkeys.Load(dataDir); err != nil || len(keys) != 0 {
+		t.Fatalf("provider keys changed while the native sign-in ran: %v, %v", keys, err)
 	}
-	if snapshot, err := svc.Login(t.Context(), "gemini", native.ID); err != nil || snapshot.Status != "running" {
+	if snapshot, err := svc.Login(t.Context(), "claude-code", native.ID); err != nil || snapshot.Status != "running" {
 		t.Fatalf("native sign-in = %+v, %v; want it still tracked and running", snapshot, err)
 	}
-	if _, err := svc.CancelLogin(t.Context(), "gemini", native.ID); err != nil {
+	if _, err := svc.CancelLogin(t.Context(), "claude-code", native.ID); err != nil {
 		t.Fatalf("the native sign-in could not be cancelled: %v", err)
 	}
 }

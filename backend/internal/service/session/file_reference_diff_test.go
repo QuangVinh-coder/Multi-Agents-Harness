@@ -31,7 +31,7 @@ func contextReference(side string, start, end int, lines []string) ports.ChatFil
 
 func TestFileReferenceExpandedContextAcrossSourceBoundaries(t *testing.T) {
 	repo := newWorkspaceRepo(t)
-	runGit(t, repo, "remote", "add", "origin", "https://example.test/acme/repo.git")
+	runGit(t, repo, "remote", "add", "origin", "https://github.com/acme/repo.git")
 	before, after := expandedContextFixture()
 	writeWorkspaceFile(t, repo, "README.md", strings.Join(before, "\n")) // No final newline.
 	runGit(t, repo, "add", "README.md")
@@ -63,7 +63,7 @@ func TestFileReferenceExpandedContextAcrossSourceBoundaries(t *testing.T) {
 	check(t, svc, ports.ChatFileReferenceSource{Kind: "workspace"}, head)
 	store := newFakeStore()
 	store.sessions["ao-1"] = domain.SessionRecord{ID: "ao-1", Metadata: domain.SessionMetadata{WorkspacePath: repo}}
-	store.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://example.test/acme/repo/-/merge_requests/42", Provider: "gitlab", Host: "example.test", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
+	store.prs["ao-1"] = []domain.PullRequest{{Number: 42, URL: "https://github.com/acme/repo/pull/42", Provider: "github", Host: "github.com", Repo: "acme/repo", BaseSHA: base, HeadSHA: head}}
 	pr := ports.ChatFileReferenceSource{Kind: "pull_request", Number: 42, Snapshot: head}
 	check(t, &Service{store: store}, pr, "")
 	check(t, &Service{store: store}, pr, head)

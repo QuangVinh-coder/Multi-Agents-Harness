@@ -35,7 +35,7 @@ type RepositoryRename struct {
 	Name    string
 }
 
-// ParseChangeRequestURL accepts complete GitHub PR and GitLab MR web URLs.
+// ParseChangeRequestURL accepts complete GitHub PR web URLs.
 // It never fetches the URL or grants SCM tracking authority.
 func ParseChangeRequestURL(raw string) (ChangeRequestReference, error) {
 	if raw == "" || len(raw) > 2048 || strings.TrimSpace(raw) != raw {
@@ -48,22 +48,16 @@ func ParseChangeRequestURL(raw string) (ChangeRequestReference, error) {
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	provider := RepositoryProvider(u.Host)
 	hostname := strings.ToLower(u.Hostname())
-	if provider == "github" && hostname != "github.com" && hostname != "www.github.com" && !strings.HasSuffix(hostname, ".ghe.io") {
+	if provider != "github" || (hostname != "github.com" && hostname != "www.github.com" && !strings.HasSuffix(hostname, ".ghe.io")) {
 		return ChangeRequestReference{}, ErrInvalidChangeRequestURL
 	}
-	if provider == "github" && u.Port() != "" {
+	if u.Port() != "" {
 		return ChangeRequestReference{}, ErrInvalidChangeRequestURL
 	}
-	var repoParts []string
-	var numberText string
-	switch {
-	case provider == "github" && len(parts) == 4 && parts[2] == "pull":
-		repoParts, numberText = parts[:2], parts[3]
-	case provider == "gitlab" && len(parts) >= 5 && parts[len(parts)-3] == "-" && parts[len(parts)-2] == "merge_requests":
-		repoParts, numberText = parts[:len(parts)-3], parts[len(parts)-1]
-	default:
+	if len(parts) != 4 || parts[2] != "pull" {
 		return ChangeRequestReference{}, ErrInvalidChangeRequestURL
 	}
+	repoParts, numberText := parts[:2], parts[3]
 	number, err := strconv.Atoi(numberText)
 	if err != nil || number <= 0 {
 		return ChangeRequestReference{}, ErrInvalidChangeRequestURL
@@ -72,18 +66,12 @@ func ParseChangeRequestURL(raw string) (ChangeRequestReference, error) {
 	if err != nil {
 		return ChangeRequestReference{}, ErrInvalidChangeRequestURL
 	}
-	name := repo.Namespace + "/" + repo.Name
+	name := strings.ToLower(repo.Namespace + "/" + repo.Name)
 	host := repo.Host
-	if provider == "github" {
-		name = strings.ToLower(name)
-		u.Scheme = "https"
-		if host == "www.github.com" {
-			host = "github.com"
-		}
+	u.Scheme = "https"
+	if host == "www.github.com" {
+		host = "github.com"
 	}
 	path := "/" + name + "/pull/" + strconv.Itoa(number)
-	if provider == "gitlab" {
-		path = "/" + name + "/-/merge_requests/" + strconv.Itoa(number)
-	}
 	return ChangeRequestReference{URL: u.Scheme + "://" + host + path, Provider: provider, Host: host, Repository: name, Number: number}, nil
 }

@@ -19,5 +19,5 @@ export function useSessionIssueLink(session: WorkspaceSession, hostId = session.
 	const intake = project.data?.config?.trackerIntake;
 	// Intake's provider names this project's forge only when intake watches this repository.
 	const sameRepo = !intake?.repo || (repo !== undefined && repositoryPath(repo)?.toLowerCase() === intake.repo.trim().replace(/^\/|\/$/g, "").toLowerCase());
-	return trackerIssueLink(session.issueId, repo, sameRepo ? intake?.provider : undefined);
+	return trackerIssueLink(session.issueId, repo, sameRepo && intake?.provider === "github" ? "github" : undefined);
 }

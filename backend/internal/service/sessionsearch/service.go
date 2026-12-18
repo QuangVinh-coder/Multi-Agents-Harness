@@ -123,10 +123,6 @@ type TranscriptRoots struct {
 	CodexSessions string
 	// CodexArchived is <codex home>/archived_sessions.
 	CodexArchived string
-	// OpenCodeData is the XDG data home holding opencode/opencode.db.
-	OpenCodeData string
-	// OpenCodeV2Data is the isolated v2 data home.
-	OpenCodeV2Data string
 	// AOStateDir is AO's own state directory. An AO-managed provider account
 	// keeps its config, and so its transcripts, under it (agent-accounts/,
 	// harnesses/codex/accounts/), outside the provider's default root. A

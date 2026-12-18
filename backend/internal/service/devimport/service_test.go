@@ -63,8 +63,8 @@ func TestRunProjectsImportsIntoTarget(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("source project: %v", err)
 	}
-	original.RepoOriginURL = "https://gitlab.com/alice/repo"
-	original.Config.CanonicalRepoURL = "https://gitlab.com/group/subgroup/repo"
+	original.RepoOriginURL = "https://github.com/alice/repo"
+	original.Config.CanonicalRepoURL = "https://github.com/acme/repo"
 	if err := source.UpsertProject(ctx, original); err != nil {
 		t.Fatal(err)
 	}

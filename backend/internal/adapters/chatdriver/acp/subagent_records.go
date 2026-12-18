@@ -14,6 +14,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
+// subagentHandbackTool marks a child subagent's report back to its launch.
+const subagentHandbackTool = "SubagentHandback"
+
 // Subagents that an agent keeps only in its own records, in the shape AO's
 // chat already reads for Claude's.
 //

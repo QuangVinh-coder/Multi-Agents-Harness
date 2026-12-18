@@ -31,7 +31,7 @@ const VALID_RELEASE_REPO_SEGMENT = /^[A-Za-z0-9_.-]+$/;
 // shortcut/launcher at the SAME name. Drift here means a broken Start menu
 // shortcut on Windows (#2414) or "could not find the Electron app binary" on deb.
 const EXECUTABLE_NAME = "agent-orchestrator";
-export const WINDOWS_DISPLAY_NAME = "Orchestrator.inc";
+export const WINDOWS_DISPLAY_NAME = "Multi-Agents-Harness";
 const AUTH_PROTOCOL = {
 	name: "Orchestrator authentication callback",
 	schemes: ["ao-app"],
@@ -491,7 +491,7 @@ const config: ForgeConfig = {
 					icon: "assets/icon.png",
 					categories: LINUX_DESKTOP_CATEGORIES,
 					maintainer: appPackage.author,
-					homepage: "https://github.com/aoagents/agent-orchestrator",
+					homepage: appPackage.homepage,
 					mimeType: [AUTH_PROTOCOL_MIME_TYPE, SESSION_PROTOCOL_MIME_TYPE],
 				},
 			},
@@ -504,7 +504,7 @@ const config: ForgeConfig = {
 					categories: LINUX_DESKTOP_CATEGORIES,
 					// rpmbuild rejects a spec with an empty License field.
 					license: appPackage.license,
-					homepage: "https://github.com/aoagents/agent-orchestrator",
+					homepage: appPackage.homepage,
 					mimeType: [AUTH_PROTOCOL_MIME_TYPE, SESSION_PROTOCOL_MIME_TYPE],
 				},
 			},

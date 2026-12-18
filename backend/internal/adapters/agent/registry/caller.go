@@ -28,21 +28,12 @@ var CallerEnvTags = []CallerEnvTag{
 	{Env: "CODEX_THREAD_ID", Harness: domain.HarnessCodex},
 	{Env: "CODEX_SANDBOX", Harness: domain.HarnessCodex},
 	{Env: "CODEX_CI", Harness: domain.HarnessCodex},
-	{Env: "GEMINI_CLI", Harness: domain.HarnessGemini},
-	{Env: "CURSOR_AGENT", Harness: domain.HarnessCursor},
-	{Env: "OPENCODE", Harness: domain.HarnessOpenCode},
-	{Env: "OPENCODE_CLIENT", Harness: domain.HarnessOpenCode},
 }
 
 // callerAIAgentAliases maps AI_AGENT names that are not registry ids.
 var callerAIAgentAliases = map[string]domain.AgentHarness{
-	"claude":         domain.HarnessClaudeCode,
-	"gemini-cli":     domain.HarnessGemini,
-	"github-copilot": domain.HarnessCopilot,
-	"copilot-cli":    domain.HarnessCopilot,
-	"cursor-agent":   domain.HarnessCursor,
-	"cursor-cli":     domain.HarnessCursor,
-	"codex-cli":      domain.HarnessCodex,
+	"claude":    domain.HarnessClaudeCode,
+	"codex-cli": domain.HarnessCodex,
 }
 
 // CallerMatch is the calling agent found in the environment and the variable

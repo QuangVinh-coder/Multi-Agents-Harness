@@ -23,9 +23,6 @@ export function staleSavedTuning(catalog: Catalog | undefined, model: string, ef
 	const listed = concrete ? catalog.models.find((item) => item.id.toLowerCase() === model.toLowerCase()) : catalog.models.find((item) => item.isDefault);
 	// An upgrade requirement is actionable in the picker, not stale settings.
 	if (listed?.requiresVersion) return undefined;
-	if (concrete && !listed && catalog.customModelEntry === "none" && (agent === "memcode" || agent === "muse" || agent === "amp") && catalog.source?.startsWith("official")) {
-		return { model: true, effort: effort !== "" };
-	}
 	const effortModel = listed && agent === "claude-code" && !listed.efforts?.length
 		? newestClaudeFamilyModel(catalog.models, listed.id) ?? listed
 		: listed;

@@ -18,17 +18,12 @@ import (
 // holding it. What is not copied in time is copied at the next resume.
 const skillSyncTimeout = 15 * time.Second
 
-// Agents whose adapter does not say where they find skills, but whose docs do
-// (sources in #8932). The rest are taken to load none of the user's skills.
+// Agents whose adapter does not say where they find skills, but whose docs do.
+// The rest are taken to load none of the user's skills.
 var (
-	agentsSkillReaders = []domain.AgentHarness{
-		domain.HarnessGemini, domain.HarnessCopilot, domain.HarnessPi, domain.HarnessAmp,
-		domain.HarnessCursor, domain.HarnessOpenCode, domain.HarnessOpenCodeV2,
-	}
-	claudeSkillReaders = []domain.AgentHarness{
-		domain.HarnessCursor, domain.HarnessOpenCode, domain.HarnessOpenCodeV2,
-	}
-	codexSkillReaders = []domain.AgentHarness{domain.HarnessCursor}
+	agentsSkillReaders []domain.AgentHarness
+	claudeSkillReaders []domain.AgentHarness
+	codexSkillReaders  []domain.AgentHarness
 )
 
 // SetSkillSharingEnabled supplies the skill sharing setting. While it reports
