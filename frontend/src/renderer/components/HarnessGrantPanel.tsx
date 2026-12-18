@@ -291,7 +291,7 @@ export function HarnessGrantPanel({
 	};
 
 	const handleRunHarness = async () => {
-		if (runInFlightRef.current || busy || isHarnessReviewLoopActive(review?.state) || review?.state.escalationLocked) {
+		if (runInFlightRef.current || busy || isHarnessReviewLoopActive(review?.state) || review?.state?.escalationLocked) {
 			return;
 		}
 		runInFlightRef.current = true;

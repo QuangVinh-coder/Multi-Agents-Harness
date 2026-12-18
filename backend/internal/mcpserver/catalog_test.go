@@ -1215,8 +1215,8 @@ func TestProjectInstructionsGetRefusesDegradedProject(t *testing.T) {
 
 func TestHarnessReadOnlyToolsCallRoutesAndTrimAnswers(t *testing.T) {
 	daemon := startFakeDaemon(t, map[string]func() (int, string){
-		"GET /api/v1/harness/role-configs": fixed(200, `{"configs":[{"scopeType":"PROJECT","scopeId":"proj-1","role":"TESTER","provider":"codex","model":"gpt-6-luna","effort":"medium","fallbacks":[{"provider":"agy","model":"gemini-4-neon-medium"}],"updatedAt":"2026-12-17T00:00:00Z"}]}`),
-		"GET /api/v1/sessions/ao-2/harness-grant": fixed(200, `{"sessionId":"ao-2","scope":"backend/**","role":"EXECUTOR","model":"gpt-6.2-sol","ownerOlId":"OL-123","phase":"PHASE_2","approvalStatus":"APPROVED_WAITING_RUN","baseRevision":"abc123","qaDispatchToken":"secret-token","updatedAt":"2026-12-17T00:00:00Z"}`),
+		"GET /api/v1/harness/role-configs":         fixed(200, `{"configs":[{"scopeType":"PROJECT","scopeId":"proj-1","role":"TESTER","provider":"codex","model":"gpt-6-luna","effort":"medium","fallbacks":[{"provider":"agy","model":"gemini-4-neon-medium"}],"updatedAt":"2026-12-17T00:00:00Z"}]}`),
+		"GET /api/v1/sessions/ao-2/harness-grant":  fixed(200, `{"sessionId":"ao-2","scope":"backend/**","role":"EXECUTOR","model":"gpt-6.2-sol","ownerOlId":"OL-123","phase":"PHASE_2","approvalStatus":"APPROVED_WAITING_RUN","baseRevision":"abc123","qaDispatchToken":"secret-token","updatedAt":"2026-12-17T00:00:00Z"}`),
 		"GET /api/v1/sessions/ao-1/harness-review": fixed(200, `{"state":{"sessionId":"ao-1","activeStage":"QA_PASS","reviewStatus":"QA_PASS","qaFailCount":0,"currentRevision":"abc123"},"rounds":[{"id":"r1","runId":"run-1","stage":"QA_REVIEW","roundNo":1,"revision":"abc123","status":"PASS","summary":"verified","findings":[],"lintOutput":"huge-lint-log"}]}`),
 	})
 

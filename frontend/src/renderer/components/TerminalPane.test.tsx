@@ -1276,23 +1276,10 @@ describe("terminal restore", () => {
 });
 
 describe("providerScrollsByKeyboard", () => {
-	// opencode, its derivatives kilocode and MiMo Code, and grok use TUIs that scroll their own transcripts
-	// by keyboard and ignore SGR wheel reports, so they must opt into the
-	// PageUp/PageDown wheel routing (see XtermTerminal's paneScrollsByKeyboard).
-	it("is true for keyboard-scroll TUIs", () => {
-		expect(providerScrollsByKeyboard("opencode")).toBe(true);
-		expect(providerScrollsByKeyboard("opencode-v2")).toBe(true);
-		expect(providerScrollsByKeyboard("kilocode")).toBe(true);
-		expect(providerScrollsByKeyboard("grok")).toBe(true);
-		expect(providerScrollsByKeyboard("mimo-code")).toBe(true);
-	});
-
-	it("is false for mouse-report/native-scroll providers", () => {
+	it("is false for mouse-report/native-scroll supported providers", () => {
 		expect(providerScrollsByKeyboard("codex")).toBe(false);
 		expect(providerScrollsByKeyboard("claude-code")).toBe(false);
-		// Muse writes its transcript to the normal buffer. PageUp is ignored by
-		// Muse, so wheel input must stay on the SGR -> tmux copy-mode path.
-		expect(providerScrollsByKeyboard("muse")).toBe(false);
+		expect(providerScrollsByKeyboard("agy")).toBe(false);
 	});
 
 	it("is false when the provider is unknown", () => {

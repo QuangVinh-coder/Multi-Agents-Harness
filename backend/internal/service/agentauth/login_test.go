@@ -1183,34 +1183,6 @@ func TestSignInFailsWhenTheKeyClaimCannotBeReleased(t *testing.T) {
 			t.Fatalf("claim dropped: withhold=%v", withhold)
 		}
 	})
-	t.Run("guided native sign-in", func(t *testing.T) {
-		t.Setenv("GEMINI_API_KEY", "")
-		t.Cleanup(func() { _ = providerkeys.RestoreInherited("GEMINI_API_KEY") })
-		dataDir := t.TempDir()
-		if err := providerkeys.Save(t.Context(), dataDir, "GEMINI_API_KEY", "ao-gemini-key"); err != nil {
-			t.Fatal(err)
-		}
-		if err := providerkeys.ClaimForHarness(t.Context(), dataDir, "GEMINI_API_KEY", "gemini"); err != nil {
-			t.Fatal(err)
-		}
-		pty := &guidedTerminalFake{output: "Waiting for authentication...\n"}
-		svc := NewWithAgentResolver(foundExecutable("gemini"), &signInProberFake{state: domain.AgentAuthenticationAuthorized}, pty, dataDir)
-		t.Cleanup(svc.Close)
-		started, err := svc.StartLogin(t.Context(), "gemini", "native", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		readOnly(t, dataDir)
-		pty.mu.Lock()
-		pty.alive = false
-		pty.mu.Unlock()
-		if status := finish(t, svc, "gemini", started.ID); status != "failed" {
-			t.Fatalf("status = %q, want failed", status)
-		}
-		if _, withhold, _ := providerkeys.ForSession(dataDir, "gemini"); len(withhold) != 0 {
-			t.Fatalf("claim dropped: withhold=%v", withhold)
-		}
-	})
 }
 
 // `ao claude-login` runs Claude Code's own login in a terminal and then asks

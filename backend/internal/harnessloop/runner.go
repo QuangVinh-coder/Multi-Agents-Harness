@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -272,30 +271,7 @@ func KillProcessTree(pid int) error {
 	if !IsProcessAlive(pid) {
 		return nil
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if runtime.GOOS == "windows" {
-		cmd := aoprocess.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
-		err := cmd.Run()
-		if err == nil || !IsProcessAlive(pid) {
-			waitUntilDead(pid, time.Second)
-			return nil
-		}
-		return err
-	}
-
-	// On Unix, kill the process group first, falling back to the single pid.
-	err := aoprocess.CommandContext(ctx, "kill", "-9", "-"+strconv.Itoa(pid)).Run()
-	if err != nil && IsProcessAlive(pid) {
-		err = aoprocess.CommandContext(ctx, "kill", "-9", strconv.Itoa(pid)).Run()
-	}
-	if err == nil || !IsProcessAlive(pid) {
-		waitUntilDead(pid, time.Second)
-		return nil
-	}
-	return err
+	return killProcessTreePlatform(pid)
 }
 
 func waitUntilDead(pid int, maxWait time.Duration) {

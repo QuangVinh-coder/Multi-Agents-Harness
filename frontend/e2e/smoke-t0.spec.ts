@@ -163,9 +163,9 @@ test("renderer: board renders all status columns @T0 @BRD", async ({ page }) => 
 	const columns = page.getByTestId("board-column");
 	await expect(columns).toHaveCount(4);
 	// Left→right delivery flow: building → validating → in review → ready.
-	await expect(columns.nth(0)).toContainText("Building");
+	await expect(columns.nth(0)).toContainText("Working");
 	await expect(columns.nth(1)).toContainText("Validating");
-	await expect(columns.nth(2)).toContainText("In review");
+	await expect(columns.nth(2)).toContainText("Needs you");
 	await expect(columns.nth(3)).toContainText("Ready");
 });
 
@@ -204,6 +204,6 @@ test("renderer: global settings page renders all sections @T0 @SET", async ({ pa
 	await expect(page.getByTestId("settings-page")).toBeVisible();
 	await page.getByRole("button", { name: "Updates" }).click();
 	await expect(page.locator('[data-testid="settings-section"][data-section="updates"]')).toBeVisible();
-	await page.getByRole("button", { name: "Help" }).click();
+	await page.getByTestId("shell-content-row").getByRole("button", { name: "Help" }).click();
 	await expect(page.getByRole("button", { name: "Report a problem" })).toBeVisible();
 });

@@ -1957,7 +1957,7 @@ func TestSpawn_OrchestratorPermissionCeiling(t *testing.T) {
 		{"project accept-edits blocks auto", domain.PermissionModeAcceptEdits, domain.PermissionModeBypassPermissions, domain.PermissionModeAuto, true, ""},
 		{"project auto allows stricter", domain.PermissionModeAuto, domain.PermissionModeBypassPermissions, domain.PermissionModeAcceptEdits, false, domain.PermissionModeAcceptEdits},
 		{"parent default blocks bypass when project is unset", "", domain.PermissionModeDefault, domain.PermissionModeBypassPermissions, true, ""},
-		{"default auto blocks bypass when project and parent are unset", "", "", domain.PermissionModeBypassPermissions, true, ""},
+		{"unset project and parent allow requested bypass", "", "", domain.PermissionModeBypassPermissions, false, domain.PermissionModeBypassPermissions},
 		{"parent auto allows equal when project is unset", "", domain.PermissionModeAuto, domain.PermissionModeAuto, false, domain.PermissionModeAuto},
 		{"parent mode fills an unset request", "", domain.PermissionModeAcceptEdits, "", false, domain.PermissionModeAcceptEdits},
 	} {

@@ -339,11 +339,11 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	snap, err := c.Coordinator.TriggerReview(context.WithoutCancel(r.Context()), harnessloop.TriggerReviewInput{
-		SessionID:        sid,
-		ExecutorProvider: in.ExecutorProvider,
-		ExecutorModel:    in.ExecutorModel,
-		ReviewerProvider: in.ReviewerProvider,
-		ReviewerModel:    in.ReviewerModel,
+		SessionID:         sid,
+		ExecutorProvider:  in.ExecutorProvider,
+		ExecutorModel:     in.ExecutorModel,
+		ReviewerProvider:  in.ReviewerProvider,
+		ReviewerModel:     in.ReviewerModel,
 		CoalesceDuplicate: fromAgent(r),
 	})
 	if err != nil {

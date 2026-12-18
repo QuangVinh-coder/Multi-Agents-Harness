@@ -138,7 +138,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
 	const fullAutoQuery = useHarnessFullAuto(projectId ?? "", !hostId && Boolean(projectId));
 	const fullAutoItemsBySession = useMemo(
-		() => new Map(fullAutoQuery.data?.items.map((item) => [item.sessionId, item])),
+		() => new Map((fullAutoQuery.data?.items ?? []).map((item) => [item.sessionId, item])),
 		[fullAutoQuery.data],
 	);
 	const waitingOnBySession = useMemo(() => {

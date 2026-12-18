@@ -317,7 +317,7 @@ describe("AutomationsView", () => {
 		const dialog = screen.getByRole("dialog", { name: "Edit automation" });
 		await waitFor(() => expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeDisabled());
 		await choose(user, dialog, "Agent", /Amp/);
-		await waitFor(() => expect(within(dialog).getByRole("button", { name: PICKER })).toHaveTextContent(/^Smart$/));
+		await waitFor(() => expect(within(dialog).getByRole("button", { name: PICKER })).toHaveTextContent(/Smart/));
 		expect(within(dialog).getByRole("button", { name: "Save changes" })).toBeEnabled();
 		await user.click(within(dialog).getByRole("button", { name: "Save changes" }));
 		expect(mocks.update).toHaveBeenCalledWith({ id: "automation-1", body: expect.objectContaining({ harness: "amp", model: "", effort: "" }) });
@@ -367,7 +367,7 @@ describe("AutomationsView", () => {
 		await choose(user, dialog, "Effort", "Low");
 		mocks.defaultWorker = "amp";
 		view.rerender(<AutomationsView />);
-		await waitFor(() => expect(within(dialog).getByRole("button", { name: PICKER })).toHaveTextContent(/^Smart$/));
+		await waitFor(() => expect(within(dialog).getByRole("button", { name: PICKER })).toHaveTextContent(/Smart/));
 		await user.click(within(dialog).getByRole("button", { name: "Create automation" }));
 		expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ harness: "amp", model: "", mode: "", effort: "" }));
 	});

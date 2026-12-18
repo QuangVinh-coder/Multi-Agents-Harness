@@ -152,12 +152,12 @@ test("typed chat composer text is visibly selected with a pointer drag @T0", asy
 		firstRange.setStart(first, 0);
 		firstRange.setEnd(first, 1);
 		const lastRange = document.createRange();
-		lastRange.setStart(last, last.data.length - 1);
+		lastRange.setStart(last, Math.max(0, last.data.length - 2));
 		lastRange.setEnd(last, last.data.length);
 		const firstRect = firstRange.getBoundingClientRect();
 		const lastRect = lastRange.getBoundingClientRect();
 		return {
-			startX: lastRect.right - 1,
+			startX: lastRect.left + 1,
 			startY: lastRect.top + lastRect.height / 2,
 			endX: firstRect.left + 1,
 			endY: firstRect.top + firstRect.height / 2,

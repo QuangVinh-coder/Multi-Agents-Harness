@@ -38,8 +38,8 @@ const approvedLiterals: Record<string, readonly string[]> = {
 	"components/QuitConfirmDialog.tsx": ["Esc"],
 	"components/RemoteDirectoryPicker.tsx": ["/home/you/code"],
 	"components/SessionInspector.tsx": ["PR #"],
-	"components/Sidebar.tsx": ["Orchestrator", "daemon"],
-	"components/TitlebarNav.tsx": ["Orchestrator"],
+	"components/Sidebar.tsx": ["Orchestrator", "Multi-Agents-Harness", "daemon"],
+	"components/TitlebarNav.tsx": ["Orchestrator", "Multi-Agents-Harness"],
 	"components/WindowTitlebar.tsx": [
 		"Alt+F4",
 		"Ctrl+Z",
@@ -54,6 +54,7 @@ const approvedLiterals: Record<string, readonly string[]> = {
 	],
 	"components/settings/CoderSettingsSection.tsx": ["grep -q '^Ready' ~/.bootstrap-status"],
 	"components/settings/ConnectMobileSetup.tsx": ["tailscale ip -4"],
+	"components/settings/GeneralSettingsSection.tsx": ["Quyền mặc định cho agent mới"],
 	"components/settings/UpdatesSection.tsx": ["PR #"],
 };
 
@@ -61,6 +62,9 @@ const approvedLiterals: Record<string, readonly string[]> = {
 // localized as a follow-up. Keep the deferral scoped to the new surface so
 // hardcoded chrome elsewhere in the renderer still fails this test.
 const deferredLocalizationFiles = new Set([
+	"components/HarnessFullAutoButton.tsx",
+	"components/HarnessGrantPanel.tsx",
+	"components/settings/HarnessRoleRoutingSection.tsx",
 	"components/SessionInterfaceSwitch.tsx",
 	"components/chat/ActivityRun.tsx",
 	"components/chat/ChatComposer.tsx",

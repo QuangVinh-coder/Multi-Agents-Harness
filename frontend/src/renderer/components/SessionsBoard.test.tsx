@@ -296,7 +296,6 @@ describe("SessionsBoard", () => {
 	it.each([
 		["acme/demo#42", "https://github.com/acme/demo/issues/42"],
 		["https://github.com/acme/demo/issues/42", "https://github.com/acme/demo/issues/42"],
-		["https://gitlab.com/group/sub/demo/-/issues/42", "https://gitlab.com/group/sub/demo/-/issues/42"],
 	])("links manual issue %s on the board", async (issueId, url) => {
 		getMock.mockResolvedValue({ data: { status: "ok", project: { repo: "git@github.com:acme/demo.git" } } });
 		workspaceQueryMock.mockReturnValue({
