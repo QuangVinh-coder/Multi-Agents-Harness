@@ -657,10 +657,10 @@ func checkHarnessWorktreeAvailable(ctx context.Context, qr fullAutoQueryer, work
 		FROM sessions s
 		JOIN harness_review_states r ON r.session_id = s.id
 		WHERE s.workspace_path = ? AND s.id != ?
-		  AND (r.active_run_id != '' OR (s.is_terminated = 0 AND s.id < ? AND r.review_status IN (?, ?, ?, ?, ?)))
+		  AND (r.active_run_id != '' OR (s.is_terminated = 0 AND s.id < ? AND r.review_status IN (?, ?, ?, ?, ?, ?)))
 		ORDER BY (r.active_run_id != '') DESC, s.id
 		LIMIT 1
-	`, wt, ex, ex, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale, HarnessReviewStatusQAFail, HarnessRoundStatusLintFail).Scan(&blockingSessionID, &activeRunID, &reviewStatus)
+	`, wt, ex, ex, HarnessReviewStatusNeedsYou, HarnessReviewStatusCTOArbitration, HarnessReviewStatusStale, HarnessReviewStatusQAFail, HarnessReviewStatusRedTeamFail, HarnessRoundStatusLintFail).Scan(&blockingSessionID, &activeRunID, &reviewStatus)
 	if err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -750,26 +750,6 @@ func loadFullAutoSnapshotByID(ctx context.Context, qr fullAutoQueryer, batchID s
 		return HarnessFullAutoSnapshot{}, err
 	}
 	return HarnessFullAutoSnapshot{Run: &run, Items: items}, nil
-}
-
-func insertProjectHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, projectID, eventType string, payload any, createdAt time.Time) (int64, error) {
-	pid := strings.TrimSpace(projectID)
-	if pid == "" {
-		return 0, nil
-	}
-	payloadBytes, err := json.Marshal(payload)
-	if err != nil {
-		return 0, errors.Errorf("marshal %s payload: %w", eventType, err)
-	}
-	res, err := tx.ExecContext(ctx, `
-		INSERT INTO change_log (project_id, session_id, event_type, payload, created_at)
-		VALUES (?, NULL, ?, ?, ?)
-	`, pid, eventType, string(payloadBytes), createdAt.UTC())
-	if err != nil {
-		return 0, errors.Errorf("insert change_log %s: %w", eventType, err)
-	}
-	seq, _ := res.LastInsertId()
-	return seq, nil
 }
 
 // PauseFullAutoItem returns a RUNNING item back to PENDING when Full Auto hits deadline or Stop cleanly,

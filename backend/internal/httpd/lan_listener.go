@@ -121,11 +121,37 @@ func lanControlBlock(next http.Handler) http.Handler {
 
 func isLANControlBlockedRequest(method, path string) bool {
 	trimmed := strings.TrimSuffix(path, "/")
-	if method != http.MethodPost || !strings.HasPrefix(trimmed, "/api/v1/agents/") || !strings.HasSuffix(trimmed, "/install") {
-		return false
+	if method == http.MethodPost && strings.HasPrefix(trimmed, "/api/v1/agents/") && strings.HasSuffix(trimmed, "/install") {
+		target := strings.TrimSuffix(strings.TrimPrefix(trimmed, "/api/v1/agents/"), "/install")
+		return !systeminstall.IsAgentTarget(systeminstall.Target(target))
 	}
-	target := strings.TrimSuffix(strings.TrimPrefix(trimmed, "/api/v1/agents/"), "/install")
-	return !systeminstall.IsAgentTarget(systeminstall.Target(target))
+	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+		if trimmed == "/api/v1/harness/guilds" || strings.HasPrefix(trimmed, "/api/v1/harness/guilds/") {
+			return true
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "/api/v1/projects/"); ok {
+			for _, seg := range []string{
+				"/harness-policy",
+				"/harness-guilds",
+				"/harness-dag",
+				"/harness-contracts",
+				"/harness-evidence",
+				"/harness-leases",
+				"/harness-experience",
+			} {
+				if strings.HasSuffix(rest, seg) || strings.Contains(rest, seg+"/") {
+					return true
+				}
+			}
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "/api/v1/sessions/"); ok {
+			if strings.HasSuffix(rest, "/harness-review/run") ||
+				strings.HasSuffix(rest, "/harness-evidence") || strings.Contains(rest, "/harness-evidence/") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isLANControlBlockedPath reports whether path matches a blocked prefix on an
@@ -134,8 +160,13 @@ func isLANControlBlockedRequest(method, path string) bool {
 // such as "/api/v1/mobileapp".
 func isLANControlBlockedPath(path string) bool {
 	trimmedPath := strings.TrimSuffix(path, "/")
-	if strings.HasPrefix(path, "/api/v1/sessions/") && strings.HasSuffix(trimmedPath, "/preview/server") {
-		return true
+	if strings.HasPrefix(path, "/api/v1/sessions/") {
+		if strings.HasSuffix(trimmedPath, "/preview/server") ||
+			strings.HasSuffix(trimmedPath, "/harness-review/contract-submit") ||
+			strings.HasSuffix(trimmedPath, "/harness-review/qa-submit") ||
+			strings.HasSuffix(trimmedPath, "/harness-review/redteam-submit") {
+			return true
+		}
 	}
 	if rest, ok := strings.CutPrefix(trimmedPath, "/api/v1/projects/"); ok {
 		if strings.HasSuffix(rest, "/harness-commands") || strings.Contains(rest, "/harness-commands/") {

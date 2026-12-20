@@ -517,6 +517,42 @@ type DeviceAgentAccountIdentity struct {
 	Color     sql.NullString
 }
 
+type HarnessEvidenceArtifact struct {
+	ID               string
+	ProjectID        string
+	SessionID        string
+	RunID            string
+	RoundID          string
+	AcID             string
+	GuildID          string
+	Kind             string
+	FilePath         string
+	Sha256           string
+	MimeType         string
+	MetricsJson      string
+	VerifiedRevision string
+	CreatedAt        time.Time
+}
+
+type HarnessExperienceMemory struct {
+	ID                string
+	ProjectID         string
+	GuildID           string
+	SourceSessionID   string
+	SourceRoundID     string
+	DefectFingerprint string
+	Severity          string
+	Symptom           string
+	RootCause         string
+	GuardrailRule     string
+	ReproCheck        string
+	PromotedGateCmd   string
+	HitCount          int64
+	Status            string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
 type HarnessFullAutoItem struct {
 	BatchID         string
 	SessionID       string
@@ -546,6 +582,72 @@ type HarnessFullAutoRun struct {
 	UpdatedAt            time.Time
 }
 
+type HarnessProductionDagNode struct {
+	ID                    string
+	BatchID               string
+	ProjectID             string
+	SessionID             string
+	PhaseNo               int64
+	PhaseKind             string
+	GuildID               string
+	Title                 string
+	TaskPrompt            string
+	DependsOnNodeIdsJson  string
+	AllowedFilesScope     string
+	RequiredMutexKeysJson string
+	Status                string
+	CheckpointRevision    string
+	HandoffRevision       string
+	HandoffPayloadJson    string
+	BlockReason           string
+	SeqOrder              int64
+	UpdatedAt             time.Time
+}
+
+type HarnessProjectPolicy struct {
+	ProjectID               string
+	AutonomyMode            string
+	WorkspaceMode           string
+	ProtectedBranchesJson   string
+	VerificationProfile     string
+	IgnoreGlobsJson         string
+	AutoPairSidecarExtsJson string
+	ActiveProcessNamesJson  string
+	MaxRedteamRounds        int64
+	MaxRepairIterations     int64
+	UpdatedAt               time.Time
+}
+
+type HarnessQualityContract struct {
+	ID                     string
+	ProjectID              string
+	BatchID                string
+	RootSessionID          string
+	NormalizedBrief        string
+	AcceptanceCriteriaJson string
+	RubricJson             string
+	InterfaceContractsJson string
+	ArchitectProvider      string
+	ArchitectModel         string
+	LockedAt               time.Time
+	UpdatedAt              time.Time
+}
+
+type HarnessResourceLease struct {
+	ResourceKey     string
+	ProjectID       string
+	HolderSessionID string
+	HolderRunID     string
+	HolderPid       int64
+	BranchName      string
+	PreLeaseHeadSha string
+	PreLeaseTreeSha string
+	LeaseTokenHash  string
+	AcquiredAt      time.Time
+	ExpiresAt       time.Time
+	UpdatedAt       time.Time
+}
+
 type HarnessReviewRound struct {
 	ID                      string
 	SessionID               string
@@ -564,6 +666,10 @@ type HarnessReviewRound struct {
 	StartedAt               time.Time
 	FinishedAt              sql.NullTime
 	RealAppVerifiedRevision string
+	GuildID                 string
+	ReviewerRole            string
+	AntiMockPassed          int64
+	AttackSurfaceJson       string
 }
 
 type HarnessReviewState struct {
@@ -589,6 +695,10 @@ type HarnessReviewState struct {
 	ActiveLaunchID        string
 	ActiveReviewSessionID string
 	InitialExecDone       int64
+	CurrentPhase          int64
+	RedteamFailCount      int64
+	ActiveMutexKey        string
+	QualityContractID     string
 }
 
 type HarnessRoleConfig struct {
@@ -618,6 +728,29 @@ type HarnessSessionGrant struct {
 	QaDispatchStatus      string
 	QaDispatchToken       string
 	QaDispatchOwner       string
+	GuildID               string
+	DagNodeID             string
+	QualityContractID     string
+	WorkspaceMode         string
+	AutonomyLeaseID       string
+}
+
+type HarnessStudioGuild struct {
+	ScopeType                 string
+	ScopeID                   string
+	GuildID                   string
+	DepartmentNo              int64
+	DisplayName               string
+	AllowedWriteGlobsJson     string
+	AllowedMcpServersJson     string
+	RequiredEvidenceKindsJson string
+	DefaultMutexKeysJson      string
+	AntiMockRulesJson         string
+	Provider                  string
+	Model                     string
+	Effort                    string
+	FallbacksJson             string
+	UpdatedAt                 time.Time
 }
 
 type KeptArtifact struct {

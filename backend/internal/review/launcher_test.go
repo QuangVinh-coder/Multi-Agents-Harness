@@ -1989,3 +1989,102 @@ func TestNotifyReviewerChatCarriesItsBatch(t *testing.T) {
 		t.Fatalf("review notification: %+v", chat)
 	}
 }
+
+type recordingRoleChatReviewer struct {
+	fakeReviewer
+}
+
+func (recordingRoleChatReviewer) GuaranteesReadOnly() bool               { return true }
+func (recordingRoleChatReviewer) ReviewChatHarness() domain.AgentHarness { return domain.HarnessCodex }
+
+type recordingRoleReviewChat struct {
+	ReviewerChatController
+	started ReviewerChatStart
+}
+
+func (c *recordingRoleReviewChat) SupportsReviewChat(domain.AgentHarness) bool { return true }
+func (c *recordingRoleReviewChat) StartReviewChat(_ context.Context, cfg ReviewerChatStart) (string, error) {
+	c.started = cfg
+	return "conv-role-1", nil
+}
+
+func TestLauncherSpawnPropagatesReviewerRoleAndFiltersVerificationMCPServers(t *testing.T) {
+	candidateServers := []ports.ChatMCPServerConfig{
+		{Name: "3d-qa-inspector", Command: "uv"},
+		{Name: "blender-antigravity", Command: "uv"},
+		{Name: "genai-3d", Command: "uv"},
+		{Name: "unity-antigravity-v2", Command: "node"},
+		{Name: "playtest-probe", URL: "http://127.0.0.1:19877/rpc", Type: "http"},
+		{Name: "ao", Command: "ao"},
+	}
+
+	t.Run("QA_VERIFIER filters out mutating servers and playtest probe", func(t *testing.T) {
+		chat := &recordingRoleReviewChat{}
+		l := NewLauncher(fakeReviewerResolver{reviewer: &recordingRoleChatReviewer{}, ok: true}, &fakeRuntime{}, t.TempDir(), WithReviewerChat(chat))
+		spec := launchSpec()
+		spec.Harness = domain.ReviewerCodex
+		spec.ReviewerRole = ReviewerRoleQAVerifier
+		spec.MCPServers = candidateServers
+		spec.HarnessQA = &HarnessQASpec{
+			SessionID:        spec.WorkerID,
+			RunID:            spec.RunID,
+			ExpectedRevision: "rev-1",
+		}
+		if _, err := l.Spawn(context.Background(), spec); err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		if chat.started.ReviewerRole != ReviewerRoleQAVerifier {
+			t.Fatalf("ReviewerRole = %q, want %q", chat.started.ReviewerRole, ReviewerRoleQAVerifier)
+		}
+		if chat.started.Env[EnvReviewRole] != string(ReviewerRoleQAVerifier) {
+			t.Fatalf("Env[%s] = %q, want %q", EnvReviewRole, chat.started.Env[EnvReviewRole], ReviewerRoleQAVerifier)
+		}
+		var names []string
+		for _, s := range chat.started.MCPServers {
+			names = append(names, s.Name)
+		}
+		want := []string{"3d-qa-inspector", "unity-antigravity-v2", "ao"}
+		if strings.Join(names, ",") != strings.Join(want, ",") {
+			t.Fatalf("filtered MCPServers = %v, want %v", names, want)
+		}
+	})
+
+	t.Run("RED_TEAM enforces black-box MCP server filter", func(t *testing.T) {
+		chat := &recordingRoleReviewChat{}
+		l := NewLauncher(fakeReviewerResolver{reviewer: &recordingRoleChatReviewer{}, ok: true}, &fakeRuntime{}, t.TempDir(), WithReviewerChat(chat))
+		spec := launchSpec()
+		spec.Harness = domain.ReviewerCodex
+		spec.MCPServers = candidateServers
+		spec.HarnessRedTeam = &HarnessRedTeamSpec{
+			SessionID:        spec.WorkerID,
+			RunID:            spec.RunID,
+			ExpectedRevision: "rev-1",
+			SurfaceManifest:  &SurfaceManifestSpec{ManifestPath: "SurfaceManifest.json"},
+		}
+		if _, err := l.Spawn(context.Background(), spec); err != nil {
+			t.Fatalf("Spawn: %v", err)
+		}
+		if chat.started.ReviewerRole != ReviewerRoleRedTeam {
+			t.Fatalf("ReviewerRole = %q, want %q", chat.started.ReviewerRole, ReviewerRoleRedTeam)
+		}
+		var names []string
+		for _, s := range chat.started.MCPServers {
+			names = append(names, s.Name)
+		}
+		want := []string{"unity-antigravity-v2", "playtest-probe", "ao"}
+		if strings.Join(names, ",") != strings.Join(want, ",") {
+			t.Fatalf("filtered RedTeam MCPServers = %v, want %v", names, want)
+		}
+	})
+
+	t.Run("unknown reviewer role fails closed", func(t *testing.T) {
+		chat := &recordingRoleReviewChat{}
+		l := NewLauncher(fakeReviewerResolver{reviewer: &recordingRoleChatReviewer{}, ok: true}, &fakeRuntime{}, t.TempDir(), WithReviewerChat(chat))
+		spec := launchSpec()
+		spec.Harness = domain.ReviewerCodex
+		spec.ReviewerRole = "MUTATING_ADMIN"
+		if _, err := l.Spawn(context.Background(), spec); err == nil {
+			t.Fatal("expected Spawn to fail closed for unknown reviewer role")
+		}
+	})
+}

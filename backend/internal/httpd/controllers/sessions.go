@@ -444,6 +444,40 @@ func (c *SessionsController) spawn(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
+	if guildID := strings.TrimSpace(in.GuildID); guildID != "" && c.HarnessGrants != nil {
+		if existing, gErr := c.HarnessGrants.GetHarnessGrant(r.Context(), sess.ID); gErr == nil {
+			_, _ = c.HarnessGrants.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
+				SessionID:         sess.ID,
+				Scope:             existing.Scope,
+				Role:              existing.Role,
+				Model:             existing.Model,
+				OwnerOLID:         existing.OwnerOLID,
+				Phase:             existing.Phase,
+				BaseRevision:      existing.BaseRevision,
+				GuildID:           guildID,
+				DAGNodeID:         existing.DAGNodeID,
+				QualityContractID: existing.QualityContractID,
+				WorkspaceMode:     existing.WorkspaceMode,
+				AutonomyLeaseID:   existing.AutonomyLeaseID,
+			})
+		} else if grantScope != "" {
+			model := strings.TrimSpace(in.Model)
+			if model == "" {
+				model = strings.TrimSpace(sess.Metadata.Model)
+			}
+			if model == "" {
+				model = "default"
+			}
+			_, _ = c.HarnessGrants.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
+				SessionID: sess.ID,
+				Scope:     grantScope,
+				Role:      "EXECUTOR",
+				Model:     model,
+				Phase:     store.HarnessPhase2,
+				GuildID:   guildID,
+			})
+		}
+	}
 	envelope.WriteJSON(w, http.StatusCreated, SpawnSessionResponse{Session: sessionView(r, c.HostID, sess), PromptBytes: promptBytes, SystemPromptBytes: systemPromptBytes})
 }
 

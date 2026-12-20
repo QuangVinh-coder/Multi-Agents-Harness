@@ -1,0 +1,475 @@
+package controllers
+
+import (
+	"context"
+	"encoding/json"
+	stderrors "errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
+	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+)
+
+// HarnessStudioStore defines the SQLite persistence surface required by HarnessStudioController.
+// Satisfied directly by *sqlite.Store.
+type HarnessStudioStore interface {
+	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	GetHarnessGrant(ctx context.Context, sessionID domain.SessionID) (store.HarnessGrant, error)
+	GetHarnessReviewSnapshot(ctx context.Context, sessionID domain.SessionID) (store.HarnessReviewSnapshot, error)
+	CompleteHarnessRun(ctx context.Context, in store.CompleteHarnessRunInput) (store.HarnessReviewState, error)
+	ReleaseHarnessRunLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID string) (store.HarnessReviewState, error)
+	UpdateHarnessReviewStudioMetadata(ctx context.Context, sessionID domain.SessionID, currentPhase *int, activeMutexKey, qualityContractID *string) (store.HarnessReviewState, error)
+
+	GetHarnessProjectPolicy(ctx context.Context, projectID domain.ProjectID) (store.HarnessProjectPolicy, error)
+	UpsertHarnessProjectPolicy(ctx context.Context, in store.UpsertHarnessProjectPolicyInput) (store.HarnessProjectPolicy, error)
+
+	SeedDefaultHarnessStudioGuilds(ctx context.Context) error
+	UpsertHarnessStudioGuild(ctx context.Context, in store.UpsertHarnessStudioGuildInput) (store.HarnessStudioGuild, error)
+	ListHarnessStudioGuilds(ctx context.Context, scopeType, scopeID string) ([]store.HarnessStudioGuild, error)
+	ResolveHarnessStudioGuild(ctx context.Context, projectID, sessionID, guildID string) (store.HarnessStudioGuild, error)
+	ListEffectiveHarnessStudioGuilds(ctx context.Context, projectID, sessionID string) ([]store.HarnessStudioGuild, error)
+
+	UpsertHarnessQualityContract(ctx context.Context, in store.UpsertHarnessQualityContractInput) (store.HarnessQualityContract, error)
+	GetHarnessQualityContract(ctx context.Context, id string) (store.HarnessQualityContract, error)
+	GetLatestHarnessQualityContractForBatch(ctx context.Context, projectID domain.ProjectID, batchID string) (store.HarnessQualityContract, error)
+	GetLatestHarnessQualityContractForProject(ctx context.Context, projectID domain.ProjectID) (store.HarnessQualityContract, error)
+	ListHarnessQualityContracts(ctx context.Context, projectID domain.ProjectID) ([]store.HarnessQualityContract, error)
+
+	UpsertHarnessProductionDAGNodes(ctx context.Context, projectID domain.ProjectID, batchID string, nodes []store.UpsertHarnessProductionDAGNodeInput) (store.HarnessProductionDAGSnapshot, error)
+	UpsertHarnessProductionDAGNode(ctx context.Context, in store.UpsertHarnessProductionDAGNodeInput) (store.HarnessProductionDAGNode, error)
+	GetHarnessProductionDAGNodeBySession(ctx context.Context, sessionID domain.SessionID) (store.HarnessProductionDAGNode, error)
+	GetHarnessProductionDAGSnapshot(ctx context.Context, projectID domain.ProjectID, batchID string) (store.HarnessProductionDAGSnapshot, error)
+	ListHarnessProductionDAGNodes(ctx context.Context, projectID domain.ProjectID, batchID string) ([]store.HarnessProductionDAGNode, error)
+
+	RegisterHarnessEvidenceArtifact(ctx context.Context, in store.RegisterHarnessEvidenceArtifactInput) (store.HarnessEvidenceArtifact, error)
+	ListHarnessEvidenceArtifactsForSession(ctx context.Context, sessionID domain.SessionID, verifiedRevision string) ([]store.HarnessEvidenceArtifact, error)
+	ListHarnessEvidenceArtifactsForRun(ctx context.Context, sessionID domain.SessionID, runID string) ([]store.HarnessEvidenceArtifact, error)
+	ListHarnessEvidenceArtifactsForProject(ctx context.Context, projectID domain.ProjectID, limit int) ([]store.HarnessEvidenceArtifact, error)
+
+	ReapExpiredHarnessResourceLeases(ctx context.Context, now time.Time) ([]store.HarnessResourceLease, error)
+	ListHarnessResourceLeases(ctx context.Context, projectID domain.ProjectID) ([]store.HarnessResourceLease, error)
+
+	UpsertHarnessExperienceMemory(ctx context.Context, in store.UpsertHarnessExperienceMemoryInput) (store.HarnessExperienceMemory, error)
+	PromoteHarnessExperienceMemory(ctx context.Context, id, promotedGateCmd string) (store.HarnessExperienceMemory, error)
+	BulkSeedHarnessExperienceMemories(ctx context.Context, projectID domain.ProjectID, seeds []store.SeedHarnessExperienceMemoryInput) ([]store.HarnessExperienceMemory, int, error)
+	ListTopHarnessExperienceMemories(ctx context.Context, projectID domain.ProjectID, guildID string, topK int) ([]store.HarnessExperienceMemory, error)
+	ListHarnessExperienceMemories(ctx context.Context, projectID domain.ProjectID, guildID string) ([]store.HarnessExperienceMemory, error)
+}
+
+// RunHarnessStudioDAGInput configures an asynchronous 6-Phase Studio DAG batch run.
+type RunHarnessStudioDAGInput struct {
+	ProjectID         domain.ProjectID
+	BatchID           string
+	Brief             string
+	RootSessionID     domain.SessionID
+	QuarantineOnStuck *bool
+	MaxParallel       int
+	LintCmd           string
+	TestCmd           string
+}
+
+// HarnessStudioDAGRunner drives asynchronous 6-Phase Studio Production DAG batch runs.
+type HarnessStudioDAGRunner interface {
+	StartBatchRun(ctx context.Context, in RunHarnessStudioDAGInput) (harnessloop.StudioDAGBatchRunState, error)
+	GetBatchRunState(ctx context.Context, projectID domain.ProjectID, batchID string) (harnessloop.StudioDAGBatchRunState, bool, error)
+	WaitBatchRun(ctx context.Context, batchID string) (harnessloop.StudioDAGBatchRunState, error)
+}
+
+// HarnessStudioController exposes the 12-Guild Studio & 6-Phase Production DAG REST surface.
+type HarnessStudioController struct {
+	Store             HarnessStudioStore
+	Projects          projectsvc.Manager
+	DAGRunner         HarnessStudioDAGRunner
+	CleanupReviewerFn func(ctx context.Context, req harnessloop.QARequest) error
+	DefaultSeedPath   string
+}
+
+// Register mounts all Studio policy, guild, contract, DAG, evidence, lease, experience, and submit endpoints under /api/v1.
+func (c *HarnessStudioController) Register(r chi.Router) {
+	r.Get("/projects/{projectId}/harness-policy", c.getProjectPolicy)
+	r.Put("/projects/{projectId}/harness-policy", c.putProjectPolicy)
+
+	r.Get("/harness/guilds", c.listStudioGuilds)
+	r.Put("/harness/guilds", c.upsertStudioGuild)
+	r.Get("/projects/{projectId}/harness-guilds", c.listProjectStudioGuilds)
+	r.Put("/projects/{projectId}/harness-guilds", c.upsertProjectStudioGuild)
+
+	r.Get("/projects/{projectId}/harness-contracts", c.listProjectContracts)
+	r.Post("/projects/{projectId}/harness-contracts", c.upsertProjectContract)
+	r.Get("/sessions/{sessionId}/harness-contract", c.getSessionContract)
+	r.Post("/sessions/{sessionId}/harness-review/contract-submit", c.submitContract)
+
+	r.Get("/projects/{projectId}/harness-dag", c.getProjectDAGQuery)
+	r.Post("/projects/{projectId}/harness-dag", c.upsertProjectDAG)
+	r.Get("/projects/{projectId}/harness-dag/{batchId}", c.getProjectDAG)
+	r.Post("/projects/{projectId}/harness-dag/{batchId}/run", c.runProjectDAG)
+	r.Get("/projects/{projectId}/harness-dag/{batchId}/run", c.getProjectDAGRun)
+
+	r.Get("/projects/{projectId}/harness-evidence", c.listProjectEvidence)
+	r.Get("/sessions/{sessionId}/harness-evidence", c.listSessionEvidence)
+	r.Post("/sessions/{sessionId}/harness-evidence", c.registerSessionEvidence)
+
+	r.Get("/projects/{projectId}/harness-leases", c.listProjectLeases)
+
+	r.Get("/projects/{projectId}/harness-experience", c.listProjectExperienceQuery)
+	r.Post("/projects/{projectId}/harness-experience", c.upsertProjectExperience)
+	r.Post("/projects/{projectId}/harness-experience/seed", c.seedProjectExperience)
+	r.Get("/projects/{projectId}/harness-experience/{guildId}", c.listProjectExperienceByGuild)
+
+	r.Post("/sessions/{sessionId}/harness-review/redteam-submit", c.submitRedTeam)
+}
+
+func studioProjectID(r *http.Request) domain.ProjectID {
+	return domain.ProjectID(strings.TrimSpace(chi.URLParam(r, "projectId")))
+}
+
+func (c *HarnessStudioController) authorizeStudioMutation(w http.ResponseWriter, r *http.Request, projectID domain.ProjectID) bool {
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Harness Studio control routes are loopback-only", nil)
+		return false
+	}
+	if fromAgent(r) && !isZeroTouchProjectOrchestrator(r.Context(), r, c.Store, projectID) {
+		writeFromAgent(w, r)
+		return false
+	}
+	return true
+}
+
+func (c *HarnessStudioController) getProjectPolicy(w http.ResponseWriter, r *http.Request) {
+	if c == nil || c.Store == nil {
+		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/projects/{projectId}/harness-policy")
+		return
+	}
+	pid := studioProjectID(r)
+	if pid == "" {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
+		return
+	}
+	policy, err := c.Store.GetHarnessProjectPolicy(r.Context(), pid)
+	if err != nil {
+		writeHarnessStudioError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, policy)
+}
+
+func (c *HarnessStudioController) putProjectPolicy(w http.ResponseWriter, r *http.Request) {
+	if c == nil || c.Store == nil {
+		apispec.NotImplemented(w, r, http.MethodPut, "/api/v1/projects/{projectId}/harness-policy")
+		return
+	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Project Studio policy updates are loopback-only", nil)
+		return
+	}
+	// Mutating autonomy_mode / Studio project policy is strictly Owner-only.
+	if fromAgent(r) || access.CallerFrom(r.Context()).Kind != access.CallerUser {
+		writeFromAgent(w, r)
+		return
+	}
+	pid := studioProjectID(r)
+	if pid == "" {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
+		return
+	}
+	var in UpdateHarnessProjectPolicyRequest
+	if err := decodeJSON(r, &in); err != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return
+	}
+	current, err := c.Store.GetHarnessProjectPolicy(r.Context(), pid)
+	if err != nil {
+		writeHarnessStudioError(w, r, err)
+		return
+	}
+	up := store.UpsertHarnessProjectPolicyInput{
+		ProjectID:           pid,
+		AutonomyMode:        firstNonEmptyTrimmed(in.AutonomyMode, current.AutonomyMode),
+		WorkspaceMode:       firstNonEmptyTrimmed(in.WorkspaceMode, current.WorkspaceMode),
+		ProtectedBranches:   current.ProtectedBranches,
+		VerificationProfile: firstNonEmptyTrimmed(in.VerificationProfile, current.VerificationProfile),
+		IgnoreGlobs:         current.IgnoreGlobs,
+		AutoPairSidecarExts: current.AutoPairSidecarExts,
+		ActiveProcessNames:  current.ActiveProcessNames,
+		MaxRedteamRounds:    current.MaxRedteamRounds,
+		MaxRepairIterations: current.MaxRepairIterations,
+	}
+	if in.ProtectedBranches != nil {
+		up.ProtectedBranches = in.ProtectedBranches
+	}
+	if in.IgnoreGlobs != nil {
+		up.IgnoreGlobs = in.IgnoreGlobs
+	}
+	if in.AutoPairSidecarExts != nil {
+		up.AutoPairSidecarExts = in.AutoPairSidecarExts
+	}
+	if in.ActiveProcessNames != nil {
+		up.ActiveProcessNames = in.ActiveProcessNames
+	}
+	if in.MaxRedteamRounds != nil {
+		up.MaxRedteamRounds = *in.MaxRedteamRounds
+	}
+	if in.MaxRepairIterations != nil {
+		up.MaxRepairIterations = *in.MaxRepairIterations
+	}
+	// If switching into unity-3d-studio with no explicit ignoreGlobs/activeProcessNames yet, allow profile defaults to fill in.
+	if strings.EqualFold(strings.TrimSpace(in.VerificationProfile), store.HarnessVerificationProfileUnity3DStudio) &&
+		!strings.EqualFold(current.VerificationProfile, store.HarnessVerificationProfileUnity3DStudio) {
+		if in.IgnoreGlobs == nil && len(current.IgnoreGlobs) == 0 {
+			up.IgnoreGlobs = nil
+		}
+		if in.ActiveProcessNames == nil && len(current.ActiveProcessNames) == 0 {
+			up.ActiveProcessNames = nil
+		}
+	}
+	updated, err := c.Store.UpsertHarnessProjectPolicy(r.Context(), up)
+	if err != nil {
+		writeHarnessStudioError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, updated)
+}
+
+type rawUpsertStudioGuildRequest struct {
+	ScopeType             string          `json:"scopeType"`
+	ScopeID               string          `json:"scopeId"`
+	GuildID               string          `json:"guildId"`
+	DepartmentNo          int             `json:"departmentNo"`
+	DisplayName           string          `json:"displayName"`
+	AllowedWriteGlobs     []string        `json:"allowedWriteGlobs"`
+	AllowedMCPServers     []string        `json:"allowedMcpServers"`
+	RequiredEvidenceKinds []string        `json:"requiredEvidenceKinds"`
+	DefaultMutexKeys      []string        `json:"defaultMutexKeys"`
+	AntiMockRules         []string        `json:"antiMockRules"`
+	Provider              string          `json:"provider"`
+	Model                 string          `json:"model"`
+	Effort                string          `json:"effort"`
+	Fallbacks             json.RawMessage `json:"fallbacks"`
+}
+
+func toStudioGuildDTO(g store.HarnessStudioGuild) HarnessStudioGuildDTO {
+	writeGlobs := g.AllowedWriteGlobs
+	if writeGlobs == nil {
+		writeGlobs = []string{}
+	}
+	mcpServers := g.AllowedMCPServers
+	if mcpServers == nil {
+		mcpServers = []string{}
+	}
+	evKinds := g.RequiredEvidenceKinds
+	if evKinds == nil {
+		evKinds = []string{}
+	}
+	mutexKeys := g.DefaultMutexKeys
+	if mutexKeys == nil {
+		mutexKeys = []string{}
+	}
+	antiMock := g.AntiMockRules
+	if antiMock == nil {
+		antiMock = []string{}
+	}
+	return HarnessStudioGuildDTO{
+		ScopeType:             g.ScopeType,
+		ScopeID:               g.ScopeID,
+		GuildID:               g.GuildID,
+		DepartmentNo:          g.DepartmentNo,
+		DisplayName:           g.DisplayName,
+		AllowedWriteGlobs:     writeGlobs,
+		AllowedMCPServers:     mcpServers,
+		RequiredEvidenceKinds: evKinds,
+		DefaultMutexKeys:      mutexKeys,
+		AntiMockRules:         antiMock,
+		Provider:              g.Provider,
+		Model:                 g.Model,
+		Effort:                g.Effort,
+		Fallbacks:             formatRoleFallbacksDTO(g.Fallbacks),
+		UpdatedAt:             g.UpdatedAt,
+	}
+}
+
+func (c *HarnessStudioController) listStudioGuilds(w http.ResponseWriter, r *http.Request) {
+	if c == nil || c.Store == nil {
+		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/harness/guilds")
+		return
+	}
+	_ = c.Store.SeedDefaultHarnessStudioGuilds(r.Context())
+	scopeType := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("scopeType")))
+	scopeID := strings.TrimSpace(r.URL.Query().Get("scopeId"))
+
+	var (
+		guilds []store.HarnessStudioGuild
+		err    error
+	)
+	switch {
+	case scopeType == store.HarnessRoleScopeProject && scopeID != "":
+		guilds, err = c.Store.ListEffectiveHarnessStudioGuilds(r.Context(), scopeID, "")
+	case scopeType == "" && scopeID == "":
+		guilds, err = c.Store.ListEffectiveHarnessStudioGuilds(r.Context(), "", "")
+	default:
+		guilds, err = c.Store.ListHarnessStudioGuilds(r.Context(), scopeType, scopeID)
+	}
+	if err != nil {
+		writeHarnessStudioError(w, r, err)
+		return
+	}
+	dtos := make([]HarnessStudioGuildDTO, 0, len(guilds))
+	for _, g := range guilds {
+		dtos = append(dtos, toStudioGuildDTO(g))
+	}
+	resp := ListHarnessStudioGuildsResponse{Guilds: dtos}
+	if scopeType == store.HarnessRoleScopeProject && scopeID != "" {
+		resp.ProjectID = scopeID
+	}
+	envelope.WriteJSON(w, http.StatusOK, resp)
+}
+
+func (c *HarnessStudioController) listProjectStudioGuilds(w http.ResponseWriter, r *http.Request) {
+	if c == nil || c.Store == nil {
+		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/projects/{projectId}/harness-guilds")
+		return
+	}
+	pid := strings.TrimSpace(string(studioProjectID(r)))
+	if pid == "" {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
+		return
+	}
+	_ = c.Store.SeedDefaultHarnessStudioGuilds(r.Context())
+	sid := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	guilds, err := c.Store.ListEffectiveHarnessStudioGuilds(r.Context(), pid, sid)
+	if err != nil {
+		writeHarnessStudioError(w, r, err)
+		return
+	}
+	dtos := make([]HarnessStudioGuildDTO, 0, len(guilds))
+	for _, g := range guilds {
+		dtos = append(dtos, toStudioGuildDTO(g))
+	}
+	envelope.WriteJSON(w, http.StatusOK, ListHarnessStudioGuildsResponse{
+		ProjectID: pid,
+		Guilds:    dtos,
+	})
+}
+
+func (c *HarnessStudioController) upsertStudioGuild(w http.ResponseWriter, r *http.Request) {
+	if c == nil || c.Store == nil {
+		apispec.NotImplemented(w, r, http.MethodPut, "/api/v1/harness/guilds")
+		return
+	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Studio Guild updates are loopback-only", nil)
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
+		return
+	}
+	c.handleUpsertStudioGuild(w, r, "", "")
+}
+
+func (c *HarnessStudioController) upsertProjectStudioGuild(w http.ResponseWriter, r *http.Request) {
+	if c == nil || c.Store == nil {
+		apispec.NotImplemented(w, r, http.MethodPut, "/api/v1/projects/{projectId}/harness-guilds")
+		return
+	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Studio Guild updates are loopback-only", nil)
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
+		return
+	}
+	pid := strings.TrimSpace(string(studioProjectID(r)))
+	if pid == "" {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
+		return
+	}
+	c.handleUpsertStudioGuild(w, r, store.HarnessRoleScopeProject, pid)
+}
+
+func (c *HarnessStudioController) handleUpsertStudioGuild(w http.ResponseWriter, r *http.Request, forcedScopeType, forcedScopeID string) {
+	var in rawUpsertStudioGuildRequest
+	if err := decodeJSON(r, &in); err != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return
+	}
+	fallbacks, err := parseFallbacks(in.Fallbacks)
+	if err != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_FALLBACKS", err.Error(), nil)
+		return
+	}
+	scopeType := firstNonEmptyTrimmed(forcedScopeType, in.ScopeType, store.HarnessRoleScopeApp)
+	scopeID := firstNonEmptyTrimmed(forcedScopeID, in.ScopeID)
+	_ = c.Store.SeedDefaultHarnessStudioGuilds(r.Context())
+	updated, err := c.Store.UpsertHarnessStudioGuild(r.Context(), store.UpsertHarnessStudioGuildInput{
+		ScopeType:             scopeType,
+		ScopeID:               scopeID,
+		GuildID:               strings.TrimSpace(in.GuildID),
+		DepartmentNo:          in.DepartmentNo,
+		DisplayName:           strings.TrimSpace(in.DisplayName),
+		AllowedWriteGlobs:     in.AllowedWriteGlobs,
+		AllowedMCPServers:     in.AllowedMCPServers,
+		RequiredEvidenceKinds: in.RequiredEvidenceKinds,
+		DefaultMutexKeys:      in.DefaultMutexKeys,
+		AntiMockRules:         in.AntiMockRules,
+		Provider:              strings.TrimSpace(in.Provider),
+		Model:                 strings.TrimSpace(in.Model),
+		Effort:                strings.TrimSpace(in.Effort),
+		Fallbacks:             fallbacks,
+	})
+	if err != nil {
+		writeHarnessStudioError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, toStudioGuildDTO(updated))
+}
+
+func writeHarnessStudioError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case stderrors.Is(err, store.ErrHarnessStudioGuildNotFound),
+		stderrors.Is(err, store.ErrHarnessQualityContractNotFound),
+		stderrors.Is(err, store.ErrHarnessDAGNodeNotFound),
+		stderrors.Is(err, store.ErrHarnessEvidenceNotFound),
+		stderrors.Is(err, store.ErrHarnessResourceLeaseNotFound),
+		stderrors.Is(err, store.ErrHarnessExperienceMemoryNotFound),
+		stderrors.Is(err, harnessloop.ErrStudioDAGBatchNotFound),
+		stderrors.Is(err, store.ErrFullAutoNotFound):
+		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "HARNESS_STUDIO_NOT_FOUND", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessDAGCycle):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_DAG_CYCLE", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessRoleSameModel):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_ROLE_INDEPENDENCE_VIOLATION", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrQualityContractRequired):
+		envelope.WriteAPIError(w, r, http.StatusPreconditionFailed, "validation", "HARNESS_QUALITY_CONTRACT_REQUIRED", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrPreContractWorkspaceMutated):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_PRE_CONTRACT_WORKSPACE_MUTATED", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrStudioDAGBatchBusy):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_STUDIO_DAG_BATCH_BUSY", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessProtectedBranchLease):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_PROTECTED_BRANCH_LEASE", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessResourceLeaseBusy):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RESOURCE_LEASE_BUSY", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessGrantScopeUnbounded):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_GRANT_SCOPE_UNBOUNDED", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessStaleRun):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_STALE_RUN", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessVerdictConflict):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_VERDICT_CONFLICT", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessRunBusy):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrUnknownStudioGuild):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_UNKNOWN_STUDIO_GUILD", err.Error(), nil)
+	default:
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_STUDIO_INVALID", err.Error(), nil)
+	}
+}

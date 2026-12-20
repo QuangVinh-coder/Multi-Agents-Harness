@@ -63,9 +63,11 @@ import {
 	formatHarnessReviewBlocker,
 	isHarnessBlockerDisplayStatus,
 	qaFailReason,
+	type HarnessDagNode,
 	type HarnessGrant,
 	type HarnessReviewSnapshot,
 } from "../lib/harness-grant-api";
+import { StudioQuarantinedBadge } from "./HarnessFullAutoButton";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
 
 function isWaitingOnTaskDisplayStatus(displayStatus?: string): boolean {
@@ -88,8 +90,13 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 	const stage = effectiveReviewStage(review?.state);
 	const stagePresentation = (() => {
 		switch (stage) {
+			case "SPEC_QA":
 			case "LINT_TEST":
+			case "ANTIMOCK":
 			case "QA_REVIEW":
+			case "INTEGRATED_UAT":
+			case "BLACKBOX_REDTEAM":
+			case "RED_TEAM":
 			case "CTO_RUNNING":
 				return {
 					className: "text-status-validating",
@@ -119,6 +126,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					tone: "var(--color-status-in-review)",
 				};
 			case "CTO_ARBITRATION":
+			case "REDTEAM_FAIL":
 			case "QA_FAIL":
 				return {
 					className: "text-status-in-review",
@@ -137,6 +145,14 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				return undefined;
 		}
 	})();
+	if (displayStatus?.startsWith("QUARANTINED")) {
+		return {
+			className: "text-status-in-review",
+			indicatorClassName: "bg-status-in-review",
+			label: displayStatus.trim(),
+			tone: "var(--color-status-in-review)",
+		};
+	}
 	const blockerPresentation = isHarnessBlockerDisplayStatus(displayStatus)
 		? {
 				className: "text-status-in-review",
@@ -284,6 +300,7 @@ export function sessionsBoardLabels(t: TFunction): BoardColumnLabels {
 
 export function BoardSessionCardAdapter({
 	backgroundTasks,
+	harnessDagNode,
 	harnessGrant,
 	harnessReview,
 	memory,
@@ -295,6 +312,7 @@ export function BoardSessionCardAdapter({
 	session,
 }: {
 	backgroundTasks?: ReactNode;
+	harnessDagNode?: HarnessDagNode;
 	harnessGrant?: HarnessGrant;
 	harnessReview?: HarnessReviewSnapshot;
 	/** Live reading of the session's process tree, for the card's resource chip. */
@@ -311,6 +329,7 @@ export function BoardSessionCardAdapter({
 	return (
 		<DesktopSessionCard
 			footer={backgroundTasks}
+			harnessDagNode={harnessDagNode}
 			harnessGrant={harnessGrant}
 			harnessReview={harnessReview}
 			memory={memory}
@@ -412,6 +431,7 @@ function DesktopSessionCard({
 	branchAction,
 	compact = false,
 	footer,
+	harnessDagNode,
 	harnessGrant,
 	harnessReview,
 	hidePullRequestProgress = false,
@@ -433,6 +453,7 @@ function DesktopSessionCard({
 	branchAction?: ReactNode;
 	compact?: boolean;
 	footer?: ReactNode;
+	harnessDagNode?: HarnessDagNode;
 	harnessGrant?: HarnessGrant;
 	harnessReview?: HarnessReviewSnapshot;
 	hidePullRequestProgress?: boolean;
@@ -575,9 +596,15 @@ function DesktopSessionCard({
 			}))}
 			renderAvatar={(provider) => <AgentAvatar provider={provider} />}
 			tag={
-				harnessGrant ? (
-					<span className="inline-flex items-center gap-1">
-						<HarnessGrantBadge grant={harnessGrant} />
+				harnessGrant || harnessDagNode?.status === "QUARANTINED" ? (
+					<span className="inline-flex flex-wrap items-center gap-1">
+						{harnessGrant ? <HarnessGrantBadge grant={harnessGrant} /> : null}
+						{harnessDagNode?.status === "QUARANTINED" ? (
+							<StudioQuarantinedBadge
+								reason={harnessDagNode.blockReason}
+								testId="board-card-quarantined-badge"
+							/>
+						) : null}
 					</span>
 				) : undefined
 			}

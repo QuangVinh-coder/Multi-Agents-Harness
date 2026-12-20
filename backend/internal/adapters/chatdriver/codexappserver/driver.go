@@ -410,8 +410,14 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 		return nil, fmt.Errorf("workspace path must be absolute, got %q", cfg.WorkspacePath)
 	}
 
+	init := conversationInit{
+		providerScopeID: cfg.ProviderScopeID,
+		readOnly:        cfg.ReadOnly,
+		disableNetwork:  cfg.DisableNetwork,
+		launchMode:      cfg.Permissions,
+	}
 	conv, reconnected, err := d.connectSession(
-		ctx, cfg.SessionID, cfg.DataDir, cfg.WorkspacePath, cfg.Env, cfg.PrepareEnv, cfg.ProviderScopeID, false,
+		ctx, cfg.SessionID, cfg.DataDir, cfg.WorkspacePath, cfg.Env, cfg.PrepareEnv, init, false,
 	)
 	if err != nil {
 		return nil, err
@@ -424,10 +430,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	}
 
 	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
-	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, cfg.ReadOnly)
-	conv.readOnly = cfg.ReadOnly
-	conv.disableNetwork = cfg.DisableNetwork
-	conv.launchMode = cfg.Permissions
+	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, conv.readOnly)
 	params := map[string]any{
 		"cwd":               cfg.WorkspacePath,
 		"approvalPolicy":    policy,
@@ -510,8 +513,13 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 		return nil, fmt.Errorf("workspace path must be absolute, got %q", cfg.WorkspacePath)
 	}
 
+	init := conversationInit{
+		providerScopeID: cfg.ProviderScopeID,
+		readOnly:        cfg.ReadOnly,
+		launchMode:      cfg.Permissions,
+	}
 	conv, reconnected, err := d.connectSession(
-		ctx, cfg.SessionID, cfg.DataDir, cfg.WorkspacePath, cfg.Env, cfg.PrepareEnv, cfg.ProviderScopeID, cfg.ReconnectOnly,
+		ctx, cfg.SessionID, cfg.DataDir, cfg.WorkspacePath, cfg.Env, cfg.PrepareEnv, init, cfg.ReconnectOnly,
 	)
 	if err != nil {
 		return nil, err
@@ -520,8 +528,6 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 		// The host preserved the already-initialized app-server connection and its
 		// loaded thread. Host replay bridges output and unresolved server requests
 		// across the daemon detach without waiting for the active turn to settle.
-		conv.readOnly = cfg.ReadOnly
-		conv.launchMode = cfg.Permissions
 		// Neither the tier nor the collaboration mode the thread was left on is
 		// known; the next turn states both.
 		conv.tierUnknown, conv.planUnknown = true, true
@@ -531,9 +537,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 	}
 
 	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
-	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, cfg.ReadOnly)
-	conv.readOnly = cfg.ReadOnly
-	conv.launchMode = cfg.Permissions
+	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, conv.readOnly)
 	params := map[string]any{
 		"threadId":          cfg.ProviderConversationID,
 		"cwd":               cfg.WorkspacePath,
@@ -663,8 +667,28 @@ func threadConfig(effort string, servers []ports.ChatMCPServerConfig) map[string
 	return config
 }
 
+func isHeadlessReviewEnv(env map[string]string) bool {
+	if len(env) == 0 {
+		return false
+	}
+	return strings.TrimSpace(env["AO_REVIEW_SESSION_ID"]) != "" || strings.TrimSpace(env["AO_REVIEW_ROLE"]) != ""
+}
+
+func applyEnvToConversationInit(init conversationInit, env map[string]string) conversationInit {
+	init.codexHome = env["CODEX_HOME"]
+	init.reviewerRole = strings.TrimSpace(env["AO_REVIEW_ROLE"])
+	if isHeadlessReviewEnv(env) {
+		init.readOnly = true
+	}
+	return init
+}
+
 // connect spawns app-server and completes the initialize handshake.
 func (d *Driver) connect(ctx context.Context, workdir string, env map[string]string, providerScopeID string) (*conversation, error) {
+	return d.connectWithInit(ctx, workdir, env, conversationInit{providerScopeID: providerScopeID})
+}
+
+func (d *Driver) connectWithInit(ctx context.Context, workdir string, env map[string]string, init conversationInit) (*conversation, error) {
 	bin, err := d.plugin.ResolveBinary(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ports.ErrChatDriverUnavailable, err)
@@ -675,8 +699,7 @@ func (d *Driver) connect(ctx context.Context, workdir string, env map[string]str
 		return nil, fmt.Errorf("%w: launch app-server: %w", ports.ErrChatDriverUnavailable, err)
 	}
 
-	conv := newConversation(proc, d.log, providerScopeID)
-	conv.codexHome = env["CODEX_HOME"]
+	conv := newConversation(proc, d.log, applyEnvToConversationInit(init, env))
 	if err := d.initialize(ctx, conv); err != nil {
 		_ = conv.Close()
 		return nil, err
@@ -690,7 +713,7 @@ func (d *Driver) connectSession(
 	dataDir, workdir string,
 	env map[string]string,
 	prepareEnv func(context.Context) (map[string]string, error),
-	providerScopeID string,
+	init conversationInit,
 	reconnectOnly bool,
 ) (*conversation, bool, error) {
 	// Injected driver tests intentionally retain the direct pipe launcher. The
@@ -706,7 +729,7 @@ func (d *Driver) connectSession(
 				return nil, false, err
 			}
 		}
-		conv, err := d.connect(ctx, workdir, env, providerScopeID)
+		conv, err := d.connectWithInit(ctx, workdir, env, init)
 		if conv != nil {
 			conv.backgroundObserved.SessionID = string(sessionID)
 			conv.backgroundObserved.Store = backgroundtasks.NewFileStore(dataDir)
@@ -768,8 +791,7 @@ func (d *Driver) connectSession(
 			return persistenthost.Shutdown(shutdownCtx, dataDir, string(sessionID))
 		},
 	}
-	conv := newConversation(proc, d.log, providerScopeID)
-	conv.codexHome = env["CODEX_HOME"]
+	conv := newConversation(proc, d.log, applyEnvToConversationInit(init, env))
 	conv.backgroundObserved.SessionID = string(sessionID)
 	conv.backgroundObserved.Store = backgroundtasks.NewFileStore(dataDir)
 	conv.backgroundObserved.Log = d.log
@@ -1011,7 +1033,13 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceProviderConversationID,
 	if !filepath.IsAbs(cfg.WorkspacePath) {
 		return nil, fmt.Errorf("workspace path must be absolute, got %q", cfg.WorkspacePath)
 	}
-	conv, reconnected, err := d.connectSession(ctx, cfg.SessionID, cfg.DataDir, cfg.WorkspacePath, cfg.Env, cfg.PrepareEnv, cfg.ProviderScopeID, false)
+	init := conversationInit{
+		providerScopeID: cfg.ProviderScopeID,
+		readOnly:        cfg.ReadOnly,
+		disableNetwork:  cfg.DisableNetwork,
+		launchMode:      cfg.Permissions,
+	}
+	conv, reconnected, err := d.connectSession(ctx, cfg.SessionID, cfg.DataDir, cfg.WorkspacePath, cfg.Env, cfg.PrepareEnv, init, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1020,10 +1048,7 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceProviderConversationID,
 		return nil, errors.New("side provider host already owns a conversation")
 	}
 	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
-	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, cfg.ReadOnly)
-	conv.readOnly = cfg.ReadOnly
-	conv.disableNetwork = cfg.DisableNetwork
-	conv.launchMode = cfg.Permissions
+	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, conv.readOnly)
 	params := map[string]any{
 		"threadId":          sourceProviderConversationID,
 		"cwd":               cfg.WorkspacePath,

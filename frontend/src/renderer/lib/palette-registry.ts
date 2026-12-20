@@ -88,7 +88,7 @@ type SettingsEntry = {
  */
 const SECTION_KEYWORDS: Partial<Record<GlobalSettingsSection, string[]>> = {
 	harness: ["agents", "agent cli", "install", "accounts", "codex", "claude", "subscriptions", "plan", "login"],
-	roleRouting: ["phân vai", "role routing", "orchestrator", "executor", "qa", "cto", "model", "effort"],
+	roleRouting: ["phân vai", "studio", "guild", "zero-touch", "verification profile", "experience memory", "sổ tay", "role routing", "orchestrator", "executor", "qa", "redteam", "cto", "model", "effort"],
 	remoteHosts: ["ssh", "remote", "machine", "server"],
 	mobile: ["phone", "ios", "android", "pair", "qr code"],
 	browserProfiles: ["browser", "profiles", "chrome"],

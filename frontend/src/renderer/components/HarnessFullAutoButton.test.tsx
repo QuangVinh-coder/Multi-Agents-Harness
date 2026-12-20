@@ -1,8 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HarnessFullAutoButton } from "./HarnessFullAutoButton";
-import { applyHarnessGrantToSession, type HarnessFullAutoSnapshot, type HarnessReviewSnapshot, type HarnessRoleConfig } from "../lib/harness-grant-api";
+import { HarnessFullAutoButton, HarnessStudioDagToolbar } from "./HarnessFullAutoButton";
+import {
+	applyHarnessGrantToSession,
+	type HarnessDagNode,
+	type HarnessFullAutoSnapshot,
+	type HarnessResourceLease,
+	type HarnessReviewSnapshot,
+	type HarnessRoleConfig,
+} from "../lib/harness-grant-api";
 import type { WorkspaceSession } from "../types/workspace";
 
 vi.mock("../lib/api-client", () => ({
@@ -65,7 +72,7 @@ function createJsonResponse(body: unknown, status = 200): Response {
 	});
 }
 
-function renderWithQueryClient(projectId = "proj-1") {
+function renderWithQueryClient(projectId = "proj-1", includeToolbar = false) {
 	const queryClient = new QueryClient({
 		defaultOptions: {
 			queries: { retry: false },
@@ -74,6 +81,7 @@ function renderWithQueryClient(projectId = "proj-1") {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
+			{includeToolbar ? <HarnessStudioDagToolbar projectId={projectId} /> : null}
 			<HarnessFullAutoButton projectId={projectId} />
 		</QueryClientProvider>,
 	);
@@ -89,6 +97,9 @@ describe("HarnessFullAutoButton", () => {
 	let mockSessions: Array<Record<string, unknown>>;
 	let mockGrants: Array<Record<string, unknown>>;
 	let mockReviews: Record<string, HarnessReviewSnapshot>;
+	let mockDagBatchId: string;
+	let mockDagNodes: HarnessDagNode[];
+	let mockLeases: HarnessResourceLease[];
 	let fetchSpy: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
@@ -96,6 +107,9 @@ describe("HarnessFullAutoButton", () => {
 		globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 
 		currentSnapshot = { run: null, items: [] };
+		mockDagBatchId = "studio-batch-1";
+		mockDagNodes = [];
+		mockLeases = [];
 		mockProjects = [
 			{ id: "proj-1", name: "Project 1", kind: "single_repo", path: "/tmp/proj-1" },
 			{ id: "proj-2", name: "Project 2", kind: "single_repo", path: "/tmp/proj-2" },
@@ -386,6 +400,49 @@ describe("HarnessFullAutoButton", () => {
 						: null,
 				};
 				return createJsonResponse(currentSnapshot);
+			}
+			if (
+				/\/api\/v1\/projects\/proj-1\/harness-dag(?:\/[^/]+)?$/.test(url) &&
+				method === "GET"
+			) {
+				return createJsonResponse({
+					projectId: "proj-1",
+					batchId: mockDagBatchId,
+					currentPhase: mockDagNodes.length > 0 ? 3 : 0,
+					nodes: mockDagNodes,
+					leases: mockLeases,
+				});
+			}
+			if (url.endsWith("/api/v1/projects/proj-1/harness-leases") && method === "GET") {
+				return createJsonResponse({
+					projectId: "proj-1",
+					leases: mockLeases,
+				});
+			}
+			if (url.endsWith("/api/v1/projects/proj-1/harness-policy") && method === "GET") {
+				return createJsonResponse({
+					projectId: "proj-1",
+					autonomyMode: "MANUAL_GRANTS",
+					workspaceMode: "WORKTREE",
+					verificationProfile: "generic",
+					protectedBranches: ["main", "master"],
+				});
+			}
+			const runDagMatch = url.match(/\/api\/v1\/projects\/proj-1\/harness-dag\/([^/]+)\/run$/);
+			if (runDagMatch && method === "POST") {
+				const batchId = decodeURIComponent(runDagMatch[1] ?? "latest");
+				mockDagNodes = mockDagNodes.map((n) =>
+					n.status === "PENDING" ? { ...n, status: "RUNNING" } : n,
+				);
+				return createJsonResponse({
+					batchId,
+					projectId: "proj-1",
+					status: "RUNNING",
+					currentPhase: 3,
+					doneNodes: 1,
+					quarantinedNodes: 1,
+					blockedNodes: 0,
+				});
 			}
 			return createJsonResponse({ error: "unexpected request" }, 404);
 		});
@@ -691,6 +748,162 @@ describe("HarnessFullAutoButton", () => {
 			);
 		});
 		expect(await screen.findByTestId("harness-full-auto-integration-summary")).toHaveTextContent("Final Integration");
+	});
+
+	it("renders 6-Phase Studio DAG, 4 hardware mutex lease pills, QUARANTINED node badges, Run Studio DAG action, and live SSE refresh", async () => {
+		mockDagBatchId = "studio-batch-42";
+		mockDagNodes = [
+			{
+				id: "dag-1",
+				batchId: "studio-batch-42",
+				projectId: "proj-1",
+				sessionId: "sess-orch",
+				phaseNo: 1,
+				phaseKind: "INTAKE_DAG",
+				guildId: "guild.harness_meta",
+				title: "Intake DAG",
+				dependsOnNodeIds: [],
+				allowedFilesScope: ".harness/**",
+				requiredMutexKeys: [],
+				status: "DONE",
+				seqOrder: 1,
+			},
+			{
+				id: "dag-2",
+				batchId: "studio-batch-42",
+				projectId: "proj-1",
+				sessionId: "sess-orch",
+				phaseNo: 2,
+				phaseKind: "QUALITY_CONTRACT",
+				guildId: "guild.qa_perf_redteam",
+				title: "Lock Quality Contract",
+				dependsOnNodeIds: ["dag-1"],
+				allowedFilesScope: ".harness/**",
+				requiredMutexKeys: [],
+				status: "DONE",
+				seqOrder: 2,
+			},
+			{
+				id: "dag-3-quarantined",
+				batchId: "studio-batch-42",
+				projectId: "proj-1",
+				sessionId: "sess-w1",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.3d_techart",
+				title: "Boss Character Mesh",
+				dependsOnNodeIds: ["dag-2"],
+				allowedFilesScope: "Assets/Characters/Boss/**",
+				requiredMutexKeys: ["blender:5.2"],
+				status: "QUARANTINED",
+				blockReason: "CTO fallback exhausted: zero-area UV faces in Boss.fbx",
+				seqOrder: 3,
+			},
+			{
+				id: "dag-4-waiting",
+				batchId: "studio-batch-42",
+				projectId: "proj-1",
+				sessionId: "sess-int",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.vfx_rendering",
+				title: "Boss Aura Shader",
+				dependsOnNodeIds: ["dag-2"],
+				allowedFilesScope: "Assets/VFX/**",
+				requiredMutexKeys: ["gpu:0"],
+				status: "PENDING",
+				seqOrder: 4,
+			},
+		];
+		mockLeases = [
+			{
+				resourceKey: "gpu:0",
+				projectId: "proj-1",
+				holderSessionId: "sess-other",
+				holderRunId: "run-gpu",
+				acquiredAt: "2026-12-20T00:00:00Z",
+				expiresAt: "2099-01-01T00:00:00Z",
+			},
+			{
+				resourceKey: "workspace:Vinh_dev",
+				projectId: "proj-1",
+				holderSessionId: "sess-other",
+				holderRunId: "run-branch",
+				branchName: "Vinh_dev",
+				acquiredAt: "2026-12-20T00:00:00Z",
+				expiresAt: "2099-01-01T00:00:00Z",
+			},
+		];
+
+		renderWithQueryClient("proj-1", true);
+
+		// 6-Phase Studio DAG bar on Board
+		const bar = await screen.findByTestId("harness-studio-dag-bar");
+		expect(bar).toHaveTextContent("1. Intake DAG");
+		expect(bar).toHaveTextContent("2. Quality Contract");
+		expect(bar).toHaveTextContent("3. Specialist Exec");
+		expect(bar).toHaveTextContent("4. Integrated UAT");
+		expect(bar).toHaveTextContent("5. Black-Box RedTeam");
+		expect(bar).toHaveTextContent("6. Release & Distill");
+
+		// QUARANTINED pill + waiting count + 4 hardware mutex lease pills
+		expect(screen.getByTestId("studio-dag-quarantined-count")).toHaveTextContent(
+			"QUARANTINED · 1",
+		);
+		expect(screen.getByTestId("harness-toolbar-quarantined")).toHaveTextContent(
+			"QUARANTINED · 1",
+		);
+		expect(screen.getByTestId("studio-dag-waiting-count")).toHaveTextContent("1 chờ phụ thuộc");
+
+		const leaseStrip = screen.getByTestId("studio-hardware-leases-strip");
+		expect(leaseStrip).toHaveTextContent("GPU");
+		expect(leaseStrip).toHaveTextContent("Blender 5.2");
+		expect(leaseStrip).toHaveTextContent("Unity 6");
+		expect(leaseStrip).toHaveTextContent("Branch Lease");
+
+		// Open Full Auto / Studio DAG Popover -> inspect DAG dependency queue & quarantined node
+		fireEvent.click(screen.getByTestId("harness-full-auto-trigger"));
+		expect(await screen.findByTestId("harness-popover-dag-queue")).toBeInTheDocument();
+		expect(
+			screen.getByTestId("studio-dag-node-quarantined-dag-3-quarantined"),
+		).toHaveTextContent("QUARANTINED");
+		expect(
+			screen.getByTestId("studio-dag-queue-item-dag-3-quarantined"),
+		).toHaveTextContent("zero-area UV faces in Boss.fbx");
+		expect(screen.getByTestId("studio-dag-queue-item-dag-4-waiting")).toHaveTextContent(
+			"Chờ Mutex: GPU",
+		);
+
+		// Trigger Run Studio DAG -> POST /api/v1/projects/proj-1/harness-dag/studio-batch-42/run
+		fireEvent.click(screen.getByTestId("harness-run-studio-dag-btn"));
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-dag/studio-batch-42/run",
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
+
+		// Live SSE update when lease is released and DAG node completes -> UI updates without F5!
+		mockLeases = [];
+		mockDagNodes = mockDagNodes.map((n) =>
+			n.id === "dag-4-waiting" ? { ...n, status: "DONE" } : n,
+		);
+		const sse = MockEventSource.instances[MockEventSource.instances.length - 1]!;
+		act(() => {
+			sse.emit("harness_lease_updated", {
+				type: "harness_lease_updated",
+				projectId: "proj-1",
+			});
+			sse.emit("harness_dag_updated", {
+				type: "harness_dag_updated",
+				projectId: "proj-1",
+			});
+		});
+
+		await waitFor(() => {
+			expect(screen.queryByTestId("studio-dag-waiting-count")).not.toBeInTheDocument();
+			expect(screen.queryByTestId("harness-toolbar-active-leases")).not.toBeInTheDocument();
+		});
 	});
 });
 

@@ -49,15 +49,18 @@ type StartFullAutoInput struct {
 	DurationHours        float64
 	SessionIDs           []domain.SessionID
 	IntegrationSessionID domain.SessionID
+	QuarantineOnStuck    bool
 }
 
 // FullAutoManager coordinates project-wide parallel Full Auto runs across distinct worktrees
 // while serializing tasks sharing a worktree and honoring deadline/stop turn boundaries.
 type FullAutoManager struct {
-	Store           FullAutoStore
-	Coordinator     *Coordinator
-	NowFn           func() time.Time
-	MergeBranchesFn func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
+	Store                 FullAutoStore
+	Coordinator           *Coordinator
+	NowFn                 func() time.Time
+	MergeBranchesFn       func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
+	QuarantineOnStuck     bool
+	RollbackNodeChangesFn func(ctx context.Context, req NodeRollbackRequest) error
 
 	handoffHooks *handoffTestHooks
 
@@ -151,7 +154,7 @@ func (m *FullAutoManager) Start(ctx context.Context, in StartFullAutoInput) (sto
 	if err != nil {
 		return store.HarnessFullAutoSnapshot{}, err
 	}
-	m.launchBatch(context.Background(), snap, len(in.SessionIDs) > 0)
+	m.launchBatchWithOptions(context.Background(), snap, len(in.SessionIDs) > 0, in.QuarantineOnStuck)
 	return snap, nil
 }
 
@@ -493,6 +496,104 @@ func (m *FullAutoManager) enqueueNewProjectItems(ctx context.Context, batchID st
 }
 
 func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFullAutoSnapshot, scoped bool) {
+	m.launchBatchWithOptions(ctx, snap, scoped, false)
+}
+
+func (m *FullAutoManager) isQuarantineEnabledForProject(ctx context.Context, projectID domain.ProjectID, explicit bool) (bool, store.HarnessProjectPolicy) {
+	pol := store.DefaultHarnessProjectPolicy(projectID)
+	if studioSt, ok := m.Store.(StudioReviewStore); ok && strings.TrimSpace(string(projectID)) != "" {
+		if loaded, err := studioSt.GetHarnessProjectPolicy(ctx, projectID); err == nil {
+			pol = loaded
+		}
+	}
+	if explicit || m.QuarantineOnStuck || strings.EqualFold(strings.TrimSpace(pol.AutonomyMode), store.HarnessAutonomyZeroTouchDevLease) {
+		return true, pol
+	}
+	return false, pol
+}
+
+func isQuarantinedFullAutoItemReason(reason string) bool {
+	trimmed := strings.TrimSpace(reason)
+	return strings.HasPrefix(trimmed, "[QUARANTINED]") || isUpstreamQuarantineBlockReason(trimmed)
+}
+
+func (m *FullAutoManager) quarantineStuckFullAutoItem(
+	ctx context.Context,
+	batchID string,
+	projectID domain.ProjectID,
+	item store.HarnessFullAutoItem,
+	handoffRev string,
+	policy store.HarnessProjectPolicy,
+	resSnap store.HarnessReviewSnapshot,
+	runErr error,
+) (bool, string) {
+	cleanCtx := context.WithoutCancel(ctx)
+	rawReason := buildQuarantineBlockReason(resSnap, runErr, classifyBlockReason(resSnap, runErr))
+
+	var grant store.HarnessGrant
+	if g, gErr := m.Store.GetHarnessGrant(cleanCtx, item.SessionID); gErr == nil {
+		grant = g
+	}
+	var dagNode store.HarnessProductionDAGNode
+	var hasDAGNode bool
+	if studioSt, ok := m.Store.(StudioReviewStore); ok {
+		if n, nErr := studioSt.GetHarnessProductionDAGNodeBySession(cleanCtx, item.SessionID); nErr == nil && n.ID != "" {
+			dagNode = n
+			hasDAGNode = true
+		}
+	}
+
+	allowedScope := firstNonEmpty(grant.Scope, dagNode.AllowedFilesScope)
+	baseRev := firstNonEmpty(handoffRev, grant.BaseRevision, "HEAD")
+	guildID := firstNonEmpty(dagNode.GuildID, grant.GuildID)
+
+	rbReq := NodeRollbackRequest{
+		ProjectID:           projectID,
+		BatchID:             firstNonEmpty(dagNode.BatchID, batchID),
+		NodeID:              dagNode.ID,
+		SessionID:           item.SessionID,
+		GuildID:             guildID,
+		WorkspaceRoot:       item.WorktreePath,
+		AllowedFilesScope:   allowedScope,
+		BaseRevision:        baseRev,
+		ProtectedBranches:   policy.ProtectedBranches,
+		IgnoreGlobs:         policy.IgnoreGlobs,
+		AutoPairSidecarExts: policy.AutoPairSidecarExts,
+		Reason:              rawReason,
+	}
+	if m.RollbackNodeChangesFn != nil {
+		if rbErr := m.RollbackNodeChangesFn(cleanCtx, rbReq); rbErr != nil {
+			return false, fmt.Sprintf("scoped rollback failed (%v): %s", rbErr, rawReason)
+		}
+	} else {
+		if _, rbErr := RollbackScopedNodeChanges(cleanCtx, rbReq); rbErr != nil {
+			return false, fmt.Sprintf("scoped rollback failed (%v): %s", rbErr, rawReason)
+		}
+	}
+
+	markSessionReviewQuarantined(cleanCtx, m.Store, item.SessionID, item.WorktreePath, guildID, rawReason, policy.IgnoreGlobs)
+
+	if hasDAGNode {
+		if studioSt, ok := m.Store.(StudioReviewStore); ok {
+			emptyHandoff := ""
+			_, _ = studioSt.UpdateHarnessProductionDAGNodeState(cleanCtx, store.UpdateHarnessProductionDAGNodeStateInput{
+				NodeID:          dagNode.ID,
+				Status:          StudioDAGNodeStatusQuarantined,
+				HandoffRevision: &emptyHandoff,
+				BlockReason:     &rawReason,
+			})
+		}
+		if dagSt, ok := m.Store.(StudioDAGStore); ok {
+			_, _ = PropagateQuarantineToDownstreamDAGNodes(cleanCtx, dagSt, projectID, dagNode.BatchID, dagNode.ID)
+		}
+	}
+
+	itemReason := "[QUARANTINED] " + rawReason
+	_, _ = m.Store.CompleteFullAutoItem(cleanCtx, batchID, item.SessionID, store.FullAutoItemBlocked, itemReason)
+	return true, itemReason
+}
+
+func (m *FullAutoManager) launchBatchWithOptions(ctx context.Context, snap store.HarnessFullAutoSnapshot, scoped bool, explicitQuarantine bool) {
 	if snap.Run == nil {
 		return
 	}
@@ -566,6 +667,8 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 		var anyRegularBlocked atomic.Bool
 		var integrationItem *store.HarnessFullAutoItem
 
+		quarantineEnabled, projectPolicy := m.isQuarantineEnabledForProject(ctx, run.ProjectID, explicitQuarantine)
+
 		for !shouldStop() {
 			byWorktree := map[string][]store.HarnessFullAutoItem{}
 			lastHandoffByWT := map[string]string{}
@@ -598,6 +701,9 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 					readyWTMu.Unlock()
 					continue
 				case store.FullAutoItemBlocked:
+					if quarantineEnabled && isQuarantinedFullAutoItemReason(item.BlockReason) {
+						continue
+					}
 					anyRegularBlocked.Store(true)
 					blockedWT[wtKey] = true
 					continue
@@ -629,6 +735,16 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 					for _, item := range queue {
 						if shouldStop() {
 							return
+						}
+						if quarantineEnabled {
+							if studioSt, ok := m.Store.(StudioReviewStore); ok {
+								if dagNode, nErr := studioSt.GetHarnessProductionDAGNodeBySession(ctx, item.SessionID); nErr == nil &&
+									strings.EqualFold(dagNode.Status, store.HarnessDAGNodeBlocked) &&
+									isUpstreamQuarantineBlockReason(dagNode.BlockReason) {
+									_, _ = m.Store.CompleteFullAutoItem(ctx, run.ID, item.SessionID, store.FullAutoItemBlocked, dagNode.BlockReason)
+									continue
+								}
+							}
 						}
 						if prevSessionID != "" || handoffRev != "" {
 							if !m.verifyPredecessorBeforeNextTask(ctx, run.ID, item.WorktreePath, item.SessionID, prevSessionID, handoffRev) {
@@ -671,6 +787,11 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 							}
 							readyWTMu.Unlock()
 							continue
+						}
+						if quarantineEnabled && isQuarantinableNodeFailure(ctx, err) {
+							if quarantined, _ := m.quarantineStuckFullAutoItem(ctx, run.ID, run.ProjectID, item, handoffRev, projectPolicy, resSnap, err); quarantined {
+								continue
+							}
 						}
 						anyRegularBlocked.Store(true)
 						reason := classifyBlockReason(resSnap, err)
@@ -1105,11 +1226,15 @@ func (m *FullAutoManager) verifyReadyItemsBeforeIntegration(ctx context.Context,
 	lastDoneByWT := map[string]store.HarnessFullAutoItem{}
 	var wtOrder []string
 
+	quarantineEnabled, _ := m.isQuarantineEnabledForProject(ctx, projectID, false)
 	for _, it := range items {
 		if it.IsIntegration {
 			continue
 		}
 		if it.Status != store.FullAutoItemDone {
+			if quarantineEnabled && it.Status == store.FullAutoItemBlocked && isQuarantinedFullAutoItemReason(it.BlockReason) {
+				continue
+			}
 			anyRegularBlocked.Store(true)
 			return nil, false
 		}
@@ -1136,6 +1261,10 @@ func (m *FullAutoManager) verifyReadyItemsBeforeIntegration(ctx context.Context,
 		lastDoneByWT[wtKey] = it
 	}
 
+	if len(wtOrder) == 0 {
+		anyRegularBlocked.Store(true)
+		return nil, false
+	}
 	readyWorktrees := make([]string, 0, len(wtOrder))
 	for _, wtKey := range wtOrder {
 		lastIt := lastDoneByWT[wtKey]

@@ -165,6 +165,12 @@ type APIDeps struct {
 	HarnessReview controllers.HarnessReviewCoordinator
 	// HarnessFullAuto orchestrates project-wide Full Auto batch runs.
 	HarnessFullAuto controllers.HarnessFullAutoService
+	// HarnessStudio persists 12-Guild Studio policies, Quality Contracts, 6-Phase DAGs, evidence, leases, and Experience Memories.
+	HarnessStudio controllers.HarnessStudioStore
+	// HarnessStudioDAG orchestrates asynchronous 6-Phase Studio Production DAG batch runs.
+	HarnessStudioDAG controllers.HarnessStudioDAGRunner
+	// HarnessReviewerCleanup tears down an active reviewer runtime handle after external submit endpoints complete.
+	HarnessReviewerCleanup func(ctx context.Context, req harnessloop.QARequest) error
 	// HarnessEvents publishes live Harness CDC events over SSE.
 	HarnessEvents controllers.HarnessEventPublisher
 }
@@ -247,6 +253,7 @@ type API struct {
 	harnessGrants   *controllers.HarnessGrantsController
 	harnessReview   *controllers.HarnessReviewController
 	harnessFullAuto *controllers.HarnessFullAutoController
+	harnessStudio   *controllers.HarnessStudioController
 	events          *EventsController
 }
 
@@ -269,6 +276,12 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 	var projectHarnessCmds controllers.ProjectHarnessCommandsStore
 	if storeCmds, ok := deps.HarnessReviewStore.(controllers.ProjectHarnessCommandsStore); ok {
 		projectHarnessCmds = storeCmds
+	}
+	harnessStudioStore := deps.HarnessStudio
+	if harnessStudioStore == nil {
+		if studioStore, ok := deps.HarnessReviewStore.(controllers.HarnessStudioStore); ok {
+			harnessStudioStore = studioStore
+		}
 	}
 	return &API{
 		cfg:  cfg,
@@ -344,6 +357,7 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		harnessGrants:   &controllers.HarnessGrantsController{Svc: deps.HarnessGrants, Events: harnessEvents, CDCSource: deps.CDC, OnApproved: deps.OnHarnessGrantApproved},
 		harnessReview:   &controllers.HarnessReviewController{Store: deps.HarnessReviewStore, Coordinator: deps.HarnessReview, Events: harnessEvents, CDCSource: deps.CDC},
 		harnessFullAuto: &controllers.HarnessFullAutoController{Service: deps.HarnessFullAuto},
+		harnessStudio:   &controllers.HarnessStudioController{Store: harnessStudioStore, Projects: deps.Projects, DAGRunner: deps.HarnessStudioDAG, CleanupReviewerFn: deps.HarnessReviewerCleanup},
 		events:          &EventsController{Source: deps.CDC, Live: deps.Events},
 	}
 }
@@ -533,6 +547,7 @@ func (a *API) Register(root chi.Router) {
 			a.harnessGrants.Register(r)
 			a.harnessReview.Register(r)
 			a.harnessFullAuto.Register(r)
+			a.harnessStudio.Register(r)
 			// Sibling REST controllers plug in here.
 		})
 		// Long-lived streams intentionally bypass the REST timeout middleware.

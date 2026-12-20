@@ -1252,3 +1252,82 @@ func TestHarnessReadOnlyToolsCallRoutesAndTrimAnswers(t *testing.T) {
 		}
 	}
 }
+
+func TestHarnessStudioMCPToolsAndPlaceholders(t *testing.T) {
+	daemon := startFakeDaemon(t, map[string]func() (int, string){
+		"GET /api/v1/sessions/ao-1/conversation":                        fixed(200, bypassConversation),
+		"GET /api/v1/sessions/ao-1":                                     fixed(200, `{"session":{"id":"ao-1","projectId":"proj-3d"}}`),
+		"POST /api/v1/sessions":                                         fixed(201, `{"session":{"id":"ao-w1","projectId":"proj-3d","status":"working"}}`),
+		"GET /api/v1/projects/proj-3d/harness-guilds":                   fixed(200, `{"projectId":"proj-3d","guilds":[{"scopeType":"PROJECT","scopeId":"proj-3d","guildId":"guild.3d_techart","departmentNo":3,"displayName":"3D & TechArt","allowedWriteGlobs":["Assets/Art/**"],"allowedMcpServers":["blender-antigravity-mcp"],"requiredEvidenceKinds":["contact_sheet_6view"],"defaultMutexKeys":["blender:host"],"antiMockRules":["no_placeholder_mesh"]}]}`),
+		"POST /api/v1/projects/proj-3d/harness-dag":                     fixed(200, `{"projectId":"proj-3d","batchId":"batch-7","currentPhase":1,"nodes":[{"id":"n1","batchId":"batch-7","projectId":"proj-3d","phaseNo":1,"phaseKind":"INTAKE_DAG","guildId":"guild.harness_meta","title":"Intake","taskPrompt":"Plan","allowedFilesScope":"READ_ONLY","status":"DONE","seqOrder":1}],"leases":[]}`),
+		"GET /api/v1/projects/proj-3d/harness-dag/batch-7":              fixed(200, `{"projectId":"proj-3d","batchId":"batch-7","currentPhase":3,"nodes":[{"id":"n1","batchId":"batch-7","projectId":"proj-3d","phaseNo":3,"phaseKind":"SPECIALIST_EXEC","guildId":"guild.3d_techart","title":"Rig hero","taskPrompt":"Rig","allowedFilesScope":"Assets/Art/**","status":"RUNNING","seqOrder":1}],"leases":[{"resourceKey":"blender:host","projectId":"proj-3d","holderSessionId":"ao-w1","holderRunId":"run-1","branchName":"dev"}]}`),
+		"GET /api/v1/projects/proj-3d/harness-contracts":                fixed(200, `{"projectId":"proj-3d","contract":{"id":"qc-1","projectId":"proj-3d","batchId":"batch-7","normalizedBrief":"Hero rig"},"contracts":[{"id":"qc-1","projectId":"proj-3d","batchId":"batch-7","normalizedBrief":"Hero rig","acceptanceCriteria":[],"rubric":{},"architectProvider":"agy","architectModel":"claude-opus"}]}`),
+		"POST /api/v1/sessions/ao-1/harness-evidence":                   fixed(200, `{"artifact":{"id":"ev-1","projectId":"proj-3d","sessionId":"ao-1","runId":"run-1","acId":"AC-1","guildId":"guild.3d_techart","kind":"contact_sheet_6view","filePath":"QA_Artifacts/hero_6view.png","sha256":"deadbeef","mimeType":"image/png","metrics":{"triangles":14200},"verifiedRevision":"abc123","createdAt":"2026-12-18T12:00:00Z"}}`),
+		"GET /api/v1/projects/proj-3d/harness-experience/guild.rig_anim": fixed(200, `{"projectId":"proj-3d","guildId":"guild.rig_anim","memories":[{"id":"mem-1","projectId":"proj-3d","guildId":"guild.rig_anim","defectFingerprint":"combat-window-rounding","severity":"MAJOR","symptom":"Frame mismatch","rootCause":"Float rounding","guardrailRule":"Use exact frame/hz","hitCount":2,"status":"PROMOTED"}]}`),
+		"POST /api/v1/sessions/ao-w1/harness-review/run":                fixed(200, `{"state":{"sessionId":"ao-w1","activeStage":"QA_REVIEW","reviewStatus":"QA_REVIEW","currentPhase":3,"currentRevision":"abc123"},"rounds":[]}`),
+	})
+
+	// 1. session_spawn forwards readOnly, scope, and guildId
+	if text, isErr := callTool(t, "session_spawn", map[string]any{
+		"prompt":   "Inspect rig",
+		"readOnly": true,
+		"scope":    "Assets/Art/**",
+		"guildId":  "guild.3d_techart",
+	}); isErr {
+		t.Fatalf("session_spawn failed: %s", text)
+	}
+	var spawnBody map[string]any
+	if err := json.Unmarshal([]byte(daemon.last(t, http.MethodPost, "/api/v1/sessions").body), &spawnBody); err != nil {
+		t.Fatal(err)
+	}
+	if spawnBody["readOnly"] != true || spawnBody["scope"] != "Assets/Art/**" || spawnBody["guildId"] != "guild.3d_techart" {
+		t.Fatalf("expected readOnly/scope/guildId in spawn body, got %+v", spawnBody)
+	}
+
+	// 2. harness_guilds_list auto-resolves {projectId} from session when omitted
+	if text, isErr := callTool(t, "harness_guilds_list", nil); isErr || !strings.Contains(text, `"guild.3d_techart"`) {
+		t.Fatalf("harness_guilds_list: isErr=%v text=%s", isErr, text)
+	}
+
+	// 3. harness_dag_upsert & harness_dag_get ({projectId} + {batchId})
+	if text, isErr := callTool(t, "harness_dag_upsert", map[string]any{
+		"projectId": "proj-3d",
+		"batchId":   "batch-7",
+		"nodes":     []any{map[string]any{"id": "n1", "phaseNo": 1, "guildId": "guild.harness_meta", "title": "Intake"}},
+	}); isErr || !strings.Contains(text, `"batchId":"batch-7"`) {
+		t.Fatalf("harness_dag_upsert: isErr=%v text=%s", isErr, text)
+	}
+	if text, isErr := callTool(t, "harness_dag_get", map[string]any{"projectId": "proj-3d", "batchId": "batch-7"}); isErr || !strings.Contains(text, `"blender:host"`) {
+		t.Fatalf("harness_dag_get: isErr=%v text=%s", isErr, text)
+	}
+
+	// 4. harness_contract_get
+	if text, isErr := callTool(t, "harness_contract_get", map[string]any{"projectId": "proj-3d", "batchId": "batch-7"}); isErr || !strings.Contains(text, `"qc-1"`) {
+		t.Fatalf("harness_contract_get: isErr=%v text=%s", isErr, text)
+	}
+
+	// 5. harness_evidence_register
+	if text, isErr := callTool(t, "harness_evidence_register", map[string]any{
+		"kind":     "contact_sheet_6view",
+		"filePath": "QA_Artifacts/hero_6view.png",
+		"sha256":   "deadbeef",
+		"acId":     "AC-1",
+		"guildId":  "guild.3d_techart",
+		"metrics":  map[string]any{"triangles": 14200},
+	}); isErr || !strings.Contains(text, `"contact_sheet_6view"`) {
+		t.Fatalf("harness_evidence_register: isErr=%v text=%s", isErr, text)
+	}
+
+	// 6. harness_experience_list ({projectId} + {guildId})
+	if text, isErr := callTool(t, "harness_experience_list", map[string]any{"projectId": "proj-3d", "guildId": "guild.rig_anim", "limit": 10}); isErr || !strings.Contains(text, `"combat-window-rounding"`) {
+		t.Fatalf("harness_experience_list: isErr=%v text=%s", isErr, text)
+	}
+	if q := daemon.last(t, http.MethodGet, "/api/v1/projects/proj-3d/harness-experience/guild.rig_anim").query; q != "limit=10" {
+		t.Fatalf("expected limit=10 query, got %q", q)
+	}
+
+	// 7. harness_review_run
+	if text, isErr := callTool(t, "harness_review_run", map[string]any{"sessionId": "ao-w1", "scope": "Assets/Art/**"}); isErr || !strings.Contains(text, `"QA_REVIEW"`) {
+		t.Fatalf("harness_review_run: isErr=%v text=%s", isErr, text)
+	}
+}

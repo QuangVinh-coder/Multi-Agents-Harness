@@ -95,6 +95,7 @@ Key code entry points:
 - Preserve API error envelopes and request IDs when surfacing daemon errors.
 - Pass `context.Context` as the first argument for I/O or blocking functions.
 - Never hold SQLite `writeMu` or open transactions while waiting on external processes, reviewer cleanup, or agent turns; verify state transitions inside short atomic transactions.
+- **Smart `L1..EOF`, File-Size Ceilings & No Keyhole Auditing:** Read edited or audited source, test, contract, and plan files continuously from `L1..EOF` (+ 1-hop callers/callees/partials) — never certify `PASS` from partial line slices (`Keyhole Auditing` = `BLOCKED`). Keep new source/doc files targeting **`<= 500` lines** with a hard **`<= 800`-line ceiling** (`.agents/**/*.md` `<= 600` lines). Exempt auto-generated files (`frontend/src/api/schema.ts`, `backend/internal/httpd/apispec/openapi.yaml`, `backend/internal/storage/sqlite/gen/*`, lockfiles). When adding substantial functionality to a pre-existing `> 800`-line upstream file, extract the new code into a focused sibling file (`Step 0 Split`, `0` behavior change, preserving public signatures/re-exports) instead of bloating the legacy file further.
 
 ## Testing policy (fix proof vs. permanent CI tests)
 

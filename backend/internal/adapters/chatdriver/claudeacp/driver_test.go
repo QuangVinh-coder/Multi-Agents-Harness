@@ -395,6 +395,16 @@ func TestClaudeSessionMetaSendsReviewerToolListsWhenReadOnly(t *testing.T) {
 	if _, restricted := options["tools"]; restricted {
 		t.Fatalf("read-only reviewer lost its read tools: %#v", options)
 	}
+
+	rtMeta := claudeSessionMeta(acpdriver.LaunchConfig{
+		SystemPrompt: "Red-Team black-box test.",
+		ReadOnly:     true,
+		Env:          map[string]string{"AO_REVIEW_ROLE": "RED_TEAM"},
+	})
+	rtOptions := claudeNestedMap(claudeNestedMap(rtMeta, "claudeCode"), "options")
+	if !reflect.DeepEqual(rtOptions["allowedTools"], claudecode.ReviewerAllowedToolsForRole("RED_TEAM")) {
+		t.Fatalf("RED_TEAM allowedTools = %#v, want role-scoped Red-Team allowlist", rtOptions["allowedTools"])
+	}
 }
 
 func TestClaudeSessionMetaKeepsBackgroundTasksToolless(t *testing.T) {
@@ -465,6 +475,56 @@ func TestReviewerPermissionPolicyAllowsOnlyTheSubmitCommands(t *testing.T) {
 			got, handled := reviewerPermissionPolicy(tt.worker)(ports.PermissionModeAuto, tt.req)
 			if !handled || got != tt.want {
 				t.Fatalf("policy = (%q, %v), want (%q, true)", got, handled, tt.want)
+			}
+		})
+	}
+}
+
+func TestReviewerPermissionPolicyAllowsRoleScopedVerificationMCPToolsOnly(t *testing.T) {
+	options := []acpsdk.PermissionOption{
+		{OptionId: "reject", Name: "Deny", Kind: acpsdk.PermissionOptionKindRejectOnce},
+		{OptionId: "allow", Name: "Allow Once", Kind: acpsdk.PermissionOptionKindAllowOnce},
+	}
+	mcpRequest := func(toolName string) acpsdk.RequestPermissionRequest {
+		return acpsdk.RequestPermissionRequest{
+			Options: options,
+			ToolCall: acpsdk.ToolCallUpdate{
+				ToolCallId: "mcp-1",
+				Kind:       acpsdk.Ptr(acpsdk.ToolKindOther),
+				Meta:       map[string]any{"claudeCode": map[string]any{"toolName": toolName}},
+			},
+		}
+	}
+	qaSession := claudeReadOnlySession(acpdriver.LaunchConfig{
+		ReadOnly: true,
+		Env:      map[string]string{"AO_REVIEW_WORKER_SESSION_ID": "proj-7", "AO_REVIEW_ROLE": "QA_VERIFIER"},
+	})
+	redTeamSession := claudeReadOnlySession(acpdriver.LaunchConfig{
+		ReadOnly: true,
+		Env:      map[string]string{"AO_REVIEW_WORKER_SESSION_ID": "proj-7", "AO_REVIEW_ROLE": "RED_TEAM"},
+	})
+	cases := []struct {
+		name   string
+		policy acpdriver.PermissionPolicy
+		tool   string
+		want   acpsdk.PermissionOptionId
+	}{
+		{"QA allows 3d-qa-inspector read tool", qaSession.PermissionPolicy, "mcp__3d-qa-inspector__inspect_mesh_metrics", "allow"},
+		{"QA allows unity capture playmode", qaSession.PermissionPolicy, "mcp__unity-antigravity-v2__unity_capture_playmode", "allow"},
+		{"QA allows ao qa_submit", qaSession.PermissionPolicy, "mcp__ao__qa_submit", "allow"},
+		{"QA rejects unity write tool", qaSession.PermissionPolicy, "mcp__unity-antigravity-v2__unity_rename_game_object", "reject"},
+		{"QA rejects blender write server", qaSession.PermissionPolicy, "mcp__blender-antigravity__execute_blender_code", "reject"},
+		{"QA rejects unknown user MCP server", qaSession.PermissionPolicy, "mcp__linear__create_issue", "reject"},
+		{"RedTeam rejects 3d-qa-inspector", redTeamSession.PermissionPolicy, "mcp__3d-qa-inspector__inspect_mesh_metrics", "reject"},
+		{"RedTeam rejects ao contract read", redTeamSession.PermissionPolicy, "mcp__ao__harness_contract_get", "reject"},
+		{"RedTeam allows playtest UI probe", redTeamSession.PermissionPolicy, "mcp__playtest-probe__playtest_inspect_ui", "allow"},
+		{"RedTeam allows redteam_submit", redTeamSession.PermissionPolicy, "mcp__ao__redteam_submit", "allow"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, handled := tc.policy(ports.PermissionModeAuto, mcpRequest(tc.tool))
+			if !handled || got != tc.want {
+				t.Fatalf("policy(%s) = (%q, %v), want (%q, true)", tc.tool, got, handled, tc.want)
 			}
 		})
 	}

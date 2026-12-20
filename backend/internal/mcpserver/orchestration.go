@@ -397,10 +397,13 @@ func callProjectInstructionsUpdate(ctx context.Context, s *server, args map[stri
 func callSessionSpawn(ctx context.Context, s *server, args map[string]any) (any, error) {
 	caller := callerSession()
 	body := map[string]any{"parentSessionId": caller, "async": true}
-	for _, name := range []string{"prompt", "projectId", "kind", "harness", "model", "effort", "mode", "branch", "baseBranch"} {
+	for _, name := range []string{"prompt", "projectId", "kind", "harness", "model", "effort", "mode", "branch", "baseBranch", "scope", "guildId"} {
 		if value := stringArg(args, name); value != "" {
 			body[name] = value
 		}
+	}
+	if readOnly, ok := args["readOnly"].(bool); ok && readOnly {
+		body["readOnly"] = true
 	}
 	if name := stringArg(args, "displayName"); name != "" {
 		body["displayName"], body["displayNameExplicit"] = name, true

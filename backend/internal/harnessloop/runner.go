@@ -50,6 +50,12 @@ func computeCanonicalSnapRevision(headSHA, treeSHA string) string {
 // captureWorktreeSnapshot computes the canonical snapshot of worktreePath using an isolated
 // temporary GIT_INDEX_FILE (read-tree HEAD + add -A + write-tree) without mutating .git/index.
 func captureWorktreeSnapshot(ctx context.Context, worktreePath string) (worktreeSnapshot, error) {
+	return captureWorktreeSnapshotWithOptions(ctx, worktreePath, nil)
+}
+
+// captureWorktreeSnapshotWithOptions computes the canonical snapshot of worktreePath while excluding
+// any dirty/untracked paths matched by ignoreGlobs from mutating the computed tree SHA.
+func captureWorktreeSnapshotWithOptions(ctx context.Context, worktreePath string, ignoreGlobs []string) (worktreeSnapshot, error) {
 	worktreePath = strings.TrimSpace(worktreePath)
 	if worktreePath == "" {
 		return worktreeSnapshot{}, errors.New("worktree path is required")
@@ -82,6 +88,37 @@ func captureWorktreeSnapshot(ctx context.Context, worktreePath string) (worktree
 	if _, err := runGitCommandWithEnv(ctx, worktreePath, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, fmt.Errorf("git add -A: %w", err)
 	}
+	if len(ignoreGlobs) > 0 {
+		diffOut, diffErr := runGitCommandWithEnv(ctx, worktreePath, env, "diff-index", "--cached", "--name-only", "-z", headSHA)
+		if diffErr != nil {
+			return worktreeSnapshot{}, fmt.Errorf("git diff-index %s: %w", headSHA, diffErr)
+		}
+		var pathspecs bytes.Buffer
+		ignoredCount := 0
+		for _, raw := range bytes.Split(diffOut, []byte{0}) {
+			if len(raw) == 0 {
+				continue
+			}
+			relPath := string(raw)
+			if MatchesAnyIgnoreGlob(relPath, ignoreGlobs) {
+				pathspecs.WriteString(":(literal)")
+				pathspecs.WriteString(relPath)
+				pathspecs.WriteByte(0)
+				ignoredCount++
+			}
+		}
+		if ignoredCount > 0 {
+			if _, resetErr := runGitCommandWithInput(
+				ctx,
+				worktreePath,
+				env,
+				pathspecs.Bytes(),
+				"reset", "-q", headSHA, "--pathspec-from-file=-", "--pathspec-file-nul",
+			); resetErr != nil {
+				return worktreeSnapshot{}, fmt.Errorf("git reset ignored globs in temp index: %w", resetErr)
+			}
+		}
+	}
 	treeOut, err := runGitCommandWithEnv(ctx, worktreePath, env, "write-tree")
 	if err != nil {
 		return worktreeSnapshot{}, fmt.Errorf("git write-tree: %w", err)
@@ -110,7 +147,13 @@ func captureWorktreeSnapshot(ctx context.Context, worktreePath string) (worktree
 // ComputeWorktreeRevision returns the git HEAD SHA when the worktree is clean,
 // or a deterministic "snap:<hex16>" content hash when dirty.
 func ComputeWorktreeRevision(ctx context.Context, worktreePath string) (rev string, dirty bool, err error) {
-	snap, err := captureWorktreeSnapshot(ctx, worktreePath)
+	return ComputeWorktreeRevisionWithOptions(ctx, worktreePath, nil)
+}
+
+// ComputeWorktreeRevisionWithOptions returns the git HEAD SHA or deterministic "snap:<hex16>" content hash
+// while ignoring dirty/untracked paths matched by ignoreGlobs.
+func ComputeWorktreeRevisionWithOptions(ctx context.Context, worktreePath string, ignoreGlobs []string) (rev string, dirty bool, err error) {
+	snap, err := captureWorktreeSnapshotWithOptions(ctx, worktreePath, ignoreGlobs)
 	if err != nil {
 		return "", false, err
 	}
@@ -289,10 +332,17 @@ func runGitCommand(ctx context.Context, worktreePath string, args ...string) ([]
 }
 
 func runGitCommandWithEnv(ctx context.Context, worktreePath string, envOverrides []string, args ...string) ([]byte, error) {
+	return runGitCommandWithInput(ctx, worktreePath, envOverrides, nil, args...)
+}
+
+func runGitCommandWithInput(ctx context.Context, worktreePath string, envOverrides []string, stdin []byte, args ...string) ([]byte, error) {
 	fullArgs := append([]string{"-C", worktreePath}, args...)
 	cmd := aoprocess.CommandContext(ctx, "git", fullArgs...)
 	if len(envOverrides) > 0 {
 		cmd.Env = mergeEnvOverrides(os.Environ(), envOverrides)
+	}
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

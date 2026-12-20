@@ -238,16 +238,26 @@ func permissionPolicy(permission ports.PermissionMode, request acpsdk.RequestPer
 // strict read-only confinement in place of a human.
 func agyReadOnlySession(cfg acpdriver.LaunchConfig) acpdriver.ReadOnlySession {
 	return acpdriver.ReadOnlySession{
-		Mode:             modeDefault,
-		PermissionPolicy: reviewerPermissionPolicy(strings.TrimSpace(cfg.Env["AO_REVIEW_WORKER_SESSION_ID"])),
+		Mode: modeDefault,
+		PermissionPolicy: reviewerPermissionPolicyWithRole(
+			strings.TrimSpace(cfg.Env["AO_REVIEW_WORKER_SESSION_ID"]),
+			strings.TrimSpace(cfg.Env["AO_REVIEW_ROLE"]),
+		),
 	}
 }
 
 func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy {
+	return reviewerPermissionPolicyWithRole(workerSessionID, "")
+}
+
+func reviewerPermissionPolicyWithRole(workerSessionID, reviewerRole string) acpdriver.PermissionPolicy {
 	return func(_ ports.PermissionMode, params acpsdk.RequestPermissionRequest) (acpsdk.PermissionOptionId, bool) {
 		if params.ToolCall.Kind != nil {
 			switch *params.ToolCall.Kind {
 			case acpsdk.ToolKindRead, acpsdk.ToolKindSearch, acpsdk.ToolKindThink:
+				if srv, tl, isMCP := extractAgyMCPTool(params.ToolCall); isMCP && srv != "" && !claudecode.IsAllowedReviewerMCPTool(reviewerRole, srv, tl) {
+					break
+				}
 				if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
 					return id, true
 				}
@@ -258,6 +268,18 @@ func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy
 						return id, true
 					}
 				}
+			case acpsdk.ToolKindEdit, acpsdk.ToolKindDelete, acpsdk.ToolKindMove, acpsdk.ToolKindSwitchMode:
+				// Never allow mutating tool kinds in read-only reviewer sessions.
+			default:
+				if srv, tl, isMCP := extractAgyMCPTool(params.ToolCall); isMCP && claudecode.IsAllowedReviewerMCPTool(reviewerRole, srv, tl) {
+					if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+						return id, true
+					}
+				}
+			}
+		} else if srv, tl, isMCP := extractAgyMCPTool(params.ToolCall); isMCP && claudecode.IsAllowedReviewerMCPTool(reviewerRole, srv, tl) {
+			if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+				return id, true
 			}
 		}
 		for _, kind := range []acpsdk.PermissionOptionKind{acpsdk.PermissionOptionKindRejectOnce, acpsdk.PermissionOptionKindRejectAlways} {
@@ -267,6 +289,14 @@ func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy
 		}
 		return acpdriver.CancelPermission, true
 	}
+}
+
+func extractAgyMCPTool(call acpsdk.ToolCallUpdate) (serverName, toolName string, ok bool) {
+	title := ""
+	if call.Title != nil {
+		title = *call.Title
+	}
+	return claudecode.ExtractACPReviewerMCPTool(title, call.Meta)
 }
 
 func permissionOption(options []acpsdk.PermissionOption, kind acpsdk.PermissionOptionKind) (acpsdk.PermissionOptionId, bool) {

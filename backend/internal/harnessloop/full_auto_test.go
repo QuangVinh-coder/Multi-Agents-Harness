@@ -2035,6 +2035,29 @@ func TestFullAuto_AutoApprovesPendingAndMissingGrantsAndEnqueuesNewSessions(t *t
 	}
 
 	mgr := &FullAutoManager{Store: s, Coordinator: coord}
+
+	// Fix #8: Unscoped worker without Grant, DAGNode.AllowedFilesScope, or GuildProfile MUST be rejected (never auto-granted wildcard ".").
+	_, unboundedErr := mgr.Start(ctx, StartFullAutoInput{
+		ProjectID: domain.ProjectID(pid),
+		Mode:      store.FullAutoModeUntilDone,
+	})
+	require.ErrorIs(t, unboundedErr, store.ErrHarnessGrantScopeUnbounded)
+
+	// Bind wNoGrant to a narrow DAGNode.AllowedFilesScope ("b.txt") so auto-grant derives narrow scope cleanly.
+	_, err = s.UpsertHarnessProductionDAGNode(ctx, store.UpsertHarnessProductionDAGNodeInput{
+		ID:                "dag-nogrant-b",
+		BatchID:           "batch-autoapprove-1",
+		ProjectID:         domain.ProjectID(pid),
+		SessionID:         wNoGrant.ID,
+		PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
+		PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
+		GuildID:           store.HarnessGuildGameplayUI,
+		Title:             "Implement b.txt",
+		TaskPrompt:        "Write b.txt",
+		AllowedFilesScope: "b.txt",
+	})
+	require.NoError(t, err)
+
 	snap, err := mgr.Start(ctx, StartFullAutoInput{
 		ProjectID: domain.ProjectID(pid),
 		Mode:      store.FullAutoModeUntilDone,
@@ -2042,7 +2065,7 @@ func TestFullAuto_AutoApprovesPendingAndMissingGrantsAndEnqueuesNewSessions(t *t
 	require.NoError(t, err)
 	require.NotNil(t, snap.Run)
 
-	// Wait until wPending is mid-execution, then spawn a 3rd worker while Full Auto is RUNNING.
+	// Wait until wPending is mid-execution, then spawn a 3rd worker bound to a narrow DAG node while Full Auto is RUNNING.
 	<-inExec
 	wDynamic, err := s.CreateSession(ctx, domain.SessionRecord{
 		ID: "sess-dynamic", ProjectID: domain.ProjectID(pid), Kind: domain.KindWorker, Harness: domain.HarnessCodex,
@@ -2051,6 +2074,19 @@ func TestFullAuto_AutoApprovesPendingAndMissingGrantsAndEnqueuesNewSessions(t *t
 	})
 	require.NoError(t, err)
 	wDynamicID = wDynamic.ID
+	_, err = s.UpsertHarnessProductionDAGNode(ctx, store.UpsertHarnessProductionDAGNodeInput{
+		ID:                "dag-dynamic-c",
+		BatchID:           "batch-autoapprove-1",
+		ProjectID:         domain.ProjectID(pid),
+		SessionID:         wDynamic.ID,
+		PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
+		PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
+		GuildID:           store.HarnessGuildGameplayUI,
+		Title:             "Implement c.txt",
+		TaskPrompt:        "Write c.txt",
+		AllowedFilesScope: "c.txt",
+	})
+	require.NoError(t, err)
 	added, syncErr := mgr.SyncRunningProject(ctx, domain.ProjectID(pid))
 	require.NoError(t, syncErr)
 	require.True(t, added)
@@ -2073,10 +2109,10 @@ func TestFullAuto_AutoApprovesPendingAndMissingGrantsAndEnqueuesNewSessions(t *t
 	require.True(t, ok)
 	require.Equal(t, "gemini-4-hydrogen-medium", locked.Model)
 
-	// wNoGrant got scope "." (never READ_ONLY) and live EXECUTOR model.
+	// wNoGrant derived narrow scope "b.txt" from its linked DAG node (never wildcard ".") and live EXECUTOR model.
 	gNoGrant, err := s.GetHarnessGrant(ctx, wNoGrant.ID)
 	require.NoError(t, err)
-	require.Equal(t, ".", gNoGrant.Scope)
+	require.Equal(t, "b.txt", gNoGrant.Scope)
 	require.Equal(t, "gemini-4-hydrogen-medium", gNoGrant.Model)
 	require.Regexp(t, `^OL-AUTO-\d{4}-\d{2}-\d{2}-`+string(wNoGrant.ID)+`$`, gNoGrant.OwnerOLID)
 

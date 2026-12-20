@@ -1,16 +1,16 @@
-# Harness Review Scorecard (G1–G10 cho Go / SQLite / Board)
+# Harness Review Scorecard (G1–G10 — Go / SQLite / Board & 12-Guild Studio DAG)
 
-Bảng chấm độc lập ứng viên trước khi bàn giao trên **Multi-Agents-Harness**.
+Bảng chấm nghiệm thu độc lập theo triết lý **Thin Rules, Thick Verifiers** trên **Multi-Agents-Harness** trước khi bàn giao mốc.
 
-| Cổng | Nội dung tự kiểm | Ngưỡng `PASS` |
+| Cổng | Nội dung kiểm định độc lập | Ngưỡng `PASS` |
 | --- | --- | --- |
-| **G1 Quy trình** | Đọc đủ `AGENTS.md`, `task_plan.md`, `findings.md`, `progress.md`, giữ `POL-02` (`HARNESS_ENABLE_AGY_ACCOUNTS=0`) | Đúng vai, không tự commit/push |
-| **G2 Compile** | `GOTOOLCHAIN=auto go build ./...` + `go build -o ..\ao-spike.exe ./cmd/ao` và `npx tsgo --noEmit` | Exit `0` |
-| **G3 Test cô lập** | `store -run TestHarness`, `harnessloop/...`, `controllers -run TestHarness`, `daemon -run TestHarness`, `httpd -run TestEvents`, `skillassets/...`, frontend `vitest` liên quan | Tất cả ca mục tiêu `PASS` |
-| **G4 Hồi quy** | Có ca chứng minh lỗi trước khi vá và pass sau khi vá (race `QARoundID`, `STALE`, restart recovery, revision gate, Full Auto worktree lock / merge / CTO / watchdog) | Đủ ca biên theo Plan |
-| **G5 Truy vết AC** | Đối chiếu từng AC trong `task_plan.md` và `progress.md` | Mọi AC bắt buộc đạt |
-| **G6 Phạm vi** | `git status -s` và diff nằm đúng trong `Allowed Files`; không sửa repo chính của Owner trong merge | 0 tệp ngoài phạm vi |
-| **G7 Rủi ro tĩnh** | Không giữ `writeMu`/tx SQLite khi chờ I/O, không bypass sandbox read-only QA/CTO, không lộ secret/token | 0 lỗi chặn |
-| **G8 Hồ sơ** | Cập nhật `progress.md`, `findings.md`, tài liệu UAT / OpenAPI (`openapi.yaml` + `schema.ts` nếu đổi API) | Đồng bộ với kết quả chạy |
-| **G9 Finding nặng** | Không còn lỗi P1 mở ở luồng chính (`QA_FAIL → FIX`, `CTO_RUNNING`, `STALE`, `NEEDS_YOU`, `Full Auto`, restart lock) | `0` finding mở |
-| **G10 Runtime** | Smoke test Board (`REAL_RUNTIME`) với CLI thật trên `AO_DATA_DIR` cô lập (`HARNESS_ENABLE_AGY_ACCOUNTS=0`) | Đạt luồng thật + SSE không F5 |
+| **G1 Quy trình & Độc lập 4 cực** | Đọc đủ hồ sơ dự án và **đọc trọn `L1..EOF` (+ 1-hop)** mọi tệp mã nguồn/hợp đồng được kiểm định (cấm `Keyhole Auditing` cắt mảnh -> `BLOCKED`); giữ `POL-02` (`HARNESS_ENABLE_AGY_ACCOUNTS=0`); độc lập 4 cực `(Executor, QAVerifier, BlackBoxHacker, CTO)`; nhánh `!= main/master`; tệp mới đạt trần `<= 800` dòng (miễn trừ codegen/lockfile) | Đúng vai, `0` Keyhole Audit, `0` tự `git commit`/`git push` |
+| **G2 Compile & Codegen** | `GOTOOLCHAIN=auto go build ./...` + `ao-spike.exe`, `npx tsgo --noEmit`, đồng bộ `sqlc` / `openapi.yaml` + `schema.ts` (hoặc Roslyn `/warnaserror` & Blender `5.2.6 LTS` lock) | Exit `0`, `0` warning/drift |
+| **G3 Test cô lập & Anti-Mock** | Suite mục tiêu (`store`, `harnessloop`, `controllers`, `daemon`, `httpd`, `mcpserver`, `review`, `skillassets`, `vitest`) + `AntimockGate` (`antimock.go`) | 100% `PASS`, `0` skip/focus/UAT-mock, `total > 0` |
+| **G4 Hồi quy, Lease & Mutex** | Fence `QARoundID`, `STALE`, restart recovery, `InPlaceBranchLease` (`!= main/master` + thu hồi `harness_lease.json`), khóa tuần tự `gpu:host`/`blender:host`/`unity:<root>`, merge an toàn (`.meta`, `AA`, `UnityYAMLMerge.exe`, binary fail-closed) | Đủ ca biên theo Plan |
+| **G5 Shift-Left `QualityContract`** | Khóa `QualityContract` (`AC-1..N` + `Rubric` + `antiMockRule`) ở Pha 2 trước mọi lượt ghi của Specialist; chấm độc lập từng AC | Mọi `AC-1..N` bắt buộc đạt |
+| **G6 Phạm vi & Sidecar `.meta`** | `git status -s` & diff khớp `Allowed Files` của node/guild (cấm `scope = "."`), áp đúng `ignore_globs` + ghép cặp `.meta`; không đụng repo chính khi merge | `0` tệp vượt phạm vi |
+| **G7 An toàn tĩnh & Cô lập Red-Team** | Không giữ `writeMu`/tx SQLite khi chờ I/O; giữ sandbox chỉ đọc + allowlist MCP reviewer; Pha 5 Red-Team chỉ thấy `SurfaceManifest.json`; `autonomy_mode` chỉ Owner đổi & chặn trên LAN | `0` lỗ hổng ranh giới |
+| **G8 Bằng chứng `sha256` & Chưng cất** | Đủ `harness_evidence_artifacts` khớp `sha256` + `verified_revision` (contact sheet 6 góc, Blender 8 góc Vision, URP 8-frame filmstrip, audio ms sync, `1920x1080` FPS/VRAM, 16-thread ACID race) + chưng cất Pha 6 vào `ExperienceMemory` (`01..12`) | Bằng chứng khớp SHA, đồng bộ hồ sơ |
+| **G9 Finding QA & Red-Team PoC** | Đối chiếu toàn bộ vòng `QA_VERIFIER`, `CTO_RUNNING` và `BLACKBOX_REDTEAM` (`attackVector` + `pocSteps`) | `0` lỗi P1 / PoC tái hiện còn mở |
+| **G10 `REAL_RUNTIME` & Multimodal UAT** | Smoke test Board `REAL_RUNTIME` trên `AO_DATA_DIR` cô lập (live SSE 10 sự kiện `change_log` không F5) và/hoặc Pha 4 Integrated UAT `1920x1080` qua `PlaytestAutomationAgent` + `Cua` | Đạt luồng sống end-to-end |

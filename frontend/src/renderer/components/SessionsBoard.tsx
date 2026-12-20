@@ -1,6 +1,6 @@
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { OrchestratorStartingChat } from "./chat/OrchestratorStartingChat";
-import { HarnessFullAutoButton } from "./HarnessFullAutoButton";
+import { HarnessFullAutoButton, HarnessStudioDagToolbar } from "./HarnessFullAutoButton";
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -62,7 +62,15 @@ import {
 	BoardSessionCardAdapter,
 	sessionsBoardLabels,
 } from "./SessionsBoardAdapters";
-import { applyHarnessGrantToSession, useHarnessFullAuto, useHarnessGrants, useHarnessReviews } from "../lib/harness-grant-api";
+import {
+	applyHarnessGrantToSession,
+	computeDagWaitingBySession,
+	useHarnessFullAuto,
+	useHarnessGrants,
+	useHarnessResourceLeases,
+	useHarnessReviews,
+	useHarnessStudioDag,
+} from "../lib/harness-grant-api";
 
 /** Focus here keeps Cmd/Ctrl+F for itself (its own find, or plain text editing). */
 const BOARD_FIND_YIELDS_TO = "[role='dialog'], input, textarea, [contenteditable='true'], [role='textbox'], .xterm, .terminal-surface, .monaco-editor, .cm-editor, iframe, webview, [data-chat-find-scope], [data-chat-find-surface]";
@@ -137,18 +145,33 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const activeSessionIds = useMemo(() => activeSessions.map((session) => session.id), [activeSessions]);
 	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
 	const fullAutoQuery = useHarnessFullAuto(projectId ?? "", !hostId && Boolean(projectId));
+	const studioDagQuery = useHarnessStudioDag(projectId ?? "", !hostId && Boolean(projectId));
+	const resourceLeasesQuery = useHarnessResourceLeases(projectId ?? "", !hostId && Boolean(projectId));
 	const fullAutoItemsBySession = useMemo(
 		() => new Map((fullAutoQuery.data?.items ?? []).map((item) => [item.sessionId, item])),
 		[fullAutoQuery.data],
 	);
+	const dagNodesBySession = useMemo(
+		() =>
+			new Map(
+				(studioDagQuery.data ?? [])
+					.filter((node) => Boolean(node.sessionId))
+					.map((node) => [node.sessionId, node]),
+			),
+		[studioDagQuery.data],
+	);
 	const waitingOnBySession = useMemo(() => {
-		const map = new Map<string, string>();
+		const map = computeDagWaitingBySession(
+			studioDagQuery.data ?? [],
+			resourceLeasesQuery.data ?? [],
+			activeSessions,
+		);
 		const items = fullAutoQuery.data?.items ?? [];
 		if (items.length === 0) return map;
 		const labelFor = (id: string) => activeSessions.find((s) => s.id === id)?.title?.trim() || id;
 		const unfinishedRegular = items.filter((item) => !item.isIntegration && item.status !== "DONE" && item.status !== "SKIPPED");
 		for (const item of items) {
-			if (item.status !== "PENDING") continue;
+			if (item.status !== "PENDING" || map.has(item.sessionId)) continue;
 			if (item.isIntegration) {
 				if (unfinishedRegular.length > 0) {
 					map.set(item.sessionId, unfinishedRegular.slice(0, 2).map((dep) => labelFor(dep.sessionId)).join(", "));
@@ -168,13 +191,20 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			}
 		}
 		return map;
-	}, [fullAutoQuery.data, activeSessions]);
+	}, [fullAutoQuery.data, studioDagQuery.data, resourceLeasesQuery.data, activeSessions]);
 	const boardSessions = activeSessions.map((session) => {
 		const baseSession =
 			session.status === "no_signal" || session.displayStatus === "No signal"
 				? { ...session, kanbanColumn: "building" as const }
 				: session;
-		return applyHarnessGrantToSession(baseSession, harnessGrants?.get(session.id), harnessReviews.get(session.id), waitingOnBySession.get(session.id), fullAutoItemsBySession.get(session.id));
+		return applyHarnessGrantToSession(
+			baseSession,
+			harnessGrants?.get(session.id),
+			harnessReviews.get(session.id),
+			waitingOnBySession.get(session.id),
+			fullAutoItemsBySession.get(session.id),
+			dagNodesBySession.get(session.id),
+		);
 	});
 	// Search narrows the cards already loaded for this board; lanes and their
 	// order are the grid's, so a match stays where it was. Each board scope
@@ -344,6 +374,9 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				)}
 				actions={showWelcome ? undefined : actions}
 			/>
+			{projectId && !hostId && !showWelcome ? (
+				<HarnessStudioDagToolbar projectId={projectId} />
+			) : null}
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}
 
@@ -414,6 +447,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						labels={boardLabels}
 						renderSessionCard={(session) => (
 							<BoardSessionCardAdapter
+								harnessDagNode={dagNodesBySession.get(session.id)}
 								harnessGrant={harnessGrants?.get(session.id)}
 								harnessReview={harnessReviews.get(session.id)}
 								memory={memoryBySession?.get(session.id)}

@@ -312,3 +312,47 @@ func TestCreateCountsNameCharactersAndMarksAFailedSave(t *testing.T) {
 		t.Errorf("a create that could not be saved must leave the list as it was: %d tokens, want %d", len(registry.List()), listed)
 	}
 }
+
+func TestHarnessScopeRoleRestrictions(t *testing.T) {
+	cases := []struct {
+		role        string
+		wantAction  string
+		wantPattern string
+		wantOK      bool
+	}{
+		{role: "", wantAction: "harness-review.qa-submit", wantPattern: "/api/v1/sessions/{sessionId}/harness-review/qa-submit", wantOK: true},
+		{role: HarnessRoleQAVerifier, wantAction: "harness-review.qa-submit", wantPattern: "/api/v1/sessions/{sessionId}/harness-review/qa-submit", wantOK: true},
+		{role: HarnessRoleSpecQA, wantAction: "harness-review.contract-submit", wantPattern: "/api/v1/sessions/{sessionId}/harness-review/contract-submit", wantOK: true},
+		{role: HarnessRoleRedTeam, wantAction: "harness-review.redteam-submit", wantPattern: "/api/v1/sessions/{sessionId}/harness-review/redteam-submit", wantOK: true},
+		{role: "EXECUTOR", wantOK: false},
+	}
+	for _, tc := range cases {
+		scope := &HarnessScope{SessionID: "s1", RunID: "r1", Revision: "rev1", Role: tc.role}
+		actID, pat, ok := scope.AllowedSubmitTarget()
+		if ok != tc.wantOK || actID != tc.wantAction || pat != tc.wantPattern {
+			t.Fatalf("role %q: AllowedSubmitTarget() = (%q, %q, %v), want (%q, %q, %v)", tc.role, actID, pat, ok, tc.wantAction, tc.wantPattern, tc.wantOK)
+		}
+		grant := Grant{Level: LevelOperate, Projects: []string{"p1"}, Harness: scope}
+		if !tc.wantOK {
+			if refusal := grant.Check(Action{ID: "harness-review.qa-submit", Level: LevelOperate, Project: ProjectSession}, "p1", true); refusal == nil {
+				t.Fatalf("role %q: expected unknown role to be refused", tc.role)
+			}
+			continue
+		}
+		ownAction, found := HarnessReviewerActionForRoute("POST", tc.wantPattern, scope)
+		if !found || ownAction.ID != tc.wantAction {
+			t.Fatalf("role %q: HarnessReviewerActionForRoute = %+v, %v", tc.role, ownAction, found)
+		}
+		if refusal := grant.Check(ownAction, "p1", true); refusal != nil {
+			t.Fatalf("role %q: expected own submit action %s allowed, got %+v", tc.role, tc.wantAction, refusal)
+		}
+		for _, otherID := range []string{"harness-review.qa-submit", "harness-review.contract-submit", "harness-review.redteam-submit", "session.send"} {
+			if otherID == tc.wantAction {
+				continue
+			}
+			if refusal := grant.Check(Action{ID: otherID, Level: LevelOperate, Project: ProjectSession}, "p1", true); refusal == nil || refusal.Reason != ReasonCatalog {
+				t.Fatalf("role %q: expected %s refused with ReasonCatalog, got %+v", tc.role, otherID, refusal)
+			}
+		}
+	}
+}

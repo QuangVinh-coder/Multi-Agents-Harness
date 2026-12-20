@@ -1,0 +1,431 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
+	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+)
+
+func buildHarnessFreshSessionFixPrompt(
+	ctx context.Context,
+	store *sqlite.Store,
+	pol sqlitestore.HarnessProjectPolicy,
+	projectID domain.ProjectID,
+	worktreePath string,
+	grant sqlitestore.HarnessGrant,
+	req harnessloop.FreshSessionFixRequest,
+	targetExec sqlitestore.HarnessRoleEndpoint,
+	switched bool,
+) string {
+	var b strings.Builder
+	if switched {
+		fmt.Fprintf(&b, "[CTO CLEAN-SESSION RECOVERY — Attempt #%d · Switched Executor to %s/%s]\n",
+			max(req.Attempt, 1), targetExec.Provider, targetExec.Model)
+	} else {
+		fmt.Fprintf(&b, "[CTO CLEAN-SESSION RECOVERY — Attempt #%d]\n", max(req.Attempt, 1))
+	}
+	scope := cmp.Or(strings.TrimSpace(req.AllowedScope), strings.TrimSpace(grant.Scope))
+	if scope != "" {
+		fmt.Fprintf(&b, "AllowedFiles Scope: %s\n", scope)
+	}
+	if gID := cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)); gID != "" {
+		fmt.Fprintf(&b, "Studio Guild: %s\n", gID)
+	}
+
+	b.WriteString("\n### 1. CTO Arbitration Directive\n")
+	b.WriteString(cmp.Or(strings.TrimSpace(req.CTODirective), "Resolve the repeated verification failure cleanly within AllowedFiles scope."))
+	b.WriteString("\n")
+
+	if rep := strings.TrimSpace(req.RepeatedErrorSummary); rep != "" {
+		b.WriteString("\n### 2. Repeated Error Summary\n")
+		if req.StagnationStats.ConsecutiveSameError > 0 {
+			fmt.Fprintf(&b, "Consecutive identical failure streak: %d\n", req.StagnationStats.ConsecutiveSameError+1)
+		}
+		b.WriteString(rep)
+		b.WriteString("\n")
+	}
+
+	diffSummary, diffFiles := buildHarnessStructuredDiffForPrompt(ctx, worktreePath, grant.BaseRevision, pol.IgnoreGlobs)
+	if diffSummary != "" || len(diffFiles) > 0 || len(req.Findings) > 0 {
+		b.WriteString("\n### 3. Structured Workspace Diff & Findings\n")
+		if diffSummary != "" {
+			fmt.Fprintf(&b, "Workspace Diff Summary: %s\n", diffSummary)
+		}
+		for i, df := range diffFiles {
+			if i >= 25 {
+				fmt.Fprintf(&b, "- ... (%d additional changed file(s))\n", len(diffFiles)-i)
+				break
+			}
+			fmt.Fprintf(&b, "- [%s] %s (+%d/-%d)%s\n",
+				cmp.Or(df.ChangeType, "M"),
+				df.Path,
+				df.AddedLines,
+				df.DeletedLines,
+				func() string {
+					if s := strings.TrimSpace(df.AssetSummary); s != "" {
+						return ": " + s
+					}
+					return ""
+				}(),
+			)
+		}
+		if len(req.Findings) > 0 {
+			b.WriteString("\nActive Findings to Resolve:\n")
+			for _, f := range req.Findings {
+				loc := strings.TrimSpace(f.File)
+				if f.Line > 0 && loc != "" {
+					loc = fmt.Sprintf("%s:%d", loc, f.Line)
+				}
+				fmt.Fprintf(&b, "- [%s/%s] %s (%s): %s\n",
+					cmp.Or(f.ID, f.ACID, "FINDING"),
+					cmp.Or(f.Severity, f.Tier, "HIGH"),
+					cmp.Or(f.Title, "Defect"),
+					cmp.Or(loc, scope, "workspace"),
+					strings.TrimSpace(f.Description),
+				)
+				if sug := strings.TrimSpace(f.Suggestion); sug != "" {
+					fmt.Fprintf(&b, "  Suggestion: %s\n", sug)
+				}
+				if av := strings.TrimSpace(f.AttackVector); av != "" {
+					fmt.Fprintf(&b, "  AttackVector: %s\n", av)
+				}
+				if len(f.PoCSteps) > 0 {
+					fmt.Fprintf(&b, "  PoCSteps: %s\n", strings.Join(f.PoCSteps, " -> "))
+				}
+			}
+		}
+	}
+
+	expBlock := strings.TrimSpace(req.ExperiencePromptBlock)
+	if expBlock == "" && store != nil && projectID != "" {
+		if gID := cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)); gID != "" {
+			eng := &harnessloop.ExperienceEngine{Store: store}
+			if formatted, _, fErr := eng.FormatTopGuildExperiencePromptBlock(ctx, projectID, gID, harnessloop.DefaultExperienceTopK); fErr == nil {
+				expBlock = strings.TrimSpace(formatted)
+			}
+		}
+	}
+	if expBlock != "" {
+		b.WriteString("\n### 4. Guild Experience Rules\n")
+		b.WriteString(expBlock)
+		b.WriteString("\n")
+	}
+
+	b.WriteString("\nApply the root-cause fix strictly within AllowedFiles scope, run local verification, record completion via `ao report --done --note \"<summary>\"`, and stop for independent re-verification.")
+	return strings.TrimSpace(b.String())
+}
+
+func buildHarnessScopedRollbackFn(store *sqlite.Store, log *slog.Logger) func(ctx context.Context, req harnessloop.NodeRollbackRequest) error {
+	return func(ctx context.Context, req harnessloop.NodeRollbackRequest) error {
+		if store != nil && req.ProjectID != "" && (len(req.ProtectedBranches) == 0 && len(req.IgnoreGlobs) == 0) {
+			pol := resolveProjectStudioPolicy(ctx, store, req.ProjectID)
+			if len(req.ProtectedBranches) == 0 {
+				req.ProtectedBranches = pol.ProtectedBranches
+			}
+			if len(req.IgnoreGlobs) == 0 {
+				req.IgnoreGlobs = pol.IgnoreGlobs
+			}
+			if len(req.AutoPairSidecarExts) == 0 {
+				req.AutoPairSidecarExts = pol.AutoPairSidecarExts
+			}
+		}
+		rolledBack, err := harnessloop.RollbackScopedNodeChanges(ctx, req)
+		if err == nil && log != nil && len(rolledBack) > 0 {
+			log.Info("harness scoped quarantine rollback completed",
+				"projectId", req.ProjectID,
+				"batchId", req.BatchID,
+				"nodeId", req.NodeID,
+				"sessionId", req.SessionID,
+				"files", len(rolledBack),
+			)
+		}
+		return err
+	}
+}
+
+type policyAwareFullAutoService struct {
+	store *sqlite.Store
+	mgr   *harnessloop.FullAutoManager
+}
+
+func buildHarnessFullAutoService(store *sqlite.Store, mgr *harnessloop.FullAutoManager) controllers.HarnessFullAutoService {
+	if mgr == nil {
+		return nil
+	}
+	return &policyAwareFullAutoService{store: store, mgr: mgr}
+}
+
+func (s *policyAwareFullAutoService) Start(ctx context.Context, in harnessloop.StartFullAutoInput) (sqlitestore.HarnessFullAutoSnapshot, error) {
+	if s.store != nil && strings.TrimSpace(string(in.ProjectID)) != "" && !in.QuarantineOnStuck {
+		pol := resolveProjectStudioPolicy(ctx, s.store, in.ProjectID)
+		if strings.EqualFold(strings.TrimSpace(pol.AutonomyMode), sqlitestore.HarnessAutonomyZeroTouchDevLease) {
+			in.QuarantineOnStuck = true
+		}
+	}
+	return s.mgr.Start(ctx, in)
+}
+
+func (s *policyAwareFullAutoService) Stop(ctx context.Context, projectID domain.ProjectID) (sqlitestore.HarnessFullAutoSnapshot, error) {
+	return s.mgr.Stop(ctx, projectID)
+}
+
+func (s *policyAwareFullAutoService) GetLatest(ctx context.Context, projectID domain.ProjectID) (sqlitestore.HarnessFullAutoSnapshot, error) {
+	return s.mgr.GetLatest(ctx, projectID)
+}
+
+// =========================================================================
+// Enhancement #1: 6-Phase Studio DAG Batch Runner Service & Phase Callbacks
+// =========================================================================
+
+func buildHarnessGuildQAFn(
+	store *sqlite.Store,
+	launcher reviewcore.Launcher,
+	roChecker reviewcore.ReadOnlyChecker,
+	agentTokens *access.Registry,
+	baseURLFn func() string,
+) func(ctx context.Context, inv harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) {
+	if store == nil || launcher == nil {
+		return nil
+	}
+	return func(ctx context.Context, inv harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) {
+		provider := strings.TrimSpace(inv.ReviewerProvider)
+		model := strings.TrimSpace(inv.ReviewerModel)
+		effort := ""
+		if provider == "" || model == "" {
+			if cfg, err := store.ResolveRoleConfig(ctx, string(inv.ProjectID), string(inv.Node.SessionID), "TESTER"); err == nil {
+				provider = cmp.Or(provider, strings.TrimSpace(cfg.Provider))
+				model = cmp.Or(model, strings.TrimSpace(cfg.Model))
+				effort = strings.TrimSpace(cfg.Effort)
+			}
+		}
+		if provider == "" {
+			return harnessloop.QAResult{}, errors.New("GuildQA reviewer provider is not configured")
+		}
+		rHarness := domain.ReviewerHarness(provider)
+		if roChecker != nil {
+			if err := roChecker.CheckReadOnly(rHarness); err != nil {
+				return harnessloop.QAResult{}, err
+			}
+		}
+
+		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
+		baseRev := cmp.Or(strings.TrimSpace(inv.Node.CheckpointRevision), "HEAD")
+		diffSummary, diffFiles := buildHarnessStructuredDiffForPrompt(ctx, inv.WorkspaceRoot, baseRev, pol.IgnoreGlobs)
+		qcSpec := toReviewQualityContractSpec(inv.Contract)
+		evSpecs := make([]reviewcore.EvidenceArtifactSpec, 0, len(inv.EvidenceArtifacts))
+		for _, a := range inv.EvidenceArtifacts {
+			evSpecs = append(evSpecs, reviewcore.EvidenceArtifactSpec{
+				ID:               a.ID,
+				ACID:             a.ACID,
+				GuildID:          a.GuildID,
+				Kind:             a.Kind,
+				FilePath:         a.FilePath,
+				SHA256:           a.SHA256,
+				MIMEType:         a.MimeType,
+				MetricsJSON:      a.MetricsJSON,
+				VerifiedRevision: a.VerifiedRevision,
+			})
+		}
+
+		var daemonURL string
+		if baseURLFn != nil {
+			daemonURL = baseURLFn()
+		}
+		tokID, tokSecret := mintHarnessRoleSubmitToken(
+			agentTokens,
+			inv.ProjectID,
+			inv.Node.SessionID,
+			inv.RunID,
+			inv.Revision,
+			access.HarnessRoleQAVerifier,
+			harnessloop.ProfileStageTimeout(pol.VerificationProfile, harnessloop.WatchdogRoleQA)+5*time.Minute,
+		)
+		if tokID != "" {
+			defer func() { _, _, _ = agentTokens.Revoke(tokID) }()
+		}
+
+		launchID := uuid.NewString()
+		roundTag := launchID[:8]
+		reviewSessionID := "harness-guildqa-" + cmp.Or(string(inv.Node.SessionID), inv.Node.ID) + "-" + roundTag
+		if inv.Node.SessionID != "" {
+			now := time.Now().UTC()
+			_ = store.UpsertReview(ctx, domain.Review{
+				ID:        reviewSessionID,
+				SessionID: inv.Node.SessionID,
+				ProjectID: inv.ProjectID,
+				Harness:   domain.ReviewerHarness(provider + "-guildqa-" + roundTag),
+				CreatedAt: now,
+				UpdatedAt: now,
+			})
+		}
+
+		spec := reviewcore.LaunchSpec{
+			RunID:             inv.RunID,
+			BatchID:           cmp.Or(inv.BatchID, inv.RunID),
+			ReviewSessionID:   reviewSessionID,
+			LaunchID:          launchID,
+			WorkerID:          inv.Node.SessionID,
+			ProjectID:         inv.ProjectID,
+			Harness:           rHarness,
+			AgentConfig:       domain.AgentConfig{Model: model, Effort: effort},
+			WorkspacePath:     inv.WorkspaceRoot,
+			TargetSHA:         inv.Revision,
+			ReviewerRole:      reviewcore.ReviewerRoleQAVerifier,
+			QualityContract:   qcSpec,
+			EvidenceArtifacts: evSpecs,
+			DiffFiles:         diffFiles,
+			ProjectEnv:        buildReviewerGitAndTokenEnv(tokSecret),
+			HarnessQA: &reviewcore.HarnessQASpec{
+				SessionID:           inv.Node.SessionID,
+				RunID:               inv.RunID,
+				GuildID:             inv.Guild.GuildID,
+				VerificationProfile: pol.VerificationProfile,
+				ReviewerRole:        reviewcore.ReviewerRoleQAVerifier,
+				ExpectedRevision:    inv.Revision,
+				BaseRevision:        baseRev,
+				AllowedFiles:        inv.Node.AllowedFilesScope,
+				TaskTitle:           inv.Node.Title,
+				TaskPrompt:          inv.Node.TaskPrompt,
+				TaskSummary:         inv.Node.Title,
+				DiffSummary:         diffSummary,
+				DiffFiles:           diffFiles,
+				QualityContract:     qcSpec,
+				EvidenceArtifacts:   evSpecs,
+				DaemonURL:           daemonURL,
+				AccessToken:         tokSecret,
+			},
+		}
+		res, err := launcher.Spawn(ctx, spec)
+		if err != nil {
+			return harnessloop.QAResult{}, err
+		}
+		defer func() { _ = launcher.Destroy(context.Background(), res.HandleID) }()
+
+		return waitForReviewerTurnWithWatchdog(
+			ctx,
+			store,
+			launcher,
+			reviewSessionID,
+			res,
+			inv.WorkspaceRoot,
+			pol.VerificationProfile,
+			harnessloop.WatchdogRoleQA,
+			pol.ActiveProcessNames,
+			func(checkCtx context.Context) (harnessloop.QAResult, bool, error) {
+				conv, convErr := store.ConversationForReview(checkCtx, reviewSessionID)
+				if convErr != nil {
+					return harnessloop.QAResult{}, false, nil
+				}
+				turn, turnErr := store.LatestConversationTurn(checkCtx, conv.ID)
+				if turnErr != nil || !turn.State.Terminal() {
+					return harnessloop.QAResult{}, false, nil
+				}
+				if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+					return harnessloop.QAResult{}, false, errors.Errorf("GuildQA turn ended in state %s", turn.State)
+				}
+				snap, loadErr := store.LoadConversationSnapshot(checkCtx, conv.ID)
+				if loadErr != nil {
+					return harnessloop.QAResult{}, false, loadErr
+				}
+				var assistantText string
+				for i := len(snap.Messages) - 1; i >= 0; i-- {
+					if snap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(snap.Messages[i].Text) != "" {
+						assistantText = snap.Messages[i].Text
+						break
+					}
+				}
+				verdict, pErr := parseHarnessQAVerdict(assistantText)
+				if pErr != nil {
+					return harnessloop.QAResult{}, false, pErr
+				}
+				return verdict, true, nil
+			},
+		)
+	}
+}
+
+func buildHarnessIntegratedUATFn(store *sqlite.Store) func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
+	if store == nil {
+		return nil
+	}
+	return func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
+		realAppCmd, _ := store.GetProjectRealAppTestCommand(ctx, inv.ProjectID)
+		realAppCmd = strings.TrimSpace(realAppCmd)
+		if realAppCmd == "" {
+			return harnessloop.IntegratedUATOutput{
+				Passed:  true,
+				Summary: "Phase 4 Integrated UAT skipped (no project real_app_test_cmd configured)",
+			}, nil
+		}
+		if strings.TrimSpace(inv.WorkspaceRoot) == "" {
+			return harnessloop.IntegratedUATOutput{}, harnessloop.ErrWorktreeMissing
+		}
+		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
+		tmpDataDir, mkErr := os.MkdirTemp("", "ao-studio-uat-*")
+		if mkErr != nil {
+			return harnessloop.IntegratedUATOutput{}, fmt.Errorf("create isolated temp data dir for Integrated UAT: %w", mkErr)
+		}
+		defer os.RemoveAll(tmpDataDir)
+
+		isoEnv := make([]string, 0, len(inv.LeaseEnvVars)+3)
+		isoEnv = append(isoEnv, inv.LeaseEnvVars...)
+		isoEnv = append(isoEnv,
+			"AO_DATA_DIR="+tmpDataDir,
+			"AO_RUN_FILE="+filepath.Join(tmpDataDir, "running.json"),
+			"HARNESS_DATA_DIR="+tmpDataDir,
+		)
+		var cleanupDevVars func()
+		if proj, found, pErr := store.GetProject(ctx, string(inv.ProjectID)); pErr == nil && found && strings.TrimSpace(proj.Path) != "" {
+			cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, inv.WorkspaceRoot)
+		}
+		timeout := harnessloop.ProfileStageTimeout(cmp.Or(inv.VerificationProfile, pol.VerificationProfile), harnessloop.WatchdogRoleRealAppUAT)
+		if timeout <= 0 {
+			timeout = 5 * time.Minute
+		}
+		res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, isoEnv, timeout, nil)
+		if cleanupDevVars != nil {
+			cleanupDevVars()
+		}
+		if runErr != nil {
+			return harnessloop.IntegratedUATOutput{}, runErr
+		}
+		if !res.Passed {
+			tail := strings.TrimSpace(res.Output)
+			if len(tail) > 500 {
+				tail = tail[len(tail)-500:]
+			}
+			return harnessloop.IntegratedUATOutput{
+				Passed:  false,
+				Summary: cmp.Or(tail, "Phase 4 Integrated UAT real_app_test_cmd failed"),
+			}, nil
+		}
+		if strings.TrimSpace(inv.Revision) != "" {
+			if _, drifted, rErr := harnessloop.VerifyWorktreeRevisionWithOptions(ctx, inv.WorkspaceRoot, inv.Revision, pol.IgnoreGlobs); rErr == nil && drifted {
+				return harnessloop.IntegratedUATOutput{
+					Passed:  false,
+					Summary: "workspace revision drifted during Phase 4 Integrated UAT",
+				}, nil
+			}
+		}
+		return harnessloop.IntegratedUATOutput{
+			Passed:  true,
+			Summary: "Phase 4 Integrated UAT real_app_test_cmd passed",
+		}, nil
+	}
+}

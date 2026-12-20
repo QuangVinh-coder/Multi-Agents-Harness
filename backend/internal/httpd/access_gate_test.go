@@ -644,4 +644,53 @@ func TestAccessGatePreservesQASubmitCarveOut(t *testing.T) {
 	}); status != http.StatusForbidden || code != "GRANT_REFUSED" || reason != access.ReasonCatalog {
 		t.Fatalf("scoped qa token on non-qa-submit route = %d %q %q, want 403 GRANT_REFUSED %q", status, code, reason, access.ReasonCatalog)
 	}
+
+	// Verify SPEC_QA and RED_TEAM role tokens are strictly isolated to their own submit routes.
+	f.router.Post("/api/v1/sessions/{sessionId}/harness-review/contract-submit", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	f.router.Post("/api/v1/sessions/{sessionId}/harness-review/redteam-submit", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	for _, path := range []string{
+		"/api/v1/sessions/api-1/harness-review/contract-submit",
+		"/api/v1/sessions/api-1/harness-review/redteam-submit",
+	} {
+		if status, code, reason := f.do(gateCall{method: http.MethodPost, path: path, token: manage}); status != http.StatusForbidden || code != "GRANT_REFUSED" || reason != access.ReasonCatalog {
+			t.Fatalf("regular manage token on %s = %d %q %q, want 403 GRANT_REFUSED", path, status, code, reason)
+		}
+		if status, code, reason := f.do(gateCall{method: http.MethodPost, path: path, token: qaSecret}); status != http.StatusForbidden || code != "GRANT_REFUSED" || reason != access.ReasonCatalog {
+			t.Fatalf("QA_VERIFIER token on %s = %d %q %q, want 403 GRANT_REFUSED", path, status, code, reason)
+		}
+	}
+
+	_, specQASecret, err := f.registry.Create("spec-qa", access.Grant{
+		Level:    access.LevelOperate,
+		Projects: []string{"api"},
+		Harness:  &access.HarnessScope{SessionID: "api-1", RunID: "run-1", Revision: "rev-1", Role: access.HarnessRoleSpecQA},
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-review/contract-submit", token: specQASecret}); status != http.StatusOK {
+		t.Fatalf("SPEC_QA token on contract-submit = %d, want 200", status)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-review/qa-submit", token: specQASecret}); status != http.StatusForbidden {
+		t.Fatalf("SPEC_QA token on qa-submit = %d, want 403", status)
+	}
+
+	_, redTeamSecret, err := f.registry.Create("red-team", access.Grant{
+		Level:    access.LevelOperate,
+		Projects: []string{"api"},
+		Harness:  &access.HarnessScope{SessionID: "api-1", RunID: "run-1", Revision: "rev-1", Role: access.HarnessRoleRedTeam},
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-review/redteam-submit", token: redTeamSecret}); status != http.StatusOK {
+		t.Fatalf("RED_TEAM token on redteam-submit = %d, want 200", status)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-review/contract-submit", token: redTeamSecret}); status != http.StatusForbidden {
+		t.Fatalf("RED_TEAM token on contract-submit = %d, want 403", status)
+	}
 }

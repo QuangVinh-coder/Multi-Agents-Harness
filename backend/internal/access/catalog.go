@@ -167,6 +167,29 @@ var catalog = []Action{
 	{ID: "harness.full-auto.start", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.full-auto.start-selected", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start-selected", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.full-auto.stop", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/stop", Project: ProjectParam, Key: "projectId"},
+
+	{ID: "harness.policy.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-policy", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.policy.set", Level: LevelManage, Method: http.MethodPut, Path: "/api/v1/projects/{projectId}/harness-policy", Project: ProjectParam, Key: "projectId"},
+	everyProject("harness.guild.list", LevelRead, http.MethodGet, "/api/v1/harness/guilds"),
+	everyProject("harness.guild.upsert", LevelManage, http.MethodPut, "/api/v1/harness/guilds"),
+	{ID: "harness.project-guild.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-guilds", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.project-guild.upsert", Level: LevelManage, Method: http.MethodPut, Path: "/api/v1/projects/{projectId}/harness-guilds", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.contract.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-contracts", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.contract.upsert", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-contracts", Project: ProjectParam, Key: "projectId"},
+	onSession("harness.session-contract.get", LevelRead, http.MethodGet, "/harness-contract"),
+	{ID: "harness.dag.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-dag", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.dag.upsert", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-dag", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.dag.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.dag.run", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}/run", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.dag.run.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}/run", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.project-evidence.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-evidence", Project: ProjectParam, Key: "projectId"},
+	onSession("harness.evidence.list", LevelRead, http.MethodGet, "/harness-evidence"),
+	onSession("harness.evidence.register", LevelOperate, http.MethodPost, "/harness-evidence"),
+	{ID: "harness.lease.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-leases", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.experience.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-experience", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.experience.by-guild", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-experience/{guildId}", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.experience.upsert", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-experience", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.experience.seed", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-experience/seed", Project: ProjectParam, Key: "projectId"},
 }
 
 // Catalog returns every action a grant can reach, in catalog order.
@@ -190,4 +213,26 @@ func ActionForRoute(method, pattern string) (Action, bool) {
 		}
 	}
 	return Action{}, false
+}
+
+// HarnessReviewerActionForRoute resolves the single submit action permitted for
+// a role-scoped Harness reviewer token (SPEC_QA, QA_VERIFIER, RED_TEAM). These
+// routes stay outside the general agent token catalog so ordinary operate/manage
+// tokens cannot forge reviewer verdicts.
+func HarnessReviewerActionForRoute(method, pattern string, scope *HarnessScope) (Action, bool) {
+	if scope == nil || method != http.MethodPost {
+		return Action{}, false
+	}
+	actionID, allowedPattern, ok := scope.AllowedSubmitTarget()
+	if !ok || pattern != allowedPattern {
+		return Action{}, false
+	}
+	return Action{
+		ID:      actionID,
+		Level:   LevelOperate,
+		Method:  http.MethodPost,
+		Path:    allowedPattern,
+		Project: ProjectSession,
+		Key:     "sessionId",
+	}, true
 }

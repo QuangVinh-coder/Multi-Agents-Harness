@@ -3,19 +3,34 @@ import { ChevronDown, Clock, Play, Zap } from "@/components/app-icons";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
 	effectiveReviewStage,
+	summarizeDagDependencyQueue,
+	summarizeHardwareMutexLeases,
+	summarizeStudioDagPhases,
 	useHarnessFullAuto,
 	useHarnessFullAutoMutations,
 	useHarnessGrants,
+	useHarnessResourceLeases,
 	useHarnessReviews,
 	useHarnessRoleConfigs,
+	useHarnessStudioDagSnapshot,
+	useRunHarnessStudioDag,
 	type HarnessFullAutoRun,
 	type HarnessRoleConfig,
 } from "../lib/harness-grant-api";
 import { isOrchestratorSession, sessionIsActive } from "../types/workspace";
+import {
+	HarnessStudioDagPopoverSection,
+	HarnessStudioDagToolbar,
+	HarnessStudioToolbarBadges,
+	QUARANTINED_BADGE_CLASSES,
+	StudioQuarantinedBadge,
+} from "./HarnessStudioDagRunControls";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover";
 import { Switch } from "./ui/switch";
+
+export { HarnessStudioDagToolbar, QUARANTINED_BADGE_CLASSES, StudioQuarantinedBadge };
 
 const DEFAULT_TIMED_HOURS = 8;
 
@@ -23,6 +38,7 @@ const ROLE_SLOTS = [
 	{ key: "ORCHESTRATOR", label: "Orchestrator" },
 	{ key: "EXECUTOR", label: "Executor" },
 	{ key: "QA", altKey: "TESTER", label: "QA" },
+	{ key: "RED_TEAM", label: "Red-Team" },
 	{ key: "CTO", label: "CTO" },
 ] as const;
 
@@ -64,7 +80,10 @@ function resolveRoleSummary(
 		}
 	}
 
-	return ROLE_SLOTS.map((slot) => {
+	return ROLE_SLOTS.filter((slot) => {
+		if (slot.key !== "RED_TEAM") return true;
+		return Boolean(runSummary?.RED_TEAM || byRole.has("RED_TEAM"));
+	}).map((slot) => {
 		const fromRun =
 			runSummary?.[slot.key] ??
 			("altKey" in slot && slot.altKey ? runSummary?.[slot.altKey] : undefined);
@@ -95,6 +114,9 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 	const roleConfigsQuery = useHarnessRoleConfigs({ enabled: Boolean(projectId) });
 	const workspaceQuery = useWorkspaceQuery({ enabled: Boolean(projectId) });
 	const grantsQuery = useHarnessGrants(Boolean(projectId));
+	const dagSnapshotQuery = useHarnessStudioDagSnapshot(projectId, Boolean(projectId));
+	const leasesQuery = useHarnessResourceLeases(projectId, Boolean(projectId));
+	const runDag = useRunHarnessStudioDag(projectId);
 
 	const projectSessions = useMemo(() => {
 		const project = (workspaceQuery.data ?? []).find((ws) => ws.id === projectId);
@@ -105,12 +127,18 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 		const grants = grantsQuery.data;
 		if (!grants) return [];
 		return projectSessions.filter((session) => {
-			if (isOrchestratorSession(session) || !sessionIsActive(session) || session.kanbanColumn === "archive") {
+			if (
+				isOrchestratorSession(session) ||
+				!sessionIsActive(session) ||
+				session.kanbanColumn === "archive"
+			) {
 				return false;
 			}
 			const grant = grants.get(session.id);
 			if (!grant) return false;
-			return grant.approvalStatus === "APPROVED_WAITING_RUN" || grant.approvalStatus === "RUNNING";
+			return (
+				grant.approvalStatus === "APPROVED_WAITING_RUN" || grant.approvalStatus === "RUNNING"
+			);
 		});
 	}, [projectSessions, grantsQuery.data]);
 
@@ -128,7 +156,11 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 			grantApprovedWorkers.filter((session) => {
 				const review = harnessReviews.get(session.id);
 				const stage = effectiveReviewStage(review?.state);
-				return stage !== "QA_PASS" && review?.state?.reviewStatus !== "QA_PASS" && !review?.state?.escalationLocked;
+				return (
+					stage !== "QA_PASS" &&
+					review?.state?.reviewStatus !== "QA_PASS" &&
+					!review?.state?.escalationLocked
+				);
 			}),
 		[grantApprovedWorkers, harnessReviews],
 	);
@@ -149,13 +181,54 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 	const effectiveSelectedSessionIds = useMemo(() => {
 		if (selectedSessionIds.length === 0) return [];
 		const eligibleIds = new Set(eligibleIntegrationSessions.map((session) => session.id));
-		return selectedSessionIds.filter((id) => eligibleIds.has(id) && id !== selectedIntegrationId);
+		return selectedSessionIds.filter(
+			(id) => eligibleIds.has(id) && id !== selectedIntegrationId,
+		);
 	}, [eligibleIntegrationSessions, selectedSessionIds, selectedIntegrationId]);
 
 	const run = fullAutoQuery.data?.run ?? null;
 	const active = isBatchActive(run);
 	const stopping = run?.status === "STOPPING" || stop.isPending;
 	const hasDeadline = Boolean(active && run?.mode === "timed" && run?.deadlineAt);
+
+	const dagNodes = dagSnapshotQuery.data?.nodes ?? [];
+	const leases =
+		(leasesQuery.data && leasesQuery.data.length > 0
+			? leasesQuery.data
+			: dagSnapshotQuery.data?.leases) ?? [];
+	const resolvedBatchId =
+		dagSnapshotQuery.data?.batchId?.trim() || dagNodes[0]?.batchId?.trim() || "latest";
+	const hasRunningDagNode = dagNodes.some((node) => node.status === "RUNNING");
+	const quarantinedNodes = useMemo(
+		() => dagNodes.filter((node) => node.status === "QUARANTINED"),
+		[dagNodes],
+	);
+	const dagQueue = useMemo(
+		() => summarizeDagDependencyQueue(dagNodes, leases, projectSessions),
+		[dagNodes, leases, projectSessions],
+	);
+	const dagPhases = useMemo(
+		() => summarizeStudioDagPhases(dagNodes, dagSnapshotQuery.data?.currentPhase),
+		[dagNodes, dagSnapshotQuery.data?.currentPhase],
+	);
+	const hardwareLeases = useMemo(
+		() => summarizeHardwareMutexLeases(leases, nowMs),
+		[leases, nowMs],
+	);
+	const activeDagPhase = useMemo(
+		() =>
+			dagPhases.find((p) => p.state === "BLOCKED") ??
+			dagPhases.find((p) => p.state === "RUNNING") ??
+			dagPhases.find((p) => p.state === "QUARANTINED") ??
+			(dagNodes.length > 0
+				? (dagPhases.find((p) => p.state === "PENDING") ?? dagPhases.at(-1))
+				: undefined),
+		[dagNodes.length, dagPhases],
+	);
+	const heldLeases = useMemo(
+		() => hardwareLeases.filter((pill) => pill.held),
+		[hardwareLeases],
+	);
 
 	const runIntegrationLabel = useMemo(() => {
 		const id = run?.integrationSessionId?.trim();
@@ -230,6 +303,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 			: stop.error instanceof Error
 				? stop.error.message
 				: null;
+	const dagRunError = runDag.error instanceof Error ? runDag.error.message : null;
 
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
@@ -250,6 +324,11 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 					disabled={start.isPending || stopping}
 					onCheckedChange={handleToggleSwitch}
 				/>
+				<HarnessStudioToolbarBadges
+					activeDagPhase={activeDagPhase}
+					quarantinedNodes={quarantinedNodes}
+					heldLeases={heldLeases}
+				/>
 				{active && run ? (
 					<>
 						<span className="font-medium tabular-nums" data-testid="harness-full-auto-progress">
@@ -260,7 +339,9 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 								Đang dừng
 							</span>
 						) : null}
-						{run.blockedCount > 0 ? <span className="text-warning">{run.blockedCount} bị chặn</span> : null}
+						{run.blockedCount > 0 ? (
+							<span className="text-warning">{run.blockedCount} bị chặn</span>
+						) : null}
 						{remainingText ? (
 							<span
 								className="inline-flex items-center gap-1 text-muted-foreground tabular-nums"
@@ -294,28 +375,73 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 					</Button>
 				</PopoverTrigger>
 			</div>
-			<PopoverContent align="end" className="w-80 p-3" data-testid="harness-full-auto-popover">
+			<PopoverContent align="end" className="w-96 p-3" data-testid="harness-full-auto-popover">
 				<div className="flex flex-col gap-2.5">
-					<div className="text-xs font-medium text-foreground">Chế độ Full Auto</div>
+					<div className="text-xs font-medium text-foreground">
+						Chế độ Full Auto &amp; Studio DAG
+					</div>
+
+					<HarnessStudioDagPopoverSection
+						hasRunningDagNode={hasRunningDagNode}
+						dagPhases={dagPhases}
+						hardwareLeases={hardwareLeases}
+						dagQueue={dagQueue}
+						runDagPending={runDag.isPending}
+						dagRunError={dagRunError}
+						onRunDag={() =>
+							runDag.mutate({
+								projectId,
+								batchId: resolvedBatchId,
+							})
+						}
+					/>
+
 					{eligibleIntegrationSessions.length > 0 && (
 						<fieldset disabled={start.isPending} className="min-w-0 space-y-1">
-							<legend className="text-xs font-medium text-muted-foreground">Task trong lượt này</legend>
+							<legend className="text-xs font-medium text-muted-foreground">
+								Task trong lượt này
+							</legend>
 							<div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-								<span>{effectiveSelectedSessionIds.length ? `Đã chọn ${effectiveSelectedSessionIds.length} task` : "Toàn bộ task đủ điều kiện"}</span>
+								<span>
+									{effectiveSelectedSessionIds.length
+										? `Đã chọn ${effectiveSelectedSessionIds.length} task`
+										: "Toàn bộ task đủ điều kiện"}
+								</span>
 								{effectiveSelectedSessionIds.length > 0 && (
-									<button type="button" className="text-primary" onClick={() => setSelectedSessionIds([])}>Bỏ chọn</button>
+									<Button
+										type="button"
+										variant="link"
+										size="xs"
+										className="h-auto px-0 text-xs"
+										onClick={() => setSelectedSessionIds([])}
+									>
+										Bỏ chọn
+									</Button>
 								)}
 							</div>
 							<div className="max-h-28 space-y-1 overflow-y-auto">
-								{eligibleIntegrationSessions.filter((session) => session.id !== selectedIntegrationId).map((session) => (
-										<label key={session.id} className="flex items-center gap-2 text-xs text-foreground">
-										<input type="checkbox" checked={effectiveSelectedSessionIds.includes(session.id)} onChange={(event) => {
-											const checked = event.target.checked;
-											setSelectedSessionIds((ids) => checked ? [...ids.filter((id) => id !== session.id), session.id] : ids.filter((id) => id !== session.id));
-										}} />
-										<span className="truncate">{session.title?.trim() || session.id}</span>
-									</label>
-								))}
+								{eligibleIntegrationSessions
+									.filter((session) => session.id !== selectedIntegrationId)
+									.map((session) => (
+										<label
+											key={session.id}
+											className="flex items-center gap-2 text-xs text-foreground"
+										>
+											<input
+												type="checkbox"
+												checked={effectiveSelectedSessionIds.includes(session.id)}
+												onChange={(event) => {
+													const checked = event.target.checked;
+													setSelectedSessionIds((ids) =>
+														checked
+															? [...ids.filter((id) => id !== session.id), session.id]
+															: ids.filter((id) => id !== session.id),
+													);
+												}}
+											/>
+											<span className="truncate">{session.title?.trim() || session.id}</span>
+										</label>
+									))}
 							</div>
 						</fieldset>
 					)}
@@ -337,7 +463,11 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 						>
 							<option value="">Không chọn</option>
 							{eligibleIntegrationSessions.map((session) => (
-									<option key={session.id} value={session.id} disabled={effectiveSelectedSessionIds.includes(session.id)}>
+								<option
+									key={session.id}
+									value={session.id}
+									disabled={effectiveSelectedSessionIds.includes(session.id)}
+								>
 									{session.title?.trim() || session.id}
 								</option>
 							))}

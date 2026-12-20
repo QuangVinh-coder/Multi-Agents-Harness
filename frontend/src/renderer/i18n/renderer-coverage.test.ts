@@ -63,8 +63,15 @@ const approvedLiterals: Record<string, readonly string[]> = {
 // hardcoded chrome elsewhere in the renderer still fails this test.
 const deferredLocalizationFiles = new Set([
 	"components/HarnessFullAutoButton.tsx",
+	"components/HarnessStudioDagRunControls.tsx",
 	"components/HarnessGrantPanel.tsx",
+	"components/HarnessReviewSection.tsx",
+	"components/HarnessStudioContractSection.tsx",
+	"components/HarnessStudioEvidenceSection.tsx",
 	"components/settings/HarnessRoleRoutingSection.tsx",
+	"components/settings/HarnessExperienceMemoryDrawer.tsx",
+	"components/settings/HarnessRoutingEntryRow.tsx",
+	"components/settings/HarnessStudioGuildsSection.tsx",
 	"components/SessionInterfaceSwitch.tsx",
 	"components/chat/ActivityRun.tsx",
 	"components/chat/ChatComposer.tsx",

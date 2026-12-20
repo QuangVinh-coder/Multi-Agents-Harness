@@ -786,3 +786,266 @@ func TestBuildHarnessMergeBranchesFn_PostMergeFailureRecovery(t *testing.T) {
 	}
 	runGitMergeTest(t, wtInt, "merge-base", "--is-ancestor", shaA, "HEAD")
 }
+
+func TestHarnessMergeResolution_StudioConflictsFix11(t *testing.T) {
+	t.Run("AA_add_add_text_conflict_and_companion_meta_sidecar", func(t *testing.T) {
+		repo, _ := initTestGitWorktree(t)
+		write := func(rel, val string) {
+			t.Helper()
+			full := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(val), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("README.md", "studio base\n")
+		runGitMergeTest(t, repo, "add", "README.md")
+		runGitMergeTest(t, repo, "commit", "-m", "base")
+		runGitMergeTest(t, repo, "branch", "feat-b")
+
+		// Branch A adds Assets/Scripts/Combat.cs + Combat.cs.meta
+		write("Assets/Scripts/Combat.cs", "public class Combat { public int DamageA = 10; }\n")
+		write("Assets/Scripts/Combat.cs.meta", "fileFormatVersion: 2\nguid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+		runGitMergeTest(t, repo, "add", "Assets/Scripts/Combat.cs", "Assets/Scripts/Combat.cs.meta")
+		runGitMergeTest(t, repo, "commit", "-m", "add Combat A")
+		targetSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+		// Branch B independently adds Assets/Scripts/Combat.cs + Combat.cs.meta -> AA conflict!
+		runGitMergeTest(t, repo, "switch", "feat-b")
+		write("Assets/Scripts/Combat.cs", "public class Combat { public int DamageB = 20; }\n")
+		write("Assets/Scripts/Combat.cs.meta", "fileFormatVersion: 2\nguid: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n")
+		runGitMergeTest(t, repo, "add", "Assets/Scripts/Combat.cs", "Assets/Scripts/Combat.cs.meta")
+		runGitMergeTest(t, repo, "commit", "-m", "add Combat B")
+		sourceSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+		runGitMergeTest(t, repo, "switch", "-")
+		if out, err := exec.Command("git", "-C", repo, "merge", "--no-edit", sourceSHA).CombinedOutput(); err == nil || !strings.Contains(string(out), "CONFLICT (add/add)") {
+			t.Fatalf("expected AA conflict, got err=%v out=%s", err, string(out))
+		}
+
+		// Notice Grant Scope names only Assets/Scripts/Combat.cs; companion .meta must be auto-accepted!
+		remaining := 2
+		safe, err := resolveHarnessMergeConflict(context.Background(), harnessMergeResolution{
+			request: harnessloop.InitialExecRequest{
+				WorktreePath: repo,
+				Scope:        "Assets/Scripts/Combat.cs",
+			},
+			runExecutor: func(_ context.Context, req harnessloop.InitialExecRequest) error {
+				write("Assets/Scripts/Combat.cs", "public class Combat { public int DamageA = 10; public int DamageB = 20; }\n")
+				write("Assets/Scripts/Combat.cs.meta", "fileFormatVersion: 2\nguid: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+				return nil
+			},
+		}, sourceSHA, &remaining)
+		if err != nil || !safe || remaining != 1 {
+			t.Fatalf("expected AA + companion .meta resolution to succeed in 1 attempt: safe=%v remaining=%d err=%v", safe, remaining, err)
+		}
+		if got := runGitMergeTest(t, repo, "show", "-s", "--format=%P", "HEAD"); got != targetSHA+" "+sourceSHA {
+			t.Fatalf("expected merge parents %s %s, got %s", targetSHA, sourceSHA, got)
+		}
+		if got := runGitMergeTest(t, repo, "status", "--porcelain"); got != "" {
+			t.Fatalf("expected clean worktree after AA commit, got %q", got)
+		}
+	})
+
+	t.Run("tracked_companion_meta_updated_alongside_conflicted_asset", func(t *testing.T) {
+		repo, _ := initTestGitWorktree(t)
+		write := func(rel, val string) {
+			t.Helper()
+			full := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(val), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("Assets/Scripts/Hero.cs", "class Hero { int v = 0; }\n")
+		write("Assets/Scripts/Hero.cs.meta", "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\n")
+		runGitMergeTest(t, repo, "add", ".")
+		runGitMergeTest(t, repo, "commit", "-m", "base hero")
+		runGitMergeTest(t, repo, "branch", "feat-b")
+
+		write("Assets/Scripts/Hero.cs", "class Hero { int v = 1; }\n")
+		runGitMergeTest(t, repo, "commit", "-am", "hero v1")
+
+		runGitMergeTest(t, repo, "switch", "feat-b")
+		write("Assets/Scripts/Hero.cs", "class Hero { int v = 2; }\n")
+		runGitMergeTest(t, repo, "commit", "-am", "hero v2")
+		sourceSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+		runGitMergeTest(t, repo, "switch", "-")
+		if out, err := exec.Command("git", "-C", repo, "merge", "--no-edit", sourceSHA).CombinedOutput(); err == nil || !strings.Contains(string(out), "CONFLICT") {
+			t.Fatalf("expected UU conflict, got err=%v out=%s", err, string(out))
+		}
+
+		// Hero.cs is UU conflicted, Hero.cs.meta is tracked & NOT conflicted, but Executor updates Hero.cs.meta too.
+		remaining := 2
+		safe, err := resolveHarnessMergeConflict(context.Background(), harnessMergeResolution{
+			request: harnessloop.InitialExecRequest{
+				WorktreePath: repo,
+				Scope:        "Assets/Scripts/Hero.cs",
+			},
+			runExecutor: func(_ context.Context, _ harnessloop.InitialExecRequest) error {
+				write("Assets/Scripts/Hero.cs", "class Hero { int v = 12; }\n")
+				write("Assets/Scripts/Hero.cs.meta", "fileFormatVersion: 2\nguid: 11111111111111111111111111111111\nexecutionOrder: 5\n")
+				return nil
+			},
+		}, sourceSHA, &remaining)
+		if err != nil || !safe {
+			t.Fatalf("expected companion .meta update to succeed: safe=%v err=%v", safe, err)
+		}
+		if got := runGitMergeTest(t, repo, "show", "HEAD:Assets/Scripts/Hero.cs.meta"); !strings.Contains(got, "executionOrder: 5") {
+			t.Fatalf("expected updated companion .meta committed, got %q", got)
+		}
+	})
+
+	t.Run("UnityYAMLMerge_premerges_prefab_and_scene_without_executor_turn", func(t *testing.T) {
+		toolDir := t.TempDir()
+		fakeSrc := filepath.Join(toolDir, "fake_unity_yaml_merge.go")
+		fakeBin := filepath.Join(toolDir, "UnityYAMLMerge.exe")
+		src := `package main
+import (
+	"os"
+	"strings"
+)
+func main() {
+	if len(os.Args) != 7 || os.Args[1] != "merge" || os.Args[2] != "-p" {
+		os.Exit(2)
+	}
+	theirs, err1 := os.ReadFile(os.Args[4])
+	ours, err2 := os.ReadFile(os.Args[5])
+	if err1 != nil || err2 != nil {
+		os.Exit(3)
+	}
+	merged := "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n" + strings.TrimSpace(string(ours)) + "\n" + strings.TrimSpace(string(theirs)) + "\n"
+	if err := os.WriteFile(os.Args[6], []byte(merged), 0o644); err != nil {
+		os.Exit(4)
+	}
+}
+`
+		if err := os.WriteFile(fakeSrc, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("go", "build", "-o", fakeBin, fakeSrc).CombinedOutput(); err != nil {
+			t.Fatalf("build fake UnityYAMLMerge: %v\n%s", err, string(out))
+		}
+
+		repo, _ := initTestGitWorktree(t)
+		write := func(rel, val string) {
+			t.Helper()
+			full := filepath.Join(repo, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(val), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("Assets/Prefabs/Boss.prefab", "%YAML 1.1\nm_Health: 100\n")
+		runGitMergeTest(t, repo, "add", ".")
+		runGitMergeTest(t, repo, "commit", "-m", "base prefab")
+		runGitMergeTest(t, repo, "branch", "feat-b")
+
+		write("Assets/Prefabs/Boss.prefab", "%YAML 1.1\nm_Health: 250\n")
+		runGitMergeTest(t, repo, "commit", "-am", "ours health")
+		targetSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+		runGitMergeTest(t, repo, "switch", "feat-b")
+		write("Assets/Prefabs/Boss.prefab", "%YAML 1.1\nm_Speed: 12\n")
+		runGitMergeTest(t, repo, "commit", "-am", "theirs speed")
+		sourceSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+		runGitMergeTest(t, repo, "switch", "-")
+		if out, err := exec.Command("git", "-C", repo, "merge", "--no-edit", sourceSHA).CombinedOutput(); err == nil || !strings.Contains(string(out), "CONFLICT") {
+			t.Fatalf("expected prefab conflict, got err=%v out=%s", err, string(out))
+		}
+
+		executorCalls := 0
+		remaining := 2
+		safe, err := resolveHarnessMergeConflict(context.Background(), harnessMergeResolution{
+			request: harnessloop.InitialExecRequest{
+				WorktreePath: repo,
+				Scope:        "Assets/Prefabs/**",
+			},
+			unityYAMLMergePath: fakeBin,
+			runExecutor: func(_ context.Context, _ harnessloop.InitialExecRequest) error {
+				executorCalls++
+				return nil
+			},
+		}, sourceSHA, &remaining)
+		if err != nil || !safe {
+			t.Fatalf("expected UnityYAMLMerge resolution to succeed: safe=%v err=%v", safe, err)
+		}
+		if executorCalls != 0 || remaining != 2 {
+			t.Fatalf("expected 0 Executor calls when UnityYAMLMerge resolves cleanly, got calls=%d remaining=%d", executorCalls, remaining)
+		}
+		if got := runGitMergeTest(t, repo, "show", "-s", "--format=%P", "HEAD"); got != targetSHA+" "+sourceSHA {
+			t.Fatalf("expected merge parents %s %s, got %s", targetSHA, sourceSHA, got)
+		}
+		mergedContent := runGitMergeTest(t, repo, "show", "HEAD:Assets/Prefabs/Boss.prefab")
+		if !strings.Contains(mergedContent, "m_Health: 250") || !strings.Contains(mergedContent, "m_Speed: 12") {
+			t.Fatalf("expected merged prefab properties, got %q", mergedContent)
+		}
+	})
+
+	t.Run("binary_blend_and_fbx_fail_closed_preserving_data", func(t *testing.T) {
+		for _, asset := range []string{"ArtSource/Hero.blend", "Assets/Art/Hero.fbx"} {
+			repo, _ := initTestGitWorktree(t)
+			writeBytes := func(rel string, val []byte) {
+				t.Helper()
+				full := filepath.Join(repo, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, val, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeBytes(asset, []byte("BLENDER-v502\x00base-mesh"))
+			runGitMergeTest(t, repo, "add", ".")
+			runGitMergeTest(t, repo, "commit", "-m", "base binary")
+			runGitMergeTest(t, repo, "branch", "feat-b")
+
+			oursPayload := []byte("BLENDER-v502\x00ours-sculpt-v1")
+			writeBytes(asset, oursPayload)
+			runGitMergeTest(t, repo, "commit", "-am", "ours binary")
+			preMergeSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+			runGitMergeTest(t, repo, "switch", "feat-b")
+			theirsPayload := []byte("BLENDER-v502\x00theirs-rig-v2")
+			writeBytes(asset, theirsPayload)
+			runGitMergeTest(t, repo, "commit", "-am", "theirs binary")
+			sourceSHA := runGitMergeTest(t, repo, "rev-parse", "HEAD")
+
+			runGitMergeTest(t, repo, "switch", "-")
+			_ = exec.Command("git", "-C", repo, "merge", "--no-edit", sourceSHA).Run()
+
+			executorCalled := false
+			remaining := 2
+			safe, err := resolveHarnessMergeConflict(context.Background(), harnessMergeResolution{
+				request: harnessloop.InitialExecRequest{
+					WorktreePath: repo,
+					Scope:        "**",
+				},
+				runExecutor: func(_ context.Context, _ harnessloop.InitialExecRequest) error {
+					executorCalled = true
+					return nil
+				},
+			}, sourceSHA, &remaining)
+			if err == nil || !strings.Contains(err.Error(), "binary asset conflict") || !safe || executorCalled || remaining != 2 {
+				t.Fatalf("%s: expected fail-closed abortSafe=true 0 executor calls, got safe=%v executorCalled=%v remaining=%d err=%v", asset, safe, executorCalled, remaining, err)
+			}
+			// Verify abort leaves ours intact and feat-b commit intact (zero data loss).
+			runGitMergeTest(t, repo, "merge", "--abort")
+			if gotHEAD := runGitMergeTest(t, repo, "rev-parse", "HEAD"); gotHEAD != preMergeSHA {
+				t.Fatalf("%s: expected HEAD=%s after abort, got %s", asset, preMergeSHA, gotHEAD)
+			}
+			gotOurs, rErr := os.ReadFile(filepath.Join(repo, filepath.FromSlash(asset)))
+			if rErr != nil || string(gotOurs) != string(oursPayload) {
+				t.Fatalf("%s: ours binary data corrupted: err=%v", asset, rErr)
+			}
+		}
+	})
+}

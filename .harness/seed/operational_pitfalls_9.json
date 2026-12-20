@@ -1,0 +1,110 @@
+[
+  {
+    "id": "exp-seed-01-win-ps51-shell-syntax",
+    "guildId": "guild.pipeline_tooling",
+    "defectFingerprint": "win-ps51-bash-chaining-and-posix-flags",
+    "severity": "MAJOR",
+    "symptom": "Shell invocations fail with ParserError or InvalidArgument on Windows PowerShell 5.1 when chaining commands with && or || or passing POSIX flags (rm -rf, head -n, grep).",
+    "rootCause": "The Windows host shell runs PowerShell 5.1 (not pwsh 7+ or bash), which rejects &&/|| statement separators and does not implement POSIX utility flags.",
+    "guardrailRule": "Never use &&, ||, or POSIX flags (rm -rf, head -n, grep) in Windows PowerShell 5.1 shell calls; chain statements with ; and explicitly inspect $LASTEXITCODE.",
+    "reproCheck": "Scan automation scripts and shell commands on Windows for &&, ||, rm -rf, head -n, or raw grep invocations under PowerShell 5.1.",
+    "promotedGateCmd": "powershell -NoProfile -Command \"if (Select-String -Path 'scripts/*.ps1' -Pattern '&&|\\|\\||rm -rf' -Quiet) { exit 1 }\"",
+    "status": "PROMOTED"
+  },
+  {
+    "id": "exp-seed-02-codex-turn1-full-access",
+    "guildId": "guild.pipeline_tooling",
+    "defectFingerprint": "codex-mid-thread-permission-upgrade-named-pipe-0x80070005",
+    "severity": "CRITICAL",
+    "symptom": "Codex execution thread fails to connect to the Unity Named Pipe bridge with Access Denied (0x80070005) when Full access is toggled mid-thread.",
+    "rootCause": "Codex mints its OS sandbox process token on Turn 1 launch; toggling Full access mid-thread fails to upgrade the sandbox token for Named Pipe IPC handles.",
+    "guardrailRule": "Always launch Codex specialist execution threads with Full access (bypass-permissions) enabled from Turn 1 while keeping SPEC_QA, QA_VERIFIER, RED_TEAM, and CTO reviewer sessions clamped to read-only.",
+    "reproCheck": "Verify non-reviewer Codex execution sessions launch with Turn 1 Full access (bypass-permissions) and Named Pipe loopback probes succeed without 0x80070005.",
+    "promotedGateCmd": "go test -count=1 ./internal/session_manager -run TestSpawnPermission",
+    "status": "PROMOTED"
+  },
+  {
+    "id": "exp-seed-03-defender-amsi-python-db-runners",
+    "guildId": "guild.netcode_backend",
+    "defectFingerprint": "win-defender-amsi-2147749462-ps-docker-pg-creds",
+    "severity": "CRITICAL",
+    "symptom": "PowerShell scripts handling Docker or PostgreSQL credentials fail immediately with Windows Defender AMSI error code 2147749462.",
+    "rootCause": "Windows Defender AMSI script heuristics trigger false positives on dynamic Docker/PostgreSQL credential strings and socket/CLI invocations inside PowerShell.",
+    "guardrailRule": "Always write PostgreSQL, Docker, wire-protocol, and SERIALIZABLE 16-thread ACID race verification runners in Python 3.12+ (via uv) instead of PowerShell, and never alter or disable Windows Defender settings.",
+    "reproCheck": "Verify all Docker/PostgreSQL and SERIALIZABLE concurrency verification harnesses run via Python (uv run python ...) with zero PowerShell credential wrappers.",
+    "promotedGateCmd": "",
+    "status": "ACTIVE"
+  },
+  {
+    "id": "exp-seed-04-unity6-urp-srp-batcher-not-initialized",
+    "guildId": "guild.vfx_rendering",
+    "defectFingerprint": "unity6-urp17-srp-batcher-code1-async-compile",
+    "severity": "CRITICAL",
+    "symptom": "ShaderUtil.GetSRPBatcherCompatibilityCode(shader, 0) returns code = 1 ('Not initialized ()') immediately after AssetDatabase.ImportAsset(..., ForceUpdate) even on valid UnityPerMaterial layouts.",
+    "rootCause": "Calling Material.SetPass() alone while ShaderUtil.allowAsyncCompilation == true does not initialize URP 17.0.4 RenderGraph shader pass variants before querying SRP Batcher compatibility.",
+    "guardrailRule": "Temporarily disable ShaderUtil.allowAsyncCompilation inside a try/finally block, render a real offscreen URP Camera.Render() primer draw first, and log both GetSRPBatcherCompatibilityCode and GetSRPBatcherCompatibilityIssueReason.",
+    "reproCheck": "Invoke unity_compile_shader and verify offscreen URP Camera.Render() primer runs with allowAsyncCompilation restored and SRP Batcher code == 0.",
+    "promotedGateCmd": "node verify.mjs",
+    "status": "PROMOTED"
+  },
+  {
+    "id": "exp-seed-05-unity6-headless-editor-techart-quirks",
+    "guildId": "guild.3d_techart",
+    "defectFingerprint": "unity6-batchmode-nullcoalesce-tmp-editmode-render-fishnet",
+    "severity": "MAJOR",
+    "symptom": "Unity 6 -batchmode/EditMode scene builders exhibit null-reference lifetime bugs, missing OS TMP font atlases, stale T-pose/unsimulated particles in single-frame captures, or recreated Assets/DefaultPrefabObjects.asset.",
+    "rootCause": "C# ?? bypasses UnityEngine.Object overloaded null checks; TMP CreateFontAsset(Font) fails on OS system fonts in headless runs; EditMode Camera.Render() does not auto-evaluate SkinnedMeshRenderer BlendShapes/poses or ParticleSystem.Simulate(); FishNet recreates DefaultPrefabObjects.asset if its location bootstrap is removed.",
+    "guardrailRule": "Use NewSceneMode.Single in -batchmode builders; never use ?? or ?. on UnityEngine.Object; create OS TMP fonts via TMP_FontAsset.CreateFontAsset(\"Segoe UI\", \"Regular\", 90) (DynamicOS); explicitly refresh SkinnedMeshRenderer BlendShapes/poses and ParticleSystem.Simulate() before single-frame EditMode Camera.Render(); preserve FishNetPrefabCollectionLocationBootstrap.cs.",
+    "reproCheck": "Inspect C# TechArt/Editor scripts for UnityEngine.Object ?? usage, verify explicit pose/particle evaluation prior to EditMode Camera.Render(), and confirm Assets/DefaultPrefabObjects.asset is absent.",
+    "promotedGateCmd": "",
+    "status": "ACTIVE"
+  },
+  {
+    "id": "exp-seed-06-blender-unity-fbx-normals-rig-lod",
+    "guildId": "guild.rig_anim",
+    "defectFingerprint": "blender-cli-fbx-custom-split-normals-shapekeys-grip-lodgroup",
+    "severity": "CRITICAL",
+    "symptom": "Imported character FBX assets suffer broken anime facial/collar shading seams, distorted BlendShape normals, curled rest-pose fingers offsetting weapon sockets, or fragmented per-part LOD popping.",
+    "rootCause": "Running Blender without --factory-startup leaks user prefs; Unity recalculating normals strips authored Custom Split Normals across unwelded multi-part seams and Shape Keys; non-zero bind finger curl corrupts grip socket alignment; multiple child LODGroups desynchronize transition thresholds.",
+    "guardrailRule": "Always invoke Blender CLI (4.5.4 LTS / 5.2.6 LTS) with -b --factory-startup -Y; preserve Custom Split Normals and Shape Keys in Unity (ModelImporter.normalImportMode = 0 / Import, blendShapeNormalImportMode = 2 / Import); keep rest-pose finger grip curl bones at 0 degrees; govern multi-part character meshes with exactly one root LODGroup.",
+    "reproCheck": "Verify Blender worker CLI uses -b --factory-startup -Y, ModelImporter preserves normalImportMode == 0 and blendShapeNormalImportMode == 2, rest-pose finger grip curl == 0 deg, and character root holds a single LODGroup.",
+    "promotedGateCmd": "uv run pytest -v",
+    "status": "PROMOTED"
+  },
+  {
+    "id": "exp-seed-07-rtx3050-vram-focus-fps-throttle",
+    "guildId": "guild.qa_perf_redteam",
+    "defectFingerprint": "win-rtx3050-4gib-vram-background-20fps-throttle",
+    "severity": "MAJOR",
+    "symptom": "Unity Standalone 1920x1080 performance captures report an artificial 20 FPS cap or Dedicated VRAM spikes exceeding the 3.5 GiB runtime ceiling on the 4096 MiB RTX 3050 Laptop GPU.",
+    "rootCause": "Windows throttles unfocused background Direct3D/Unity Standalone windows to ~20 FPS, while concurrent background GPU games, overlays, or open Blender viewports consume Dedicated VRAM.",
+    "guardrailRule": "Acquire the gpu:host hardware mutex, close background GPU apps/overlays/Blender GUI viewports before Standalone benchmarks, and keep the Unity Standalone 1920x1080 window focused in the foreground during FPS and <3.5 GiB Dedicated VRAM telemetry capture.",
+    "reproCheck": "Confirm gpu:host mutex is held, zero concurrent heavy GPU processes are active, and the Standalone 1920x1080 window has foreground focus before recording vram_fps_profile evidence.",
+    "promotedGateCmd": "",
+    "status": "ACTIVE"
+  },
+  {
+    "id": "exp-seed-08-git-hooks-local-governance-guard",
+    "guildId": "guild.pipeline_tooling",
+    "defectFingerprint": "git-precommit-secrets-lfs-and-local-governance-paths",
+    "severity": "CRITICAL",
+    "symptom": "Workspace diffs or staged commits leak credential tokens (hf_, KGAT_, kaggle.json, .env), generated root .csproj/.sln files, oversized non-LFS binaries, or local-only governance paths (/.agents/, /docs/).",
+    "rootCause": "Bypassing pre-commit verification (--no-verify) or allowing unfiltered workspace globs permits secrets, IDE artifacts, and local-only governance files into version control.",
+    "guardrailRule": "Never pass --no-verify and never run git commit/push without explicit Owner approval; block secrets (hf_, KGAT_, kaggle.json, .env), root .csproj/.sln, and oversized non-LFS binaries via Tools/Governance/verify-staged-commit.mjs, and never stage local-only governance paths (/.agents/, /docs/) in game repositories.",
+    "reproCheck": "Run Tools/Governance/verify-staged-commit.mjs and Harness AllowedFiles + ignore_globs verification to confirm zero secrets, zero root .csproj/.sln, and zero unauthorized paths.",
+    "promotedGateCmd": "node Tools/Governance/verify-staged-commit.mjs",
+    "status": "PROMOTED"
+  },
+  {
+    "id": "exp-seed-09-win-virtual-commit-unity-ilpp-popup",
+    "guildId": "guild.qa_perf_redteam",
+    "defectFingerprint": "win-37gib-commit-ceiling-duplicate-unity-ilpp-hard-error",
+    "severity": "CRITICAL",
+    "symptom": "Inner-loop test runs pop a blocking modal 'Unity.ILPP.Trigger.exe - Unknown Hard Error' or crash compilation when WSL2/Docker and the IDE run simultaneously.",
+    "rootCause": "Spawning duplicate batchmode Unity Editor processes or repeatedly wiping/copying 2.3 GB isolated Unity/Library caches exhausts the ~37.5 GiB Windows Virtual Commit ceiling (32 GiB RAM + ~5.5 GiB pagefile).",
+    "guardrailRule": "Enforce the unity:<root> hardware mutex, execute EditMode/PlayMode tests inside the warm open Editor via unity_run_tests_live instead of spawning second batchmode Unity processes, reuse isolated Library/ incrementally without wiping/re-copying 2.3 GB caches, and decouple C# Unity builds from live World.exe / Python wire test reruns.",
+    "reproCheck": "Verify unity:<root> mutex serialization, confirm at most one Unity.exe process runs for the project root, and ensure Library/ cache is reused incrementally.",
+    "promotedGateCmd": "powershell -NoProfile -Command \"if ((@(Get-Process Unity -ErrorAction SilentlyContinue)).Count -gt 1) { exit 1 }\"",
+    "status": "PROMOTED"
+  }
+]

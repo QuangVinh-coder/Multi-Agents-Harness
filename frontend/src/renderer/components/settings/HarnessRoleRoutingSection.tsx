@@ -1,10 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useAgentReadinessQuery } from "../../hooks/useAgentReadinessQuery";
-import { agentModelsQueryOptions } from "../../hooks/useAgentModelsQuery";
 import { useSettings } from "../../hooks/useSettings";
 import { useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
-import { isConcreteModelID, modelChoiceLabel } from "../../lib/agent-model-choices";
 import { AGENT_OPTIONS, agentLabel } from "../../lib/agent-options";
 import {
 	useHarnessRoleConfigs,
@@ -17,17 +14,20 @@ import {
 import { useUiStore } from "../../stores/ui-store";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { EffortPicker } from "./EffortPicker";
+import {
+	hasConfiguredRoutingFields,
+	QA_READ_ONLY_PROVIDERS,
+	RoutingEntryRow,
+} from "./HarnessRoutingEntryRow";
+import {
+	HarnessStudioGuildsSection,
+	HarnessStudioPolicySection,
+} from "./HarnessStudioGuildsSection";
 import { SettingsOptionMenu, type SettingsOption } from "./SettingsOptionMenu";
 import { SettingsRow } from "./SettingsRow";
 import { SettingsSection } from "./SettingsSection";
 
-/** Matches backend/internal/adapters/reviewer/registry_test.go (GuaranteesReadOnly). */
-export const QA_READ_ONLY_PROVIDERS = new Set([
-	"agy",
-	"codex",
-	"claude-code",
-]);
+export { QA_READ_ONLY_PROVIDERS };
 
 export const HARNESS_ROUTING_ROLES: ReadonlyArray<{
 	role: HarnessRoleName;
@@ -43,157 +43,16 @@ export const HARNESS_ROUTING_ROLES: ReadonlyArray<{
 		description: "Chỉ cho phép adapter hỗ trợ chế độ chỉ đọc.",
 		readOnlyOnly: true,
 	},
+	{
+		role: "RED_TEAM",
+		label: "Red-Team",
+		description: "Black-Box Hacker độc lập, chỉ cho phép adapter hỗ trợ chế độ chỉ đọc.",
+		readOnlyOnly: true,
+	},
 	{ role: "CTO", label: "CTO" },
 ];
 
 const APP_SCOPE_ID = "default";
-
-function hasConfiguredRoleFields(config?: HarnessRoleConfig): boolean {
-	return Boolean(config && (config.provider?.trim() || config.model?.trim() || config.effort?.trim()));
-}
-
-function RoleRoutingRow({
-	role,
-	label,
-	description,
-	readOnlyOnly,
-	inherited,
-	scopeId,
-	config,
-	providerOptions,
-	disabledModelsByProvider,
-	disabled,
-	onSave,
-}: {
-	role: HarnessRoleName;
-	label: string;
-	description?: string;
-	readOnlyOnly?: boolean;
-	inherited?: boolean;
-	scopeId: string;
-	config?: HarnessRoleConfig;
-	providerOptions: SettingsOption<string>[];
-	disabledModelsByProvider: Record<string, { disabledModels?: string[] } | undefined>;
-	disabled?: boolean;
-	onSave: (next: { provider: string; model: string; effort: string }) => void;
-}) {
-	const provider = config?.provider ?? "";
-	const model = config?.model ?? "";
-	const effort = config?.effort ?? "";
-	const nonReadOnlySaved = Boolean(readOnlyOnly && provider && !QA_READ_ONLY_PROVIDERS.has(provider));
-
-	const modelsQuery = useQuery({
-		...agentModelsQueryOptions(provider, scopeId, undefined, true),
-		enabled: Boolean(provider),
-	});
-
-	const disabledSet = useMemo(
-		() => new Set(disabledModelsByProvider[provider]?.disabledModels ?? []),
-		[disabledModelsByProvider, provider],
-	);
-
-	const availableModels = useMemo(
-		() =>
-			(modelsQuery.data?.models ?? []).filter(
-				(item) => isConcreteModelID(item.id) && (!disabledSet.has(item.id) || item.id === model),
-			),
-		[disabledSet, model, modelsQuery.data?.models],
-	);
-
-	const modelOptions = useMemo<SettingsOption<string>[]>(() => {
-		const options = availableModels.map((item) => ({
-			value: item.id,
-			label: modelChoiceLabel(item),
-		}));
-		if (model && !options.some((item) => item.value === model)) {
-			options.unshift({ value: model, label: model });
-		}
-		return options;
-	}, [availableModels, model]);
-
-	const selectedModelObj = useMemo(
-		() =>
-			(model ? availableModels.find((item) => item.id === model) : undefined) ??
-			availableModels.find((item) => item.isDefault),
-		[availableModels, model],
-	);
-
-	const effortChoices = useMemo(
-		() =>
-			(selectedModelObj?.efforts ?? [])
-				.filter((value) => value && value.toLowerCase() !== "default")
-				.map((value) => ({ value })),
-		[selectedModelObj?.efforts],
-	);
-
-	const rowDescription = nonReadOnlySaved ? (
-		<span className="text-error" role="alert">
-			Provider hiện tại ({provider}) không hỗ trợ chế độ chỉ đọc cho QA. Hãy chọn lại provider hợp lệ.
-		</span>
-	) : inherited ? (
-		description ? (
-			<>
-				<span>{description}</span>
-				{" · "}
-				<span data-testid={`harness-role-inherited-${role}`}>Kế thừa từ Toàn app</span>
-			</>
-		) : (
-			<span data-testid={`harness-role-inherited-${role}`}>Kế thừa từ Toàn app</span>
-		)
-	) : (
-		description
-	);
-
-	return (
-		<SettingsRow label={label} description={rowDescription}>
-			<div className="flex flex-wrap items-center justify-end gap-1.5">
-				<SettingsOptionMenu
-					aria-label={`${label} Provider`}
-					placeholder="Chọn provider"
-					value={nonReadOnlySaved ? "" : provider}
-					options={providerOptions}
-					disabled={disabled}
-					onChange={(nextProvider) => onSave({ provider: nextProvider, model: "", effort: "" })}
-				/>
-				<SettingsOptionMenu
-					aria-label={`${label} Model`}
-					placeholder={provider ? "Chọn model" : "Model"}
-					value={model}
-					options={modelOptions}
-					searchable
-					emptyLabel={provider ? "Chưa có model" : "Chọn provider trước"}
-					disabled={disabled || !provider || nonReadOnlySaved}
-					onChange={(nextModel) => {
-						const nextModelObj = availableModels.find((item) => item.id === nextModel);
-						const supportsCurrentEffort = Boolean(
-							effort && nextModelObj?.efforts?.includes(effort),
-						);
-						onSave({
-							provider,
-							model: nextModel,
-							effort: supportsCurrentEffort ? effort : "",
-						});
-					}}
-				/>
-				<EffortPicker
-					label={`${label} Effort`}
-					value={effort.toLowerCase() === "default" ? "" : effort}
-					choices={effortChoices}
-					defaultEffort={selectedModelObj?.defaultEffort}
-					availability={
-						!selectedModelObj || selectedModelObj.efforts === undefined
-							? "unknown"
-							: effortChoices.length > 0
-								? "supported"
-								: "unsupported"
-					}
-					disabled={disabled || !provider || !model || nonReadOnlySaved}
-					onChange={(nextEffort) => onSave({ provider, model, effort: nextEffort })}
-				/>
-			</div>
-		</SettingsRow>
-	);
-}
 
 function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 	const commandsQuery = useProjectHarnessCommands(projectId);
@@ -218,8 +77,7 @@ function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 
 	const busy = commandsQuery.isLoading || updateCommands.isPending;
 	const errorMessage =
-		saveError ??
-		(commandsQuery.error instanceof Error ? commandsQuery.error.message : undefined);
+		saveError ?? (commandsQuery.error instanceof Error ? commandsQuery.error.message : undefined);
 
 	const handleSave = async () => {
 		setSaved(false);
@@ -334,10 +192,11 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 
 	const workspaces = useWorkspaceQuery();
 	const projects = workspaces.data ?? [];
-	const effectiveProjectId =
-		selectedProjectId && projects.some((p) => p.id === selectedProjectId)
-			? selectedProjectId
-			: (projects[0]?.id ?? "");
+	const effectiveProject =
+		(selectedProjectId ? projects.find((p) => p.id === selectedProjectId) : undefined) ??
+		projects[0];
+	const effectiveProjectId = effectiveProject?.id ?? "";
+	const effectiveProjectName = effectiveProject?.name ?? effectiveProjectId;
 
 	const scopeId = scopeType === "APP" ? APP_SCOPE_ID : effectiveProjectId;
 	const scopeReady = scopeType === "APP" || Boolean(scopeId);
@@ -353,11 +212,13 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 		enabled: scopeType === "PROJECT",
 	});
 	const upsertRoleConfig = useUpsertHarnessRoleConfig();
+
 	useEffect(() => {
 		if (!roleConfigs.isFetching && roleConfigs.data) {
 			setDrafts({});
 		}
 	}, [roleConfigs.data, roleConfigs.isFetching]);
+
 	const readiness = useAgentReadinessQuery(true);
 	const { settings } = useSettings();
 
@@ -405,22 +266,25 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 			: undefined) ??
 		(upsertRoleConfig.error instanceof Error ? upsertRoleConfig.error.message : undefined);
 
-	const rowsLoading = roleConfigs.isLoading || (scopeType === "PROJECT" && appRoleConfigs.isLoading);
+	const rowsLoading =
+		roleConfigs.isLoading || (scopeType === "PROJECT" && appRoleConfigs.isLoading);
 
 	return (
 		<div className="flex w-full flex-col gap-(--size-settings-section-gap)">
 			<SettingsSection
-				title="Phân vai"
+				title="Phân vai & Studio"
 				titleHidden={titleHidden}
 				sectionId="roleRouting"
 				grouped
-				description="Chọn Provider, Model và Effort cho từng vai trong luồng Harness."
+				description="Chọn Provider, Model, Effort và danh sách dự phòng (fallbacks) cho từng vai trò cốt lõi."
 				toolbar={
 					<p
 						className="px-(--settings-row-inset) pb-2 text-pretty text-control leading-4 text-settings-muted"
 						data-testid="harness-role-routing-note"
 					>
-						Lưu ý: Cấu hình vai Orchestrator áp dụng cho phiên mới tạo hoặc khi khởi động lại; các tab chat đang mở giữ nguyên model của lượt hiện tại cho đến khi đổi trực tiếp hoặc khởi động lại.
+						Lưu ý: Cấu hình vai Orchestrator áp dụng cho phiên mới tạo hoặc khi khởi động lại; các
+						tab chat đang mở giữ nguyên model của lượt hiện tại cho đến khi đổi trực tiếp hoặc khởi
+						động lại.
 					</p>
 				}
 			>
@@ -431,7 +295,11 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 							value={scopeType}
 							options={[
 								{ value: "APP", label: "Toàn app (APP)" },
-								{ value: "PROJECT", label: "Theo dự án (PROJECT)", disabled: projects.length === 0 },
+								{
+									value: "PROJECT",
+									label: "Theo dự án (PROJECT)",
+									disabled: projects.length === 0,
+								},
 							]}
 							onChange={(nextScope) => setScopeType(nextScope)}
 						/>
@@ -451,26 +319,30 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 				{HARNESS_ROUTING_ROLES.map(({ role, label, description, readOnlyOnly }) => {
 					const baseOptions = readOnlyOnly ? qaProviderOptions : allProviderOptions;
 					const ownConfig = configByRole.get(role);
-					const hasOwn = hasConfiguredRoleFields(ownConfig);
+					const hasOwn = hasConfiguredRoutingFields(ownConfig);
 					const inheritedConfig = scopeType === "PROJECT" ? appConfigByRole.get(role) : undefined;
 					const isInherited =
-						scopeType === "PROJECT" && !hasOwn && hasConfiguredRoleFields(inheritedConfig);
+						scopeType === "PROJECT" && !hasOwn && hasConfiguredRoutingFields(inheritedConfig);
 					const effectiveConfig = hasOwn ? ownConfig : isInherited ? inheritedConfig : ownConfig;
 					const providerOptions =
 						!readOnlyOnly &&
 						effectiveConfig?.provider &&
 						!baseOptions.some((option) => option.value === effectiveConfig.provider)
-							? [{ value: effectiveConfig.provider, label: effectiveConfig.provider }, ...baseOptions]
+							? [
+									{ value: effectiveConfig.provider, label: effectiveConfig.provider },
+									...baseOptions,
+								]
 							: baseOptions;
 
 					return (
-						<RoleRoutingRow
+						<RoutingEntryRow
 							key={role}
-							role={role}
+							entryKey={role}
 							label={label}
 							description={description}
 							readOnlyOnly={readOnlyOnly}
 							inherited={isInherited}
+							inheritedTestId={`harness-role-inherited-${role}`}
 							scopeId={scopeId}
 							config={effectiveConfig}
 							providerOptions={providerOptions}
@@ -486,6 +358,7 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 									provider: next.provider,
 									model: next.model,
 									effort: next.effort,
+									...(next.fallbacks !== undefined ? { fallbacks: next.fallbacks } : {}),
 								};
 								setDrafts((prev) => ({ ...prev, [draftKey]: nextConfig }));
 								upsertRoleConfig.mutate(nextConfig, {
@@ -510,6 +383,23 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 					</div>
 				) : null}
 			</SettingsSection>
+
+			<HarnessStudioGuildsSection
+				scopeType={scopeType}
+				scopeId={scopeId}
+				scopeReady={scopeReady}
+				allProviderOptions={allProviderOptions}
+				qaProviderOptions={qaProviderOptions}
+				disabledModelsByProvider={settings?.harnessDefaults ?? {}}
+			/>
+
+			{effectiveProjectId ? (
+				<HarnessStudioPolicySection
+					key={`policy-${effectiveProjectId}`}
+					projectId={effectiveProjectId}
+					projectName={effectiveProjectName}
+				/>
+			) : null}
 
 			{scopeType === "PROJECT" && effectiveProjectId ? (
 				<ProjectHarnessCommandsSection key={effectiveProjectId} projectId={effectiveProjectId} />

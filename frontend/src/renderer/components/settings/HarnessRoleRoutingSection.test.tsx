@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient, setApiBaseUrl } from "../../lib/api-client";
 import { useUiStore } from "../../stores/ui-store";
+import { STUDIO_GUILD_CATALOG, type HarnessExperienceMemory, type HarnessRoleFallback } from "../../lib/harness-grant-api";
 import { HarnessRoleRoutingSection, QA_READ_ONLY_PROVIDERS } from "./HarnessRoleRoutingSection";
 
 const readinessMocks = vi.hoisted(() => ({
@@ -99,6 +100,53 @@ describe("HarnessRoleRoutingSection", () => {
 		projectId: string;
 		body: { lintCmd: string; testCmd: string; realAppTestCmd?: string };
 	}> = [];
+	const storedGuilds = new Map<
+		string,
+		{
+			scopeType: string;
+			scopeId: string;
+			guildId: string;
+			departmentNo?: number;
+			displayName?: string;
+			provider: string;
+			model: string;
+			effort?: string;
+			fallbacks?: HarnessRoleFallback[];
+		}
+	>();
+	const savedGuildRequests: Array<{
+		url: string;
+		body: {
+			scopeType: string;
+			scopeId: string;
+			guildId: string;
+			provider: string;
+			model: string;
+			effort?: string;
+			fallbacks?: HarnessRoleFallback[];
+		};
+	}> = [];
+	const storedPolicies = new Map<
+		string,
+		{
+			projectId: string;
+			autonomyMode: string;
+			workspaceMode: string;
+			verificationProfile: string;
+			protectedBranches: string[];
+		}
+	>();
+	const savedPolicyRequests: Array<{
+		projectId: string;
+		body: {
+			autonomyMode: string;
+			workspaceMode: string;
+			verificationProfile: string;
+			protectedBranches?: string[];
+		};
+	}> = [];
+	const storedMemories = new Map<string, HarnessExperienceMemory[]>();
+	const seedRequests: string[] = [];
 	let failCommandSave = false;
 
 	beforeEach(() => {
@@ -106,6 +154,12 @@ describe("HarnessRoleRoutingSection", () => {
 		storedConfigs.clear();
 		storedCommands.clear();
 		savedCommandRequests.length = 0;
+		storedGuilds.clear();
+		savedGuildRequests.length = 0;
+		storedPolicies.clear();
+		savedPolicyRequests.length = 0;
+		storedMemories.clear();
+		seedRequests.length = 0;
 		failCommandSave = false;
 		useUiStore.setState({ harnessRoleScopeType: "APP", harnessRoleProjectId: "" });
 		setApiBaseUrl("http://127.0.0.1:3001");
@@ -192,6 +246,150 @@ describe("HarnessRoleRoutingSection", () => {
 					status: 200,
 					headers: { "Content-Type": "application/json" },
 				});
+			}
+			if (url.includes("/api/v1/harness/guilds") && method === "GET") {
+				const parsed = new URL(url);
+				const st = parsed.searchParams.get("scopeType") ?? "";
+				const sid = parsed.searchParams.get("scopeId") ?? "";
+				const guilds = Array.from(storedGuilds.values()).filter(
+					(g) => (!st || g.scopeType === st) && (!sid || g.scopeId === sid),
+				);
+				return new Response(JSON.stringify({ guilds }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (url.endsWith("/api/v1/harness/guilds") && method === "PUT") {
+				const body = JSON.parse(String(init?.body ?? "{}")) as {
+					scopeType: string;
+					scopeId: string;
+					guildId: string;
+					departmentNo?: number;
+					displayName?: string;
+					provider: string;
+					model: string;
+					effort?: string;
+					fallbacks?: HarnessRoleFallback[];
+				};
+				storedGuilds.set(`${body.scopeType}:${body.scopeId}:${body.guildId}`, body);
+				savedGuildRequests.push({ url, body });
+				return new Response(JSON.stringify(body), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			const projectGuildsMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-guilds$/);
+			if (projectGuildsMatch && method === "GET") {
+				const projectId = decodeURIComponent(projectGuildsMatch[1] ?? "");
+				const effectiveById = new Map<string, Record<string, unknown>>();
+				for (const g of storedGuilds.values()) {
+					if (g.scopeType === "APP") effectiveById.set(g.guildId, g);
+				}
+				for (const g of storedGuilds.values()) {
+					if (g.scopeType === "PROJECT" && g.scopeId === projectId) {
+						effectiveById.set(g.guildId, g);
+					}
+				}
+				return new Response(
+					JSON.stringify({ projectId, guilds: Array.from(effectiveById.values()) }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (projectGuildsMatch && method === "PUT") {
+				const projectId = decodeURIComponent(projectGuildsMatch[1] ?? "");
+				const body = JSON.parse(String(init?.body ?? "{}")) as {
+					scopeType: string;
+					scopeId: string;
+					guildId: string;
+					departmentNo?: number;
+					displayName?: string;
+					provider: string;
+					model: string;
+					effort?: string;
+					fallbacks?: HarnessRoleFallback[];
+				};
+				const next = { ...body, scopeType: "PROJECT", scopeId: projectId };
+				storedGuilds.set(`PROJECT:${projectId}:${body.guildId}`, next);
+				savedGuildRequests.push({ url, body: next });
+				return new Response(JSON.stringify(next), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			const policyMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-policy$/);
+			if (policyMatch && method === "GET") {
+				const projectId = decodeURIComponent(policyMatch[1] ?? "");
+				const current = storedPolicies.get(projectId) ?? {
+					projectId,
+					autonomyMode: "MANUAL_GRANTS",
+					workspaceMode: "WORKTREE",
+					verificationProfile: "generic",
+					protectedBranches: ["main", "master"],
+				};
+				return new Response(JSON.stringify(current), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			if (policyMatch && method === "PUT") {
+				const projectId = decodeURIComponent(policyMatch[1] ?? "");
+				const body = JSON.parse(String(init?.body ?? "{}")) as {
+					autonomyMode: string;
+					workspaceMode: string;
+					verificationProfile: string;
+					protectedBranches?: string[];
+				};
+				const next = {
+					projectId,
+					autonomyMode: body.autonomyMode,
+					workspaceMode: body.workspaceMode,
+					verificationProfile: body.verificationProfile,
+					protectedBranches: body.protectedBranches ?? ["main", "master"],
+				};
+				storedPolicies.set(projectId, next);
+				savedPolicyRequests.push({ projectId, body });
+				return new Response(JSON.stringify(next), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			const seedMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-experience\/seed$/);
+			if (seedMatch && method === "POST") {
+				const projectId = decodeURIComponent(seedMatch[1] ?? "");
+				seedRequests.push(projectId);
+				const existing = storedMemories.get(projectId) ?? [];
+				const seededItem: HarnessExperienceMemory = {
+					id: "mem-seed-1",
+					projectId,
+					guildId: "guild.vfx_rendering",
+					defectFingerprint: "urp-pink-shader",
+					severity: "CRITICAL",
+					symptom: "URP material renders magenta in PlayMode",
+					rootCause: "Built-in Standard shader referenced inside URP asset",
+					guardrailRule: "Always assign Universal Render Pipeline/Lit shader",
+					hitCount: 2,
+					status: "PROMOTED",
+					promotedGateCmd: "unity-urp-shader-audit",
+				};
+				const updated = [...existing, seededItem];
+				storedMemories.set(projectId, updated);
+				return new Response(
+					JSON.stringify({ projectId, seededCount: 1, memories: updated }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			const expMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-experience(?:\?.*)?$/);
+			if (expMatch && method === "GET") {
+				const parsed = new URL(url);
+				const projectId = decodeURIComponent(expMatch[1] ?? "");
+				const guildFilter = parsed.searchParams.get("guildId") ?? "";
+				const list = (storedMemories.get(projectId) ?? []).filter(
+					(m) => !guildFilter || m.guildId === guildFilter,
+				);
+				return new Response(
+					JSON.stringify({ projectId, guildId: guildFilter || "all", memories: list }),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
 			}
 			return new Response(JSON.stringify({}), {
 				status: 200,
@@ -462,6 +660,160 @@ describe("HarnessRoleRoutingSection", () => {
 		await user.click(screen.getByRole("button", { name: "Lưu lệnh dự án" }));
 		await waitFor(() => {
 			expect(screen.getByRole("alert")).toHaveTextContent("Không lưu được lệnh");
+		});
+	});
+
+	it("renders all 12 Studio Guilds (01..12), enforces read-only providers on Guild 10, edits fallbacks[], and saves APP & PROJECT overrides", async () => {
+		storedGuilds.set("APP:default:guild.3d_techart", {
+			scopeType: "APP",
+			scopeId: "default",
+			guildId: "guild.3d_techart",
+			departmentNo: 3,
+			displayName: "3D Modeling & TechArt",
+			provider: "codex",
+			model: "gpt-5.3-codex",
+			effort: "high",
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		expect(STUDIO_GUILD_CATALOG).toHaveLength(12);
+		for (const guild of STUDIO_GUILD_CATALOG) {
+			expect(screen.getByTestId(`routing-row-${guild.id}`)).toBeInTheDocument();
+		}
+
+		// Guild 10 (QA, Hiệu năng & Red-Team) restricts providers to read-only adapters only.
+		const guild10ProviderBtn = screen.getByRole("button", {
+			name: "10 QA, Hiệu năng & Red-Team Provider",
+		});
+		await waitFor(() => expect(guild10ProviderBtn).toBeEnabled());
+		await user.click(guild10ProviderBtn);
+		expect(screen.getByRole("menuitem", { name: "Codex" })).toBeInTheDocument();
+		expect(screen.queryByRole("menuitem", { name: "Custom Non-RO" })).not.toBeInTheDocument();
+		await user.keyboard("{Escape}");
+
+		// Add a fallback to Guild 03 in APP scope via PUT /api/v1/harness/guilds.
+		await user.click(
+			screen.getByRole("button", { name: "Thêm dự phòng cho 03 3D Modeling & TechArt" }),
+		);
+		await waitFor(() => {
+			expect(savedGuildRequests.some((req) => req.url.endsWith("/api/v1/harness/guilds"))).toBe(
+				true,
+			);
+		});
+		expect(screen.getByTestId("routing-fallbacks-guild.3d_techart")).toBeInTheDocument();
+
+		// Switch to PROJECT scope -> shows inherited APP badge until overridden at PROJECT scope.
+		await user.click(screen.getByRole("button", { name: "Phạm vi cấu hình" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Theo dự án (PROJECT)" }));
+
+		await waitFor(() => {
+			expect(
+				screen.getByTestId("studio-guild-inherited-guild.3d_techart"),
+			).toHaveTextContent("Kế thừa từ Toàn app");
+		});
+
+		await user.click(
+			screen.getByRole("button", { name: "03 3D Modeling & TechArt Model" }),
+		);
+		await user.click(await screen.findByRole("menuitem", { name: "GPT-5.4" }));
+
+		await waitFor(() => {
+			expect(
+				savedGuildRequests.some(
+					(req) =>
+						req.url.endsWith("/api/v1/projects/proj-1/harness-guilds") &&
+						req.body.guildId === "guild.3d_techart" &&
+						req.body.model === "gpt-5.4",
+				),
+			).toBe(true);
+			expect(
+				screen.queryByTestId("studio-guild-inherited-guild.3d_techart"),
+			).not.toBeInTheDocument();
+		});
+	});
+
+	it("toggles Zero-Touch Autonomy Lease, updates Verification Profile, and filters/seeds Experience Memory drawer", async () => {
+		storedMemories.set("proj-1", [
+			{
+				id: "mem-3d-1",
+				projectId: "proj-1",
+				guildId: "guild.3d_techart",
+				defectFingerprint: "fbx-scale",
+				severity: "MAJOR",
+				symptom: "FBX imported at 100x scale in Unity",
+				rootCause: "Blender unit scale mismatch",
+				guardrailRule: "Export FBX with Apply Transform and 1.0 meter scale",
+				hitCount: 5,
+				status: "ACTIVE",
+			},
+		]);
+
+		const user = userEvent.setup();
+		renderSection();
+
+		// Toggle Zero-Touch Autonomy Lease (nhánh dev) -> PUT /api/v1/projects/proj-1/harness-policy
+		const zeroTouchSwitch = await screen.findByTestId("studio-zero-touch-switch");
+		expect(zeroTouchSwitch).toHaveAttribute("aria-checked", "false");
+		await user.click(zeroTouchSwitch);
+
+		await waitFor(() => {
+			expect(savedPolicyRequests).toContainEqual({
+				projectId: "proj-1",
+				body: expect.objectContaining({
+					autonomyMode: "ZERO_TOUCH_DEV_LEASE",
+					workspaceMode: "IN_PLACE_BRANCH_LEASE",
+				}),
+			});
+			expect(screen.getByTestId("studio-autonomy-mode-summary")).toHaveTextContent(
+				"ZERO_TOUCH_DEV_LEASE",
+			);
+		});
+
+		// Change Verification Profile -> unity-3d-studio
+		await user.click(screen.getByRole("button", { name: "Verification Profile" }));
+		await user.click(
+			await screen.findByRole("menuitem", {
+				name: "Unity 6 & Blender 5.2 Studio (unity-3d-studio)",
+			}),
+		);
+		await waitFor(() => {
+			expect(savedPolicyRequests).toContainEqual({
+				projectId: "proj-1",
+				body: expect.objectContaining({
+					verificationProfile: "unity-3d-studio",
+				}),
+			});
+		});
+
+		// Open Experience Memory drawer, inspect existing memory, seed pitfalls, and filter by guild.
+		await user.click(screen.getByTestId("studio-experience-drawer-trigger"));
+		expect(await screen.findByTestId("studio-experience-drawer")).toBeInTheDocument();
+		expect(await screen.findByTestId("experience-memory-card-mem-3d-1")).toHaveTextContent(
+			"FBX imported at 100x scale in Unity",
+		);
+		expect(screen.getByTestId("experience-hit-count-mem-3d-1")).toHaveTextContent("Hit ×5");
+		expect(screen.getByTestId("experience-status-mem-3d-1")).toHaveTextContent("ACTIVE");
+
+		// Seed canonical pitfalls via POST /api/v1/projects/proj-1/harness-experience/seed
+		await user.click(screen.getByTestId("studio-experience-seed-btn"));
+		await waitFor(() => {
+			expect(seedRequests).toContain("proj-1");
+			expect(screen.getByTestId("experience-memory-card-mem-seed-1")).toHaveTextContent(
+				"Always assign Universal Render Pipeline/Lit shader",
+			);
+			expect(screen.getByTestId("experience-status-mem-seed-1")).toHaveTextContent("PROMOTED");
+		});
+
+		// Filter by Guild 05 (VFX, Shader & Rendering)
+		await user.click(screen.getByRole("button", { name: "Lọc theo phòng ban" }));
+		await user.click(
+			await screen.findByRole("menuitem", { name: "05 · VFX, Shader & Rendering" }),
+		);
+		await waitFor(() => {
+			expect(screen.getByTestId("experience-memory-card-mem-seed-1")).toBeInTheDocument();
+			expect(screen.queryByTestId("experience-memory-card-mem-3d-1")).not.toBeInTheDocument();
 		});
 	});
 });

@@ -772,6 +772,7 @@ func (r projectRepoResolver) RepoPath(projectID domain.ProjectID) (string, error
 type chatLauncher struct {
 	svc                         *chatsvc.Service
 	persistentHostReconcileDone <-chan struct{}
+	reviewMCPServers            func(ctx context.Context, cfg reviewcore.ReviewerChatStart) []ports.ChatMCPServerConfig
 }
 
 func (c chatLauncher) waitForPersistentHostReconcile(ctx context.Context) error {
@@ -855,7 +856,32 @@ func (c chatLauncher) startReviewChat(ctx context.Context, cfg reviewcore.Review
 		return "", err
 	}
 	owner := domain.ReviewConversationOwner(cfg.ReviewID)
-	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{Owner: owner, SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID, Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: cfg.Model, Effort: cfg.Effort, Permissions: ports.PermissionModeAuto, SystemPrompt: cfg.SystemPrompt, ProviderConversationID: cfg.ProviderConversationID})
+	mcpServers := cfg.MCPServers
+	if len(mcpServers) == 0 && c.reviewMCPServers != nil {
+		mcpServers = c.reviewMCPServers(ctx, cfg)
+	}
+	if role := strings.TrimSpace(string(cfg.ReviewerRole)); role != "" {
+		mcpServers = reviewcore.FilterReviewerMCPServersForRole(role, mcpServers)
+	} else if cfg.ReadOnly && len(mcpServers) > 0 {
+		mcpServers = reviewcore.FilterReviewerMCPServersForRole(string(reviewcore.ReviewerRoleQAVerifier), mcpServers)
+	}
+	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{
+		Owner:                  owner,
+		SessionID:              cfg.WorkerID,
+		ProjectID:              cfg.ProjectID,
+		Kind:                   domain.KindWorker,
+		Harness:                cfg.Harness,
+		DataDir:                cfg.DataDir,
+		WorkspacePath:          cfg.WorkspacePath,
+		Env:                    cfg.Env,
+		Model:                  cfg.Model,
+		Effort:                 cfg.Effort,
+		Permissions:            ports.PermissionModeAuto,
+		ReadOnly:               cfg.ReadOnly,
+		SystemPrompt:           cfg.SystemPrompt,
+		MCPServers:             mcpServers,
+		ProviderConversationID: cfg.ProviderConversationID,
+	})
 	if err != nil {
 		return "", err
 	}

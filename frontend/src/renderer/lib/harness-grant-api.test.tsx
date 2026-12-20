@@ -4,14 +4,28 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyHarnessGrantToSession,
+	computeDagWaitingBySession,
 	effectiveReviewStage,
+	fetchHarnessEvidenceArtifacts,
+	fetchHarnessExperienceMemories,
+	fetchHarnessQualityContracts,
 	fetchProjectHarnessCommands,
 	formatHarnessReviewBlocker,
+	HARNESS_CONTRACTS_QUERY_ROOT,
+	HARNESS_DAG_QUERY_ROOT,
+	HARNESS_EVIDENCE_QUERY_ROOT,
+	HARNESS_LEASES_QUERY_ROOT,
+	HARNESS_MEMORIES_QUERY_ROOT,
+	runHarnessStudioDag,
+	summarizeDagDependencyQueue,
+	summarizeHardwareMutexLeases,
+	summarizeStudioDagPhases,
 	updateProjectHarnessCommands,
 	useHarnessEventsSubscription,
 	useHarnessReviews,
 	useProjectHarnessCommands,
 	useUpdateProjectHarnessCommands,
+	type HarnessDagNode,
 	type HarnessFullAutoItem,
 	type HarnessGrant,
 	type HarnessReviewSnapshot,
@@ -427,6 +441,279 @@ describe("Project Harness Commands API and hooks", () => {
 				testCmd: "npm test",
 				realAppTestCmd: "node tests/real.mjs",
 			}),
+		);
+	});
+});
+
+describe("Studio DAG, Contracts, Evidence, Leases, Experience, and 5 Studio SSE events", () => {
+	it("invalidates React Query caches live for all 5 new Studio SSE event types", () => {
+		vi.useFakeTimers();
+		vi.stubGlobal("EventSource", EventSourceStub);
+		const client = new QueryClient();
+		const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		);
+		const subscription = renderHook(() => useHarnessEventsSubscription(), { wrapper });
+		const source = EventSourceStub.instances[0]!;
+
+		const cases = [
+			{ type: "harness_dag_updated", root: HARNESS_DAG_QUERY_ROOT },
+			{ type: "harness_contract_updated", root: HARNESS_CONTRACTS_QUERY_ROOT },
+			{ type: "harness_evidence_updated", root: HARNESS_EVIDENCE_QUERY_ROOT },
+			{ type: "harness_lease_updated", root: HARNESS_LEASES_QUERY_ROOT },
+			{ type: "harness_memory_updated", root: HARNESS_MEMORIES_QUERY_ROOT },
+		] as const;
+
+		for (const item of cases) {
+			invalidateSpy.mockClear();
+			source.dispatchEvent(
+				new MessageEvent(item.type, {
+					data: JSON.stringify({ type: item.type, projectId: "proj-1", sessionId: "sess-1" }),
+				}),
+			);
+			vi.advanceTimersByTime(200);
+			expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: item.root });
+		}
+
+		subscription.unmount();
+	});
+
+	it("queries session-scoped contract and evidence routes first, queries project experience, and posts Run Studio DAG", async () => {
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (url === "http://127.0.0.1:3148/api/v1/sessions/sess-7/harness-contract" && method === "GET") {
+				return new Response(
+					JSON.stringify({
+						projectId: "proj-1",
+						contract: {
+							id: "qc-1",
+							projectId: "proj-1",
+							normalizedBrief: "Lock 3D pipeline contract",
+							architectProvider: "claude-code",
+							architectModel: "claude-opus-4-7",
+							acceptanceCriteria: [
+								{
+									id: "AC-1",
+									title: "6-view render matches silhouette",
+									guildId: "guild.3d_techart",
+									mandatory: true,
+									antiMockRule: "Must render real Blender 5.2 FBX",
+									requiredEvidenceKind: "contact_sheet_6view",
+								},
+							],
+						},
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (url === "http://127.0.0.1:3148/api/v1/sessions/sess-7/harness-evidence" && method === "GET") {
+				return new Response(
+					JSON.stringify({
+						projectId: "proj-1",
+						sessionId: "sess-7",
+						artifacts: [
+							{
+								id: "ev-1",
+								projectId: "proj-1",
+								sessionId: "sess-7",
+								runId: "run-1",
+								acId: "AC-1",
+								guildId: "guild.3d_techart",
+								kind: "contact_sheet_6view",
+								filePath: "artifacts/hero_6view.png",
+								sha256: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+								metrics: { fps: 60, vramMb: 2048 },
+								verifiedRevision: "rev-1",
+							},
+						],
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (
+				url === "http://127.0.0.1:3148/api/v1/projects/proj-1/harness-experience?guildId=guild.3d_techart" &&
+				method === "GET"
+			) {
+				return new Response(
+					JSON.stringify({
+						projectId: "proj-1",
+						guildId: "guild.3d_techart",
+						memories: [
+							{
+								id: "mem-1",
+								projectId: "proj-1",
+								guildId: "guild.3d_techart",
+								defectFingerprint: "inverted-normals",
+								severity: "MAJOR",
+								symptom: "Inverted normals on armor mesh",
+								rootCause: "Negative scale unapplied before FBX export",
+								guardrailRule: "Always run Ctrl+A Apply Scale & Recalculate Outside",
+								hitCount: 4,
+								status: "PROMOTED",
+							},
+						],
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			if (
+				url === "http://127.0.0.1:3148/api/v1/projects/proj-1/harness-dag/batch-overnight/run" &&
+				method === "POST"
+			) {
+				return new Response(
+					JSON.stringify({
+						batchId: "batch-overnight",
+						projectId: "proj-1",
+						status: "COMPLETED_WITH_QUARANTINE",
+						currentPhase: 6,
+						doneNodes: 5,
+						quarantinedNodes: 1,
+						blockedNodes: 0,
+					}),
+					{ status: 200, headers: { "Content-Type": "application/json" } },
+				);
+			}
+			return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+		});
+		vi.stubGlobal("fetch", fetchMock);
+
+		const contracts = await fetchHarnessQualityContracts({ projectId: "proj-1", sessionId: "sess-7" });
+		expect(contracts).toHaveLength(1);
+		expect(contracts[0]?.id).toBe("qc-1");
+		expect(contracts[0]?.acceptanceCriteria[0]?.guildId).toBe("guild.3d_techart");
+
+		const evidence = await fetchHarnessEvidenceArtifacts({ projectId: "proj-1", sessionId: "sess-7" });
+		expect(evidence).toHaveLength(1);
+		expect(evidence[0]?.kind).toBe("contact_sheet_6view");
+
+		const memories = await fetchHarnessExperienceMemories({
+			projectId: "proj-1",
+			guildId: "guild.3d_techart",
+		});
+		expect(memories).toHaveLength(1);
+		expect(memories[0]?.status).toBe("PROMOTED");
+
+		const runState = await runHarnessStudioDag("proj-1", "batch-overnight", {
+			quarantineOnStuck: true,
+		});
+		expect(runState).toMatchObject({
+			batchId: "batch-overnight",
+			projectId: "proj-1",
+			status: "COMPLETED_WITH_QUARANTINE",
+			quarantinedNodes: 1,
+		});
+	});
+
+	it("projects QUARANTINED DAG nodes onto phases, dependency queue, and Board cards", () => {
+		const nodes: HarnessDagNode[] = [
+			{
+				id: "n-1",
+				batchId: "b-1",
+				projectId: "proj-1",
+				sessionId: "sess-a",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.3d_techart",
+				title: "Hero Mesh",
+				dependsOnNodeIds: [],
+				allowedFilesScope: "Assets/Models/**",
+				requiredMutexKeys: ["blender:5.2"],
+				status: "QUARANTINED",
+				blockReason: "CTO fallback exhausted: non-manifold UV island",
+				seqOrder: 1,
+			},
+			{
+				id: "n-2",
+				batchId: "b-1",
+				projectId: "proj-1",
+				sessionId: "sess-b",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.rig_anim",
+				title: "Hero Rig",
+				dependsOnNodeIds: ["n-1"],
+				allowedFilesScope: "Assets/Rigs/**",
+				requiredMutexKeys: [],
+				status: "PENDING",
+				seqOrder: 2,
+			},
+			{
+				id: "n-3",
+				batchId: "b-1",
+				projectId: "proj-1",
+				sessionId: "sess-c",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.audio",
+				title: "Combat SFX",
+				dependsOnNodeIds: [],
+				allowedFilesScope: "Assets/Audio/**",
+				requiredMutexKeys: ["gpu:0"],
+				status: "DONE",
+				seqOrder: 3,
+			},
+		];
+		const leases = [
+			{
+				resourceKey: "gpu:0",
+				projectId: "proj-1",
+				holderSessionId: "sess-gpu",
+				holderRunId: "run-1",
+				acquiredAt: "2026-12-20T00:00:00Z",
+				expiresAt: "2099-01-01T00:00:00Z",
+			},
+		];
+
+		const phases = summarizeStudioDagPhases(nodes);
+		const phase3 = phases.find((p) => p.phaseNo === 3)!;
+		expect(phase3.state).toBe("QUARANTINED");
+		expect(phase3.quarantinedCount).toBe(1);
+		expect(phase3.doneCount).toBe(1);
+		expect(phase3.totalCount).toBe(3);
+
+		const mutexPills = summarizeHardwareMutexLeases(leases, Date.parse("2026-12-20T01:00:00Z"));
+		expect(mutexPills.find((p) => p.slotId === "gpu")?.held).toBe(true);
+		expect(mutexPills.find((p) => p.slotId === "blender")?.held).toBe(false);
+
+		const waiting = computeDagWaitingBySession(nodes, leases, []);
+		expect(waiting.has("sess-a")).toBe(false);
+		expect(waiting.get("sess-b")).toBe("Quarantined · Hero Mesh");
+
+		const queue = summarizeDagDependencyQueue(nodes, leases, []);
+		expect(queue).toHaveLength(2);
+		expect(queue[0]).toMatchObject({
+			nodeId: "n-1",
+			status: "QUARANTINED",
+			blockReason: "CTO fallback exhausted: non-manifold UV island",
+		});
+
+		const baseSession = {
+			id: "sess-a",
+			projectId: "proj-1",
+			workspaceId: "proj-1",
+			kind: "worker",
+			provider: "codex",
+			status: "idle",
+			kanbanColumn: "building",
+			displayStatus: "Idle",
+			title: "Hero Mesh",
+			updatedAt: "2026-12-20T00:00:00Z",
+			isTerminated: false,
+		} as unknown as WorkspaceSession;
+
+		const projected = applyHarnessGrantToSession(
+			baseSession,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			nodes[0],
+		);
+		expect(projected.kanbanColumn).toBe("needs_review");
+		expect(projected.displayStatus).toBe(
+			"QUARANTINED · CTO fallback exhausted: non-manifold UV island",
 		);
 	});
 });

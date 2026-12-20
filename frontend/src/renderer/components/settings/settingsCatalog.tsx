@@ -74,7 +74,7 @@ const globalSettingsCatalog: SettingsCatalogItem[] = [
 	{
 		id: "roleRouting",
 		icon: Users,
-		label: () => "Phân vai",
+		label: () => "Phân vai & Studio",
 		render: (_t, titleHidden) => <HarnessRoleRoutingSection titleHidden={titleHidden} />,
 	},
 	{

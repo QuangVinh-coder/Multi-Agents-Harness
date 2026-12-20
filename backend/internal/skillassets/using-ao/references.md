@@ -47,8 +47,9 @@ Natural-language-to-command mappings for common Orchestrator tasks.
 | Get an independent / adversarial review of a worker's implementation PR | `ao review trigger` (inside the owning worker), or `ao review trigger <worker-session-id>` |
 | Review someone else's PR | Spawn or use a normal review-only worker without claiming the target PR; submit the requested provider review directly |
 | Spawn a read-only audit worker | `ao spawn --project <p> --read-only --scope READ_ONLY --name "<=100 chars>" --prompt "..."` |
-| Trigger local Harness scope/lint/QA review on a worker | `ao harness-review run <worker-session-id> --scope "<READ_ONLY_or_explicit_files>"` (see [commands/harness-review.md](commands/harness-review.md)) |
-| Check a worker's Harness review state and rounds | Prefer MCP `harness_review_get` / `harness_grant_get` / `harness_role_configs_list`; CLI fallback `ao harness-review status <worker-session-id>` |
+| Trigger local Harness scope/Anti-Mock/lint/multimodal QA review on a worker | `ao harness-review run <worker-session-id> --scope "<READ_ONLY_or_explicit_files>"` or MCP `harness_review_run` (see [commands/harness-review.md](commands/harness-review.md)) |
+| Check a worker's Harness review state, `QualityContract`, and rounds | Prefer MCP `harness_review_get` / `harness_grant_get` / `harness_contract_get` / `harness_role_configs_list`; CLI fallback `ao harness-review status <worker-session-id>` |
+| Manage 12-Guild Studio DAG, register `sha256` multimodal evidence, or query Experience Memory | Prefer MCP `harness_guilds_list` / `harness_dag_upsert` / `harness_dag_get` / `harness_evidence_register` / `harness_experience_list` or `ao harness-studio --help` (see [commands/harness-studio.md](commands/harness-studio.md)) |
 | Inspect, cancel, or rerun a review | `ao review ls [session-id]`, `ao review cancel [session-id]`, or `ao review trigger [session-id] --rerun` |
 | Configure a project's default branch or model | `ao project set-config <id> --default-branch <branch> --model <model>` |
 | Read or update project rules / instructions (worker or orchestrator) | `ao project get <id> --json`, then `ao project set-config <id> --agent-rules "<text>" --orchestrator-rules "<text>"` |

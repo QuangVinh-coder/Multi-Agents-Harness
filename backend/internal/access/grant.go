@@ -24,11 +24,41 @@ var levels = []string{LevelRead, LevelOperate, LevelManage}
 // Levels returns the level names, narrowest first.
 func Levels() []string { return slices.Clone(levels) }
 
-// HarnessScope binds a QA token to one session, run, and worktree revision.
+// Reviewer token roles permitted on Grant.Harness.
+const (
+	HarnessRoleSpecQA     = "SPEC_QA"
+	HarnessRoleQAVerifier = "QA_VERIFIER"
+	HarnessRoleRedTeam    = "RED_TEAM"
+)
+
+// HarnessScope binds a reviewer token to one session, run, worktree revision, and role.
 type HarnessScope struct {
 	SessionID string `json:"sessionId,omitempty"`
 	RunID     string `json:"runId,omitempty"`
 	Revision  string `json:"revision,omitempty"`
+	Role      string `json:"role,omitempty"`
+}
+
+// EffectiveRole returns the normalized reviewer role, defaulting to QA_VERIFIER when omitted.
+func (s HarnessScope) EffectiveRole() string {
+	if role := strings.ToUpper(strings.TrimSpace(s.Role)); role != "" {
+		return role
+	}
+	return HarnessRoleQAVerifier
+}
+
+// AllowedSubmitTarget returns the single (actionID, routePattern) permitted for this role token.
+func (s HarnessScope) AllowedSubmitTarget() (actionID, routePattern string, ok bool) {
+	switch s.EffectiveRole() {
+	case HarnessRoleQAVerifier:
+		return "harness-review.qa-submit", "/api/v1/sessions/{sessionId}/harness-review/qa-submit", true
+	case HarnessRoleSpecQA:
+		return "harness-review.contract-submit", "/api/v1/sessions/{sessionId}/harness-review/contract-submit", true
+	case HarnessRoleRedTeam:
+		return "harness-review.redteam-submit", "/api/v1/sessions/{sessionId}/harness-review/redteam-submit", true
+	default:
+		return "", "", false
+	}
 }
 
 // Grant is what one caller may do. No projects means every project.
@@ -74,9 +104,16 @@ const (
 // Check reports whether the grant allows action on project. known is false
 // when the caller named no project.
 func (g Grant) Check(action Action, project string, known bool) *Refusal {
-	if g.Harness != nil && action.ID != "harness-review.qa-submit" {
-		return &Refusal{Action: action.ID, Level: action.Level, Reason: ReasonCatalog,
-			Message: "this QA harness grant is restricted to harness-review.qa-submit"}
+	if g.Harness != nil {
+		allowedAction, _, ok := g.Harness.AllowedSubmitTarget()
+		if !ok {
+			return &Refusal{Action: action.ID, Level: action.Level, Reason: ReasonCatalog,
+				Message: fmt.Sprintf("this harness grant carries unknown role %q", g.Harness.Role)}
+		}
+		if action.ID != allowedAction {
+			return &Refusal{Action: action.ID, Level: action.Level, Reason: ReasonCatalog,
+				Message: fmt.Sprintf("this %s harness grant is restricted to %s", g.Harness.EffectiveRole(), allowedAction)}
+		}
 	}
 	need := slices.Index(levels, action.Level)
 	if need < 0 || slices.Index(levels, g.Level) < need {

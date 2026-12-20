@@ -104,3 +104,50 @@ func TestVerifyWorktreeRevision_DriftedAndMatch(t *testing.T) {
 	require.NotEmpty(t, actual)
 	require.NotEqual(t, expected, actual)
 }
+
+func TestWorktreeDiff_UnityMetaSidecarAutoPairingAndIgnoreGlobs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	runGit(t, dir, "config", "user.email", "unity@example.com")
+	runGit(t, dir, "config", "user.name", "Unity Studio")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Assets", "Scripts", "Combat"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Assets", "Forbidden"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat", "Slash.cs"), []byte("class Slash {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assembly-CSharp.csproj"), []byte("<Project>v1</Project>\n"), 0o644))
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "base")
+	baseSHA := string(runGit(t, dir, "rev-parse", "HEAD"))[:40]
+
+	// Modify allowed .cs file + add companion .cs.meta & folder .meta + touch ignored Unity/Blender/QA files.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat", "Slash.cs"), []byte("class Slash { int dmg = 10; }\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat", "Slash.cs.meta"), []byte("guid: 111\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat.meta"), []byte("folderAsset: yes\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assembly-CSharp.csproj"), []byte("<Project>v2</Project>\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Library", "ArtifactDB"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Library", "ArtifactDB", "cache.bin"), []byte("cache"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "QA_Artifacts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "QA_Artifacts", "shot.png"), []byte("png"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hero.blend1"), []byte("backup"), 0o644))
+
+	opts := DiffScopeOptions{
+		IgnoreGlobs:         DefaultUnity3DStudioIgnoreGlobs(),
+		AutoPairSidecarExts: []string{".meta"},
+	}
+
+	res, err := EnforceWorktreeDiffScopeWithOptions(ctx, dir, baseSHA, "Assets/Scripts/Combat/*.cs", opts)
+	require.NoError(t, err)
+	require.Empty(t, res.ViolatingFiles)
+	require.ElementsMatch(t, []string{
+		"Assets/Scripts/Combat/Slash.cs",
+		"Assets/Scripts/Combat/Slash.cs.meta",
+		"Assets/Scripts/Combat.meta",
+	}, res.ChangedFiles)
+
+	// A .meta sidecar for an out-of-scope asset MUST still fail with ErrScopeViolation!
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Forbidden", "Secret.cs.meta"), []byte("guid: 999\n"), 0o644))
+	res, err = EnforceWorktreeDiffScopeWithOptions(ctx, dir, baseSHA, "Assets/Scripts/Combat/*.cs", opts)
+	require.ErrorIs(t, err, ErrScopeViolation)
+	require.Equal(t, []string{"Assets/Forbidden/Secret.cs.meta"}, res.ViolatingFiles)
+}

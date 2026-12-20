@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -94,6 +95,135 @@ type Launcher interface {
 	Destroy(ctx context.Context, handleID string) error
 }
 
+// ReviewerRole identifies the specialized read-only Harness reviewer persona.
+type ReviewerRole string
+
+// Supported Harness reviewer roles.
+const (
+	ReviewerRoleSpecQA        ReviewerRole = ReviewerRole(claudecode.ReviewerRoleSpecQA)
+	ReviewerRoleQAVerifier    ReviewerRole = ReviewerRole(claudecode.ReviewerRoleQAVerifier)
+	ReviewerRoleIntegratedUAT ReviewerRole = ReviewerRole(claudecode.ReviewerRoleIntegratedUAT)
+	ReviewerRoleRedTeam       ReviewerRole = ReviewerRole(claudecode.ReviewerRoleRedTeam)
+	ReviewerRoleCTO           ReviewerRole = ReviewerRole(claudecode.ReviewerRoleCTO)
+)
+
+// EnvReviewRole carries the normalized reviewer role to ACP and app-server chat drivers.
+const EnvReviewRole = "AO_REVIEW_ROLE"
+
+// NormalizeReviewerRole normalizes role into a canonical ReviewerRole.
+func NormalizeReviewerRole(role string) ReviewerRole {
+	return ReviewerRole(claudecode.NormalizeReviewerRole(role))
+}
+
+// AllowedReviewerMCPToolsForRole returns the explicit Claude-formatted
+// `mcp__<server>__<tool>` verification tool allowlist for role.
+func AllowedReviewerMCPToolsForRole(role string) []string {
+	return claudecode.AllowedReviewerMCPToolsForRole(role)
+}
+
+// AllowedReviewerMCPServersForRole returns the canonical read-only verification
+// MCP server names permitted for role.
+func AllowedReviewerMCPServersForRole(role string) []string {
+	return claudecode.AllowedReviewerMCPServersForRole(role)
+}
+
+// IsAllowedReviewerMCPServer reports whether serverName is an approved
+// verification MCP server for role.
+func IsAllowedReviewerMCPServer(role, serverName string) bool {
+	return claudecode.IsAllowedReviewerMCPServer(role, serverName)
+}
+
+// IsAllowedReviewerMCPTool reports whether (serverName, toolName) is permitted
+// by the read-only verification MCP allowlist for role.
+func IsAllowedReviewerMCPTool(role, serverName, toolName string) bool {
+	return claudecode.IsAllowedReviewerMCPTool(role, serverName, toolName)
+}
+
+// FilterReviewerMCPServersForRole filters candidate MCP server configs down to
+// the verification MCP servers permitted for role.
+func FilterReviewerMCPServersForRole(role string, servers []ports.ChatMCPServerConfig) []ports.ChatMCPServerConfig {
+	return claudecode.FilterReviewerMCPServersForRole(role, servers)
+}
+
+// AcceptanceCriterionSpec describes one locked Quality Contract criterion (AC-1..N).
+type AcceptanceCriterionSpec struct {
+	ID                   string `json:"id"`
+	ACID                 string `json:"acId,omitempty"`
+	GuildID              string `json:"guildId,omitempty"`
+	Title                string `json:"title,omitempty"`
+	Description          string `json:"description,omitempty"`
+	VerificationMethod   string `json:"verificationMethod,omitempty"`
+	AntiMockRule         string `json:"antiMockRule,omitempty"`
+	RequiredEvidenceKind string `json:"requiredEvidenceKind,omitempty"`
+	Mandatory            bool   `json:"mandatory"`
+}
+
+// RubricCriterionSpec describes one scoring dimension in a Quality Contract rubric.
+type RubricCriterionSpec struct {
+	Dimension     string  `json:"dimension"`
+	Description   string  `json:"description,omitempty"`
+	Weight        float64 `json:"weight,omitempty"`
+	PassThreshold string  `json:"passThreshold,omitempty"`
+}
+
+// QualityContractSpec carries the Phase 2 locked Quality Contract (AC-1..N + Rubric).
+type QualityContractSpec struct {
+	ID                     string                    `json:"id,omitempty"`
+	NormalizedBrief        string                    `json:"normalizedBrief,omitempty"`
+	Criteria               []AcceptanceCriterionSpec `json:"criteria,omitempty"`
+	Rubric                 []RubricCriterionSpec     `json:"rubric,omitempty"`
+	RubricSummary          string                    `json:"rubricSummary,omitempty"`
+	AcceptanceCriteriaJSON string                    `json:"acceptanceCriteriaJson,omitempty"`
+	RubricJSON             string                    `json:"rubricJson,omitempty"`
+	InterfaceContractsJSON string                    `json:"interfaceContractsJson,omitempty"`
+}
+
+// EvidenceArtifactSpec describes one registered multimodal or telemetry evidence artifact.
+type EvidenceArtifactSpec struct {
+	ID               string `json:"id,omitempty"`
+	ACID             string `json:"acId,omitempty"`
+	GuildID          string `json:"guildId,omitempty"`
+	Kind             string `json:"kind"`
+	FilePath         string `json:"filePath"`
+	SHA256           string `json:"sha256"`
+	MIMEType         string `json:"mimeType,omitempty"`
+	MetricsJSON      string `json:"metricsJson,omitempty"`
+	VerifiedRevision string `json:"verifiedRevision"`
+}
+
+// DiffFileSpec describes per-file change metadata, separating code patches from
+// binary, 3D DCC, Unity YAML, and audio/texture asset metadata.
+type DiffFileSpec struct {
+	Path            string `json:"path"`
+	ChangeType      string `json:"changeType,omitempty"`
+	Category        string `json:"category,omitempty"`
+	IsBinaryOrAsset bool   `json:"isBinaryOrAsset,omitempty"`
+	SizeBytes       int64  `json:"sizeBytes,omitempty"`
+	SHA256          string `json:"sha256,omitempty"`
+	AddedLines      int    `json:"addedLines,omitempty"`
+	DeletedLines    int    `json:"deletedLines,omitempty"`
+	HasMetaSidecar  bool   `json:"hasMetaSidecar,omitempty"`
+	AssetSummary    string `json:"assetSummary,omitempty"`
+	PatchExcerpt    string `json:"patchExcerpt,omitempty"`
+}
+
+// SurfaceManifestSpec describes the isolated Phase 5 Black-Box Red-Team attack surface.
+type SurfaceManifestSpec struct {
+	ManifestPath  string            `json:"manifestPath,omitempty"`
+	BuildPath     string            `json:"buildPath,omitempty"`
+	ServerPath    string            `json:"serverPath,omitempty"`
+	Endpoints     []string          `json:"endpoints,omitempty"`
+	Ports         []int             `json:"ports,omitempty"`
+	InputControls []string          `json:"inputControls,omitempty"`
+	UIElements    []string          `json:"uiElements,omitempty"`
+	PoCOutputDir  string            `json:"pocOutputDir,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+	RawJSON       string            `json:"rawJson,omitempty"`
+}
+
+// LaunchRequest aliases LaunchSpec for callers constructing reviewer launch requests.
+type LaunchRequest = LaunchSpec
+
 // LaunchSpec is the engine's request to (re)launch a reviewer for one pass.
 type LaunchSpec struct {
 	RunID           string
@@ -121,34 +251,133 @@ type LaunchSpec struct {
 	// prompt. The engine uses this while replacing a live reviewer so the old
 	// process can be stopped before the replacement receives executable work.
 	DeferInitialMessage bool
+	// ReviewerRole selects the specialized read-only reviewer role
+	// ("SPEC_QA" | "QA_VERIFIER" | "INTEGRATED_UAT" | "RED_TEAM" | "CTO").
+	ReviewerRole ReviewerRole
+	// MCPServers are candidate MCP tool servers; Spawn filters them by
+	// EffectiveReviewerRole() before starting a reviewer Chat.
+	MCPServers []ports.ChatMCPServerConfig
+	// QualityContract carries the locked Phase 2 Quality Contract (AC-1..N + Rubric).
+	QualityContract *QualityContractSpec
+	// EvidenceArtifacts lists registered evidence files for independent verification.
+	EvidenceArtifacts []EvidenceArtifactSpec
+	// DiffFiles carries structured per-file diff & binary/Unity YAML asset metadata.
+	DiffFiles []DiffFileSpec
+	// SurfaceManifest carries the isolated attack surface for RED_TEAM.
+	SurfaceManifest *SurfaceManifestSpec
+	// HarnessSpecQA, when non-nil, switches the reviewer prompt to Phase 2 Shift-Left Quality Contract authoring.
+	HarnessSpecQA *HarnessSpecQASpec
 	// HarnessQA, when non-nil, switches the reviewer prompt from GitHub PR review
 	// to local Harness QA verification and qa-submit verdict reporting.
 	HarnessQA *HarnessQASpec
+	// HarnessRedTeam, when non-nil, switches the reviewer prompt to Phase 5 Black-Box Red-Team testing.
+	HarnessRedTeam *HarnessRedTeamSpec
 	// HarnessCTO, when non-nil, switches the reviewer prompt to read-only CTO arbitration.
 	HarnessCTO *HarnessCTOSpec
 }
 
+// EffectiveReviewerRole resolves the normalized reviewer role from LaunchSpec.
+func (s LaunchSpec) EffectiveReviewerRole() ReviewerRole {
+	if raw := strings.TrimSpace(string(s.ReviewerRole)); raw != "" {
+		return NormalizeReviewerRole(raw)
+	}
+	switch {
+	case s.HarnessRedTeam != nil:
+		return ReviewerRoleRedTeam
+	case s.HarnessSpecQA != nil:
+		return ReviewerRoleSpecQA
+	case s.HarnessCTO != nil:
+		return ReviewerRoleCTO
+	case s.HarnessQA != nil:
+		if raw := strings.TrimSpace(string(s.HarnessQA.ReviewerRole)); raw != "" {
+			return NormalizeReviewerRole(raw)
+		}
+		return ReviewerRoleQAVerifier
+	default:
+		return ""
+	}
+}
+
+// IsHarnessReadOnlyReview reports whether spec launches a local read-only Harness reviewer.
+func (s LaunchSpec) IsHarnessReadOnlyReview() bool {
+	return s.HarnessQA != nil ||
+		s.HarnessCTO != nil ||
+		s.HarnessSpecQA != nil ||
+		s.HarnessRedTeam != nil ||
+		strings.TrimSpace(string(s.ReviewerRole)) != ""
+}
+
+// FilteredMCPServers returns only the verification MCP servers permitted for EffectiveReviewerRole().
+func (s LaunchSpec) FilteredMCPServers() []ports.ChatMCPServerConfig {
+	return FilterReviewerMCPServersForRole(string(s.EffectiveReviewerRole()), s.MCPServers)
+}
+
+// HarnessSpecQASpec configures a Phase 2 Shift-Left Quality Contract builder session.
+type HarnessSpecQASpec struct {
+	SessionID           domain.SessionID
+	ProjectID           domain.ProjectID
+	BatchID             string
+	RunID               string
+	GuildID             string
+	VerificationProfile string
+	TaskTitle           string
+	TaskPrompt          string
+	AllowedFiles        string
+	ExistingContract    *QualityContractSpec
+	ExperienceMemories  []string
+	DaemonURL           string
+	AccessToken         string
+}
+
+// HarnessRedTeamSpec configures an isolated Phase 5 Black-Box Red-Team Hacker session.
+type HarnessRedTeamSpec struct {
+	SessionID        domain.SessionID
+	ProjectID        domain.ProjectID
+	BatchID          string
+	RunID            string
+	RoundNo          int
+	ExpectedRevision string
+	SurfaceManifest  *SurfaceManifestSpec
+	DaemonURL        string
+	AccessToken      string
+}
+
 // HarnessCTOSpec configures a local read-only Harness CTO arbitration session.
 type HarnessCTOSpec struct {
-	SessionID     domain.SessionID
-	Revision      string
-	AllowedFiles  string
-	TaskSummary   string
-	FailureReport string
+	SessionID         domain.SessionID
+	Revision          string
+	BaseRevision      string
+	AllowedFiles      string
+	TaskTitle         string
+	TaskPrompt        string
+	TaskSummary       string
+	DiffSummary       string
+	DiffFiles         []DiffFileSpec
+	QualityContract   *QualityContractSpec
+	EvidenceArtifacts []EvidenceArtifactSpec
+	FailureReport     string
 }
 
 // HarnessQASpec configures a local read-only Harness QA session.
 type HarnessQASpec struct {
-	SessionID        domain.SessionID
-	RunID            string
-	ExpectedRevision string
-	BaseRevision     string
-	AllowedFiles     string
-	DiffSummary      string
-	TaskSummary      string
-	ReportSummary    string
-	DaemonURL        string
-	AccessToken      string
+	SessionID           domain.SessionID
+	RunID               string
+	GuildID             string
+	VerificationProfile string
+	ReviewerRole        ReviewerRole
+	ExpectedRevision    string
+	BaseRevision        string
+	AllowedFiles        string
+	TaskTitle           string
+	TaskPrompt          string
+	TaskSummary         string
+	DiffSummary         string
+	DiffFiles           []DiffFileSpec
+	QualityContract     *QualityContractSpec
+	EvidenceArtifacts   []EvidenceArtifactSpec
+	ReportSummary       string
+	DaemonURL           string
+	AccessToken         string
 }
 
 // LaunchResult is the terminal/runtime state created by a reviewer launch.
@@ -177,6 +406,8 @@ type ReviewerChatStart struct {
 	SystemPrompt           string
 	ProviderConversationID string
 	ReadOnly               bool
+	ReviewerRole           ReviewerRole
+	MCPServers             []ports.ChatMCPServerConfig
 }
 
 // ReviewerChatController is the narrow bridge from the review engine to the
@@ -571,11 +802,22 @@ func truncateReviewHistoryBody(body string) string {
 	return strings.TrimSpace(body[:maxBody]) + "..."
 }
 
+func (l *agentLauncher) validateReadOnlySpec(spec LaunchSpec) error {
+	if !spec.IsHarnessReadOnlyReview() {
+		return nil
+	}
+	if err := l.CheckReadOnly(spec.Harness); err != nil {
+		return err
+	}
+	if role := spec.EffectiveReviewerRole(); role != "" && len(AllowedReviewerMCPToolsForRole(string(role))) == 0 {
+		return errors.Errorf("unsupported reviewer role %q", spec.ReviewerRole)
+	}
+	return nil
+}
+
 func (l *agentLauncher) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
-	if spec.HarnessQA != nil || spec.HarnessCTO != nil {
-		if err := l.CheckReadOnly(spec.Harness); err != nil {
-			return LaunchResult{}, err
-		}
+	if err := l.validateReadOnlySpec(spec); err != nil {
+		return LaunchResult{}, err
 	}
 	endpointEnv, err := l.endpointEnv(spec)
 	if err != nil {
@@ -599,10 +841,8 @@ func (l *agentLauncher) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResul
 }
 
 func (l *agentLauncher) RestoreTerminal(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
-	if spec.HarnessQA != nil || spec.HarnessCTO != nil {
-		if err := l.CheckReadOnly(spec.Harness); err != nil {
-			return LaunchResult{}, err
-		}
+	if err := l.validateReadOnlySpec(spec); err != nil {
+		return LaunchResult{}, err
 	}
 	endpointEnv, err := l.endpointEnv(spec)
 	if err != nil {
@@ -634,7 +874,25 @@ func (l *agentLauncher) startReviewerChat(ctx context.Context, spec LaunchSpec, 
 	if spec.DeferInitialMessage {
 		prompt = ""
 	}
-	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), Prompt: prompt, SystemPrompt: string(systemPrompt), ProviderConversationID: providerID, ReadOnly: true}
+	role := spec.EffectiveReviewerRole()
+	start := ReviewerChatStart{
+		BatchID:                spec.BatchID,
+		ReviewID:               spec.ReviewSessionID,
+		WorkerID:               spec.WorkerID,
+		ProjectID:              spec.ProjectID,
+		Harness:                profile.ReviewChatHarness(),
+		Model:                  spec.AgentConfig.Model,
+		Effort:                 spec.AgentConfig.Effort,
+		DataDir:                l.dataDir,
+		WorkspacePath:          spec.WorkspacePath,
+		Env:                    l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv),
+		Prompt:                 prompt,
+		SystemPrompt:           string(systemPrompt),
+		ProviderConversationID: providerID,
+		ReadOnly:               true,
+		ReviewerRole:           role,
+		MCPServers:             spec.FilteredMCPServers(),
+	}
 	if restore {
 		providerID, err = l.chat.RestoreReviewChat(ctx, start)
 	} else {
@@ -1228,9 +1486,13 @@ func outputContainsAny(output string, patterns []string) bool {
 func (l *agentLauncher) runtimeEnv(ctx context.Context, spec LaunchSpec, argv []string, base, endpointEnv map[string]string) map[string]string {
 	env := agentlaunch.MergeEnv(spec.ProjectEnv, base)
 	delete(env, sessionmanager.EnvSessionID)
+	delete(env, EnvReviewRole)
 	env["AO_REVIEW_SESSION_ID"] = spec.ReviewSessionID
 	env["AO_REVIEW_WORKER_SESSION_ID"] = string(spec.WorkerID)
 	env["AO_REVIEW_HARNESS"] = string(spec.Harness)
+	if role := spec.EffectiveReviewerRole(); role != "" {
+		env[EnvReviewRole] = string(role)
+	}
 	if strings.TrimSpace(spec.LaunchID) != "" {
 		env[sessionmanager.EnvRuntimeLaunchID] = spec.LaunchID
 	}

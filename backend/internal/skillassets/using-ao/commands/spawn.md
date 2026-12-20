@@ -21,7 +21,7 @@ ao spawn [flags]
 | `--model string` | Agent model override for this session only; omit by default to use Role Routing | - |
 | `--effort string` | Reasoning effort override for this session only (for example `low`, `medium`, `high`); overrides project/role config | - |
 | `--read-only` | Enforce adapter read-only confinement and attach a `READ_ONLY` Harness Grant scope before launching a worker audit (worker only) | `false` |
-| `--scope string` | Attach a Harness Grant `AllowedFiles` scope on spawn (comma-separated paths/globs, or `READ_ONLY` for read-only audits; worker only) | - |
+| `--scope string` | Attach an explicit Harness Grant `AllowedFiles` scope on spawn (comma-separated paths/globs, or `READ_ONLY` for read-only audits; never `.` or `**`; `.meta` sidecars auto-pair; worker only) | Derived from linked Studio DAG node / Guild write globs |
 | `--permission string` | Permission mode for this session only: `default`, `accept-edits`, `auto`, or `bypass-permissions`; a spawn from a session in the same project cannot exceed the project's role setting, and an orchestrator cannot exceed its own mode when the project sets none | The project's role setting; when the project sets none, a worker spawned from an orchestrator takes the orchestrator's mode |
 | `--account string` | Claude Code, Codex or Antigravity (agy) account id to start on (from `ao account ls`); the account must be signed in | The agent's default account |
 | `--name string` | Display name shown in the sidebar (max 100 characters) | Required |
@@ -38,6 +38,8 @@ ao spawn [flags]
 `--agent` is an alias for `--harness`.
 
 Available harnesses: `claude-code`, `codex`, `agy`. Check `ao agent ls --refresh` for readiness on the installed build.
+
+For **12-Guild Studio** workflows (see [commands/harness-studio.md](harness-studio.md)), the `session_spawn` MCP tool also accepts `guildId` (`01` `guild.design_economy` .. `12` `guild.harness_meta`), `scope`, and `readOnly` so the spawned specialist inherits its guild's model routing (`fallbacks[]`), MCP server filter, top-K `ExperienceMemory` guardrails, and required `sha256` evidence contract.
 
 ## Examples
 

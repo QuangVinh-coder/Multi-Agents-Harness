@@ -771,6 +771,56 @@ func TestAgyReadOnlySessionPinsDefaultAndEnforcesPermissionPolicy(t *testing.T) 
 	}
 }
 
+func TestAgyReadOnlySessionAllowsRoleScopedVerificationMCPToolsOnly(t *testing.T) {
+	options := []acpsdk.PermissionOption{
+		{OptionId: "allow", Kind: acpsdk.PermissionOptionKindAllowOnce},
+		{OptionId: "reject", Kind: acpsdk.PermissionOptionKindRejectOnce},
+	}
+	askMCP := func(role string, kind acpsdk.ToolKind, title string, meta map[string]any) acpsdk.PermissionOptionId {
+		session := agyReadOnlySession(acpdriver.LaunchConfig{
+			ReadOnly: true,
+			Env:      map[string]string{"AO_REVIEW_WORKER_SESSION_ID": "w1", "AO_REVIEW_ROLE": role},
+		})
+		id, ok := session.PermissionPolicy(ports.PermissionModeAuto, acpsdk.RequestPermissionRequest{
+			Options: options,
+			ToolCall: acpsdk.ToolCallUpdate{
+				Kind:  &kind,
+				Title: &title,
+				Meta:  meta,
+			},
+		})
+		if !ok {
+			t.Fatal("read-only policy must always answer MCP permission requests")
+		}
+		return id
+	}
+
+	if got := askMCP("QA_VERIFIER", acpsdk.ToolKindOther, "Run inspect_mesh_metrics", nil); got != "allow" {
+		t.Fatalf("QA 3d-qa-inspector tool = %q, want allow", got)
+	}
+	if got := askMCP("QA_VERIFIER", acpsdk.ToolKindOther, "Run unity_capture_playmode", nil); got != "allow" {
+		t.Fatalf("QA unity_capture_playmode = %q, want allow", got)
+	}
+	if got := askMCP("QA_VERIFIER", acpsdk.ToolKindOther, "Run unity_rename_game_object", nil); got != "reject" {
+		t.Fatalf("QA mutating unity tool = %q, want reject", got)
+	}
+	if got := askMCP("QA_VERIFIER", acpsdk.ToolKindEdit, "Run unity_capture_playmode", nil); got != "reject" {
+		t.Fatalf("Edit kind disguised as MCP tool = %q, want reject", got)
+	}
+	if got := askMCP("RED_TEAM", acpsdk.ToolKindOther, "Run inspect_mesh_metrics", nil); got != "reject" {
+		t.Fatalf("RedTeam 3d-qa-inspector tool = %q, want reject", got)
+	}
+	if got := askMCP("RED_TEAM", acpsdk.ToolKindOther, "Run playtest_inspect_ui", nil); got != "allow" {
+		t.Fatalf("RedTeam playtest_inspect_ui = %q, want allow", got)
+	}
+	if got := askMCP("SPEC_QA", acpsdk.ToolKindOther, "", map[string]any{"serverName": "ao", "toolName": "contract_submit"}); got != "allow" {
+		t.Fatalf("SpecQA contract_submit = %q, want allow", got)
+	}
+	if got := askMCP("SPEC_QA", acpsdk.ToolKindOther, "", map[string]any{"serverName": "ao", "toolName": "qa_submit"}); got != "reject" {
+		t.Fatalf("SpecQA qa_submit = %q, want reject", got)
+	}
+}
+
 func slicesContains(items []string, target string) bool {
 	for _, item := range items {
 		if item == target {
