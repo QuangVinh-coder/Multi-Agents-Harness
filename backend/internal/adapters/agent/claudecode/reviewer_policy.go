@@ -214,11 +214,12 @@ func allowedServerToolsForRole(normRole string) map[string][]string {
 			"playtest-probe":       playtestProbeReadTools,
 		}
 	case ReviewerRoleRedTeam:
-		// Strict black-box isolation: RED_TEAM never receives 3d-qa-inspector,
-		// C# source/asset/hierarchy inspection, or AO contract/session-history tools.
+		// Strict black-box isolation: RED_TEAM never receives "ao" (prevents any
+		// contract/DAG/session-history leak or Codex pre-approve bypass), never
+		// receives 3d-qa-inspector, and never receives C# source/asset/hierarchy
+		// inspection tools.
 		return map[string][]string{
 			"unity-antigravity-v2": unityRedTeamTools,
-			"ao":                   {"harness_redteam_submit", "redteam_submit", "list_windows", "get_window_state"},
 			"cua":                  cuaReadAndScreenshotTools,
 			"playtest-probe":       playtestProbeReadTools,
 		}

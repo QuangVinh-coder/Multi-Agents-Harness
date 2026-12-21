@@ -3057,6 +3057,7 @@
 	"terminal.fontSizeAria": "Tamaño de fuente del terminal: {{size}} píxeles",
 	"terminal.new": "Nuevo terminal",
 	"tabMenu.close": "Cerrar pestaña",
+	"tabMenu.newOrchestrator": "Nuevo orquestador",
 	"tabMenu.splitDown": "Dividir hacia abajo",
 	"tabMenu.splitRight": "Dividir a la derecha",
 	"tabMenu.copyRelativePath": "Copiar ruta relativa",

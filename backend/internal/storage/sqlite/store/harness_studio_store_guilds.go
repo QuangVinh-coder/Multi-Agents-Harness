@@ -341,7 +341,13 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := s.writeDB.ExecContext(ctx, `
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessStudioGuild{}, errors.Errorf("begin upsert harness studio guild tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_studio_guilds (
 			scope_type, scope_id, guild_id, department_no, display_name,
 			allowed_write_globs_json, allowed_mcp_servers_json, required_evidence_kinds_json,
@@ -368,7 +374,7 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 		return HarnessStudioGuild{}, errors.Errorf("upsert harness studio guild %s/%s/%s: %w", scopeType, scopeID, guildID, err)
 	}
 
-	return HarnessStudioGuild{
+	result := HarnessStudioGuild{
 		ScopeType:             scopeType,
 		ScopeID:               scopeID,
 		GuildID:               guildID,
@@ -384,7 +390,28 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 		Effort:                strings.TrimSpace(in.Effort),
 		Fallbacks:             fallbacks,
 		UpdatedAt:             now,
-	}, nil
+	}
+
+	cdcPayload := map[string]any{
+		"kind":      "harness_studio_guild_updated",
+		"scopeType": result.ScopeType,
+		"scopeId":   result.ScopeID,
+		"guildId":   result.GuildID,
+		"guild":     result,
+	}
+	if scopeType == HarnessRoleScopeSession {
+		if _, err := insertSessionOrProjectHarnessChangeLogTx(ctx, tx, HarnessAppScopeDefaultID, scopeID, ChangeLogEventHarnessDAGUpdated, cdcPayload, now); err != nil {
+			return HarnessStudioGuild{}, err
+		}
+	} else {
+		if _, err := insertProjectHarnessChangeLogTx(ctx, tx, scopeID, ChangeLogEventHarnessDAGUpdated, cdcPayload, now); err != nil {
+			return HarnessStudioGuild{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessStudioGuild{}, errors.Errorf("commit upsert harness studio guild %s/%s/%s: %w", scopeType, scopeID, guildID, err)
+	}
+	return result, nil
 }
 
 // GetHarnessStudioGuild loads an exact scoped Studio Guild row.

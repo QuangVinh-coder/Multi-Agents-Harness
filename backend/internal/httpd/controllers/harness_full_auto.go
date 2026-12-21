@@ -13,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -112,6 +113,14 @@ func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http
 		apispec.NotImplemented(w, r, http.MethodPost, path)
 		return
 	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Full Auto control routes are loopback-only", nil)
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
+		return
+	}
 	pid := domain.ProjectID(strings.TrimSpace(chi.URLParam(r, "projectId")))
 	if pid == "" {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
@@ -157,6 +166,14 @@ func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http
 func (c *HarnessFullAutoController) stopFullAuto(w http.ResponseWriter, r *http.Request) {
 	if c == nil || c.Service == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/projects/{projectId}/harness-full-auto/stop")
+		return
+	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Full Auto control routes are loopback-only", nil)
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
 		return
 	}
 	pid := domain.ProjectID(strings.TrimSpace(chi.URLParam(r, "projectId")))

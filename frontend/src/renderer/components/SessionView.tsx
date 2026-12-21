@@ -138,7 +138,8 @@ import {
 } from "../hooks/useWorkspaceQuery";
 import { subscribeChatReveal } from "../lib/chat-context-bus";
 import { useSessionSwitchStore } from "../stores/session-switch-store";
-import { apiErrorCode, apiErrorMessage } from "../lib/api-client";
+import { apiErrorCode, apiErrorMessage, hasTrustedApiBaseUrl } from "../lib/api-client";
+import { fetchHarnessGrant, harnessGrantQueryKey, isReadOnlyAuditScope } from "../lib/harness-grant-api";
 import { clientForSessionHost } from "../lib/host-clients";
 import { useHostConnection } from "../hooks/useHostConnection";
 import { sessionReviewsQueryKey } from "../lib/session-reviews";
@@ -2177,17 +2178,24 @@ export function SessionView({ sessionId, projectId, hostId }: SessionViewProps) 
 			void setViewActive(false).catch(() => {});
 		};
 	}, [chatViewActive, hostId, queryClient, sessionId]);
+	const harnessGrantQuery = useQuery({
+		queryKey: harnessGrantQueryKey(sessionId),
+		queryFn: () => fetchHarnessGrant(sessionId).catch(() => null),
+		enabled: !hostId && Boolean(session) && session?.kind !== "orchestrator" && hasTrustedApiBaseUrl(),
+		retry: false,
+	});
+	const isReadOnlyAudit = isReadOnlyAuditScope(harnessGrantQuery.data?.scope);
 	// A session's tab menus hold the interface switch and, in a terminal, its agent.
 	const agentWorking = chatDraftBoundaries.length > 0 || session?.isTerminated === true ||
 		session?.activity?.state === "active" || session?.activity?.state === "waiting_input" || session?.activity?.state === "blocked";
 	// The agent rows apply while there is a switch to offer, or a local
 	// terminal's agent to pick and no switch running.
 	const sessionTabAgentMenu = useMemo<SessionTabAgentMenu | undefined>(() => {
-		if (!session) return undefined;
+		if (!session || isReadOnlyAudit) return undefined;
 		const picksAgent = interfaceUi.target === "chat";
 		if (!interfaceUi.switchAction && !(picksAgent && !interfaceUi.switchControl)) return undefined;
 		return { session, hostId, blocked: agentWorking, picksAgent, switchTarget: interfaceUi.target, switchAction: interfaceUi.switchAction };
-	}, [agentWorking, hostId, interfaceUi.switchAction, interfaceUi.switchControl, interfaceUi.target, session]);
+	}, [agentWorking, hostId, interfaceUi.switchAction, interfaceUi.switchControl, interfaceUi.target, isReadOnlyAudit, session]);
 	// Cmd+K offers the same switch for the session on screen.
 	useEffect(() => {
 		if (!session) return;
@@ -2904,8 +2912,8 @@ export function SessionView({ sessionId, projectId, hostId }: SessionViewProps) 
 	const chatSession = useStableSessionForChat(session);
 	const handleOpenReviewerChat = useLatestCallback((target: { reviewId: string }) => selectReviewerChat(target.reviewId));
 	const chatInterfaceSwitch = useMemo(
-		() => ({ control: interfaceUi.switchControl, errorNotice: interfaceUi.switchErrorNotice }),
-		[interfaceUi.switchControl, interfaceUi.switchErrorNotice],
+		() => (isReadOnlyAudit ? undefined : { control: interfaceUi.switchControl, errorNotice: interfaceUi.switchErrorNotice }),
+		[interfaceUi.switchControl, interfaceUi.switchErrorNotice, isReadOnlyAudit],
 	);
 	const handleOpenFileAnnotation = useLatestCallback(
 		(

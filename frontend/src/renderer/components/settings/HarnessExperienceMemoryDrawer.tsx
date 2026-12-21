@@ -61,6 +61,8 @@ export function HarnessExperienceMemoryDrawer({
 		if (guildFilter === "ALL") return list;
 		return list.filter((item) => item.guildId === guildFilter);
 	}, [guildFilter, memoriesQuery.data]);
+	const memoriesLoadError =
+		memoriesQuery.error instanceof Error ? memoriesQuery.error.message : null;
 
 	return (
 		<Sheet open={open} onOpenChange={onOpenChange}>
@@ -134,6 +136,14 @@ export function HarnessExperienceMemoryDrawer({
 				>
 					{memoriesQuery.isLoading ? (
 						<p className="text-xs text-muted-foreground">Đang tải sổ tay kinh nghiệm…</p>
+					) : memoriesLoadError ? (
+						<p
+							className="text-xs text-destructive"
+							data-testid="studio-experience-error"
+							role="alert"
+						>
+							Không thể tải sổ tay kinh nghiệm: {memoriesLoadError}
+						</p>
 					) : filteredMemories.length === 0 ? (
 						<p className="text-xs text-muted-foreground" data-testid="studio-experience-empty">
 							Chưa có bài học kinh nghiệm nào cho bộ lọc hiện tại.

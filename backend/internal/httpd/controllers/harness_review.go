@@ -544,6 +544,24 @@ func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) 
 	}
 }
 
+func isKnownHarnessProvider(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "agy", "codex", "claude-code", "claude", "openai", "anthropic", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
+func isKnownHarnessEffort(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "low", "medium", "high", "max", "xhigh", "minimal", "none":
+		return true
+	default:
+		return false
+	}
+}
+
 func parseFallbacks(raw json.RawMessage) ([]string, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
@@ -551,21 +569,40 @@ func parseFallbacks(raw json.RawMessage) ([]string, error) {
 	}
 	var asStrings []string
 	if err := json.Unmarshal(raw, &asStrings); err == nil {
-		return asStrings, nil
+		out := make([]string, 0, len(asStrings))
+		for _, item := range asStrings {
+			clean := strings.TrimSpace(item)
+			if clean == "" {
+				continue
+			}
+			if !strings.Contains(clean, "/") && !strings.Contains(clean, ":") && isKnownHarnessProvider(clean) {
+				out = append(out, clean+"/")
+				continue
+			}
+			out = append(out, clean)
+		}
+		return out, nil
 	}
 	var asObjs []HarnessRoleFallbackDTO
 	if err := json.Unmarshal(raw, &asObjs); err == nil {
 		out := make([]string, 0, len(asObjs))
 		for _, o := range asObjs {
-			entry := strings.TrimSpace(o.Provider)
-			if m := strings.TrimSpace(o.Model); m != "" {
-				if entry != "" {
-					entry += "/" + m
-				} else {
-					entry = m
-				}
+			p := strings.TrimSpace(o.Provider)
+			m := strings.TrimSpace(o.Model)
+			e := strings.TrimSpace(o.Effort)
+			var entry string
+			switch {
+			case p != "":
+				// Preserve the slash even when model is empty so provider-only entries
+				// ("agy/") round-trip as {provider: "agy", model: ""} instead of being
+				// misclassified as a bare model name.
+				entry = p + "/" + m
+			case m != "" && isKnownHarnessProvider(m):
+				entry = m + "/"
+			case m != "":
+				entry = m
 			}
-			if e := strings.TrimSpace(o.Effort); e != "" {
+			if e != "" && entry != "" {
 				entry += ":" + e
 			}
 			if entry != "" {
@@ -580,16 +617,44 @@ func parseFallbacks(raw json.RawMessage) ([]string, error) {
 func formatRoleFallbacksDTO(rawFallbacks []string) []HarnessRoleFallbackDTO {
 	fallbacks := make([]HarnessRoleFallbackDTO, 0, len(rawFallbacks))
 	for _, raw := range rawFallbacks {
-		parts := strings.SplitN(raw, ":", 2)
-		effort := ""
-		if len(parts) == 2 {
-			effort = parts[1]
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
 		}
-		pm := strings.SplitN(parts[0], "/", 2)
-		if len(pm) == 2 {
-			fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Provider: pm[0], Model: pm[1], Effort: effort})
+		if strings.Contains(trimmed, "/") {
+			parts := strings.SplitN(trimmed, ":", 2)
+			effort := ""
+			if len(parts) == 2 {
+				effort = strings.TrimSpace(parts[1])
+			}
+			pm := strings.SplitN(parts[0], "/", 2)
+			fallbacks = append(fallbacks, HarnessRoleFallbackDTO{
+				Provider: strings.TrimSpace(pm[0]),
+				Model:    strings.TrimSpace(pm[1]),
+				Effort:   effort,
+			})
+			continue
+		}
+		if strings.Contains(trimmed, ":") {
+			parts := strings.SplitN(trimmed, ":", 2)
+			left := strings.TrimSpace(parts[0])
+			right := strings.TrimSpace(parts[1])
+			if isKnownHarnessProvider(left) {
+				if right == "" || isKnownHarnessEffort(right) {
+					fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Provider: left, Effort: right})
+				} else {
+					// Legacy "provider:model" format (e.g. "codex:gpt-5.4").
+					fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Provider: left, Model: right})
+				}
+			} else {
+				fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Model: left, Effort: right})
+			}
+			continue
+		}
+		if isKnownHarnessProvider(trimmed) {
+			fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Provider: trimmed})
 		} else {
-			fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Model: pm[0], Effort: effort})
+			fallbacks = append(fallbacks, HarnessRoleFallbackDTO{Model: trimmed})
 		}
 	}
 	return fallbacks

@@ -58,14 +58,23 @@ import { HoverCard, HoverCardTrigger } from "./ui/hover-card";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { EASE_OUT, MOTION_S } from "@/lib/motion";
 import {
+	applyHarnessGrantToSession,
 	effectiveReviewStage,
 	formatHarnessQaFailStatus,
 	formatHarnessReviewBlocker,
+	formatQuarantinedDisplayStatus,
+	HARNESS_GRANTS_QUERY_KEY,
+	HARNESS_REVIEWS_QUERY_KEY,
+	harnessGrantQueryKey,
+	harnessReviewQueryKey,
+	harnessStudioDagQueryKey,
+	harnessStudioDagSnapshotQueryKey,
 	isHarnessBlockerDisplayStatus,
 	qaFailReason,
 	type HarnessDagNode,
 	type HarnessGrant,
 	type HarnessReviewSnapshot,
+	type HarnessStudioDagSnapshot,
 } from "../lib/harness-grant-api";
 import { StudioQuarantinedBadge } from "./HarnessFullAutoButton";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
@@ -79,12 +88,20 @@ function isWaitingOnTaskDisplayStatus(displayStatus?: string): boolean {
 }
 
 function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessReviewSnapshot, displayStatus?: string, activityState?: string) {
-	if (displayStatus === "Chờ duyệt (Accept)") {
+	if (
+		displayStatus === "Chờ thao tác trong chat" ||
+		displayStatus === "Chờ duyệt (Accept)" ||
+		((grant || review) && (activityState === "waiting_input" || activityState === "blocked"))
+	) {
 		return {
-			className: "text-status-in-review",
-			indicatorClassName: "bg-status-in-review",
-			label: displayStatus,
-			tone: "var(--color-status-in-review)",
+			className: "text-status-needs-you",
+			indicatorClassName: "bg-status-needs-you",
+			label:
+				displayStatus === "Chờ duyệt (Accept)" || displayStatus === "Chờ thao tác trong chat"
+					? displayStatus
+					: "Chờ thao tác trong chat",
+			needsAttention: true,
+			tone: "var(--color-status-needs-you)",
 		};
 	}
 	const stage = effectiveReviewStage(review?.state);
@@ -102,6 +119,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-validating",
 					indicatorClassName: "bg-status-validating animate-status-pulse",
 					label: "Verifying",
+					needsAttention: false,
 					tone: "var(--color-status-validating)",
 				};
 			case "EXECUTOR_FIX":
@@ -109,6 +127,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-working",
 					indicatorClassName: "bg-status-working animate-status-pulse",
 					label: "Working",
+					needsAttention: false,
 					tone: "var(--color-status-working)",
 				};
 			case "NEEDS_YOU":
@@ -116,6 +135,17 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
 					label: formatHarnessReviewBlocker(review),
+					needsAttention: true,
+					tone: "var(--color-status-in-review)",
+				};
+			case "QUARANTINED":
+				return {
+					className: "text-status-in-review",
+					indicatorClassName: "bg-status-in-review",
+					label: displayStatus?.startsWith("QUARANTINED")
+						? displayStatus.trim()
+						: formatQuarantinedDisplayStatus(review?.state?.needsYouReason),
+					needsAttention: true,
 					tone: "var(--color-status-in-review)",
 				};
 			case "STALE":
@@ -123,6 +153,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
 					label: "Cần kiểm lại · mã thay đổi",
+					needsAttention: true,
 					tone: "var(--color-status-in-review)",
 				};
 			case "CTO_ARBITRATION":
@@ -132,6 +163,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
 					label: displayStatus?.trim() || formatHarnessQaFailStatus(qaFailReason(review, stage)),
+					needsAttention: true,
 					tone: "var(--color-status-in-review)",
 				};
 			case "QA_PASS":
@@ -139,6 +171,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-ready",
 					indicatorClassName: "bg-status-ready",
 					label: "Ready",
+					needsAttention: false,
 					tone: "var(--color-status-ready)",
 				};
 			default:
@@ -150,6 +183,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 			className: "text-status-in-review",
 			indicatorClassName: "bg-status-in-review",
 			label: displayStatus.trim(),
+			needsAttention: true,
 			tone: "var(--color-status-in-review)",
 		};
 	}
@@ -158,6 +192,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				className: "text-status-in-review",
 				indicatorClassName: "bg-status-in-review",
 				label: displayStatus!.trim(),
+				needsAttention: true,
 				tone: "var(--color-status-in-review)",
 			}
 		: undefined;
@@ -166,6 +201,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				className: "text-status-idle",
 				indicatorClassName: "bg-status-idle",
 				label: displayStatus!.trim(),
+				needsAttention: false,
 				tone: "var(--color-status-idle)",
 			}
 		: undefined;
@@ -178,6 +214,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				className: "text-status-in-review",
 				indicatorClassName: "bg-status-in-review",
 				label: displayStatus,
+				needsAttention: true,
 				tone: "var(--color-status-in-review)",
 			};
 		}
@@ -194,6 +231,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-working",
 					indicatorClassName: "bg-status-working animate-status-pulse",
 					label: "Working",
+					needsAttention: false,
 					tone: "var(--color-status-working)",
 				};
 			}
@@ -201,6 +239,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				className: "text-status-in-review",
 				indicatorClassName: "bg-status-in-review",
 				label: "Chờ duyệt Harness · Owner",
+				needsAttention: true,
 				tone: "var(--color-status-in-review)",
 			};
 		case "REJECTED":
@@ -208,6 +247,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				className: "text-status-exited",
 				indicatorClassName: "bg-status-exited",
 				label: "Từ chối Grant",
+				needsAttention: false,
 				tone: "var(--color-status-exited)",
 			};
 		case "APPROVED_WAITING_RUN":
@@ -220,6 +260,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-in-review",
 					indicatorClassName: "bg-status-in-review",
 					label: displayStatus,
+					needsAttention: true,
 					tone: "var(--color-status-in-review)",
 				};
 			}
@@ -228,6 +269,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					className: "text-status-validating",
 					indicatorClassName: "bg-status-validating",
 					label: "Đã duyệt · Chờ chạy",
+					needsAttention: false,
 					tone: "var(--color-status-validating)",
 				};
 			}
@@ -235,6 +277,7 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 				className: "text-status-working",
 				indicatorClassName: "bg-status-working animate-status-pulse",
 				label: "Working",
+				needsAttention: false,
 				tone: "var(--color-status-working)",
 			};
 		}
@@ -345,14 +388,58 @@ export function BoardSessionCardAdapter({
 
 /** The board card for a session, rendered static for a sidebar hover preview. */
 export function SessionPreviewCardAdapter({
+	harnessDagNode,
+	harnessGrant,
+	harnessReview,
 	onOpenPR,
 	session,
 }: {
+	harnessDagNode?: HarnessDagNode;
+	harnessGrant?: HarnessGrant;
+	harnessReview?: HarnessReviewSnapshot;
 	/** Opens one of the session's PRs in the app's PR view instead of the browser. */
 	onOpenPR?: (url: string, section?: PRTabSection) => void;
 	session: WorkspaceSession;
 }) {
-	return <DesktopSessionCard interactive={false} onOpenPR={onOpenPR} session={session} still />;
+	const queryClient = useQueryClient();
+	const isLocal = !session.hostId;
+	const cachedGrant =
+		harnessGrant ??
+		(isLocal
+			? queryClient.getQueryData<Map<string, HarnessGrant>>(HARNESS_GRANTS_QUERY_KEY)?.get(session.id) ??
+				queryClient.getQueryData<HarnessGrant | null>(harnessGrantQueryKey(session.id)) ??
+				undefined
+			: undefined);
+	const cachedReview =
+		harnessReview ??
+		(isLocal
+			? queryClient.getQueryData<Map<string, HarnessReviewSnapshot>>(HARNESS_REVIEWS_QUERY_KEY)?.get(session.id) ??
+				queryClient.getQueryData<HarnessReviewSnapshot | null>(harnessReviewQueryKey(session.id)) ??
+				undefined
+			: undefined);
+	const cachedDagNode =
+		harnessDagNode ??
+		(isLocal
+			? (
+					queryClient.getQueryData<HarnessDagNode[]>(harnessStudioDagQueryKey(session.workspaceId)) ??
+					queryClient.getQueryData<HarnessStudioDagSnapshot>(harnessStudioDagSnapshotQueryKey(session.workspaceId))?.nodes
+				)?.find((node) => node.sessionId === session.id)
+			: undefined);
+	const effectiveSession =
+		isLocal && (cachedGrant || cachedReview || cachedDagNode)
+			? applyHarnessGrantToSession(session, cachedGrant, cachedReview, undefined, undefined, cachedDagNode)
+			: session;
+	return (
+		<DesktopSessionCard
+			harnessDagNode={cachedDagNode}
+			harnessGrant={cachedGrant}
+			harnessReview={cachedReview}
+			interactive={false}
+			onOpenPR={onOpenPR}
+			session={effectiveSession}
+			still
+		/>
+	);
 }
 
 

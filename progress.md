@@ -528,3 +528,43 @@ Tất cả chạy với `POL-02` giữ nguyên (`HARNESS_ENABLE_AGY_ACCOUNTS=0`,
 - **Môi trường sạch:** Đã dừng toàn bộ tiến trình test tạm; 0 tiến trình/port rò rỉ trên `3181, 3182, 3183, 5191, 5192, 18791, 18792`; không đụng tiến trình live của Owner; `POL-02` giữ nguyên (`HARNESS_ENABLE_AGY_ACCOUNTS=0`).
 - **Trạng thái Git:** Toàn bộ 20 file code/test đã vá + tài liệu đồng bộ đang để uncommitted trên working tree **chờ Owner duyệt trước khi `git commit` / `git push`**.
 - **Backlog còn lại:** `Chặng C / M2-Slice-2` (xoay tài khoản tự động khi quota ≤ 5%, giữ `ProviderAgy` tắt mặc định theo `POL-02`), cùng các hạng mục tùy chọn `Chặng A-opt` (quy tắc nghiệp vụ bổ sung) và `Chặng D` (preview log lệnh nền `agy` trong chat).
+
+---
+
+## Kiểm định độc lập Studio 6-Phase DAG, Bảo mật & GUI UX + `REAL_RUNTIME` E2E trọn 6 Phase (21/12/2026, Wave 1–2.6)
+
+- **Phạm vi & Khóa an toàn (`POL-02`, cô lập 100%):**
+  - Toàn bộ xác minh chạy với `$env:GOTOOLCHAIN = "auto"` và `$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"` (`POL-02`).
+  - Binary kiểm định tạm build riêng tại `scratch\ao-verify.exe`; **`d:\Multi-Agents-Harness\ao-spike.exe` giữ nguyên tuyệt đối** (`78,255,104` bytes, `20-Dec-26 7:35:50 PM`); không chạm tiến trình Electron/Harness đang chạy của Owner; chưa `git commit`/`git push`.
+
+### 1. Lớp A — Test cô lập, 6 Real-Bridge Integration Tests & Build (KHÔNG PHẢI `REAL_RUNTIME`)
+- **6 bài kiểm thử real-bridge mới bổ sung (dùng SQLite, prompt, parser, lease & bridge thật — toàn bộ PASS):**
+  1. `TestSpecQA_PromptToParserRoundTrip` (`backend/internal/daemon/harness_studio_real_prompts_test.go`, `0.00s`): **PASS** (cả rubric object lẫn array, `acceptanceCriteria` & `criteria`).
+  2. `TestRedTeam_PromptToParserAndPersistPoC` (`backend/internal/daemon/harness_studio_real_prompts_test.go`, `1.60s`) + `TestRedTeam_ParseVerdictHandlesBlockedStatusWithSummary` (`0.00s`): **PASS** (chứng minh file PoC vẫn tồn tại khớp `sha256` sau `sandbox.Cleanup()` và giữ nguyên `summary` khi `REDTEAM_BLOCKED`).
+  3. `TestStudioDAG_InPlaceBranchLease_RealBridgesAndReviewAnchors` (`backend/internal/daemon/harness_studio_real_bridges_test.go`, `3.21s`): **PASS** (`buildHarnessSpecQAFn`, `buildEnsureNodeSessionFn`, `buildHarnessGuildQAFn`, `buildHarnessIntegratedUATFnWithReviewer` với `CreateReviewConversation` trên SQLite thật, 0 lỗi FK, Phase 4 fail-closed khi thiếu `realAppTestCmd`/evidence).
+  4. `TestCoordinator_CTORetryFix_NoSelfDeadlockAndUpdatesLockedProvider` (`backend/internal/daemon/harness_studio_cto_real_test.go`, `12.89s`): **PASS** (0 self-deadlock `C6` và cập nhật `grant.LockedRoleConfigs["EXECUTOR"]` trong SQLite `C7`).
+  5. `TestEvidenceRegister_RejectsMissingFilePathTraversalAndReadOnlyToken` (`backend/internal/httpd/controllers/harness_security_audit_test.go`, `2.50s`) + `TestEvidenceRegister_StampsLivePostEditRevisionOverStaleReviewState` (`2.25s`): **PASS**.
+  6. `TestFullAutoController_BlocksAgentAndLAN` (`backend/internal/httpd/controllers/harness_security_audit_test.go`, `1.13s`): **PASS** (`403` với agent token và LAN, cho phép loopback Owner).
+- **Hồi quy toàn dự án & Build (`-count=1`):**
+  - Backend: `go build ./...` (**exit 0**), `go vet ./...` (**exit 0**), `internal/storage/sqlite/store -run TestHarness` (**PASS** `7.71s`), `internal/mcpserver/...` (**PASS** `12.19s`), `internal/httpd -run "TestEvents|TestAccessGate|TestLAN"` (**PASS** `3.59s`), `internal/httpd/controllers` (**PASS** `37.16s` + post-fix `6.35s`), `internal/session_manager -run "TestTaskNaming|TestInPlace"` (**PASS** `42.25s`), `internal/daemon/...` (**PASS** `208.94s` + post-fix `18.14s`), `internal/harnessloop` (**PASS** `406.91s` + post-fix `37.99s`), `internal/review` (`TestBuildHarness|TestFormatStructured|TestLauncherSpawnPropagatesReviewerRoleAndFiltersVerificationMCPServers`, **PASS** `0.40s`), và các ca bảo mật adapter `claudecode -run TestReviewer` (`0.29s`) / `agyacp -run "TestPermission|TestReviewer|TestReadOnly"` (`0.37s`) đều **PASS**.
+  - Frontend & Shared UI: `packages/product-ui` `npm test` (**PASS**, `12/12` files / `199/199` tests), `frontend` `npm run typecheck` (`tsgo --noEmit`, **exit 0**), `frontend` `npx vite build --config vite.renderer.config.ts` (**PASS**, `9215` modules, `2m 15s`), `frontend` Vitest trên toàn bộ suite sửa đổi Wave 1 + 1.5 (**PASS**, `19/19` files / `1089/1089` tests).
+  - *Ghi nhận lỗi nền Windows có sẵn (ngoài Harness):* `internal/review/launcher_test.go:304` (`TestLauncherSpawnPrependsNodeRuntimeForNodeShimReviewer`), 3 test path/env trong `claudecode_test.go`, 3 test symlink/`/etc/passwd` trong `agyacp`, và test `filepath.IsAbs("/tmp/ws")` trong `codexappserver`.
+
+### 2. Lớp B — `REAL_RUNTIME` 6-Phase Studio DAG E2E với AI CLI thật (Wave 2.6 — **PASS 6/6 Phases**)
+- **Môi trường cô lập:** `scratch\ao-verify.exe serve --foreground --port 64932`, `AO_DATA_DIR=%TEMP%\ao-studio-audit-e2e`, repo Go thật cô lập `%TEMP%\ao-studio-e2e-repo` trên nhánh `dev-e2e-test`, chính sách `ZERO_TOUCH_DEV_LEASE` + `IN_PLACE_BRANCH_LEASE` + `go-daemon`, 4 cực độc lập dùng AI CLI thật đã xác thực trên máy (`ORCHESTRATOR=codex/gpt-6-luna`, `EXECUTOR` & `guild.netcode_backend=codex/gpt-6.2-sol`, `TESTER/SPEC_QA/GuildQA/UAT=agy/gemini-4-hydrogen-high`, `RED_TEAM=codex/gpt-6-luna`, `CTO=agy/gemini-4-carbon-medium`; `claude-code` đang `token_renewal_pending`).
+- **Hợp đồng HTTP live (`ao-verify.exe`):**
+  - `GET /api/v1/agents/accounts`: `supportedProviders: ["claude","codex"]` (`agy` bị loại theo `POL-02`).
+  - `PUT/GET /api/v1/harness/role-configs`: fallback `{provider:"agy", model:""}` giữ nguyên không bị dịch cột.
+  - `POST .../harness-full-auto/start-selected` bằng agent bearer token (`operate`): trả **`403`**.
+  - `GET .../harness-commands`: tự phát hiện & điền đủ `lintCmd="go vet ./..."`, `testCmd="go test -count=1 ./..."`, `realAppTestCmd="powershell -NoProfile -ExecutionPolicy Bypass -File scripts/uat-verify.ps1"` (`detectedProfile="go-daemon"`, `autoFilled={true,true,true}`).
+- **Kết quả chạy batch 6-Phase DAG thật (`batchId=batch-real-e2e-1`, tổng thời gian `4m 52s`, `status=COMPLETED`, `completedPhase=6`, `doneNodes=6/6`, `blockedNodes=0`, `finalRevision=snap:fce70bb0e909a7c0`):**
+  1. **Phase 1 (`p1-intake`, `INTAKE_DAG`):** `DONE` (xác nhận vá Bug #3).
+  2. **Phase 2 (`p2-specqa`, `QUALITY_CONTRACT`):** `DONE` — `agy/gemini-4-hydrogen-high` đọc trực tiếp mã nguồn và khóa contract `863feb1c-7c86-4571-988b-89626910830b` (`2` ACs).
+  3. **Phase 3 (`p3-backend`, `SPECIALIST_EXEC`):** `DONE` — `buildEnsureNodeSessionFn` tạo worker in-place `ao-studio-e2e-repo-2` (`codex/gpt-6.2-sol`, `effort=low`) trên chính nhánh `dev-e2e-test` (không đổi tên nhánh — xác nhận vá Bug #1); worker cài `GET /status` + `TestStatusEndpoint` + cập nhật `scripts/uat-verify.ps1`, đăng ký `QA_Artifacts/acid_race_report.json` (bỏ trống `verifiedRevision` -> daemon tự đóng dấu `snap:fce70bb0e909a7c0` — xác nhận vá Bug #2); Round 1 `LINT_TEST` + `AntimockGate` **PASS** -> `GuildQA` (`agy/gemini-4-hydrogen-high`) trả **`QA_PASS`** (`3` rounds: `INIT -> LINT_TEST -> QA_REVIEW`).
+  4. **Phase 4 (`p4-uat`, `INTEGRATED_UAT`):** `DONE` — chạy thật `scripts/uat-verify.ps1` trên binary Go biên dịch mới + kiểm định độc lập `ReviewerRoleIntegratedUAT` (`agy/gemini-4-hydrogen-high`) `QA_PASS`.
+  5. **Phase 5 (`p5-redteam`, `BLACKBOX_REDTEAM`):** `DONE` — `codex/gpt-6-luna` trong sandbox tạm cô lập chỉ có `SurfaceManifest.json` (`ao` MCP bị lọc sạch) thực thi probe HTTP bất lợi thật (nhiều HTTP method, payload lỗi/quá cỡ, đường dẫn traversal/lạ, `Accept` header, 16 request `/status` song song) vào binary Go loopback `127.0.0.1:64933` -> **`REDTEAM_PASS`** (xác nhận vá Bug #5).
+  6. **Phase 6 (`p6-release`, `RELEASE_DISTILL`):** `DONE` trên `snap:fce70bb0e909a7c0`.
+- **Xác minh bổ sung & Vệ sinh:**
+  - `GET /api/v1/projects/ao-studio-e2e-repo/harness-evidence/9e322f44-1d1d-4c4d-83b7-dcd5e8aed7ea/raw`: **`200 OK`**, `278` bytes, `sha256=9706e684b2765f97da203c90c7b79c92471a3a0cc8ced2b3489afed1f4125176` khớp tuyệt đối.
+  - `GIT_BRANCH_AFTER_RUN=dev-e2e-test` (`MATCH=True`).
+  - Đã dừng sạch `ao-verify.exe` (`PID=25156`) và target binary (`PID=24700`), xóa sạch `%TEMP%\ao-studio-*`, `AO_VERIFY_PROCS=none`, `ao-spike.exe` giữ nguyên (`78,255,104` bytes). Chờ Owner duyệt trước khi `git commit` / `git push`.

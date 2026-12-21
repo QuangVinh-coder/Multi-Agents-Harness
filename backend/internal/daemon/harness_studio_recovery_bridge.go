@@ -127,7 +127,13 @@ func buildHarnessFreshSessionFixPrompt(
 		b.WriteString("\n")
 	}
 
-	b.WriteString("\nApply the root-cause fix strictly within AllowedFiles scope, run local verification, record completion via `ao report --done --note \"<summary>\"`, and stop for independent re-verification.")
+	appendExecutorLayer1AndLeaseContext(
+		&b, ctx, store, projectID, req.SessionID, worktreePath,
+		cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)),
+		req.AllowedMCPServers, nil, req.LeaseEnvVars, "", false,
+	)
+
+	b.WriteString("\nApply the root-cause fix strictly within AllowedFiles scope, run local verification and Layer 1 real-app/engine UAT, register real on-disk sha256 evidence, record completion via `ao report --done --note \"<summary>\"`, and stop for independent re-verification.")
 	return strings.TrimSpace(b.String())
 }
 
@@ -262,17 +268,13 @@ func buildHarnessGuildQAFn(
 
 		launchID := uuid.NewString()
 		roundTag := launchID[:8]
+		reviewAnchorSID, anchorErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, inv.Node.SessionID, "", provider+"-guildqa-"+roundTag)
+		if anchorErr != nil {
+			return harnessloop.QAResult{}, fmt.Errorf("prepare GuildQA review session: %w", anchorErr)
+		}
 		reviewSessionID := "harness-guildqa-" + cmp.Or(string(inv.Node.SessionID), inv.Node.ID) + "-" + roundTag
-		if inv.Node.SessionID != "" {
-			now := time.Now().UTC()
-			_ = store.UpsertReview(ctx, domain.Review{
-				ID:        reviewSessionID,
-				SessionID: inv.Node.SessionID,
-				ProjectID: inv.ProjectID,
-				Harness:   domain.ReviewerHarness(provider + "-guildqa-" + roundTag),
-				CreatedAt: now,
-				UpdatedAt: now,
-			})
+		if _, recErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, reviewAnchorSID, reviewSessionID, provider+"-guildqa-"+roundTag); recErr != nil {
+			return harnessloop.QAResult{}, fmt.Errorf("persist GuildQA review record: %w", recErr)
 		}
 
 		spec := reviewcore.LaunchSpec{
@@ -280,7 +282,7 @@ func buildHarnessGuildQAFn(
 			BatchID:           cmp.Or(inv.BatchID, inv.RunID),
 			ReviewSessionID:   reviewSessionID,
 			LaunchID:          launchID,
-			WorkerID:          inv.Node.SessionID,
+			WorkerID:          reviewAnchorSID,
 			ProjectID:         inv.ProjectID,
 			Harness:           rHarness,
 			AgentConfig:       domain.AgentConfig{Model: model, Effort: effort},
@@ -361,71 +363,168 @@ func buildHarnessGuildQAFn(
 }
 
 func buildHarnessIntegratedUATFn(store *sqlite.Store) func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
+	return buildHarnessIntegratedUATFnWithReviewer(store, nil, nil, nil, nil)
+}
+
+func buildHarnessIntegratedUATFnWithReviewer(
+	store *sqlite.Store,
+	launcher reviewcore.Launcher,
+	roChecker reviewcore.ReadOnlyChecker,
+	agentTokens *access.Registry,
+	baseURLFn func() string,
+) func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
 	if store == nil {
 		return nil
 	}
 	return func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
-		realAppCmd, _ := store.GetProjectRealAppTestCommand(ctx, inv.ProjectID)
-		realAppCmd = strings.TrimSpace(realAppCmd)
-		if realAppCmd == "" {
-			return harnessloop.IntegratedUATOutput{
-				Passed:  true,
-				Summary: "Phase 4 Integrated UAT skipped (no project real_app_test_cmd configured)",
-			}, nil
-		}
 		if strings.TrimSpace(inv.WorkspaceRoot) == "" {
 			return harnessloop.IntegratedUATOutput{}, harnessloop.ErrWorktreeMissing
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
-		tmpDataDir, mkErr := os.MkdirTemp("", "ao-studio-uat-*")
-		if mkErr != nil {
-			return harnessloop.IntegratedUATOutput{}, fmt.Errorf("create isolated temp data dir for Integrated UAT: %w", mkErr)
-		}
-		defer os.RemoveAll(tmpDataDir)
+		pol.IgnoreGlobs = effectiveStudioIgnoreGlobs(pol)
+		profile := cmp.Or(strings.TrimSpace(inv.VerificationProfile), pol.VerificationProfile)
+		cmds := resolveEffectiveProjectHarnessCommands(ctx, store, inv.ProjectID, inv.WorkspaceRoot)
+		realAppCmd := strings.TrimSpace(cmds.RealAppTestCmd)
 
-		isoEnv := make([]string, 0, len(inv.LeaseEnvVars)+3)
-		isoEnv = append(isoEnv, inv.LeaseEnvVars...)
-		isoEnv = append(isoEnv,
-			"AO_DATA_DIR="+tmpDataDir,
-			"AO_RUN_FILE="+filepath.Join(tmpDataDir, "running.json"),
-			"HARNESS_DATA_DIR="+tmpDataDir,
-		)
-		var cleanupDevVars func()
-		if proj, found, pErr := store.GetProject(ctx, string(inv.ProjectID)); pErr == nil && found && strings.TrimSpace(proj.Path) != "" {
-			cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, inv.WorkspaceRoot)
-		}
-		timeout := harnessloop.ProfileStageTimeout(cmp.Or(inv.VerificationProfile, pol.VerificationProfile), harnessloop.WatchdogRoleRealAppUAT)
-		if timeout <= 0 {
-			timeout = 5 * time.Minute
-		}
-		res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, isoEnv, timeout, nil)
-		if cleanupDevVars != nil {
-			cleanupDevVars()
-		}
-		if runErr != nil {
-			return harnessloop.IntegratedUATOutput{}, runErr
-		}
-		if !res.Passed {
-			tail := strings.TrimSpace(res.Output)
-			if len(tail) > 500 {
-				tail = tail[len(tail)-500:]
-			}
+		// Collect batch sessions & verified on-disk SHA-256 evidence artifacts from Phase 3.
+		batchEvidence, batchSessionID := collectBatchVerifiedEvidence(ctx, store, inv.ProjectID, inv.BatchID, inv.WorkspaceRoot)
+
+		// Verify all mandatory QualityContract evidence kinds have valid on-disk SHA-256 artifacts.
+		if missingKinds := findMissingContractEvidenceKinds(inv.Contract, batchEvidence); len(missingKinds) > 0 {
 			return harnessloop.IntegratedUATOutput{
 				Passed:  false,
-				Summary: cmp.Or(tail, "Phase 4 Integrated UAT real_app_test_cmd failed"),
+				Summary: fmt.Sprintf("Phase 4 Integrated UAT failed closed: missing verified on-disk sha256 evidence for mandatory contract kind(s): %s", strings.Join(missingKinds, ", ")),
 			}, nil
 		}
-		if strings.TrimSpace(inv.Revision) != "" {
-			if _, drifted, rErr := harnessloop.VerifyWorktreeRevisionWithOptions(ctx, inv.WorkspaceRoot, inv.Revision, pol.IgnoreGlobs); rErr == nil && drifted {
+
+		// Layer 2A: Execute resolved realAppTestCmd when present.
+		ranCmdPassed := false
+		var cmdOutputTail string
+		if realAppCmd != "" {
+			tmpDataDir, mkErr := os.MkdirTemp("", "ao-studio-uat-*")
+			if mkErr != nil {
+				return harnessloop.IntegratedUATOutput{}, fmt.Errorf("create isolated temp data dir for Integrated UAT: %w", mkErr)
+			}
+			defer os.RemoveAll(tmpDataDir)
+
+			isoEnv := make([]string, 0, len(inv.LeaseEnvVars)+3)
+			isoEnv = append(isoEnv, inv.LeaseEnvVars...)
+			isoEnv = append(isoEnv,
+				"AO_DATA_DIR="+tmpDataDir,
+				"AO_RUN_FILE="+filepath.Join(tmpDataDir, "running.json"),
+				"HARNESS_DATA_DIR="+tmpDataDir,
+			)
+			var cleanupDevVars func()
+			if proj, found, pErr := store.GetProject(ctx, string(inv.ProjectID)); pErr == nil && found && strings.TrimSpace(proj.Path) != "" {
+				cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, inv.WorkspaceRoot)
+			}
+			timeout := harnessloop.ProfileStageTimeout(profile, harnessloop.WatchdogRoleRealAppUAT)
+			if timeout <= 0 {
+				timeout = 5 * time.Minute
+			}
+			res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, isoEnv, timeout, nil)
+			if cleanupDevVars != nil {
+				cleanupDevVars()
+			}
+			if runErr != nil {
+				return harnessloop.IntegratedUATOutput{}, runErr
+			}
+			cmdOutputTail = strings.TrimSpace(res.Output)
+			if len(cmdOutputTail) > 2500 {
+				cmdOutputTail = cmdOutputTail[len(cmdOutputTail)-2500:]
+			}
+			if !res.Passed {
+				tail := cmdOutputTail
+				if len(tail) > 500 {
+					tail = tail[len(tail)-500:]
+				}
 				return harnessloop.IntegratedUATOutput{
 					Passed:  false,
-					Summary: "workspace revision drifted during Phase 4 Integrated UAT",
+					Summary: cmp.Or(tail, fmt.Sprintf("Phase 4 Integrated UAT command %q failed", realAppCmd)),
+				}, nil
+			}
+			if strings.TrimSpace(inv.Revision) != "" {
+				if _, drifted, rErr := harnessloop.VerifyWorktreeRevisionWithOptions(ctx, inv.WorkspaceRoot, inv.Revision, pol.IgnoreGlobs); rErr == nil && drifted {
+					return harnessloop.IntegratedUATOutput{
+						Passed:  false,
+						Summary: "workspace revision drifted during Phase 4 Integrated UAT command execution",
+					}, nil
+				}
+			}
+			ranCmdPassed = true
+		}
+
+		// Layer 2B: Independent Read-Only ReviewerRoleIntegratedUAT verification when launcher is wired.
+		reviewerPassed := false
+		var reviewerSummary string
+		if launcher != nil {
+			verdict, rErr := runIndependentIntegratedUATReviewer(
+				ctx, store, launcher, roChecker, agentTokens, baseURLFn,
+				inv, pol, profile, realAppCmd, cmdOutputTail, batchSessionID, batchEvidence,
+			)
+			if rErr != nil {
+				return harnessloop.IntegratedUATOutput{
+					Passed:  false,
+					Summary: fmt.Sprintf("Phase 4 Integrated UAT independent reviewer failed: %v", rErr),
+				}, nil
+			}
+			norm := strings.ToUpper(strings.TrimSpace(verdict.Status))
+			if norm != sqlitestore.HarnessRoundStatusPass && norm != "QA_PASS" {
+				return harnessloop.IntegratedUATOutput{
+					Passed:   false,
+					Summary:  cmp.Or(strings.TrimSpace(verdict.Summary), "Phase 4 Integrated UAT independent reviewer rejected batch"),
+					Findings: verdict.Findings,
+				}, nil
+			}
+			if strings.TrimSpace(inv.Revision) != "" {
+				if _, drifted, dErr := harnessloop.VerifyWorktreeRevisionWithOptions(ctx, inv.WorkspaceRoot, inv.Revision, pol.IgnoreGlobs); dErr == nil && drifted {
+					return harnessloop.IntegratedUATOutput{
+						Passed:  false,
+						Summary: "workspace revision drifted during Phase 4 Integrated UAT reviewer inspection",
+					}, nil
+				}
+			}
+			reviewerPassed = true
+			reviewerSummary = strings.TrimSpace(verdict.Summary)
+		}
+
+		// Fail-closed: NEVER auto-pass ("skipped") when real_app_test_cmd is empty and no independent verification ran.
+		if !ranCmdPassed && !reviewerPassed {
+			return harnessloop.IntegratedUATOutput{
+				Passed: false,
+				Summary: fmt.Sprintf(
+					"Phase 4 Integrated UAT failed closed (profile=%s): no project real_app_test_cmd configured/detected and no independent read-only UAT reviewer available; configure realAppTestCmd in Settings or add a repo UAT/verify script",
+					profile,
+				),
+			}, nil
+		}
+
+		// Even with reviewer PASS, fail closed if real_app_test_cmd was unset AND no verified on-disk UAT evidence exists
+		// on profiles that require real runtime verification when runtime files changed.
+		if !ranCmdPassed && len(batchEvidence) == 0 {
+			changed, _ := harnessloop.ListWorktreeChangedFilesWithOptions(ctx, inv.WorkspaceRoot, "HEAD", pol.IgnoreGlobs)
+			if strings.EqualFold(profile, sqlitestore.HarnessVerificationProfileUnity3DStudio) ||
+				needsRealAppForProfile(profile, changed) {
+				return harnessloop.IntegratedUATOutput{
+					Passed: false,
+					Summary: fmt.Sprintf(
+						"Phase 4 Integrated UAT failed closed (profile=%s): real_app_test_cmd is missing and zero verified on-disk sha256 UAT evidence artifacts exist; configure realAppTestCmd or register real UAT evidence",
+						profile,
+					),
 				}, nil
 			}
 		}
+
+		summaryParts := make([]string, 0, 2)
+		if ranCmdPassed {
+			summaryParts = append(summaryParts, fmt.Sprintf("real_app_test_cmd (%s) passed", realAppCmd))
+		}
+		if reviewerPassed {
+			summaryParts = append(summaryParts, cmp.Or(reviewerSummary, "independent ReviewerRoleIntegratedUAT verified evidence & live state"))
+		}
 		return harnessloop.IntegratedUATOutput{
 			Passed:  true,
-			Summary: "Phase 4 Integrated UAT real_app_test_cmd passed",
+			Summary: "Phase 4 Integrated UAT passed: " + strings.Join(summaryParts, "; "),
 		}, nil
 	}
 }

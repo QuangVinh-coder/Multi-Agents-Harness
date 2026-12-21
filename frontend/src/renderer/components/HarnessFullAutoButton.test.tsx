@@ -99,7 +99,11 @@ describe("HarnessFullAutoButton", () => {
 	let mockReviews: Record<string, HarnessReviewSnapshot>;
 	let mockDagBatchId: string;
 	let mockDagNodes: HarnessDagNode[];
+	let mockDagBatchRunStatus: string | undefined;
+	let mockDagBatchRun: Record<string, unknown> | undefined;
 	let mockLeases: HarnessResourceLease[];
+	let mockSnapshotLeases: HarnessResourceLease[] | undefined;
+	let failRunDagStatus: { status: number; message: string } | null;
 	let fetchSpy: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
@@ -109,7 +113,11 @@ describe("HarnessFullAutoButton", () => {
 		currentSnapshot = { run: null, items: [] };
 		mockDagBatchId = "studio-batch-1";
 		mockDagNodes = [];
+		mockDagBatchRunStatus = undefined;
+		mockDagBatchRun = undefined;
 		mockLeases = [];
+		mockSnapshotLeases = undefined;
+		failRunDagStatus = null;
 		mockProjects = [
 			{ id: "proj-1", name: "Project 1", kind: "single_repo", path: "/tmp/proj-1" },
 			{ id: "proj-2", name: "Project 2", kind: "single_repo", path: "/tmp/proj-2" },
@@ -409,8 +417,10 @@ describe("HarnessFullAutoButton", () => {
 					projectId: "proj-1",
 					batchId: mockDagBatchId,
 					currentPhase: mockDagNodes.length > 0 ? 3 : 0,
+					...(mockDagBatchRunStatus ? { batchRunStatus: mockDagBatchRunStatus } : {}),
+					...(mockDagBatchRun ? { batchRun: mockDagBatchRun } : {}),
 					nodes: mockDagNodes,
-					leases: mockLeases,
+					leases: mockSnapshotLeases ?? mockLeases,
 				});
 			}
 			if (url.endsWith("/api/v1/projects/proj-1/harness-leases") && method === "GET") {
@@ -430,6 +440,12 @@ describe("HarnessFullAutoButton", () => {
 			}
 			const runDagMatch = url.match(/\/api\/v1\/projects\/proj-1\/harness-dag\/([^/]+)\/run$/);
 			if (runDagMatch && method === "POST") {
+				if (failRunDagStatus) {
+					return createJsonResponse(
+						{ error: { message: failRunDagStatus.message } },
+						failRunDagStatus.status,
+					);
+				}
 				const batchId = decodeURIComponent(runDagMatch[1] ?? "latest");
 				mockDagNodes = mockDagNodes.map((n) =>
 					n.status === "PENDING" ? { ...n, status: "RUNNING" } : n,
@@ -904,6 +920,244 @@ describe("HarnessFullAutoButton", () => {
 			expect(screen.queryByTestId("studio-dag-waiting-count")).not.toBeInTheDocument();
 			expect(screen.queryByTestId("harness-toolbar-active-leases")).not.toBeInTheDocument();
 		});
+	});
+
+	it("M4: normalizes QA_VERIFIER / BLACKBOX_HACKER role aliases and renders QUARANTINED Full Auto items consistently", async () => {
+		roleConfigs = [
+			{
+				scopeType: "PROJECT",
+				scopeId: "proj-1",
+				role: "QA_VERIFIER",
+				provider: "agy",
+				model: "gemini-4-carbon-high",
+				effort: "high",
+			},
+			{
+				scopeType: "PROJECT",
+				scopeId: "proj-1",
+				role: "BLACKBOX_HACKER",
+				provider: "claude-code",
+				model: "claude-opus-4-6",
+				effort: "high",
+			},
+		];
+		currentSnapshot = {
+			run: {
+				id: "batch-q",
+				projectId: "proj-1",
+				mode: "until_done",
+				durationHours: 0,
+				status: "RUNNING",
+				startedAt: "2026-12-20T12:00:00Z",
+				totalCount: 2,
+				doneCount: 1,
+				blockedCount: 1,
+				updatedAt: "2026-12-20T12:05:00Z",
+			},
+			items: [
+				{
+					batchId: "batch-q",
+					sessionId: "sess-w1",
+					worktreePath: "/tmp/wt-1",
+					seqOrder: 1,
+					isIntegration: false,
+					status: "BLOCKED",
+					blockReason: "[QUARANTINED] CTO fallback exhausted",
+					updatedAt: "2026-12-20T12:05:00Z",
+				},
+			],
+		};
+
+		renderWithQueryClient("proj-1");
+
+		expect(await screen.findByTestId("harness-toolbar-quarantined")).toHaveTextContent(
+			"QUARANTINED · 1",
+		);
+		expect(screen.queryByText("1 bị chặn")).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByTestId("harness-full-auto-trigger"));
+		const rolesBox = await screen.findByTestId("harness-full-auto-roles");
+		expect(rolesBox).toHaveTextContent("QA:");
+		expect(rolesBox).toHaveTextContent("agy / gemini-4-carbon-high (high)");
+		expect(rolesBox).toHaveTextContent("Red-Team:");
+		expect(rolesBox).toHaveTextContent("claude-code / claude-opus-4-6 (high)");
+	});
+
+	it("H-03: disables Run Studio DAG when batchRunStatus is RUNNING and surfaces both runDag rejection and batchRun.error on toolbar & popover", async () => {
+		mockDagBatchId = "studio-batch-h03";
+		mockDagNodes = [
+			{
+				id: "dag-p1",
+				batchId: "studio-batch-h03",
+				projectId: "proj-1",
+				sessionId: "sess-w1",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.gameplay_ui",
+				title: "Combat HUD",
+				dependsOnNodeIds: [],
+				allowedFilesScope: "Assets/UI/**",
+				requiredMutexKeys: [],
+				status: "PENDING",
+				seqOrder: 1,
+			},
+		];
+		mockDagBatchRunStatus = "RUNNING";
+		mockDagBatchRun = {
+			batchId: "studio-batch-h03",
+			projectId: "proj-1",
+			status: "RUNNING",
+			currentPhase: 2,
+		};
+
+		const first = renderWithQueryClient("proj-1", true);
+
+		// Even though no node is RUNNING yet (Phase 1-2), batchRunStatus === RUNNING disables both Run Studio DAG buttons.
+		const toolbarBtn = await screen.findByTestId("toolbar-run-studio-dag-btn");
+		expect(toolbarBtn).toBeDisabled();
+		fireEvent.click(screen.getByTestId("harness-full-auto-trigger"));
+		expect(await screen.findByTestId("harness-run-studio-dag-btn")).toBeDisabled();
+
+		first.unmount();
+
+		// When batchRun fails in background, batchRun.error is surfaced in BOTH toolbar and popover.
+		mockDagBatchRunStatus = "FAILED";
+		mockDagBatchRun = {
+			batchId: "studio-batch-h03",
+			projectId: "proj-1",
+			status: "FAILED",
+			currentPhase: 2,
+			error: "Phase 2 Quality Contract failed: missing AC rubric",
+		};
+		const second = renderWithQueryClient("proj-1", true);
+		expect(await screen.findByTestId("toolbar-studio-dag-error")).toHaveTextContent(
+			"Phase 2 Quality Contract failed: missing AC rubric",
+		);
+		fireEvent.click(screen.getByTestId("harness-full-auto-trigger"));
+		expect(await screen.findByTestId("harness-studio-dag-error")).toHaveTextContent(
+			"Phase 2 Quality Contract failed: missing AC rubric",
+		);
+
+		// Clicking toolbar Run Studio DAG when backend rejects 412 surfaces the rejection error on the toolbar.
+		failRunDagStatus = { status: 412, message: "Quality Contract required before run" };
+		fireEvent.click(screen.getByTestId("toolbar-run-studio-dag-btn"));
+		expect(await screen.findByTestId("toolbar-studio-dag-error")).toHaveTextContent(
+			"Quality Contract required before run",
+		);
+		second.unmount();
+	});
+
+	it("M-05: clears ghost hardware mutex locks on authoritative empty [] and drops expired leases automatically", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const baseNow = new Date("2026-12-21T12:00:00.000Z");
+		vi.setSystemTime(baseNow);
+
+		// 1. Authoritative leasesQuery [] must clear stale leases still sitting in DAG snapshot.
+		mockDagNodes = [
+			{
+				id: "dag-m05",
+				batchId: "studio-batch-1",
+				projectId: "proj-1",
+				sessionId: "sess-w1",
+				phaseNo: 3,
+				phaseKind: "SPECIALIST_EXEC",
+				guildId: "guild.vfx_rendering",
+				title: "URP Shader",
+				dependsOnNodeIds: [],
+				allowedFilesScope: "Assets/VFX/**",
+				requiredMutexKeys: ["gpu:0"],
+				status: "PENDING",
+				seqOrder: 1,
+			},
+		];
+		mockSnapshotLeases = [
+			{
+				resourceKey: "gpu:0",
+				projectId: "proj-1",
+				holderSessionId: "sess-ghost",
+				holderRunId: "run-ghost",
+				acquiredAt: baseNow.toISOString(),
+				expiresAt: new Date(baseNow.getTime() + 60_000).toISOString(),
+			},
+		];
+		mockLeases = [];
+
+		const first = renderWithQueryClient("proj-1", true);
+		await screen.findByTestId("harness-studio-dag-bar");
+		await waitFor(() => {
+			expect(screen.getByTestId("studio-lease-pill-gpu")).toHaveAttribute(
+				"data-lease-held",
+				"false",
+			);
+			expect(screen.queryByTestId("harness-toolbar-active-leases")).not.toBeInTheDocument();
+		});
+		first.unmount();
+
+		// 2. Active lease with short expiresAt drops off automatically without Full Auto deadline.
+		mockSnapshotLeases = undefined;
+		mockLeases = [
+			{
+				resourceKey: "gpu:0",
+				projectId: "proj-1",
+				holderSessionId: "sess-live",
+				holderRunId: "run-live",
+				acquiredAt: baseNow.toISOString(),
+				expiresAt: new Date(baseNow.getTime() + 2_000).toISOString(),
+			},
+		];
+		renderWithQueryClient("proj-1", true);
+		await waitFor(() => {
+			expect(screen.getByTestId("studio-lease-pill-gpu")).toHaveAttribute(
+				"data-lease-held",
+				"true",
+			);
+			expect(screen.getByTestId("harness-toolbar-active-leases")).toHaveTextContent("GPU");
+		});
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(2_200);
+		});
+
+		await waitFor(() => {
+			expect(screen.getByTestId("studio-lease-pill-gpu")).toHaveAttribute(
+				"data-lease-held",
+				"false",
+			);
+			expect(screen.queryByTestId("harness-toolbar-active-leases")).not.toBeInTheDocument();
+		});
+	});
+
+	it("M-06: opens the popover to surface errors when toggling Full Auto OFF fails", async () => {
+		currentSnapshot = {
+			run: {
+				id: "batch-stop-err",
+				projectId: "proj-1",
+				mode: "until_done",
+				durationHours: 0,
+				status: "RUNNING",
+				startedAt: "2026-12-21T12:00:00Z",
+				totalCount: 2,
+				doneCount: 0,
+				blockedCount: 0,
+				updatedAt: "2026-12-21T12:00:00Z",
+			},
+			items: [],
+		};
+
+		renderWithQueryClient("proj-1");
+
+		await screen.findByTestId("harness-full-auto-progress");
+		const toggle = screen.getByTestId("harness-full-auto-switch");
+		expect(toggle).toHaveAttribute("aria-checked", "true");
+
+		fetchSpy.mockImplementationOnce(async () =>
+			createJsonResponse({ error: { message: "Không thể dừng batch đang khóa merge" } }, 409),
+		);
+
+		fireEvent.click(toggle);
+		expect(await screen.findByTestId("harness-full-auto-error")).toHaveTextContent(
+			"Không thể dừng batch đang khóa merge",
+		);
 	});
 });
 

@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+	HarnessHttpError,
 	harnessFetch,
+	normalizeHarnessRoleFallback,
 	parseErrorMessage,
 	resolveApiBaseUrl,
 	useHarnessEventsSubscription,
@@ -176,7 +178,11 @@ function normalizeStudioGuild(raw: Record<string, unknown>): HarnessStudioGuild 
 	const guildId = typeof raw.guildId === "string" ? raw.guildId : "";
 	if (!guildId) return null;
 	const catalog = studioGuildInfo(guildId);
-	const fallbacks = parseJsonArray<HarnessRoleFallback>(raw.fallbacks ?? raw.fallbacksJson);
+	const fallbacks = parseJsonArray<HarnessRoleFallback | string>(
+		raw.fallbacks ?? raw.fallbacksJson,
+	)
+		.map(normalizeHarnessRoleFallback)
+		.filter((item) => Boolean(item.provider || item.model));
 	return {
 		scopeType: (typeof raw.scopeType === "string" ? raw.scopeType : "APP") as HarnessRoleScopeType,
 		scopeId: typeof raw.scopeId === "string" ? raw.scopeId : "default",
@@ -268,7 +274,11 @@ export function useUpsertHarnessStudioGuild() {
 					body: JSON.stringify(payload),
 				});
 			} catch (err) {
-				if (path !== HARNESS_STUDIO_ROUTES.studioGuilds) {
+				const status = err instanceof HarnessHttpError ? err.status : undefined;
+				if (
+					path !== HARNESS_STUDIO_ROUTES.studioGuilds &&
+					(status === 404 || status === 405)
+				) {
 					raw = await harnessFetch<Record<string, unknown>>(HARNESS_STUDIO_ROUTES.studioGuilds, {
 						method: "PUT",
 						body: JSON.stringify(payload),

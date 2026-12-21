@@ -56,17 +56,50 @@ function formatEvidenceMetrics(
 	return pills;
 }
 
+function isPhase4Or5ProjectArtifact(artifact: HarnessEvidenceArtifact): boolean {
+	const sid = (artifact.sessionId ?? "").trim().toLowerCase();
+	if (sid.startsWith("studio-uat-") || sid.startsWith("studio-redteam-")) return true;
+	const runId = (artifact.runId ?? "").trim().toLowerCase();
+	if (runId.startsWith("studio-uat-") || runId.startsWith("studio-redteam-")) return true;
+	return artifact.kind === "redteam_poc";
+}
+
+function artifactPhaseBadgeLabel(artifact: HarnessEvidenceArtifact): string | null {
+	const sid = (artifact.sessionId ?? "").trim().toLowerCase();
+	const runId = (artifact.runId ?? "").trim().toLowerCase();
+	if (
+		sid.startsWith("studio-redteam-") ||
+		runId.startsWith("studio-redteam-") ||
+		artifact.kind === "redteam_poc"
+	) {
+		return "Phase 5 Red-Team";
+	}
+	if (sid.startsWith("studio-uat-") || runId.startsWith("studio-uat-")) {
+		return "Phase 4 UAT";
+	}
+	return null;
+}
+
 function EvidenceArtifactCard({
 	artifact,
+	projectId,
 	currentRevision,
 }: {
 	artifact: HarnessEvidenceArtifact;
+	projectId?: string;
 	currentRevision?: string;
 }) {
 	const [imageFailed, setImageFailed] = useState(false);
 	const [expanded, setExpanded] = useState(false);
 	const visual = isVisualEvidenceArtifact(artifact);
-	const previewUrl = useMemo(() => resolveEvidencePreviewUrl(artifact), [artifact]);
+	const previewUrl = useMemo(
+		() =>
+			resolveEvidencePreviewUrl(
+				artifact.projectId || !projectId ? artifact : { ...artifact, projectId },
+			),
+		[artifact, projectId],
+	);
+	const phaseBadge = useMemo(() => artifactPhaseBadgeLabel(artifact), [artifact]);
 	const metricPills = useMemo(() => formatEvidenceMetrics(artifact.metrics), [artifact.metrics]);
 	const guildInfo = useMemo(() => studioGuildInfo(artifact.guildId), [artifact.guildId]);
 	const fileName = artifact.filePath.split(/[/\\]/).pop() || artifact.filePath;
@@ -92,6 +125,14 @@ function EvidenceArtifactCard({
 					</span>
 				</span>
 				<div className="flex items-center gap-1">
+					{phaseBadge ? (
+						<span
+							className="rounded border border-amber-500/35 bg-amber-500/10 px-1 py-0.5 font-mono text-[10px] font-medium text-amber-900 dark:text-amber-200"
+							data-testid={`evidence-phase-${artifact.id}`}
+						>
+							{phaseBadge}
+						</span>
+					) : null}
 					{guildInfo ? (
 						<span className="rounded border border-border bg-surface px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
 							{guildInfo.code}
@@ -214,6 +255,10 @@ export function HarnessStudioEvidenceSection({
 		sessionId,
 		enabled: Boolean(projectId || sessionId),
 	});
+	const projectEvidenceQuery = useHarnessEvidenceArtifacts({
+		projectId,
+		enabled: Boolean(projectId),
+	});
 	const memoriesQuery = useHarnessExperienceMemories({
 		projectId,
 		enabled: Boolean(projectId),
@@ -222,17 +267,26 @@ export function HarnessStudioEvidenceSection({
 	const allEvidenceArtifacts = useMemo(() => {
 		const byKey = new Map<string, HarnessEvidenceArtifact>();
 		const pushArtifact = (item: HarnessEvidenceArtifact) => {
-			if (item.sessionId && item.sessionId !== sessionId) return;
+			if (item.sessionId && item.sessionId !== sessionId && !isPhase4Or5ProjectArtifact(item)) {
+				return;
+			}
 			const key = item.id || `${item.filePath}:${item.sha256}`;
 			if (!byKey.has(key)) byKey.set(key, item);
 		};
 		for (const item of evidenceQuery.data ?? []) pushArtifact(item);
+		for (const item of projectEvidenceQuery.data ?? []) pushArtifact(item);
 		for (const item of reviewEvidenceArtifacts ?? []) pushArtifact(item);
 		for (const round of sortedRounds) {
 			for (const item of round.evidenceArtifacts ?? []) pushArtifact(item);
 		}
 		return Array.from(byKey.values());
-	}, [evidenceQuery.data, reviewEvidenceArtifacts, sessionId, sortedRounds]);
+	}, [
+		evidenceQuery.data,
+		projectEvidenceQuery.data,
+		reviewEvidenceArtifacts,
+		sessionId,
+		sortedRounds,
+	]);
 
 	const learnedMemories = useMemo(() => {
 		const list = memoriesQuery.data ?? [];
@@ -263,6 +317,7 @@ export function HarnessStudioEvidenceSection({
 							<EvidenceArtifactCard
 								key={artifact.id}
 								artifact={artifact}
+								projectId={projectId}
 								currentRevision={currentRevision}
 							/>
 						))}

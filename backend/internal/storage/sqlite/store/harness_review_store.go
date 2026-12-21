@@ -320,8 +320,39 @@ func CheckFourPolarRoleIndependence(roles HarnessFourPolarRoles) error {
 	return nil
 }
 
+// CheckStudioGuildFourPolarIndependence ensures a configured Studio Guild model override
+// preserves 4-polar adversarial independence against QA, Black-Box Red-Team, CTO, and Executor.
+func CheckStudioGuildFourPolarIndependence(guildID, provider, model string, roles HarnessFourPolarRoles) error {
+	m := strings.TrimSpace(model)
+	if m == "" {
+		return nil
+	}
+	gid := strings.ToLower(strings.TrimSpace(guildID))
+	p := strings.TrimSpace(provider)
+	if gid == HarnessGuildQAPerfRedTeam {
+		if err := CheckRoleIndependence(roles.Executor.Provider, roles.Executor.Model, p, m); err != nil {
+			return fmt.Errorf("%w: %s cannot share %s/%s with EXECUTOR", ErrHarnessRoleSameModel, gid, p, m)
+		}
+		if err := CheckRoleIndependence(roles.CTO.Provider, roles.CTO.Model, p, m); err != nil {
+			return fmt.Errorf("%w: %s cannot share %s/%s with CTO", ErrHarnessRoleSameModel, gid, p, m)
+		}
+		return nil
+	}
+	if err := CheckRoleIndependence(p, m, roles.QAVerifier.Provider, roles.QAVerifier.Model); err != nil {
+		return fmt.Errorf("%w: %s cannot share %s/%s with QA_VERIFIER", ErrHarnessRoleSameModel, gid, p, m)
+	}
+	if err := CheckRoleIndependence(p, m, roles.BlackBoxHacker.Provider, roles.BlackBoxHacker.Model); err != nil {
+		return fmt.Errorf("%w: %s cannot share %s/%s with BLACKBOX_HACKER", ErrHarnessRoleSameModel, gid, p, m)
+	}
+	if err := CheckRoleIndependence(p, m, roles.CTO.Provider, roles.CTO.Model); err != nil {
+		return fmt.Errorf("%w: %s cannot share %s/%s with CTO", ErrHarnessRoleSameModel, gid, p, m)
+	}
+	return nil
+}
+
 // ValidateProjectFourPolarRoleIndependence resolves effective APP -> PROJECT -> SESSION role routing for
-// (Executor, QAVerifier, BlackBoxHacker, CTO) and validates 4-polar independence.
+// (Executor, QAVerifier, BlackBoxHacker, CTO) and validates 4-polar independence across both the
+// core roles and any configured Studio Guild model overrides.
 func (s *Store) ValidateProjectFourPolarRoleIndependence(ctx context.Context, projectID, sessionID string) (HarnessFourPolarRoles, error) {
 	resolveFirst := func(aliases ...string) HarnessRoleEndpoint {
 		for _, r := range aliases {
@@ -342,6 +373,16 @@ func (s *Store) ValidateProjectFourPolarRoleIndependence(ctx context.Context, pr
 	}
 	if err := CheckFourPolarRoleIndependence(tuple); err != nil {
 		return tuple, err
+	}
+	if guilds, gErr := s.ListEffectiveHarnessStudioGuilds(ctx, projectID, sessionID); gErr == nil {
+		for _, g := range guilds {
+			if strings.TrimSpace(g.Model) == "" {
+				continue
+			}
+			if err := CheckStudioGuildFourPolarIndependence(g.GuildID, g.Provider, g.Model, tuple); err != nil {
+				return tuple, err
+			}
+		}
 	}
 	return tuple, nil
 }
@@ -368,7 +409,13 @@ func (s *Store) UpsertRoleConfig(ctx context.Context, in UpsertRoleConfigInput) 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err = s.writeDB.ExecContext(ctx, `
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessRoleConfig{}, errors.Errorf("begin upsert role config tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_role_configs (
 			scope_type, scope_id, role, provider, model, effort, fallbacks_json, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -392,7 +439,7 @@ func (s *Store) UpsertRoleConfig(ctx context.Context, in UpsertRoleConfigInput) 
 		return HarnessRoleConfig{}, errors.Errorf("upsert role config %s/%s/%s: %w", scopeType, scopeID, role, err)
 	}
 
-	return HarnessRoleConfig{
+	result := HarnessRoleConfig{
 		ScopeType: scopeType,
 		ScopeID:   scopeID,
 		Role:      role,
@@ -401,7 +448,28 @@ func (s *Store) UpsertRoleConfig(ctx context.Context, in UpsertRoleConfigInput) 
 		Effort:    strings.TrimSpace(in.Effort),
 		Fallbacks: fallbacks,
 		UpdatedAt: now,
-	}, nil
+	}
+
+	cdcPayload := map[string]any{
+		"kind":      "harness_role_config_updated",
+		"scopeType": result.ScopeType,
+		"scopeId":   result.ScopeID,
+		"role":      result.Role,
+		"config":    result,
+	}
+	if scopeType == HarnessRoleScopeSession {
+		if _, err := insertSessionOrProjectHarnessChangeLogTx(ctx, tx, HarnessAppScopeDefaultID, scopeID, ChangeLogEventHarnessReviewUpdated, cdcPayload, now); err != nil {
+			return HarnessRoleConfig{}, err
+		}
+	} else {
+		if _, err := insertProjectHarnessChangeLogTx(ctx, tx, scopeID, ChangeLogEventHarnessReviewUpdated, cdcPayload, now); err != nil {
+			return HarnessRoleConfig{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessRoleConfig{}, errors.Errorf("commit upsert role config %s/%s/%s: %w", scopeType, scopeID, role, err)
+	}
+	return result, nil
 }
 
 // ListRoleConfigs lists stored role configurations optionally filtered by scopeType and scopeID.

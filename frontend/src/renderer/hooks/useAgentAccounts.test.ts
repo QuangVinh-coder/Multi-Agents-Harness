@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentAccountLabel, agentAccountName, agentAccountProviderFor, agentAccountProviderHarness, oneRowPerLogin, withoutSameLogins } from "./useAgentAccounts";
+import { agentAccountLabel, agentAccountName, agentAccountProviderFor, agentAccountProviderHarness, isAgentAccountProviderSupported, oneRowPerLogin, withoutSameLogins } from "./useAgentAccounts";
 
 describe("agentAccountProviderFor", () => {
 	it("names the account provider of each harness with accounts", () => {
@@ -116,5 +116,15 @@ describe("agentAccountName", () => {
 	it("is the CLI login when signed out with no email", () => {
 		expect(agentAccountName({ provider: "claude", signedIn: false }, t)).toBe("Claude Code CLI login");
 		expect(agentAccountName({ provider: "codex", signedIn: false }, t)).toBe("Codex CLI login");
+	});
+});
+
+describe("isAgentAccountProviderSupported", () => {
+	it("treats agy as unsupported under POL-02 until daemon exposes agy accounts", () => {
+		expect(isAgentAccountProviderSupported("claude", undefined)).toBe(true);
+		expect(isAgentAccountProviderSupported("codex", undefined)).toBe(true);
+		expect(isAgentAccountProviderSupported("agy", undefined)).toBe(false);
+		expect(isAgentAccountProviderSupported("agy", [{ id: "acct-1", provider: "claude" } as never])).toBe(false);
+		expect(isAgentAccountProviderSupported("agy", [{ id: "acct-agy", provider: "agy" } as never])).toBe(true);
 	});
 });

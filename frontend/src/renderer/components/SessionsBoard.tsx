@@ -40,7 +40,7 @@ import { ToolbarSearch } from "./PageToolbar";
 import { restartProjectOrchestrator } from "../lib/restart-orchestrator";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
 import { demoBoardSessions } from "../lib/demo-board-sessions";
-import { useUiStore } from "../stores/ui-store";
+import { useUiStore, type InspectorView } from "../stores/ui-store";
 import { DaemonStartupLoader } from "./DaemonStartupLoader";
 import { useBoardPresentation } from "../hooks/useBoardPresentation";
 import { useProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAction";
@@ -285,27 +285,23 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const terminateSession = useTerminateSession();
 	const activeScopeRef = useRef(scopeKey);
 	activeScopeRef.current = scopeKey;
-	const openSession = useCallback((session: WorkspaceSession) => {
+	const openSession = useCallback((session: WorkspaceSession, preferredView?: InspectorView) => {
 		if (session.kind === "worker") recordManualWorkerOpen(session.id, hostId);
-		if (!hostId && harnessGrants?.has(session.id)) {
+		if (preferredView || (!hostId && harnessGrants?.has(session.id))) {
 			const uiKey = sessionUiKey(session.id, hostId);
 			useUiStore.getState().initializeInspectorSession(uiKey, Boolean(session.previewUrl), true);
-			useUiStore.getState().setInspectorView(uiKey, "summary");
+			useUiStore.getState().setInspectorView(uiKey, preferredView ?? "summary");
 			useUiStore.getState().setInspectorOpen(uiKey, true);
 		}
 		void navigate(sessionNavigateTarget(session.workspaceId, session.id, hostId));
 	}, [navigate, hostId, harnessGrants]);
 	const openSessionArtifact = useCallback((session: WorkspaceSession, path: string) => {
 		useUiStore.getState().requestWorkspaceFileOpen(session.id, path, hostId, "artifact");
-		openSession(session);
+		openSession(session, "artifacts");
 	}, [openSession, hostId]);
 	const openSessionArtifacts = useCallback((session: WorkspaceSession) => {
-		const uiKey = sessionUiKey(session.id, hostId);
-		useUiStore.getState().initializeInspectorSession(uiKey, Boolean(session.previewUrl), true);
-		useUiStore.getState().setInspectorView(uiKey, "artifacts");
-		useUiStore.getState().setInspectorOpen(uiKey, true);
-		openSession(session);
-	}, [openSession, hostId]);
+		openSession(session, "artifacts");
+	}, [openSession]);
 
 	const restartOrchestrator = async () => {
 		if (!projectId || isProjectRestarting || isProvisioning) return;
@@ -339,7 +335,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
-			<HarnessFullAutoButton projectId={projectId} />
+			{!hostId ? <HarnessFullAutoButton projectId={projectId} /> : null}
 			<ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} />
 		</>
 	) : hostOffline ? (

@@ -3532,6 +3532,7 @@
 	"terminal.fontSizeAria": "Terminal yazı tipi boyutu: {{size}} piksel",
 	"terminal.new": "Yeni terminal",
 	"tabMenu.close": "Sekmeyi kapatın",
+	"tabMenu.newOrchestrator": "Yeni orkestratör",
 	"tabMenu.splitDown": "Alta bölün",
 	"tabMenu.splitRight": "Sağa bölün",
 	"tabMenu.copyRelativePath": "Göreli yolu kopyalayın",

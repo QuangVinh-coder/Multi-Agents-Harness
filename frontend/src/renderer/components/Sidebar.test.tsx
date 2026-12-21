@@ -43,6 +43,7 @@ import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { useRemoteWorkspaces } from "../hooks/useWorkspaceQuery";
 import { clearOptimisticSessionKill, trackOptimisticSessionKill } from "../hooks/optimistic-session-kills";
 import { useRemoteUnpinStore } from "../stores/remote-unpin-store";
+import { HARNESS_GRANTS_QUERY_KEY } from "../lib/harness-grant-api";
 import { sessionUiKey } from "../lib/hosts";
 import { resetPRTabs, usePRTabs } from "../lib/pr-tabs";
 
@@ -194,7 +195,10 @@ vi.mock("../hooks/useSettings", () => ({
 
 vi.mock("../lib/api-client", () => ({
 	apiClient: { GET: getMock, POST: postMock },
+	getApiBaseUrl: () => "http://127.0.0.1:3001",
+	eventStreamBaseUrl: () => "http://127.0.0.1:3001",
 	hasTrustedApiBaseUrl: () => trustedApi.current,
+	subscribeApiBaseUrl: () => () => {},
 	apiErrorCode: (error: unknown) =>
 		typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string"
 			? (error as { code: string }).code
@@ -854,6 +858,53 @@ describe("Sidebar", () => {
 			scope: "project", projectId: "proj-1", section: "agents",
 		}));
 		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	it("surfaces a global error toast when local orchestrator spawn fails (H-07)", async () => {
+		const user = userEvent.setup();
+		useUiStore.setState({ openOrchestratorOnProjectClick: false });
+		useUiStore.getState().clearGlobalToast();
+		const error = new Error("spawn daemon refused");
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		spawnMock.mockRejectedValueOnce(error);
+		renderSidebar();
+
+		await user.click(screen.getByRole("button", { name: "Spawn Project One orchestrator" }));
+
+		await waitFor(() => expect(console.error).toHaveBeenCalledWith("Failed to spawn orchestrator:", error));
+		expect(useUiStore.getState().globalToast).toMatchObject({
+			body: "spawn daemon refused",
+			tone: "error",
+		});
+	});
+
+	it("syncs local Sidebar session indicator with cached Harness grant state (H-05)", () => {
+		renderSidebar({
+			workspaces: [{ ...workspace, sessions: [{ ...session, status: "idle" }] }],
+			seed: (client) => {
+				client.setQueryData(HARNESS_GRANTS_QUERY_KEY, new Map([
+					[
+						"proj-1-1",
+						{
+							sessionId: "proj-1-1",
+							scope: "WORKSPACE_WRITE",
+							role: "EXECUTOR",
+							model: "gpt-5.4",
+							ownerOlId: "OL-1",
+							phase: "PHASE_2",
+							approvalStatus: "PENDING_APPROVAL",
+							decisionNote: "",
+							updatedAt: "2026-01-01T00:00:00Z",
+						},
+					],
+				]));
+			},
+		});
+
+		const openRow = screen.getByLabelText("Open fix login");
+		const statusEl = openRow.querySelector("[data-session-status]");
+		expect(statusEl).toBeInTheDocument();
+		expect(statusEl).toHaveAttribute("data-session-status", "needs_input");
 	});
 
 	// The sidebar owns its own openOrchestrator, separate from

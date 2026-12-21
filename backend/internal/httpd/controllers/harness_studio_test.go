@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -774,4 +775,262 @@ func TestHarnessStudioController_RunProjectDAG(t *testing.T) {
 		req.Header.Set(caller.Header, string(orchSess.ID))
 	})
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
+}
+
+func TestHarnessStudioController_EvidenceRawServingAndSecurity(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	worktree := initReviewControllerRepo(t)
+	dataDir := t.TempDir()
+	outsideDir := t.TempDir()
+
+	const pid = domain.ProjectID("studio-raw-ev-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID: string(pid), Path: worktree, RegisteredAt: now,
+	}))
+	workerSess, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: pid,
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessFake,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{Branch: "feat/raw-ev", WorkspacePath: worktree},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	// 1. Workspace PNG artifact
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+	pngRel := filepath.Join("QA_Artifacts", "hero_6view.png")
+	require.NoError(t, os.MkdirAll(filepath.Join(worktree, "QA_Artifacts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, pngRel), pngBytes, 0o644))
+	pngArt, err := st.RegisterHarnessEvidenceArtifact(ctx, store.RegisterHarnessEvidenceArtifactInput{
+		ProjectID:        pid,
+		SessionID:        workerSess.ID,
+		RunID:            "run-raw-1",
+		Kind:             "contact_sheet_6view",
+		FilePath:         filepath.ToSlash(pngRel),
+		SHA256:           sha256HexBytes(pngBytes),
+		VerifiedRevision: "rev-1",
+	})
+	require.NoError(t, err)
+
+	// 2. Red-Team PoC artifact inside <DataDir>/studio-redteam-pocs/
+	pocDir := filepath.Join(dataDir, "studio-redteam-pocs")
+	require.NoError(t, os.MkdirAll(pocDir, 0o755))
+	pocPath := filepath.Join(pocDir, "poc_1.json")
+	pocBytes := []byte(`{"exploit":"ok","delta":500}`)
+	require.NoError(t, os.WriteFile(pocPath, pocBytes, 0o644))
+	pocArt, err := st.RegisterHarnessEvidenceArtifact(ctx, store.RegisterHarnessEvidenceArtifactInput{
+		ProjectID:        pid,
+		SessionID:        domain.SessionID("studio-redteam-batch-1"),
+		RunID:            "studio-redteam-batch-1",
+		Kind:             "redteam_poc",
+		FilePath:         pocPath,
+		SHA256:           sha256HexBytes(pocBytes),
+		VerifiedRevision: "rev-1",
+	})
+	require.NoError(t, err)
+
+	// 3. Outside-root artifact (must be blocked by path containment!)
+	outsideFile := filepath.Join(outsideDir, "secret.txt")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("top-secret"), 0o644))
+	outsideArt, err := st.RegisterHarnessEvidenceArtifact(ctx, store.RegisterHarnessEvidenceArtifactInput{
+		ProjectID:        pid,
+		SessionID:        workerSess.ID,
+		RunID:            "run-raw-1",
+		Kind:             "playmode_screenshot",
+		FilePath:         outsideFile,
+		SHA256:           sha256HexBytes([]byte("top-secret")),
+		VerifiedRevision: "rev-1",
+	})
+	require.NoError(t, err)
+
+	r := chi.NewRouter()
+	(&controllers.HarnessStudioController{
+		Store:   st,
+		DataDir: dataDir,
+	}).Register(r)
+
+	// Project raw endpoint serves PNG with image/png + nosniff.
+	req := httptest.NewRequest(http.MethodGet, "/projects/"+string(pid)+"/harness-evidence/"+pngArt.ID+"/raw", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "image/png", rec.Header().Get("Content-Type"))
+	require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, pngBytes, rec.Body.Bytes())
+
+	// Session raw endpoint serves the same PNG cleanly.
+	req = httptest.NewRequest(http.MethodGet, "/sessions/"+string(workerSess.ID)+"/harness-evidence/"+pngArt.ID+"/raw", nil)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, pngBytes, rec.Body.Bytes())
+
+	// Project raw endpoint serves Red-Team PoC from <DataDir>/studio-redteam-pocs/.
+	req = httptest.NewRequest(http.MethodGet, "/projects/"+string(pid)+"/harness-evidence/"+pocArt.ID+"/raw", nil)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+	require.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
+	require.Equal(t, pocBytes, rec.Body.Bytes())
+
+	// Cross-project lookup -> 404.
+	req = httptest.NewRequest(http.MethodGet, "/projects/other-proj/harness-evidence/"+pngArt.ID+"/raw", nil)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// Outside-root path -> 403 HARNESS_EVIDENCE_PATH_OUTSIDE_WORKSPACE.
+	req = httptest.NewRequest(http.MethodGet, "/projects/"+string(pid)+"/harness-evidence/"+outsideArt.ID+"/raw", nil)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "HARNESS_EVIDENCE_PATH_OUTSIDE_WORKSPACE")
+
+	// LAN request -> 403 LAN_CONTROL_FORBIDDEN (never expose raw files over LAN).
+	req = httptest.NewRequest(http.MethodGet, "/projects/"+string(pid)+"/harness-evidence/"+pngArt.ID+"/raw", nil)
+	req = req.WithContext(requestscope.WithLAN(req.Context()))
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "LAN_CONTROL_FORBIDDEN")
+}
+
+func sha256HexBytes(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestEvidenceRegister_StampsLivePostEditRevisionOverStaleReviewState(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	projRoot := initReviewControllerRepo(t)
+	staleSessionWT := initReviewControllerRepo(t)
+
+	const pid = domain.ProjectID("studio-live-rev-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID: string(pid), Path: projRoot, RegisteredAt: now,
+	}))
+	_, err := st.UpsertHarnessProjectPolicy(ctx, store.UpsertHarnessProjectPolicyInput{
+		ProjectID:           pid,
+		AutonomyMode:        store.HarnessAutonomyZeroTouchDevLease,
+		WorkspaceMode:       store.HarnessWorkspaceModeInPlaceBranchLease,
+		VerificationProfile: store.HarnessVerificationProfileGoDaemon,
+		IgnoreGlobs:         []string{"Temp/**"},
+	})
+	require.NoError(t, err)
+
+	baseRev, _, err := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, projRoot, []string{"Temp/**", "Library/AntigravityBridgeV2/**"})
+	require.NoError(t, err)
+	require.NotEmpty(t, baseRev)
+
+	workerSess, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: pid,
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessCodex,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		// Intentionally point session metadata at a different path to verify IN_PLACE_BRANCH_LEASE prefers proj.Path.
+		Metadata:  domain.SessionMetadata{Branch: "dev-e2e", WorkspacePath: staleSessionWT},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	// Seed a stale review state holding pre-edit baseRev (simulating INITIAL_EXEC before LINT_TEST updates CurrentRevision).
+	_, err = st.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: workerSess.ID,
+		RunID:     "run-live-rev-1",
+		Stage:     store.HarnessStageLint,
+		Revision:  baseRev,
+		LintCmd:   "go vet ./...",
+		TestCmd:   "go test ./...",
+	})
+	require.NoError(t, err)
+
+	// Worker edits repo, writes lease file under Library/AntigravityBridgeV2/** (must be ignored), and writes UAT evidence.
+	require.NoError(t, os.WriteFile(filepath.Join(projRoot, "README.md"), []byte("post-edit content\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(projRoot, "Library", "AntigravityBridgeV2"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projRoot, "Library", "AntigravityBridgeV2", "harness_lease.json"), []byte(`{"holder":"worker"}`), 0o644))
+	evRel := "QA_Artifacts/acid_race_report.json"
+	evBytes := []byte(`{"status":"pass","races":0}`)
+	require.NoError(t, os.MkdirAll(filepath.Join(projRoot, "QA_Artifacts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(projRoot, filepath.FromSlash(evRel)), evBytes, 0o644))
+
+	wantLiveRev, dirty, err := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, projRoot, []string{"Temp/**", "Library/AntigravityBridgeV2/**"})
+	require.NoError(t, err)
+	require.True(t, dirty)
+	require.True(t, strings.HasPrefix(wantLiveRev, "snap:"), "expected live dirty revision snap:..., got %q", wantLiveRev)
+	require.NotEqual(t, baseRev, wantLiveRev)
+
+	// Mutating the ignored lease file must not alter the expected revision hash.
+	require.NoError(t, os.WriteFile(filepath.Join(projRoot, "Library", "AntigravityBridgeV2", "harness_lease.json"), []byte(`{"holder":"worker","seq":2}`), 0o644))
+
+	r := chi.NewRouter()
+	r.Use(caller.Middleware)
+	(&controllers.HarnessStudioController{Store: st}).Register(r)
+
+	body, err := json.Marshal(map[string]any{
+		"acId":     "AC-1",
+		"guildId":  store.HarnessGuildNetcodeBackend,
+		"kind":     store.HarnessEvidenceACIDRaceReport,
+		"filePath": evRel,
+		"sha256":   sha256HexBytes(evBytes),
+		// verifiedRevision intentionally omitted!
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/sessions/"+string(workerSess.ID)+"/harness-evidence", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(caller.Header, string(workerSess.ID))
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var resp controllers.RegisterHarnessEvidenceResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, wantLiveRev, resp.Artifact.VerifiedRevision, "must stamp live post-edit snap:... revision rather than stale review CurrentRevision")
+	require.NotEqual(t, baseRev, resp.Artifact.VerifiedRevision)
+	require.Equal(t, "run-live-rev-1", resp.Artifact.RunID)
+
+	// Fallback check: non-git workspace (where live ComputeWorktreeRevisionWithOptions fails) falls back cleanly to snap.State.CurrentRevision.
+	nonGitDir := t.TempDir()
+	const fallbackPID = domain.ProjectID("studio-fallback-rev-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID: string(fallbackPID), Path: nonGitDir, RegisteredAt: now,
+	}))
+	fallbackSess, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: fallbackPID,
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessCodex,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{WorkspacePath: nonGitDir},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+	_, err = st.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
+		SessionID: fallbackSess.ID,
+		RunID:     "run-fallback-1",
+		Stage:     store.HarnessStageLint,
+		Revision:  "snap:fallbackrev1234",
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(nonGitDir, "QA_Artifacts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(nonGitDir, filepath.FromSlash(evRel)), evBytes, 0o644))
+
+	req2 := httptest.NewRequest(http.MethodPost, "/sessions/"+string(fallbackSess.ID)+"/harness-evidence", bytes.NewReader(body))
+	req2.Header.Set("Content-Type", "application/json")
+	req2.Header.Set(caller.Header, string(fallbackSess.ID))
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	require.Equal(t, http.StatusOK, rec2.Code, rec2.Body.String())
+
+	var resp2 controllers.RegisterHarnessEvidenceResponse
+	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
+	require.Equal(t, "snap:fallbackrev1234", resp2.Artifact.VerifiedRevision)
 }

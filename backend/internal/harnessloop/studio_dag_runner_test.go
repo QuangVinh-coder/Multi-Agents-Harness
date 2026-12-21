@@ -193,4 +193,41 @@ func TestStudioDAGBatchRunner_SingleFlightLockingStatusTrackingAndCancellation(t
 		require.NotEmpty(t, cancelledState.Error)
 		require.Empty(t, orch.ListActiveBatchRuns())
 	})
+
+	t.Run("recover_on_startup_resets_stuck_running_nodes_and_fails_after_max_attempts", func(t *testing.T) {
+		_, err := st.UpsertHarnessProductionDAGNodes(ctx, pid, "batch-recover-1", []store.UpsertHarnessProductionDAGNodeInput{
+			{
+				ID:                "rec-node-1",
+				PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
+				GuildID:           "01",
+				Title:             "Interrupted Node",
+				TaskPrompt:        "Interrupted by daemon crash",
+				AllowedFilesScope: "docs/design/**",
+				Status:            store.HarnessDAGNodeRunning,
+			},
+		})
+		require.NoError(t, err)
+
+		// First recovery -> PENDING (attempts=1 <= MaxRepairIterations=1).
+		n, recErr := orch.runner().RecoverOnStartup(ctx)
+		require.NoError(t, recErr)
+		require.Equal(t, 1, n)
+		nodeAfter1, gErr := st.GetHarnessProductionDAGNode(ctx, "rec-node-1")
+		require.NoError(t, gErr)
+		require.Equal(t, store.HarnessDAGNodePending, nodeAfter1.Status)
+
+		// Simulate second crash while RUNNING -> exceeds MaxRepairIterations=1 -> FAILED.
+		_, err = st.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{
+			NodeID: "rec-node-1",
+			Status: store.HarnessDAGNodeRunning,
+		})
+		require.NoError(t, err)
+		n2, recErr2 := orch.runner().RecoverOnStartup(ctx)
+		require.NoError(t, recErr2)
+		require.Equal(t, 1, n2)
+		nodeAfter2, gErr2 := st.GetHarnessProductionDAGNode(ctx, "rec-node-1")
+		require.NoError(t, gErr2)
+		require.Equal(t, "FAILED", nodeAfter2.Status)
+		require.Contains(t, nodeAfter2.BlockReason, "startup recovery")
+	})
 }

@@ -70,6 +70,9 @@ export const HARNESS_CDC_EVENT_TYPES = [
 	"harness_evidence_updated",
 	"harness_lease_updated",
 	"harness_memory_updated",
+	"harness_role_config_updated",
+	"harness_studio_guild_updated",
+	"harness_studio_policy_updated",
 	"harness.grant_updated",
 	"harness.grant_approved",
 	"harness.grant_rejected",
@@ -79,6 +82,8 @@ export const HARNESS_CDC_EVENT_TYPES = [
 	"harness.review_stage_changed",
 	"harness.qa_submitted",
 	"harness.role_config_updated",
+	"harness.studio_guild_updated",
+	"harness.studio_policy_updated",
 	"harness.run_started",
 	"harness.run_completed",
 	"harness.lint_completed",
@@ -105,7 +110,25 @@ function ensureEventType(event: Event, fallbackType: string): Event {
 	return event;
 }
 
-function harnessQueryRootsForEventType(eventType: string): QueryKey[] {
+function readHarnessEventPayloadKind(event: Event): string | undefined {
+	if (!("data" in event)) return undefined;
+	try {
+		const decoded = JSON.parse(String((event as MessageEvent).data ?? "")) as {
+			payload?: { kind?: unknown };
+		};
+		return typeof decoded.payload?.kind === "string" ? decoded.payload.kind : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function harnessQueryRootsForEventType(eventType: string, payloadKind?: string): QueryKey[] {
+	const kind = (payloadKind ?? "").toLowerCase();
+	if (kind.includes("studio_guild")) return [["harness", "studio-guilds"]];
+	if (kind.includes("studio_policy")) {
+		return [["harness", "studio-policy"], ["harness", "project-commands"]];
+	}
+	if (kind.includes("role_config")) return [["harness", "role-configs"]];
 	if (eventType.includes("dag")) return [["harness", "dag"], ["harness", "leases"]];
 	if (eventType.includes("contract")) return [["harness", "contracts"]];
 	if (eventType.includes("evidence")) {
@@ -118,7 +141,9 @@ function harnessQueryRootsForEventType(eventType: string): QueryKey[] {
 	if (eventType.includes("role") || eventType.includes("guild")) {
 		return [["harness", "role-configs"], ["harness", "studio-guilds"]];
 	}
-	if (eventType.includes("policy")) return [["harness", "studio-policy"]];
+	if (eventType.includes("policy")) {
+		return [["harness", "studio-policy"], ["harness", "project-commands"]];
+	}
 	return [["harness", "review"], ["harness", "reviews"]];
 }
 
@@ -439,7 +464,8 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 						}
 						if (isNamedHarness || isPayloadHarness) {
 							const effectiveType = event.type || "harness_review_updated";
-							for (const root of harnessQueryRootsForEventType(effectiveType)) {
+							const payloadKind = readHarnessEventPayloadKind(event);
+							for (const root of harnessQueryRootsForEventType(effectiveType, payloadKind)) {
 								invalidate(root);
 							}
 							dispatchSharedHarnessEvent(event);
@@ -818,7 +844,8 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 						if (source !== connectedSource) return;
 						sawFrame();
 						ensureEventType(event, type);
-						for (const root of harnessQueryRootsForEventType(type)) {
+						const payloadKind = readHarnessEventPayloadKind(event);
+						for (const root of harnessQueryRootsForEventType(type, payloadKind)) {
 							invalidate(root);
 						}
 						dispatchSharedHarnessEvent(event);

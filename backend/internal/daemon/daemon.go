@@ -913,6 +913,16 @@ func Run(buildVersion string) (retErr error) {
 		}
 		return strings.TrimSpace(cfg.Provider), strings.TrimSpace(cfg.Model), strings.TrimSpace(cfg.Effort), true
 	})
+	sessionSvc.SetHarnessGuildResolver(func(resolveCtx context.Context, projectID, sessionID, guildID string) (string, string, string, bool) {
+		guild, gErr := store.ResolveHarnessStudioGuild(resolveCtx, projectID, sessionID, guildID)
+		if gErr != nil {
+			return "", "", "", false
+		}
+		if strings.TrimSpace(guild.Provider) == "" && strings.TrimSpace(guild.Model) == "" {
+			return "", "", "", false
+		}
+		return strings.TrimSpace(guild.Provider), strings.TrimSpace(guild.Model), strings.TrimSpace(guild.Effort), true
+	})
 	if settingsSvc != nil {
 		sessionSvc.SetDefaultPermissionModeResolver(settingsSvc.DefaultPermissionMode)
 	}
@@ -1311,13 +1321,18 @@ func Run(buildVersion string) (retErr error) {
 		if connectorSvc == nil {
 			return nil
 		}
-		return connectorSvc.ForSession(ctx, connectors.SessionInput{
-			SessionID: string(cfg.WorkerID),
+		sessionKey := cmp.Or(strings.TrimSpace(cfg.ReviewID), string(cfg.WorkerID))
+		if sessionKey == "" {
+			return nil
+		}
+		raw := connectorSvc.ForSession(ctx, connectors.SessionInput{
+			SessionID: sessionKey,
 			ProjectID: string(cfg.ProjectID),
 			Native: func() map[string]bool {
 				return connectors.NativeNames(ctx, cfg.Harness, cfg.WorkspacePath, cfg.Env)
 			},
 		})
+		return claudecodeagent.FilterReviewerMCPServersForRole(string(cfg.ReviewerRole), raw)
 	}
 	harnessReviewerLauncher := reviewcore.NewLauncher(reviewers, runtimeAdapter, cfg.DataDir,
 		reviewcore.WithRunFilePath(cfg.RunFilePath),
@@ -1359,6 +1374,7 @@ func Run(buildVersion string) (retErr error) {
 	studioDAGDefaults, _ := buildHarnessStudioDAGDefaults(store, harnessCoord, harnessReviewerLauncher, harnessROChecker, agentTokens, getHarnessBaseURL)
 	studioDAGRunner := buildHarnessStudioDAGRunner(ctx, store, harnessCoord, studioDAGDefaults, sessionSvc, agentSvc, log)
 	if studioDAGRunner != nil {
+		studioDAGRunner.SetDataDir(cfg.DataDir)
 		defer studioDAGRunner.WaitAll()
 	}
 	fullAutoMgr := &harnessloop.FullAutoManager{
@@ -1808,6 +1824,13 @@ func Run(buildVersion string) (retErr error) {
 			}
 			if faRecErr := fullAutoMgr.RecoverOnStartup(ctx); faRecErr != nil {
 				log.Warn("recover active full auto batches", "err", faRecErr)
+			}
+			if studioDAGRunner != nil {
+				if recoveredDAGNodes, dagRecErr := studioDAGRunner.RecoverOnStartup(ctx); dagRecErr != nil {
+					log.Warn("recover interrupted studio DAG nodes", "err", dagRecErr)
+				} else if recoveredDAGNodes > 0 {
+					log.Info("recovered interrupted studio DAG nodes on startup", "count", recoveredDAGNodes)
+				}
 			}
 			recoverPendingGrantQAs(ctx, store, sessionSvc, harnessGrantBootID(cfg.AppRunID), runApprovedQA, log)
 			// A restore cut short by shutdown is not a startup measurement.
@@ -2616,13 +2639,19 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 		if strings.TrimSpace(req.ExperiencePromptBlock) != "" {
 			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(req.ExperiencePromptBlock))
 		}
+		appendExecutorLayer1AndLeaseContext(
+			&b, ctx, store, req.ProjectID, req.SessionID, req.WorktreePath,
+			cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)),
+			req.AllowedMCPServers, req.RequiredEvidenceKinds, req.LeaseEnvVars,
+			req.StudioInjectedPrompt, readOnlyAudit,
+		)
 		if len(req.MergeConflictFiles) > 0 {
 			b.WriteString("Stop after resolving the listed conflicts. Harness runs lint, tests and independent QA.")
 		} else if readOnlyAudit {
 			b.WriteString("Complete the read-only inspection/verification, report findings via `ao report --done --note \"<summary>\"` (or `ao report --needs-input --note \"<reason>\"` if blocked), and stop.")
 		} else {
 			b.WriteString("Verify required connectors are available in this session before editing; if any required connector is missing or unauthenticated, report it via `ao report --needs-input --note \"<reason>\"` and stop.\n")
-			b.WriteString("Implement and run local verification within scope, then stop so lint/test and independent QA can review.")
+			b.WriteString("Implement, run Layer 1 local lint/test and Real-App/Engine UAT within scope, register real on-disk sha256 evidence, then stop so lint/test and independent QA can review.")
 		}
 		if log != nil {
 			log.Info("harness initial executor starting", "sessionId", req.SessionID, "provider", req.ExecutorProvider, "model", req.ExecutorModel, "readOnly", readOnlyAudit)
@@ -2706,8 +2735,21 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			}
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
+		pol.IgnoreGlobs = effectiveStudioIgnoreGlobs(pol)
 		profile := cmp.Or(strings.TrimSpace(req.VerificationProfile), pol.VerificationProfile)
-		changed, err := harnessloop.ListWorktreeChangedFilesWithOptions(ctx, req.WorktreePath, baseRev, pol.IgnoreGlobs)
+		if realAppCmd == "" {
+			resolvedCmds := resolveEffectiveProjectHarnessCommands(ctx, store, sess.ProjectID, req.WorktreePath)
+			realAppCmd = strings.TrimSpace(resolvedCmds.RealAppTestCmd)
+		}
+		var (
+			changed []string
+			err     error
+		)
+		if strings.TrimSpace(req.BaseTreeSHA) != "" {
+			changed, err = harnessloop.ListWorktreeChangedFilesAgainstTreeWithOptions(ctx, req.WorktreePath, req.BaseTreeSHA, pol.IgnoreGlobs)
+		} else {
+			changed, err = harnessloop.ListWorktreeChangedFilesWithOptions(ctx, req.WorktreePath, baseRev, pol.IgnoreGlobs)
+		}
 		if err != nil {
 			return err
 		}
@@ -3191,6 +3233,18 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 		if strings.TrimSpace(req.ExperiencePromptBlock) != "" {
 			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(req.ExperiencePromptBlock))
 		}
+		var fixProjectID domain.ProjectID
+		if store != nil {
+			if sessRec, ok, sErr := store.GetSession(ctx, req.SessionID); sErr == nil && ok {
+				fixProjectID = sessRec.ProjectID
+			}
+		}
+		appendExecutorLayer1AndLeaseContext(
+			&b, ctx, store, fixProjectID, req.SessionID, req.WorktreePath,
+			cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)),
+			req.AllowedMCPServers, req.RequiredEvidenceKinds, req.LeaseEnvVars,
+			"", false,
+		)
 		if log != nil {
 			log.Info("harness auto-fix sending prompt", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)
 		}
@@ -4516,7 +4570,7 @@ func runHarnessStaleWatcherTick(ctx context.Context, store *sqlite.Store, log *s
 			continue
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
-		rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, sess.Metadata.WorkspacePath, pol.IgnoreGlobs)
+		rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, sess.Metadata.WorkspacePath, effectiveStudioIgnoreGlobs(pol))
 		if revErr != nil {
 			continue
 		}

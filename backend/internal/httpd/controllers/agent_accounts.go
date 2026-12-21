@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -73,13 +74,37 @@ func (c *AgentAccountsController) list(w http.ResponseWriter, r *http.Request) {
 	c.writeAccounts(w, r, r.URL.Query().Get("refresh") == "true" || r.URL.Query().Get("refresh") == "1")
 }
 
+type agentAccountsListResponse struct {
+	AgentAccountsResponse
+	SupportedProviders []domain.AgentAccountProvider `json:"supportedProviders,omitempty"`
+}
+
+func supportedAgentAccountProviders(views []agentaccounts.AccountView) []domain.AgentAccountProvider {
+	present := make(map[domain.AgentAccountProvider]bool, len(views))
+	for _, view := range views {
+		present[view.Account.Provider] = true
+	}
+	agyEnabled := os.Getenv("HARNESS_ENABLE_AGY_ACCOUNTS") == "1" || present[domain.AgentAccountProviderAgy]
+	out := make([]domain.AgentAccountProvider, 0, len(domain.AgentAccountProviders))
+	for _, p := range domain.AgentAccountProviders {
+		if p == domain.AgentAccountProviderAgy && !agyEnabled {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func (c *AgentAccountsController) writeAccounts(w http.ResponseWriter, r *http.Request, refresh bool) {
 	views, err := c.Svc.List(r.Context(), refresh)
 	if err != nil {
 		writeAgentAccountError(w, r, err)
 		return
 	}
-	out := AgentAccountsResponse{Accounts: make([]AgentAccountResponse, 0, len(views))}
+	out := agentAccountsListResponse{
+		AgentAccountsResponse: AgentAccountsResponse{Accounts: make([]AgentAccountResponse, 0, len(views))},
+		SupportedProviders:    supportedAgentAccountProviders(views),
+	}
 	for _, view := range views {
 		out.Accounts = append(out.Accounts, agentAccountResponse(view))
 	}
@@ -361,7 +386,11 @@ func writeAgentAccountError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, ports.ErrAgentAccountLoginUnknown):
 		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "AGENT_ACCOUNT_LOGIN_NOT_FOUND", "Unknown or finished sign-in", nil)
 	case errors.Is(err, ports.ErrAgentAccountProviderMismatch):
-		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "AGENT_ACCOUNT_PROVIDER_INVALID", "Accounts are available for Claude Code, Codex and AGY only", nil)
+		msg := "Accounts are available for Claude Code and Codex only (AGY accounts are disabled under POL-02)"
+		if os.Getenv("HARNESS_ENABLE_AGY_ACCOUNTS") == "1" {
+			msg = "Accounts are available for Claude Code, Codex and AGY only"
+		}
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "AGENT_ACCOUNT_PROVIDER_INVALID", msg, nil)
 	case errors.Is(err, ports.ErrAgentAccountColorInvalid):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "AGENT_ACCOUNT_COLOR_INVALID", "The color is not one of the account palette ids", nil)
 	case errors.Is(err, ports.ErrAgentAccountColorTaken):

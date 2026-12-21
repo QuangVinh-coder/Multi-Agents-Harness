@@ -387,6 +387,7 @@ func (c *Coordinator) tryCTOArbitration(
 				DAGNodeID:             studioCtx.DAGNodeID,
 				QualityContractID:     studioCtx.QualityContractID,
 				AllowedMCPServers:     studioCtx.AllowedMCPServers,
+				RequiredEvidenceKinds: studioCtx.RequiredEvidenceKinds,
 				ExperiencePromptBlock: studioCtx.ExperiencePromptBlock,
 				LeaseEnvVars:          studioCtx.LeaseEnvVars,
 				ExecutorProvider:      execProvider,

@@ -75,6 +75,14 @@ func (s *Service) SetSessionLookup(lookup func(ctx context.Context, sessionID st
 	s.sessionLookup = lookup
 }
 
+// SetSessionConnectorFilter sets an optional runtime allowlist filter enforced in both ForSession
+// and proxy admission (e.g., per-Guild AllowedMCPServers, READ_ONLY audit, and reviewer isolation).
+func (s *Service) SetSessionConnectorFilter(filter func(ctx context.Context, sessionID, projectID, connectorKey string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionConnectorFilter = filter
+}
+
 // ForSession returns the tool servers a new or restored session gets, and records them for the session.
 func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatMCPServerConfig {
 	s.forgetClosed(ctx)
@@ -82,6 +90,10 @@ func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatM
 	if in.Native != nil && s.offers(in.ProjectID) {
 		native = in.Native()
 	}
+	s.mu.Lock()
+	filter := s.sessionConnectorFilter
+	s.mu.Unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in.SessionID == "" {
@@ -109,6 +121,9 @@ func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatM
 			continue
 		}
 		if native[rec.Key] {
+			continue
+		}
+		if filter != nil && !filter(ctx, in.SessionID, in.ProjectID, rec.Key) {
 			continue
 		}
 		use.keys = append(use.keys, rec.Key)
@@ -280,6 +295,7 @@ func (s *Service) ServeProxy(w http.ResponseWriter, r *http.Request, sessionID, 
 func (s *Service) admit(r *http.Request, sessionID, key string, transport Transport) (*record, string) {
 	s.mu.Lock()
 	lookup := s.sessionLookup
+	filter := s.sessionConnectorFilter
 	want, tokenErr := s.sessionToken(sessionID)
 	loadErr := s.load()
 	var rec *record
@@ -305,6 +321,8 @@ func (s *Service) admit(r *http.Request, sessionID, key string, transport Transp
 		return &record{}, "This session has no connector named " + key + "."
 	case !rec.Enabled:
 		return rec, rec.Name + " is turned off. Ask the user to open Settings, Connectors, and turn it on."
+	case filter != nil && !filter(r.Context(), sessionID, projectID, rec.Key):
+		return rec, "Connector " + key + " is blocked by this session's Harness Guild or Read-Only policy."
 	}
 	return rec, ""
 }

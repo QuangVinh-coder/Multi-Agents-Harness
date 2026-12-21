@@ -327,6 +327,7 @@ type Service struct {
 	// harnessRoleResolver resolves configured role routing (Provider, Model, Effort)
 	// when assigning workers or orchestrators to a project.
 	harnessRoleResolver           func(ctx context.Context, projectID, sessionID, role string) (provider, model, effort string, ok bool)
+	harnessGuildResolver          func(ctx context.Context, projectID, sessionID, guildID string) (provider, model, effort string, ok bool)
 	defaultPermissionModeResolver func(ctx context.Context) domain.PermissionMode
 }
 
@@ -366,13 +367,19 @@ func (s *Service) SetHarnessRoleResolver(resolve func(ctx context.Context, proje
 	s.harnessRoleResolver = resolve
 }
 
+// SetHarnessGuildResolver late-binds the configured 12-Guild Studio routing lookup
+// (Provider -> Model -> Effort) so Guild overrides take precedence over global EXECUTOR defaults at spawn time.
+func (s *Service) SetHarnessGuildResolver(resolve func(ctx context.Context, projectID, sessionID, guildID string) (provider, model, effort string, ok bool)) {
+	s.harnessGuildResolver = resolve
+}
+
 // SetDefaultPermissionModeResolver late-binds the app-level default permission mode lookup.
 func (s *Service) SetDefaultPermissionModeResolver(resolve func(ctx context.Context) domain.PermissionMode) {
 	s.defaultPermissionModeResolver = resolve
 }
 
 func (s *Service) applyHarnessRoleDefaults(ctx context.Context, cfg *ports.SpawnConfig) {
-	if s == nil || s.harnessRoleResolver == nil || cfg == nil || cfg.ProjectID == "" {
+	if s == nil || cfg == nil || cfg.ProjectID == "" {
 		return
 	}
 	var role string
@@ -384,7 +391,17 @@ func (s *Service) applyHarnessRoleDefaults(ctx context.Context, cfg *ports.Spawn
 	default:
 		return
 	}
-	provider, model, effort, ok := s.harnessRoleResolver(ctx, string(cfg.ProjectID), "", role)
+	var provider, model, effort string
+	var ok bool
+	if role == "EXECUTOR" && s.harnessGuildResolver != nil && strings.TrimSpace(cfg.GuildID) != "" {
+		gProv, gModel, gEffort, gOK := s.harnessGuildResolver(ctx, string(cfg.ProjectID), "", strings.TrimSpace(cfg.GuildID))
+		if gOK && (strings.TrimSpace(gProv) != "" || strings.TrimSpace(gModel) != "") {
+			provider, model, effort, ok = gProv, gModel, gEffort, true
+		}
+	}
+	if !ok && s.harnessRoleResolver != nil {
+		provider, model, effort, ok = s.harnessRoleResolver(ctx, string(cfg.ProjectID), "", role)
+	}
 	if !ok {
 		return
 	}

@@ -97,6 +97,16 @@ type SpawnConfig struct {
 	ReadOnly bool
 	// GrantScope optionally pins the initial Harness Grant scope before running the Executor.
 	GrantScope string
+	// GuildID optionally binds this worker session to one of the 12 Studio Guilds (01..12)
+	// so Guild-specific provider/model/effort routing applies at spawn time.
+	GuildID string
+	// InPlaceWorkspace runs the session directly on the project's primary directory
+	// (used under IN_PLACE_BRANCH_LEASE on a verified non-protected dev branch)
+	// instead of creating a separate git worktree.
+	InPlaceWorkspace bool
+	// DeferInitialTurn persists Prompt metadata for later Harness execution without
+	// immediately sending an opening turn during Spawn (prevents duplicate prompts).
+	DeferInitialTurn bool
 
 	// DisplayName is the user-facing sidebar label. Empty falls back to the
 	// session id in the read model (e.g. orchestrator sessions).

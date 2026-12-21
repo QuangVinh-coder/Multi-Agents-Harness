@@ -3,7 +3,10 @@ import { useMemo, useState } from "react";
 import { Plus, Trash2 } from "@/components/app-icons";
 import { agentModelsQueryOptions } from "../../hooks/useAgentModelsQuery";
 import { isConcreteModelID, modelChoiceLabel } from "../../lib/agent-model-choices";
-import type { HarnessRoleFallback } from "../../lib/harness-grant-api";
+import {
+	normalizeHarnessRoleFallback,
+	type HarnessRoleFallback,
+} from "../../lib/harness-grant-api";
 import { Button } from "../ui/button";
 import { EffortPicker } from "./EffortPicker";
 import { SettingsOptionMenu, type SettingsOption } from "./SettingsOptionMenu";
@@ -48,9 +51,17 @@ function FallbackPickerRow({
 	onChange: (next: HarnessRoleFallback) => void;
 	onRemove: () => void;
 }) {
-	const provider = entry.provider ?? "";
-	const model = entry.model ?? "";
-	const effort = entry.effort ?? "";
+	const normalizedEntry = useMemo(() => normalizeHarnessRoleFallback(entry), [entry]);
+	const provider = normalizedEntry.provider;
+	const model = normalizedEntry.model;
+	const effort = normalizedEntry.effort ?? "";
+
+	const effectiveProviderOptions = useMemo(() => {
+		if (provider && !providerOptions.some((option) => option.value === provider)) {
+			return [{ value: provider, label: provider }, ...providerOptions];
+		}
+		return providerOptions;
+	}, [provider, providerOptions]);
 
 	const modelsQuery = useQuery({
 		...agentModelsQueryOptions(provider, scopeId, undefined, true),
@@ -108,7 +119,7 @@ function FallbackPickerRow({
 				aria-label={`${slotPrefix} Provider`}
 				placeholder="Provider dự phòng"
 				value={provider}
-				options={providerOptions}
+				options={effectiveProviderOptions}
 				disabled={disabled}
 				onChange={(nextProvider) => onChange({ provider: nextProvider, model: "", effort: "" })}
 			/>
@@ -142,7 +153,7 @@ function FallbackPickerRow({
 							? "supported"
 							: "unsupported"
 				}
-				disabled={disabled || !provider || !model}
+				disabled={disabled || !provider || (!model && effortChoices.length === 0)}
 				onChange={(nextEffort) =>
 					onChange({
 						provider,
@@ -209,7 +220,10 @@ export function RoutingEntryRow({
 	const provider = config?.provider ?? "";
 	const model = config?.model ?? "";
 	const effort = config?.effort ?? "";
-	const fallbacks = config?.fallbacks ?? [];
+	const fallbacks = useMemo(
+		() => (config?.fallbacks ?? []).map((item) => normalizeHarnessRoleFallback(item)),
+		[config?.fallbacks],
+	);
 	const [fallbacksOpen, setFallbacksOpen] = useState(false);
 	const nonReadOnlySaved = Boolean(
 		readOnlyOnly && provider && !QA_READ_ONLY_PROVIDERS.has(provider),

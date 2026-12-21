@@ -2997,6 +2997,7 @@
 	"terminal.fontSizeAria": "ターミナルのフォントサイズ: {{size}} ピクセル",
 	"terminal.new": "新しいターミナル",
 	"tabMenu.close": "タブを閉じる",
+	"tabMenu.newOrchestrator": "新しいオーケストレーター",
 	"tabMenu.splitDown": "下に分割",
 	"tabMenu.splitRight": "右に分割",
 	"tabMenu.copyRelativePath": "相対パスをコピー",

@@ -3,6 +3,7 @@ import { ChevronDown, Clock, Play, Zap } from "@/components/app-icons";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
 	effectiveReviewStage,
+	normalizeHarnessRoleName,
 	summarizeDagDependencyQueue,
 	summarizeHardwareMutexLeases,
 	summarizeStudioDagPhases,
@@ -14,6 +15,7 @@ import {
 	useHarnessRoleConfigs,
 	useHarnessStudioDagSnapshot,
 	useRunHarnessStudioDag,
+	type HarnessFullAutoItem,
 	type HarnessFullAutoRun,
 	type HarnessRoleConfig,
 } from "../lib/harness-grant-api";
@@ -24,6 +26,7 @@ import {
 	HarnessStudioToolbarBadges,
 	QUARANTINED_BADGE_CLASSES,
 	StudioQuarantinedBadge,
+	useLeaseExpiryNow,
 } from "./HarnessStudioDagRunControls";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -37,10 +40,16 @@ const DEFAULT_TIMED_HOURS = 8;
 const ROLE_SLOTS = [
 	{ key: "ORCHESTRATOR", label: "Orchestrator" },
 	{ key: "EXECUTOR", label: "Executor" },
-	{ key: "QA", altKey: "TESTER", label: "QA" },
+	{ key: "TESTER", label: "QA" },
 	{ key: "RED_TEAM", label: "Red-Team" },
 	{ key: "CTO", label: "CTO" },
 ] as const;
+
+function isQuarantinedFullAutoItem(item: Pick<HarnessFullAutoItem, "status" | "blockReason">): boolean {
+	const status = (item.status ?? "").trim().toUpperCase();
+	if (status === "QUARANTINED") return true;
+	return status === "BLOCKED" && /^\[QUARANTINED\]/i.test((item.blockReason ?? "").trim());
+}
 
 function formatRemainingTime(deadlineAt: string, nowMs: number): string | null {
 	const deadlineMs = Date.parse(deadlineAt);
@@ -68,7 +77,7 @@ function resolveRoleSummary(
 ): Array<{ label: string; value: string }> {
 	const byRole = new Map<string, HarnessRoleConfig>();
 	for (const cfg of configs) {
-		const roleKey = cfg.role.toUpperCase();
+		const roleKey = normalizeHarnessRoleName(cfg.role);
 		const isProjectMatch = cfg.scopeType === "PROJECT" && cfg.scopeId === projectId;
 		const isAppMatch = cfg.scopeType === "APP";
 		if (isProjectMatch) {
@@ -80,16 +89,22 @@ function resolveRoleSummary(
 		}
 	}
 
+	const runByRole = new Map<string, HarnessRoleConfig>();
+	if (runSummary) {
+		for (const [rawKey, cfg] of Object.entries(runSummary)) {
+			const normalized = normalizeHarnessRoleName(rawKey);
+			if (normalized && cfg) {
+				runByRole.set(normalized, cfg);
+			}
+		}
+	}
+
 	return ROLE_SLOTS.filter((slot) => {
 		if (slot.key !== "RED_TEAM") return true;
-		return Boolean(runSummary?.RED_TEAM || byRole.has("RED_TEAM"));
+		return Boolean(runByRole.has("RED_TEAM") || byRole.has("RED_TEAM"));
 	}).map((slot) => {
-		const fromRun =
-			runSummary?.[slot.key] ??
-			("altKey" in slot && slot.altKey ? runSummary?.[slot.altKey] : undefined);
-		const fromConfig =
-			byRole.get(slot.key) ??
-			("altKey" in slot && slot.altKey ? byRole.get(slot.altKey) : undefined);
+		const fromRun = runByRole.get(slot.key);
+		const fromConfig = byRole.get(slot.key);
 		return {
 			label: slot.label,
 			value: formatRoleConfig(fromRun ?? fromConfig),
@@ -193,15 +208,48 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 
 	const dagNodes = dagSnapshotQuery.data?.nodes ?? [];
 	const leases =
-		(leasesQuery.data && leasesQuery.data.length > 0
+		leasesQuery.data !== undefined
 			? leasesQuery.data
-			: dagSnapshotQuery.data?.leases) ?? [];
+			: (dagSnapshotQuery.data?.leases ?? []);
+	const leaseNowMs = useLeaseExpiryNow(leases);
 	const resolvedBatchId =
 		dagSnapshotQuery.data?.batchId?.trim() || dagNodes[0]?.batchId?.trim() || "latest";
-	const hasRunningDagNode = dagNodes.some((node) => node.status === "RUNNING");
+	const batchRun = dagSnapshotQuery.data?.batchRun;
+	const batchRunStatus = dagSnapshotQuery.data?.batchRunStatus ?? batchRun?.status;
+	const hasRunningDagNode =
+		batchRunStatus === "RUNNING" || dagNodes.some((node) => node.status === "RUNNING");
 	const quarantinedNodes = useMemo(
 		() => dagNodes.filter((node) => node.status === "QUARANTINED"),
 		[dagNodes],
+	);
+	const fullAutoItems = fullAutoQuery.data?.items ?? [];
+	const quarantinedFullAutoItems = useMemo(
+		() => fullAutoItems.filter(isQuarantinedFullAutoItem),
+		[fullAutoItems],
+	);
+	const quarantinedEntries = useMemo(() => {
+		const merged: Array<{ title: string; blockReason?: string }> = quarantinedNodes.map((node) => ({
+			title: node.title,
+			blockReason: node.blockReason,
+		}));
+		const seenSessions = new Set(
+			quarantinedNodes.map((node) => node.sessionId?.trim()).filter(Boolean),
+		);
+		for (const item of quarantinedFullAutoItems) {
+			const sid = item.sessionId?.trim();
+			if (sid && seenSessions.has(sid)) continue;
+			if (sid) seenSessions.add(sid);
+			const matched = projectSessions.find((session) => session.id === item.sessionId);
+			merged.push({
+				title: matched?.title?.trim() || item.sessionId,
+				blockReason: item.blockReason,
+			});
+		}
+		return merged;
+	}, [projectSessions, quarantinedFullAutoItems, quarantinedNodes]);
+	const nonQuarantinedBlockedCount = Math.max(
+		0,
+		(run?.blockedCount ?? 0) - quarantinedFullAutoItems.length,
 	);
 	const dagQueue = useMemo(
 		() => summarizeDagDependencyQueue(dagNodes, leases, projectSessions),
@@ -211,9 +259,10 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 		() => summarizeStudioDagPhases(dagNodes, dagSnapshotQuery.data?.currentPhase),
 		[dagNodes, dagSnapshotQuery.data?.currentPhase],
 	);
+	const effectiveLeaseNowMs = Math.max(nowMs, leaseNowMs);
 	const hardwareLeases = useMemo(
-		() => summarizeHardwareMutexLeases(leases, nowMs),
-		[leases, nowMs],
+		() => summarizeHardwareMutexLeases(leases, effectiveLeaseNowMs),
+		[leases, effectiveLeaseNowMs],
 	);
 	const activeDagPhase = useMemo(
 		() =>
@@ -293,7 +342,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 		if (checked) {
 			handleStartUntilDone(true);
 		} else {
-			stop.mutate();
+			stop.mutate(undefined, { onError: () => setOpen(true) });
 		}
 	};
 
@@ -303,7 +352,9 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 			: stop.error instanceof Error
 				? stop.error.message
 				: null;
-	const dagRunError = runDag.error instanceof Error ? runDag.error.message : null;
+	const dagRunError =
+		(runDag.error instanceof Error ? runDag.error.message : null) ??
+		(batchRun?.error?.trim() || null);
 
 	return (
 		<Popover open={open} onOpenChange={setOpen}>
@@ -326,7 +377,7 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 				/>
 				<HarnessStudioToolbarBadges
 					activeDagPhase={activeDagPhase}
-					quarantinedNodes={quarantinedNodes}
+					quarantinedNodes={quarantinedEntries}
 					heldLeases={heldLeases}
 				/>
 				{active && run ? (
@@ -339,8 +390,8 @@ export function HarnessFullAutoButton({ projectId }: { projectId: string }) {
 								Đang dừng
 							</span>
 						) : null}
-						{run.blockedCount > 0 ? (
-							<span className="text-warning">{run.blockedCount} bị chặn</span>
+						{nonQuarantinedBlockedCount > 0 ? (
+							<span className="text-warning">{nonQuarantinedBlockedCount} bị chặn</span>
 						) : null}
 						{remainingText ? (
 							<span

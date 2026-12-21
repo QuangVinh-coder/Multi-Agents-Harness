@@ -92,7 +92,9 @@ type InitialExecRequest struct {
 	DAGNodeID             string
 	QualityContractID     string
 	AllowedMCPServers     []string
+	RequiredEvidenceKinds []string
 	ExperiencePromptBlock string
+	StudioInjectedPrompt  string
 	LeaseEnvVars          []string
 	ExecutorProvider      string
 	ExecutorModel         string
@@ -117,6 +119,7 @@ type FixRequest struct {
 	DAGNodeID             string
 	QualityContractID     string
 	AllowedMCPServers     []string
+	RequiredEvidenceKinds []string
 	ExperiencePromptBlock string
 	LeaseEnvVars          []string
 	ExecutorProvider      string
@@ -130,6 +133,7 @@ type QARequest struct {
 	RunID                 string
 	QARoundID             string
 	Revision              string
+	BaseTreeSHA           string
 	WorktreePath          string
 	AccessToken           string
 	GuildID               string
@@ -209,6 +213,8 @@ type TriggerReviewInput struct {
 	EvidenceArtifacts     []EvidenceArtifactInput
 	AllowedMCPServers         []string
 	ExperiencePromptBlock     string
+	StudioInjectedPrompt      string
+	BaseTreeSHA               string
 	LeaseEnvVars              []string
 	FallbackCandidates        []store.HarnessRoleEndpoint
 	ExcludedProvidersOrModels []store.HarnessRoleEndpoint
@@ -406,6 +412,8 @@ func (c *Coordinator) WaitForWorkerTurn(ctx context.Context, sid domain.SessionI
 }
 
 // TriggerReview runs the fenced lint/test -> QA review loop on the session's worktree.
+// Uses an iterative loop around triggerReviewAttempt so any WorkspaceLease acquired for an
+// attempt is cleanly released BEFORE a CTO RETRY_FIX attempt begins (preventing self-deadlock).
 func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) (store.HarnessReviewSnapshot, error) {
 	if c == nil || c.Store == nil {
 		return store.HarnessReviewSnapshot{}, errors.New("review store is required")
@@ -414,12 +422,39 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	if sid == "" {
 		return store.HarnessReviewSnapshot{}, errors.New("sessionId is required")
 	}
+	maxOuterAttempts := store.HarnessMaxTotalCTORetries + 4
+	curIn := in
+	var lastDAGNodeID string
+	defer func() {
+		if lastDAGNodeID == "" {
+			return
+		}
+		if latestSnap, sErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); sErr == nil {
+			c.syncStudioDAGNodeStatus(context.WithoutCancel(ctx), lastDAGNodeID, latestSnap)
+		}
+	}()
+	for attempt := 0; attempt < maxOuterAttempts; attempt++ {
+		snap, dagNodeID, retryNext, err := c.triggerReviewAttempt(ctx, curIn)
+		if dagNodeID != "" {
+			lastDAGNodeID = dagNodeID
+		}
+		if err != nil || retryNext == nil {
+			return snap, err
+		}
+		curIn = *retryNext
+	}
+	finalSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+	return finalSnap, ErrEscalationLocked
+}
+
+func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReviewInput) (store.HarnessReviewSnapshot, string, *TriggerReviewInput, error) {
+	sid := domain.SessionID(strings.TrimSpace(string(in.SessionID)))
 
 	var projectID string
 	worktreePath := strings.TrimSpace(in.WorktreePath)
 	sess, found, err := c.Store.GetSession(ctx, sid)
 	if err != nil {
-		return store.HarnessReviewSnapshot{}, fmt.Errorf("get session %s: %w", sid, err)
+		return store.HarnessReviewSnapshot{}, "", nil, fmt.Errorf("get session %s: %w", sid, err)
 	}
 	if found {
 		projectID = string(sess.ProjectID)
@@ -427,25 +462,25 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			worktreePath = strings.TrimSpace(sess.Metadata.WorkspacePath)
 		}
 	} else if worktreePath == "" {
-		return store.HarnessReviewSnapshot{}, ErrSessionNotFound
+		return store.HarnessReviewSnapshot{}, "", nil, ErrSessionNotFound
 	}
 	if worktreePath == "" {
-		return store.HarnessReviewSnapshot{}, ErrWorktreeMissing
+		return store.HarnessReviewSnapshot{}, "", nil, ErrWorktreeMissing
 	}
 	if wtErr := c.Store.CheckHarnessWorktreeAvailable(ctx, worktreePath, sid); wtErr != nil {
-		return store.HarnessReviewSnapshot{}, wtErr
+		return store.HarnessReviewSnapshot{}, "", nil, wtErr
 	}
 
 	var grant store.HarnessGrant
 	hasGrant := false
 	if g, gErr := c.Store.GetHarnessGrant(ctx, sid); gErr == nil {
 		if valErr := g.ValidateApprovedForRun(); valErr != nil {
-			return store.HarnessReviewSnapshot{}, valErr
+			return store.HarnessReviewSnapshot{}, "", nil, valErr
 		}
 		grant = g
 		hasGrant = true
 	} else if !errors.Is(gErr, store.ErrHarnessGrantNotFound) {
-		return store.HarnessReviewSnapshot{}, gErr
+		return store.HarnessReviewSnapshot{}, "", nil, gErr
 	}
 
 	execProvider, execModel := strings.TrimSpace(in.ExecutorProvider), strings.TrimSpace(in.ExecutorModel)
@@ -514,7 +549,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	}
 
 	if err := store.CheckRoleIndependence(execProvider, execModel, revProvider, revModel); err != nil {
-		return store.HarnessReviewSnapshot{}, err
+		return store.HarnessReviewSnapshot{}, "", nil, err
 	}
 
 	autoCTOFn := in.AutoCTOFn
@@ -530,18 +565,14 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	}
 	snap, err := c.Store.GetHarnessReviewSnapshot(ctx, sid)
 	if err != nil {
-		return store.HarnessReviewSnapshot{}, err
+		return store.HarnessReviewSnapshot{}, "", nil, err
 	}
 	studioCtx := c.resolveStudioRuntimeContext(ctx, projectID, sid, grant, snap.State, in)
-	defer func() {
-		if latestSnap, sErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); sErr == nil {
-			c.syncStudioDAGNodeStatus(context.WithoutCancel(ctx), studioCtx.DAGNodeID, latestSnap)
-		}
-	}()
+	dagNodeID := studioCtx.DAGNodeID
 
 	if snap.State.EscalationLocked {
 		if autoCTOFn == nil {
-			return snap, ErrEscalationLocked
+			return snap, dagNodeID, nil, ErrEscalationLocked
 		}
 		earlyAutoFixFn := in.AutoFixFn
 		if earlyAutoFixFn == nil {
@@ -551,7 +582,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			earlyAutoFixFn = nil
 		}
 		if !c.canAttemptCTOArbitration(ctx, sid, projectID, hasGrant, grant, studioCtx, snap, execProvider, execModel, revProvider, revModel, autoFixFreshFn != nil, in) {
-			return snap, ErrEscalationLocked
+			return snap, dagNodeID, nil, ErrEscalationLocked
 		}
 		earlyVerifyQAFn := in.VerifyQARealAppFn
 		if earlyVerifyQAFn == nil {
@@ -582,13 +613,13 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			ShouldStopFn:              in.ShouldStopFn,
 		})
 		if ctoErr != nil {
-			return ctoSnap, ctoErr
+			return ctoSnap, dagNodeID, nil, ctoErr
 		}
 		if ctoDecision == CTODecisionApprove {
-			return ctoSnap, nil
+			return ctoSnap, dagNodeID, nil, nil
 		}
 		if ctoDecision != CTODecisionRetryFix {
-			return ctoSnap, ErrEscalationLocked
+			return ctoSnap, dagNodeID, nil, ErrEscalationLocked
 		}
 		in.ctoTriedExecutors = ctoOutcome.TriedExecutors
 		in.ctoCleanSessionUsed = ctoOutcome.CleanSessionUsed
@@ -600,32 +631,44 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		snap = ctoSnap
 	}
 
-	// Strictly read lintCmd/testCmd from Owner-controlled project config; never trust request overrides.
+	// Read lintCmd/testCmd from Owner-controlled project config, auto-filling from actual on-disk
+	// repository tooling when Owner has not explicitly saved commands yet.
 	lintCmd, testCmd, cmdErr := c.Store.GetProjectHarnessCommands(ctx, domain.ProjectID(projectID))
+	if cmdErr == nil && strings.TrimSpace(lintCmd) == "" && strings.TrimSpace(testCmd) == "" {
+		resolvedCmds := ResolveProjectHarnessCommands(worktreePath, studioCtx.VerificationProfile, lintCmd, testCmd, "")
+		lintCmd = resolvedCmds.LintCmd
+		testCmd = resolvedCmds.TestCmd
+	}
 	if cmdErr != nil || (strings.TrimSpace(lintCmd) == "" && strings.TrimSpace(testCmd) == "") {
 		_, _ = c.Store.MarkNeedsYou(ctx, sid, FormatStructuredBlocker(BlockerStepInit, "Missing Owner-configured lintCmd/testCmd on project", "Configure project lintCmd/testCmd in Settings and resume", BlockerActorOwner), nil)
-		return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+		return outSnap, dagNodeID, nil, outErr
 	}
 
 	// Fail-closed to Needs you if the reviewer adapter cannot guarantee read-only mode.
 	if c.ReadOnlyChecker != nil && revProvider != "" {
 		if roErr := c.ReadOnlyChecker.CheckReadOnly(domain.ReviewerHarness(revProvider)); roErr != nil {
 			_, _ = c.Store.MarkNeedsYou(ctx, sid, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Reviewer adapter %q cannot guarantee read-only mode: %v", revProvider, roErr), "Select a read-only QA adapter in Settings and resume", BlockerActorOwner), nil)
-			return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 	}
 
 	if in.ShouldStopFn != nil && in.ShouldStopFn() {
-		return snap, ErrCutoffReached
+		return snap, dagNodeID, nil, ErrCutoffReached
 	}
 
 	if snap.State.LintAttempts >= store.HarnessMaxLintAttempts && (lintCmd != "" || testCmd != "") {
-		return snap, nil
+		return snap, dagNodeID, nil, nil
 	}
 
-	initRev, _, revErr := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
+	initSnap, revErr := captureWorktreeSnapshotWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
 	if revErr != nil {
-		return store.HarnessReviewSnapshot{}, revErr
+		return store.HarnessReviewSnapshot{}, dagNodeID, nil, revErr
+	}
+	initRev := initSnap.Revision
+	revTreeSHAs := map[string]string{
+		initRev: initSnap.TreeSHA,
 	}
 
 	willRunInitialExec := in.RequireInitialExec && !snap.State.InitialExecDone
@@ -636,7 +679,8 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				roLabel = string(sess.Harness)
 			}
 			_, _ = c.Store.MarkNeedsYou(ctx, sid, FormatStructuredBlocker(BlockerStepGrant, fmt.Sprintf("Adapter %q không hỗ trợ ép chế độ chỉ đọc (READ_ONLY) cho Executor: %v", roLabel, roErr), "Chọn adapter hỗ trợ READ_ONLY hoặc cấp Grant ghi và chạy lại", BlockerActorOwner), nil)
-			return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 	}
 	acquireStage := store.HarnessStageLint
@@ -668,16 +712,22 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				WaitTimeout:       leaseWait,
 			})
 			if leaseErr != nil {
-				return store.HarnessReviewSnapshot{}, leaseErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, leaseErr
 			}
 			activeLease = acquired
 			leaseEnvVars = acquired.EnvVars()
 			studioCtx.LeaseEnvVars = leaseEnvVars
 			studioCtx.ActiveMutexKey = strings.Join(acquired.ResourceKeys, ",")
+			if studioCtx.BaseTreeSHA == "" && strings.TrimSpace(acquired.PreLeaseTreeSHA) != "" {
+				studioCtx.BaseTreeSHA = strings.TrimSpace(acquired.PreLeaseTreeSHA)
+			}
 			defer func() {
 				_ = activeLease.Release(context.WithoutCancel(ctx))
 			}()
 		}
+	}
+	if studioCtx.BaseTreeSHA == "" && willRunInitialExec && (strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(studioCtx.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)) {
+		studioCtx.BaseTreeSHA = initSnap.TreeSHA
 	}
 
 	acqRound, acqErr := c.Store.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
@@ -698,30 +748,33 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		ReviewerModel:     revModel,
 	})
 	if acqErr != nil {
-		return store.HarnessReviewSnapshot{}, acqErr
+		return store.HarnessReviewSnapshot{}, dagNodeID, nil, acqErr
 	}
 	if in.CoalesceDuplicate && acqRound.RunID != runID {
-		return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+		return outSnap, dagNodeID, nil, outErr
 	}
 	execReq := InitialExecRequest{
 		SessionID: sid, ProjectID: domain.ProjectID(projectID), RunID: runID,
 		WorktreePath: worktreePath, Scope: grant.Scope, BaseRevision: grant.BaseRevision,
 		GuildID: studioCtx.GuildID, DAGNodeID: studioCtx.DAGNodeID, QualityContractID: studioCtx.QualityContractID,
-		AllowedMCPServers: studioCtx.AllowedMCPServers, ExperiencePromptBlock: studioCtx.ExperiencePromptBlock,
-		LeaseEnvVars: leaseEnvVars,
+		AllowedMCPServers: studioCtx.AllowedMCPServers, RequiredEvidenceKinds: studioCtx.RequiredEvidenceKinds,
+		ExperiencePromptBlock: studioCtx.ExperiencePromptBlock, StudioInjectedPrompt: studioCtx.StudioInjectedPrompt,
+		LeaseEnvVars:     leaseEnvVars,
 		ExecutorProvider: execProvider, ExecutorModel: execModel, ExecutorEffort: execEffort,
 		ShouldStop: in.ShouldStopFn,
 	}
-	markExecutorBlocked := func(reason string) (store.HarnessReviewSnapshot, error) {
+	markExecutorBlocked := func(reason string) (store.HarnessReviewSnapshot, string, *TriggerReviewInput, error) {
 		cleanupCtx := context.WithoutCancel(ctx)
 		state, err := c.Store.MarkNeedsYouKeepLock(cleanupCtx, sid, runID, reason, nil)
 		if err != nil {
-			return store.HarnessReviewSnapshot{}, err
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, err
 		}
 		if c.confirmExecutorStopped(cleanupCtx, state) {
 			_, _ = c.Store.ReleaseHarnessRunLock(cleanupCtx, sid, runID)
 		}
-		return c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+		return outSnap, dagNodeID, nil, outErr
 	}
 	if in.PrepareIntegrationFn != nil {
 		if err := in.PrepareIntegrationFn(ctx, execReq); err != nil && !errors.Is(err, ErrCutoffReached) {
@@ -729,7 +782,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		} else if errors.Is(err, ErrCutoffReached) || (in.ShouldStopFn != nil && in.ShouldStopFn()) {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-			return updatedSnap, ErrCutoffReached
+			return updatedSnap, dagNodeID, nil, ErrCutoffReached
 		}
 	}
 
@@ -740,7 +793,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	if willRunInitialExec {
 		if initialExecFn == nil {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return store.HarnessReviewSnapshot{}, errors.New("initial executor function is not configured")
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, errors.New("initial executor function is not configured")
 		}
 		if _, initErr := retryTransient(ctx, c.retryBackoff(), in.ShouldStopFn, func() (struct{}, error) {
 			return struct{}{}, initialExecFn(ctx, execReq)
@@ -748,7 +801,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			if errors.Is(initErr, ErrCutoffReached) {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-				return updatedSnap, ErrCutoffReached
+				return updatedSnap, dagNodeID, nil, ErrCutoffReached
 			}
 			actor := BlockerActorExecutor
 			nextCond := "Check Executor session/runtime and resume"
@@ -760,21 +813,24 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		}
 		if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
 			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
-		postInitRev, _, postRevErr := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
+		postInitSnap, postRevErr := captureWorktreeSnapshotWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
 		if postRevErr != nil {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return store.HarnessReviewSnapshot{}, postRevErr
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, postRevErr
 		}
+		postInitRev := postInitSnap.Revision
+		revTreeSHAs[postInitRev] = postInitSnap.TreeSHA
 		if markErr := c.Store.MarkHarnessInitialExecDone(ctx, sid, postInitRev); markErr != nil {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return store.HarnessReviewSnapshot{}, markErr
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, markErr
 		}
 		if in.ShouldStopFn != nil && in.ShouldStopFn() {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-			return updatedSnap, ErrCutoffReached
+			return updatedSnap, dagNodeID, nil, ErrCutoffReached
 		}
 	}
 
@@ -800,7 +856,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		autoFixFn, &scopeCleanupUsed, in.ShouldStopFn,
 		execProvider, execModel, execEffort,
 	); handled {
-		return outSnap, scopeErr
+		return outSnap, dagNodeID, nil, scopeErr
 	} else if cleaned {
 		stageAlreadyAcquired = false
 	}
@@ -835,11 +891,11 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		snap, err = c.Store.GetHarnessReviewSnapshot(ctx, sid)
 		if err != nil {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return store.HarnessReviewSnapshot{}, err
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, err
 		}
 		if snap.State.EscalationLocked {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return snap, ErrEscalationLocked
+			return snap, dagNodeID, nil, ErrEscalationLocked
 		}
 
 		// Phase 1: Lint & Test (bounded to HarnessMaxLintAttempts across commits/restarts).
@@ -851,37 +907,42 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			snap, err = c.Store.GetHarnessReviewSnapshot(ctx, sid)
 			if err != nil {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				return store.HarnessReviewSnapshot{}, err
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, err
 			}
 			if snap.State.LintAttempts >= store.HarnessMaxLintAttempts && (lintCmd != "" || testCmd != "") {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+				return outSnap, dagNodeID, nil, outErr
 			}
 
-			rev, _, revErr = ComputeWorktreeRevisionWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
+			lintSnap, revErr := captureWorktreeSnapshotWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
 			if revErr != nil {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				return store.HarnessReviewSnapshot{}, revErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, revErr
 			}
+			rev = lintSnap.Revision
+			revTreeSHAs[rev] = lintSnap.TreeSHA
 
 			if !stageAlreadyAcquired {
 				if in.ShouldStopFn != nil && in.ShouldStopFn() {
 					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 					updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-					return updatedSnap, ErrCutoffReached
+					return updatedSnap, dagNodeID, nil, ErrCutoffReached
 				}
 				if _, handled, outSnap, scopeErr := c.enforceScopeWithAutoFix(
 					ctx, sid, runID, worktreePath, hasGrant, grant, studioCtx,
 					autoFixFn, &scopeCleanupUsed, in.ShouldStopFn,
 					execProvider, execModel, execEffort,
 				); handled {
-					return outSnap, scopeErr
+					return outSnap, dagNodeID, nil, scopeErr
 				}
-				rev, _, revErr = ComputeWorktreeRevisionWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
+				lintSnap, revErr = captureWorktreeSnapshotWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
 				if revErr != nil {
 					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-					return store.HarnessReviewSnapshot{}, revErr
+					return store.HarnessReviewSnapshot{}, dagNodeID, nil, revErr
 				}
+				rev = lintSnap.Revision
+				revTreeSHAs[rev] = lintSnap.TreeSHA
 
 				trInput := store.TransitionHarnessStageInput{
 					SessionID:   sid,
@@ -897,7 +958,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				}
 				if _, trErr := c.Store.TransitionHarnessStage(ctx, trInput); trErr != nil {
 					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-					return store.HarnessReviewSnapshot{}, trErr
+					return store.HarnessReviewSnapshot{}, dagNodeID, nil, trErr
 				}
 			}
 			stageAlreadyAcquired = false
@@ -923,7 +984,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 					Status:           store.HarnessRoundStatusLintFail,
 					Summary:          runErr.Error(),
 				})
-				return store.HarnessReviewSnapshot{}, runErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, runErr
 			}
 
 			if lintRes.Passed {
@@ -949,15 +1010,16 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 					LintOutput:       lintRes.Output,
 					LintDigest:       lintRes.Digest,
 				}); compErr != nil {
-					return store.HarnessReviewSnapshot{}, compErr
+					return store.HarnessReviewSnapshot{}, dagNodeID, nil, compErr
 				}
-				return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+				return outSnap, dagNodeID, nil, outErr
 			}
 
 			if in.ShouldStopFn != nil && in.ShouldStopFn() {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-				return updatedSnap, ErrCutoffReached
+				return updatedSnap, dagNodeID, nil, ErrCutoffReached
 			}
 
 			if _, trErr := c.Store.TransitionHarnessStage(ctx, store.TransitionHarnessStageInput{
@@ -971,13 +1033,13 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				PreviousLintDigest:   lintRes.Digest,
 			}); trErr != nil {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				return store.HarnessReviewSnapshot{}, trErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, trErr
 			}
 
 			if in.ShouldStopFn != nil && in.ShouldStopFn() {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-				return updatedSnap, ErrCutoffReached
+				return updatedSnap, dagNodeID, nil, ErrCutoffReached
 			}
 
 			if _, fixErr := retryTransient(ctx, c.retryBackoff(), in.ShouldStopFn, func() (struct{}, error) {
@@ -993,6 +1055,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 					DAGNodeID:             studioCtx.DAGNodeID,
 					QualityContractID:     studioCtx.QualityContractID,
 					AllowedMCPServers:     studioCtx.AllowedMCPServers,
+					RequiredEvidenceKinds: studioCtx.RequiredEvidenceKinds,
 					ExperiencePromptBlock: studioCtx.ExperiencePromptBlock,
 					LeaseEnvVars:          leaseEnvVars,
 					ExecutorProvider:      execProvider,
@@ -1003,7 +1066,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				if errors.Is(fixErr, ErrCutoffReached) {
 					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 					updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-					return updatedSnap, ErrCutoffReached
+					return updatedSnap, dagNodeID, nil, ErrCutoffReached
 				}
 				actor := BlockerActorExecutor
 				nextCond := "Fix remaining lint/test failures within Grant scope and re-run"
@@ -1013,11 +1076,13 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				}
 				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, FormatStructuredBlocker(BlockerStepLint, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nextCond, actor), nil)
 				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-				return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				return outSnap, dagNodeID, nil, outErr
 			}
 			if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
 				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-				return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				return outSnap, dagNodeID, nil, outErr
 			}
 		}
 
@@ -1027,7 +1092,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			autoFixFn, &scopeCleanupUsed, in.ShouldStopFn,
 			execProvider, execModel, execEffort,
 		); handled {
-			return outSnap, scopeErr
+			return outSnap, dagNodeID, nil, scopeErr
 		} else if cleaned {
 			stageAlreadyAcquired = false
 			continue
@@ -1037,28 +1102,38 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		if in.ShouldStopFn != nil && in.ShouldStopFn() {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-			return updatedSnap, ErrCutoffReached
+			return updatedSnap, dagNodeID, nil, ErrCutoffReached
 		}
-		qaRev, _, revErr := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
+		qaSnap, revErr := captureWorktreeSnapshotWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
 		if revErr != nil {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return store.HarnessReviewSnapshot{}, revErr
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, revErr
 		}
+		qaRev := qaSnap.Revision
+		revTreeSHAs[qaRev] = qaSnap.TreeSHA
 		if qaRev != rev {
 			_, _ = c.Store.MarkStaleKeepLock(context.WithoutCancel(ctx), sid, runID, qaRev, "worktree modified between lint and QA")
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 
 		if !IsReadOnlyAuditScope(grant.Scope) {
 			antimockBase := "HEAD"
-			if hasGrant && strings.TrimSpace(grant.BaseRevision) != "" {
+			targetTreeSHA := ""
+			if strings.TrimSpace(studioCtx.BaseTreeSHA) != "" {
+				antimockBase = strings.TrimSpace(studioCtx.BaseTreeSHA)
+				targetTreeSHA = qaSnap.TreeSHA
+			} else if hasGrant && strings.TrimSpace(grant.BaseRevision) != "" {
 				antimockBase = strings.TrimSpace(grant.BaseRevision)
 			}
-			evidenceInputs := c.collectSessionEvidenceInputs(ctx, sid, runID, qaRev, studioCtx.EvidenceArtifacts)
+			evidenceInputs := c.collectSessionEvidenceInputsForWorktree(
+				ctx, sid, runID, worktreePath, qaRev, qaSnap.TreeSHA, revTreeSHAs, studioCtx.IgnoreGlobs, studioCtx.EvidenceArtifacts,
+			)
 			antimockRes, amErr := runAntimock(ctx, AntimockInput{
 				WorktreePath:            worktreePath,
 				BaseRevision:            antimockBase,
+				TargetTreeSHA:           targetTreeSHA,
 				CurrentRevision:         qaRev,
 				AllowedScope:            grant.Scope,
 				IgnoreGlobs:             studioCtx.IgnoreGlobs,
@@ -1071,7 +1146,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			})
 			if amErr != nil {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				return store.HarnessReviewSnapshot{}, amErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, amErr
 			}
 			if !antimockRes.Passed {
 				antiMockFalse := false
@@ -1090,9 +1165,10 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 						LintDigest:       amDigest,
 						AntiMockPassed:   &antiMockFalse,
 					}); compErr != nil {
-						return store.HarnessReviewSnapshot{}, compErr
+						return store.HarnessReviewSnapshot{}, dagNodeID, nil, compErr
 					}
-					return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+					outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+					return outSnap, dagNodeID, nil, outErr
 				}
 				if _, trErr := c.Store.TransitionHarnessStage(ctx, store.TransitionHarnessStageInput{
 					SessionID:              sid,
@@ -1108,7 +1184,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 					PreviousAntiMockPassed: &antiMockFalse,
 				}); trErr != nil {
 					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-					return store.HarnessReviewSnapshot{}, trErr
+					return store.HarnessReviewSnapshot{}, dagNodeID, nil, trErr
 				}
 				if _, fixErr := retryTransient(ctx, c.retryBackoff(), in.ShouldStopFn, func() (struct{}, error) {
 					return struct{}{}, autoFixFn(ctx, FixRequest{
@@ -1124,6 +1200,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 						DAGNodeID:             studioCtx.DAGNodeID,
 						QualityContractID:     studioCtx.QualityContractID,
 						AllowedMCPServers:     studioCtx.AllowedMCPServers,
+						RequiredEvidenceKinds: studioCtx.RequiredEvidenceKinds,
 						ExperiencePromptBlock: studioCtx.ExperiencePromptBlock,
 						LeaseEnvVars:          leaseEnvVars,
 						ExecutorProvider:      execProvider,
@@ -1134,15 +1211,17 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 					if errors.Is(fixErr, ErrCutoffReached) {
 						_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 						updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-						return updatedSnap, ErrCutoffReached
+						return updatedSnap, dagNodeID, nil, ErrCutoffReached
 					}
 					_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, FormatStructuredBlocker(BlockerStepLint, fmt.Sprintf("Executor antimock auto-fix failed: %v", fixErr), "Fix AntimockGate violations and re-run", BlockerActorExecutor), nil)
 					_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-					return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					return outSnap, dagNodeID, nil, outErr
 				}
 				if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
 					_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-					return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					return outSnap, dagNodeID, nil, outErr
 				}
 				stageAlreadyAcquired = false
 				continue
@@ -1165,12 +1244,13 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		})
 		if trErr != nil {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-			return store.HarnessReviewSnapshot{}, trErr
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, trErr
 		}
 		qaRoundID := qaState.ActiveQARoundID
 
 		if autoQAFn == nil {
-			return c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 
 		var qaAccessToken string
@@ -1195,6 +1275,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			RunID:               runID,
 			QARoundID:           qaRoundID,
 			Revision:            qaRev,
+			BaseTreeSHA:         studioCtx.BaseTreeSHA,
 			WorktreePath:        worktreePath,
 			AccessToken:         qaAccessToken,
 			GuildID:             studioCtx.GuildID,
@@ -1233,17 +1314,18 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		if snapErr == nil && (curSnap.State.ReviewStatus == store.HarnessReviewStatusStale || curSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou) {
 			if curSnap.State.ActiveRunID == runID {
 				if cleanupErr := cleanupAndRelease(context.WithoutCancel(ctx), c.Store, cleanupReviewerFn, sid, runID, qaReq); cleanupErr != nil {
-					return curSnap, cleanupErr
+					return curSnap, dagNodeID, nil, cleanupErr
 				}
 			}
-			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 
 		if qaErr != nil || normalizeQAStatus(qaRes.Status) == store.HarnessRoundStatusQABlocked {
 			cleanupCtx := context.WithoutCancel(ctx)
 			if cleanupReviewerFn != nil {
 				if cleanupErr := cleanupReviewerFn(cleanupCtx, qaReq); cleanupErr != nil {
-					return store.HarnessReviewSnapshot{}, errors.Join(qaErr, fmt.Errorf("reviewer cleanup failed: %w", cleanupErr))
+					return store.HarnessReviewSnapshot{}, dagNodeID, nil, errors.Join(qaErr, fmt.Errorf("reviewer cleanup failed: %w", cleanupErr))
 				}
 			}
 			reason := strings.TrimSpace(qaRes.Summary)
@@ -1258,9 +1340,10 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				Status:           store.HarnessRoundStatusQABlocked,
 				Summary:          reason,
 			}); completeErr != nil {
-				return store.HarnessReviewSnapshot{}, errors.Join(qaErr, completeErr)
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, errors.Join(qaErr, completeErr)
 			}
-			return c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 
 		fixSummary := qaRes.Summary
@@ -1268,7 +1351,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		if snapErr == nil && curSnap.State.ActiveRunID == runID && curSnap.State.ActiveStage == store.HarnessStageFix {
 			// qa-submit already recorded QA_FAIL and transitioned active_stage=FIX keeping active_run_id locked.
 			if autoFixFn == nil {
-				return curSnap, nil
+				return curSnap, dagNodeID, nil, nil
 			}
 			for i := len(curSnap.Rounds) - 1; i >= 0; i-- {
 				r := curSnap.Rounds[i]
@@ -1285,7 +1368,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		} else if snapErr == nil && curSnap.State.ActiveRunID != runID {
 			// External QA session already completed the run (e.g. QA_PASS or CTO_ARBITRATION).
 			if curSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
-				return c.verifyPostQAPassWorktreeWithOptions(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, studioCtx.IgnoreGlobs, curSnap), nil
+				return c.verifyPostQAPassWorktreeWithOptions(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, studioCtx.IgnoreGlobs, curSnap), dagNodeID, nil, nil
 			}
 			if curSnap.State.ReviewStatus == store.HarnessReviewStatusCTOArbitration && curSnap.State.EscalationLocked && autoCTOFn != nil {
 				if in.ShouldStopFn == nil || !in.ShouldStopFn() {
@@ -1317,24 +1400,25 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 							ShouldStopFn:              in.ShouldStopFn,
 						})
 						if ctoErr != nil {
-							return ctoSnap, ctoErr
+							return ctoSnap, dagNodeID, nil, ctoErr
 						}
 						if ctoDecision == CTODecisionRetryFix {
 							nextIn := in
+							nextIn.BaseTreeSHA = studioCtx.BaseTreeSHA
 							nextIn.ctoTriedExecutors = ctoOutcome.TriedExecutors
 							nextIn.ctoCleanSessionUsed = ctoOutcome.CleanSessionUsed
 							if ctoOutcome.SwitchedEndpoint != nil {
 								nextIn.ctoFallbackOverride = ctoOutcome.SwitchedEndpoint
 							}
-							return c.TriggerReview(ctx, nextIn)
+							return ctoSnap, dagNodeID, &nextIn, nil
 						}
-						return ctoSnap, nil
+						return ctoSnap, dagNodeID, nil, nil
 					}
 				}
 			}
 			normStatus := normalizeQAStatus(qaRes.Status)
 			if normStatus == store.HarnessRoundStatusPass || curSnap.State.EscalationLocked || autoFixFn == nil {
-				return curSnap, nil
+				return curSnap, dagNodeID, nil, nil
 			}
 			if _, reAcqErr := c.Store.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
 				SessionID:        sid,
@@ -1349,7 +1433,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				ReviewerProvider: revProvider,
 				ReviewerModel:    revModel,
 			}); reAcqErr != nil {
-				return store.HarnessReviewSnapshot{}, reAcqErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, reAcqErr
 			}
 		} else {
 			normStatus := normalizeQAStatus(qaRes.Status)
@@ -1392,9 +1476,10 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 						}
 						_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("QA real-app verification required before Ready: %v", vErr), nextCond, actor), nil)
 						if cleanupErr := cleanupAndRelease(context.WithoutCancel(ctx), c.Store, cleanupReviewerFn, sid, runID, qaReq); cleanupErr != nil {
-							return store.HarnessReviewSnapshot{}, cleanupErr
+							return store.HarnessReviewSnapshot{}, dagNodeID, nil, cleanupErr
 						}
-						return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+						outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+						return outSnap, dagNodeID, nil, outErr
 					}
 				} else {
 					c.markRealAppVerified(qaRoundID, qaRev)
@@ -1422,10 +1507,10 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 						}
 					}
 					snapAfter, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-					return snapAfter, subErr
+					return snapAfter, dagNodeID, nil, subErr
 				}
 				if postSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
-					return c.verifyPostQAPassWorktreeWithOptions(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, studioCtx.IgnoreGlobs, postSnap), nil
+					return c.verifyPostQAPassWorktreeWithOptions(context.WithoutCancel(ctx), sid, worktreePath, runID, qaRoundID, qaRev, studioCtx.IgnoreGlobs, postSnap), dagNodeID, nil, nil
 				}
 				if postSnap.State.ReviewStatus == store.HarnessReviewStatusCTOArbitration && postSnap.State.EscalationLocked && autoCTOFn != nil {
 					if in.ShouldStopFn == nil || !in.ShouldStopFn() {
@@ -1457,27 +1542,28 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 								ShouldStopFn:              in.ShouldStopFn,
 							})
 							if ctoErr != nil {
-								return ctoSnap, ctoErr
+								return ctoSnap, dagNodeID, nil, ctoErr
 							}
 							if ctoDecision == CTODecisionRetryFix {
 								nextIn := in
+								nextIn.BaseTreeSHA = studioCtx.BaseTreeSHA
 								nextIn.ctoTriedExecutors = ctoOutcome.TriedExecutors
 								nextIn.ctoCleanSessionUsed = ctoOutcome.CleanSessionUsed
 								if ctoOutcome.SwitchedEndpoint != nil {
 									nextIn.ctoFallbackOverride = ctoOutcome.SwitchedEndpoint
 								}
-								return c.TriggerReview(ctx, nextIn)
+								return ctoSnap, dagNodeID, &nextIn, nil
 							}
-							return ctoSnap, nil
+							return ctoSnap, dagNodeID, nil, nil
 						}
 					}
 				}
-				return postSnap, nil
+				return postSnap, dagNodeID, nil, nil
 			}
 			if in.ShouldStopFn != nil && in.ShouldStopFn() {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-				return updatedSnap, ErrCutoffReached
+				return updatedSnap, dagNodeID, nil, ErrCutoffReached
 			}
 
 			if _, trErr := c.Store.TransitionHarnessStage(ctx, store.TransitionHarnessStageInput{
@@ -1492,14 +1578,14 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				PreviousFindings:     qaRes.Findings,
 			}); trErr != nil {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				return store.HarnessReviewSnapshot{}, trErr
+				return store.HarnessReviewSnapshot{}, dagNodeID, nil, trErr
 			}
 		}
 
 		if in.ShouldStopFn != nil && in.ShouldStopFn() {
 			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-			return updatedSnap, ErrCutoffReached
+			return updatedSnap, dagNodeID, nil, ErrCutoffReached
 		}
 
 		if _, fixErr := retryTransient(ctx, c.retryBackoff(), in.ShouldStopFn, func() (struct{}, error) {
@@ -1514,6 +1600,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 				DAGNodeID:             studioCtx.DAGNodeID,
 				QualityContractID:     studioCtx.QualityContractID,
 				AllowedMCPServers:     studioCtx.AllowedMCPServers,
+				RequiredEvidenceKinds: studioCtx.RequiredEvidenceKinds,
 				ExperiencePromptBlock: studioCtx.ExperiencePromptBlock,
 				LeaseEnvVars:          leaseEnvVars,
 				ExecutorProvider:      execProvider,
@@ -1524,7 +1611,7 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			if errors.Is(fixErr, ErrCutoffReached) {
 				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
 				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
-				return updatedSnap, ErrCutoffReached
+				return updatedSnap, dagNodeID, nil, ErrCutoffReached
 			}
 			slog.Warn("harness auto-fix failed after QA_FAIL", "sessionId", sid, "runId", runID, "err", fixErr)
 			actor := BlockerActorExecutor
@@ -1535,11 +1622,13 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 			}
 			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nextCond, actor), nil)
 			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 		if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
 			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-			return c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			return outSnap, dagNodeID, nil, outErr
 		}
 	}
 }
@@ -1793,7 +1882,13 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 		IgnoreGlobs:         studioCtx.IgnoreGlobs,
 		AutoPairSidecarExts: studioCtx.AutoPairSidecarExts,
 	}
-	diffRes, diffErr := EnforceWorktreeDiffScopeWithOptions(ctx, worktreePath, grant.BaseRevision, grant.Scope, diffOpts)
+	checkScope := func() (DiffScopeResult, error) {
+		if strings.TrimSpace(studioCtx.BaseTreeSHA) != "" {
+			return EnforceWorktreeScopeAgainstTreeWithOptions(ctx, worktreePath, studioCtx.BaseTreeSHA, grant.Scope, diffOpts)
+		}
+		return EnforceWorktreeDiffScopeWithOptions(ctx, worktreePath, grant.BaseRevision, grant.Scope, diffOpts)
+	}
+	diffRes, diffErr := checkScope()
 	if diffErr == nil {
 		return false, false, store.HarnessReviewSnapshot{}, nil
 	}
@@ -1823,6 +1918,7 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 					DAGNodeID:             studioCtx.DAGNodeID,
 					QualityContractID:     studioCtx.QualityContractID,
 					AllowedMCPServers:     studioCtx.AllowedMCPServers,
+					RequiredEvidenceKinds: studioCtx.RequiredEvidenceKinds,
 					ExperiencePromptBlock: studioCtx.ExperiencePromptBlock,
 					LeaseEnvVars:          studioCtx.LeaseEnvVars,
 					ExecutorProvider:      execProvider,
@@ -1843,7 +1939,7 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 			if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil && postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou {
 				violating := append([]string(nil), postSnap.State.ViolatingFiles...)
 				if len(violating) == 0 {
-					recheckRes, recheckErr := EnforceWorktreeDiffScopeWithOptions(ctx, worktreePath, grant.BaseRevision, grant.Scope, diffOpts)
+					recheckRes, recheckErr := checkScope()
 					if errors.Is(recheckErr, ErrScopeViolation) && len(recheckRes.ViolatingFiles) > 0 {
 						violating = recheckRes.ViolatingFiles
 					}
@@ -1859,7 +1955,7 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
 				return true, true, outSnap, outErr
 			}
-			diffRes, diffErr = EnforceWorktreeDiffScopeWithOptions(ctx, worktreePath, grant.BaseRevision, grant.Scope, diffOpts)
+			diffRes, diffErr = checkScope()
 			if diffErr == nil {
 				return true, false, store.HarnessReviewSnapshot{}, nil
 			}

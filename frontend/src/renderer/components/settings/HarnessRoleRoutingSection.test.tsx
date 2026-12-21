@@ -4,7 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiClient, setApiBaseUrl } from "../../lib/api-client";
 import { useUiStore } from "../../stores/ui-store";
-import { STUDIO_GUILD_CATALOG, type HarnessExperienceMemory, type HarnessRoleFallback } from "../../lib/harness-grant-api";
+import {
+	STUDIO_GUILD_CATALOG,
+	type HarnessExperienceMemory,
+	type HarnessRoleFallback,
+	type ProjectHarnessCommands,
+} from "../../lib/harness-grant-api";
 import { HarnessRoleRoutingSection, QA_READ_ONLY_PROVIDERS } from "./HarnessRoleRoutingSection";
 
 const readinessMocks = vi.hoisted(() => ({
@@ -90,12 +95,21 @@ describe("HarnessRoleRoutingSection", () => {
 		provider: string;
 		model: string;
 		effort?: string;
+		fallbacks?: HarnessRoleFallback[];
 	}> = [];
 	const storedConfigs = new Map<
 		string,
-		{ scopeType: string; scopeId: string; role: string; provider: string; model: string; effort?: string }
+		{
+			scopeType: string;
+			scopeId: string;
+			role: string;
+			provider: string;
+			model: string;
+			effort?: string;
+			fallbacks?: HarnessRoleFallback[];
+		}
 	>();
-	const storedCommands = new Map<string, { lintCmd: string; testCmd: string; realAppTestCmd: string }>();
+	const storedCommands = new Map<string, ProjectHarnessCommands>();
 	const savedCommandRequests: Array<{
 		projectId: string;
 		body: { lintCmd: string; testCmd: string; realAppTestCmd?: string };
@@ -108,6 +122,11 @@ describe("HarnessRoleRoutingSection", () => {
 			guildId: string;
 			departmentNo?: number;
 			displayName?: string;
+			allowedWriteGlobs?: string[];
+			allowedMcpServers?: string[];
+			requiredEvidenceKinds?: string[];
+			defaultMutexKeys?: string[];
+			antiMockRules?: string[];
 			provider: string;
 			model: string;
 			effort?: string;
@@ -120,6 +139,11 @@ describe("HarnessRoleRoutingSection", () => {
 			scopeType: string;
 			scopeId: string;
 			guildId: string;
+			allowedWriteGlobs?: string[];
+			allowedMcpServers?: string[];
+			requiredEvidenceKinds?: string[];
+			defaultMutexKeys?: string[];
+			antiMockRules?: string[];
 			provider: string;
 			model: string;
 			effort?: string;
@@ -148,6 +172,9 @@ describe("HarnessRoleRoutingSection", () => {
 	const storedMemories = new Map<string, HarnessExperienceMemory[]>();
 	const seedRequests: string[] = [];
 	let failCommandSave = false;
+	let failPolicyLoad = false;
+	let failMemoriesLoad = false;
+	let failProjectGuildPutStatus: number | null = null;
 
 	beforeEach(() => {
 		savedRequests.length = 0;
@@ -161,6 +188,9 @@ describe("HarnessRoleRoutingSection", () => {
 		storedMemories.clear();
 		seedRequests.length = 0;
 		failCommandSave = false;
+		failPolicyLoad = false;
+		failMemoriesLoad = false;
+		failProjectGuildPutStatus = null;
 		useUiStore.setState({ harnessRoleScopeType: "APP", harnessRoleProjectId: "" });
 		setApiBaseUrl("http://127.0.0.1:3001");
 
@@ -201,6 +231,7 @@ describe("HarnessRoleRoutingSection", () => {
 					provider: string;
 					model: string;
 					effort?: string;
+					fallbacks?: HarnessRoleFallback[];
 				};
 				storedConfigs.set(`${body.scopeType}:${body.scopeId}:${body.role}`, body);
 				savedRequests.push(body);
@@ -296,6 +327,17 @@ describe("HarnessRoleRoutingSection", () => {
 				);
 			}
 			if (projectGuildsMatch && method === "PUT") {
+				if (failProjectGuildPutStatus !== null) {
+					return new Response(
+						JSON.stringify({
+							error: { message: "4-polar independence conflict: Guild model matches QA" },
+						}),
+						{
+							status: failProjectGuildPutStatus,
+							headers: { "Content-Type": "application/json" },
+						},
+					);
+				}
 				const projectId = decodeURIComponent(projectGuildsMatch[1] ?? "");
 				const body = JSON.parse(String(init?.body ?? "{}")) as {
 					scopeType: string;
@@ -318,6 +360,12 @@ describe("HarnessRoleRoutingSection", () => {
 			}
 			const policyMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-policy$/);
 			if (policyMatch && method === "GET") {
+				if (failPolicyLoad) {
+					return new Response(
+						JSON.stringify({ error: { message: "Database policy read error" } }),
+						{ status: 500, headers: { "Content-Type": "application/json" } },
+					);
+				}
 				const projectId = decodeURIComponent(policyMatch[1] ?? "");
 				const current = storedPolicies.get(projectId) ?? {
 					projectId,
@@ -380,6 +428,12 @@ describe("HarnessRoleRoutingSection", () => {
 			}
 			const expMatch = url.match(/\/api\/v1\/projects\/([^/]+)\/harness-experience(?:\?.*)?$/);
 			if (expMatch && method === "GET") {
+				if (failMemoriesLoad) {
+					return new Response(
+						JSON.stringify({ error: { message: "Experience store unavailable" } }),
+						{ status: 500, headers: { "Content-Type": "application/json" } },
+					);
+				}
 				const parsed = new URL(url);
 				const projectId = decodeURIComponent(expMatch[1] ?? "");
 				const guildFilter = parsed.searchParams.get("guildId") ?? "";
@@ -815,5 +869,251 @@ describe("HarnessRoleRoutingSection", () => {
 			expect(screen.getByTestId("experience-memory-card-mem-seed-1")).toBeInTheDocument();
 			expect(screen.queryByTestId("experience-memory-card-mem-3d-1")).not.toBeInTheDocument();
 		});
+	});
+
+	it("H6: preserves all 5 custom Studio Guild security arrays when changing a guild model", async () => {
+		storedGuilds.set("APP:default:guild.3d_techart", {
+			scopeType: "APP",
+			scopeId: "default",
+			guildId: "guild.3d_techart",
+			departmentNo: 3,
+			displayName: "3D Modeling & TechArt",
+			allowedWriteGlobs: ["Assets/CustomArt/**"],
+			allowedMcpServers: ["blender-custom-mcp"],
+			requiredEvidenceKinds: ["contact_sheet_6view", "uv_checker"],
+			defaultMutexKeys: ["blender:host", "gpu:0"],
+			antiMockRules: ["no_primitive_cube"],
+			provider: "codex",
+			model: "gpt-5.3-codex",
+			effort: "high",
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		const modelBtn = await screen.findByRole("button", {
+			name: "03 3D Modeling & TechArt Model",
+		});
+		await waitFor(() => expect(modelBtn).toBeEnabled());
+		await user.click(modelBtn);
+		await user.click(await screen.findByRole("menuitem", { name: "GPT-5.4" }));
+
+		await waitFor(() => {
+			expect(savedGuildRequests).toContainEqual(
+				expect.objectContaining({
+					body: expect.objectContaining({
+						guildId: "guild.3d_techart",
+						model: "gpt-5.4",
+						allowedWriteGlobs: ["Assets/CustomArt/**"],
+						allowedMcpServers: ["blender-custom-mcp"],
+						requiredEvidenceKinds: ["contact_sheet_6view", "uv_checker"],
+						defaultMutexKeys: ["blender:host", "gpu:0"],
+						antiMockRules: ["no_primitive_cube"],
+					}),
+				}),
+			);
+		});
+	});
+
+	it("Auto-Fill Commands & C8: pre-populates suggestions, supports Tự điền theo dự án, and removes misleading optional hint", async () => {
+		storedPolicies.set("proj-1", {
+			projectId: "proj-1",
+			autonomyMode: "ZERO_TOUCH_DEV_LEASE",
+			workspaceMode: "IN_PLACE_BRANCH_LEASE",
+			verificationProfile: "unity-3d-studio",
+			protectedBranches: ["main", "master"],
+		});
+		storedCommands.set("proj-1", {
+			lintCmd: "dotnet format --verify-no-changes",
+			testCmd: "dotnet test",
+			realAppTestCmd: "powershell -File scripts/run-unity-uat.ps1",
+			savedLintCmd: "",
+			savedTestCmd: "",
+			savedRealAppTestCmd: "",
+			suggestedLintCmd: "dotnet format --verify-no-changes",
+			suggestedTestCmd: "dotnet test",
+			suggestedRealAppTestCmd: "powershell -File scripts/run-unity-uat.ps1",
+			detectedProfile: "unity-3d-studio",
+			detectedSource: "ProjectSettings/ProjectVersion.txt",
+			autoFilled: { lintCmd: true, testCmd: true, realAppTestCmd: true },
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		await user.click(screen.getByRole("button", { name: "Phạm vi cấu hình" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Theo dự án (PROJECT)" }));
+
+		const lintInput = await screen.findByLabelText(/Lệnh lint/);
+		const realAppInput = screen.getByLabelText(/Lệnh kiểm thử app thật/);
+		await waitFor(() => {
+			expect(lintInput).toHaveValue("dotnet format --verify-no-changes");
+			expect(realAppInput).toHaveValue("powershell -File scripts/run-unity-uat.ps1");
+		});
+		expect(screen.getByTestId("harness-commands-autofill-hint")).toHaveTextContent(
+			"ProjectSettings/ProjectVersion.txt",
+		);
+		expect(screen.getByTestId("harness-real-app-cmd-description")).toHaveTextContent("UAT 2 lớp");
+		expect(realAppInput.getAttribute("placeholder") ?? "").not.toContain("(tùy chọn)");
+
+		// Edit value, then re-apply suggestions via "Tự điền theo dự án".
+		await user.clear(lintInput);
+		await user.type(lintInput, "custom-lint");
+		expect(lintInput).toHaveValue("custom-lint");
+
+		await user.click(screen.getByTestId("harness-commands-autofill-btn"));
+		expect(lintInput).toHaveValue("dotnet format --verify-no-changes");
+	});
+
+	it("keeps fallback Model and Effort controls enabled for provider-only entry {provider: 'agy', model: ''} and normalizes role aliases", async () => {
+		storedConfigs.set("APP:default:EXECUTOR", {
+			scopeType: "APP",
+			scopeId: "default",
+			role: "EXECUTOR",
+			provider: "codex",
+			model: "gpt-5.4",
+			effort: "high",
+			// Simulate both canonical provider-only and corrupted legacy {provider: "", model: "agy"} forms.
+			fallbacks: [{ provider: "", model: "agy" }],
+		});
+		storedConfigs.set("APP:default:BLACKBOX_HACKER", {
+			scopeType: "APP",
+			scopeId: "default",
+			role: "BLACKBOX_HACKER",
+			provider: "claude-code",
+			model: "claude-sonnet-4-5",
+			effort: "high",
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		// BLACKBOX_HACKER alias maps to Red-Team row.
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Red-Team Provider" })).toHaveTextContent(
+				"Claude Code",
+			);
+		});
+
+		// Fallback #1 normalized to provider="agy", model="" -> BOTH Model and Effort controls are enabled!
+		const fbModelBtn = await screen.findByRole("button", { name: "Executor Dự phòng 1 Model" });
+		const fbEffortBtn = await screen.findByRole("button", { name: "Executor Dự phòng 1 Effort" });
+		await waitFor(() => {
+			expect(fbModelBtn).toBeEnabled();
+			expect(fbEffortBtn).toBeEnabled();
+		});
+
+		await user.click(fbModelBtn);
+		await user.click(await screen.findByRole("menuitem", { name: "Gemini 4 Neon" }));
+		await waitFor(() => {
+			expect(savedRequests).toContainEqual(
+				expect.objectContaining({
+					role: "EXECUTOR",
+					fallbacks: [{ provider: "agy", model: "gemini-4-neon-medium" }],
+				}),
+			);
+		});
+
+		await user.click(screen.getByRole("button", { name: "Executor Dự phòng 1 Effort" }));
+		await user.click(await screen.findByRole("menuitemradio", { name: "High" }));
+		await waitFor(() => {
+			expect(savedRequests).toContainEqual(
+				expect.objectContaining({
+					role: "EXECUTOR",
+					fallbacks: [{ provider: "agy", model: "gemini-4-neon-medium", effort: "high" }],
+				}),
+			);
+		});
+	});
+
+	it("M-01: shows explicit project selector for Studio Policy in APP scope, preserves workspaceMode on Zero-Touch OFF, and surfaces policy/memory load errors", async () => {
+		storedPolicies.set("proj-2", {
+			projectId: "proj-2",
+			autonomyMode: "ZERO_TOUCH_DEV_LEASE",
+			workspaceMode: "IN_PLACE_BRANCH_LEASE",
+			verificationProfile: "unity-3d-studio",
+			protectedBranches: ["main", "master"],
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		// Under APP scope, Studio Policy renders an explicit project selector so Beta Project can be chosen directly.
+		const policyProjectBtn = await screen.findByRole("button", {
+			name: "Dự án áp dụng Studio Policy",
+		});
+		expect(policyProjectBtn).toHaveTextContent("Alpha Project");
+		await user.click(policyProjectBtn);
+		await user.click(await screen.findByRole("menuitem", { name: "Beta Project" }));
+
+		const zeroTouchSwitch = await screen.findByTestId("studio-zero-touch-switch");
+		await waitFor(() => expect(zeroTouchSwitch).toHaveAttribute("aria-checked", "true"));
+
+		// Toggling Zero-Touch OFF must preserve IN_PLACE_BRANCH_LEASE instead of overwriting to WORKTREE.
+		await user.click(zeroTouchSwitch);
+		await waitFor(() => {
+			expect(savedPolicyRequests).toContainEqual({
+				projectId: "proj-2",
+				body: expect.objectContaining({
+					autonomyMode: "MANUAL_GRANTS",
+					workspaceMode: "IN_PLACE_BRANCH_LEASE",
+				}),
+			});
+		});
+
+		// Experience Memory drawer load error must render alert instead of misleading empty copy.
+		failMemoriesLoad = true;
+		await user.click(screen.getByTestId("studio-experience-drawer-trigger"));
+		expect(await screen.findByTestId("studio-experience-error")).toHaveTextContent(
+			"Experience store unavailable",
+		);
+		expect(screen.queryByTestId("studio-experience-empty")).not.toBeInTheDocument();
+
+		cleanup();
+
+		// Policy load error must render alert and disable mutations so defaults cannot overwrite live DB.
+		failPolicyLoad = true;
+		failMemoriesLoad = false;
+		renderSection();
+		expect(await screen.findByTestId("studio-policy-error")).toHaveTextContent(
+			"Database policy read error",
+		);
+		expect(screen.getByTestId("studio-zero-touch-switch")).toBeDisabled();
+	});
+
+	it("M-06: does not fall back to global /api/v1/harness/guilds on 400 validation errors", async () => {
+		storedGuilds.set("APP:default:guild.3d_techart", {
+			scopeType: "APP",
+			scopeId: "default",
+			guildId: "guild.3d_techart",
+			departmentNo: 3,
+			displayName: "3D Modeling & TechArt",
+			provider: "codex",
+			model: "gpt-5.3-codex",
+			effort: "high",
+		});
+
+		const user = userEvent.setup();
+		renderSection();
+
+		await user.click(screen.getByRole("button", { name: "Phạm vi cấu hình" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Theo dự án (PROJECT)" }));
+
+		failProjectGuildPutStatus = 400;
+		const modelBtn = await screen.findByRole("button", {
+			name: "03 3D Modeling & TechArt Model",
+		});
+		await waitFor(() => expect(modelBtn).toBeEnabled());
+		await user.click(modelBtn);
+		await user.click(await screen.findByRole("menuitem", { name: "GPT-5.4" }));
+
+		await waitFor(() => {
+			expect(screen.getByRole("alert")).toHaveTextContent(
+				"4-polar independence conflict: Guild model matches QA",
+			);
+		});
+		expect(savedGuildRequests.some((req) => req.url.endsWith("/api/v1/harness/guilds"))).toBe(
+			false,
+		);
 	});
 });

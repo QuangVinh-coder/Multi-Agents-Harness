@@ -572,3 +572,73 @@ func TestHarnessExperienceMemoriesFingerprintHitCountTopKAndBulkSeedCDC(t *testi
 		t.Fatalf("expected at least 5 %s CDC events, got %d", sqlitestore.ChangeLogEventHarnessMemoryUpdated, memEvents)
 	}
 }
+
+func TestHarnessStudioGuildsPolicyAndRoleConfigEmitAtomicCDC(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	pid := "proj-cdc-config"
+	seedProject(t, s, pid)
+
+	beforeSeq, err := s.LatestSeq(ctx)
+	if err != nil {
+		t.Fatalf("latest seq: %v", err)
+	}
+
+	if _, err := s.UpsertHarnessStudioGuild(ctx, sqlitestore.UpsertHarnessStudioGuildInput{
+		ScopeType:             sqlitestore.HarnessRoleScopeProject,
+		ScopeID:               pid,
+		GuildID:               sqlitestore.HarnessGuild3DTechArt,
+		Provider:              "agy",
+		Model:                 "gemini-4-neon-medium",
+		AllowedWriteGlobs:     []string{"Assets/Art/**"},
+		AllowedMCPServers:     []string{"blender-antigravity-mcp"},
+		RequiredEvidenceKinds: []string{"contact_sheet_6view"},
+		DefaultMutexKeys:      []string{"blender:host"},
+		AntiMockRules:         []string{"no_placeholder_mesh"},
+	}); err != nil {
+		t.Fatalf("upsert guild: %v", err)
+	}
+
+	if _, err := s.UpsertHarnessProjectPolicy(ctx, sqlitestore.UpsertHarnessProjectPolicyInput{
+		ProjectID:           domain.ProjectID(pid),
+		AutonomyMode:        sqlitestore.HarnessAutonomyZeroTouchDevLease,
+		WorkspaceMode:       sqlitestore.HarnessWorkspaceModeInPlaceBranchLease,
+		VerificationProfile: sqlitestore.HarnessVerificationProfileUnity3DStudio,
+	}); err != nil {
+		t.Fatalf("upsert policy: %v", err)
+	}
+
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeProject,
+		ScopeID:   pid,
+		Role:      "TESTER",
+		Provider:  "codex",
+		Model:     "gpt-5.4",
+		Effort:    "high",
+	}); err != nil {
+		t.Fatalf("upsert role config: %v", err)
+	}
+
+	events, err := s.EventsAfter(ctx, beforeSeq, 30)
+	if err != nil {
+		t.Fatalf("events after: %v", err)
+	}
+	seenKinds := map[string]bool{}
+	for _, ev := range events {
+		var payload map[string]any
+		if err := json.Unmarshal(ev.Payload, &payload); err == nil {
+			if kind, ok := payload["kind"].(string); ok {
+				seenKinds[kind] = true
+			}
+		}
+	}
+	for _, want := range []string{
+		"harness_studio_guild_updated",
+		"harness_studio_policy_updated",
+		"harness_role_config_updated",
+	} {
+		if !seenKinds[want] {
+			t.Fatalf("expected atomic CDC event kind %q, saw %+v", want, seenKinds)
+		}
+	}
+}

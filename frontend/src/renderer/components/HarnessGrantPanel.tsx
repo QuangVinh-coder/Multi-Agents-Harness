@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, TriangleAlert, X } from "@/components/app-icons";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
@@ -14,11 +14,13 @@ import {
 	useHarnessReview,
 	useHarnessReviewMutations,
 	useHarnessRoleConfigs,
+	useHarnessStudioGuilds,
 	type HarnessApprovalStatus,
 	type HarnessGrant,
 	type HarnessReviewFinding,
 	type HarnessReviewStage,
 	type HarnessRoleConfig,
+	type HarnessStudioGuild,
 } from "../lib/harness-grant-api";
 import { HarnessReviewSection } from "./HarnessReviewSection";
 import { HarnessStudioContractSection } from "./HarnessStudioContractSection";
@@ -43,6 +45,31 @@ function buildDefaultOlId(sessionId: string, now = new Date()): string {
 	const date = now.toISOString().slice(0, 10);
 	const safeSession = sessionId.trim().replace(/[^A-Za-z0-9._-]+/g, "-") || "task";
 	return `OL-${date}-${safeSession}`;
+}
+
+function resolveGuildRoleModel(
+	guilds: HarnessStudioGuild[],
+	guildId?: string,
+	projectId?: string,
+): string {
+	const target = guildId?.trim();
+	if (!target) return "";
+	let projectModel = "";
+	let appModel = "";
+	let fallbackModel = "";
+	for (const guild of guilds) {
+		if (guild.guildId.trim() !== target) continue;
+		const model = guild.model?.trim() ?? "";
+		if (!model) continue;
+		if (projectId && guild.scopeType === "PROJECT" && guild.scopeId === projectId) {
+			projectModel = model;
+		} else if (guild.scopeType === "APP" && !appModel) {
+			appModel = model;
+		} else if (!fallbackModel) {
+			fallbackModel = model;
+		}
+	}
+	return projectModel || appModel || fallbackModel;
 }
 
 function resolveExecutorRoleModel(configs: HarnessRoleConfig[], projectId?: string): string {
@@ -114,6 +141,7 @@ export function HarnessGrantPanel({
 	const [phase, setPhase] = useState("PHASE_2");
 	const [note, setNote] = useState("");
 	const [actionError, setActionError] = useState<string | null>(null);
+	const decisionNoteInputId = useId();
 
 	const projectId = useMemo(() => {
 		for (const ws of workspaceQuery.data ?? []) {
@@ -124,15 +152,40 @@ export function HarnessGrantPanel({
 		return undefined;
 	}, [workspaceQuery.data, sessionId]);
 
+	const activeGuildId = editing ? guildId.trim() : grant?.guildId?.trim() || guildId.trim();
+	const projectGuildsQuery = useHarnessStudioGuilds({
+		scopeType: projectId ? "PROJECT" : "APP",
+		scopeId: projectId || "default",
+		enabled: Boolean(activeGuildId),
+	});
+	const appGuildsQuery = useHarnessStudioGuilds({
+		scopeType: "APP",
+		scopeId: "default",
+		enabled: Boolean(projectId && activeGuildId),
+	});
+	const configuredGuildModel = useMemo(
+		() =>
+			resolveGuildRoleModel(
+				[...(projectGuildsQuery.data ?? []), ...(appGuildsQuery.data ?? [])],
+				activeGuildId,
+				projectId,
+			),
+		[projectGuildsQuery.data, appGuildsQuery.data, activeGuildId, projectId],
+	);
+
 	const configuredExecutorModel = useMemo(
 		() => resolveExecutorRoleModel(roleConfigsQuery.data ?? [], projectId),
 		[roleConfigsQuery.data, projectId],
 	);
 	const isExecutorRole = !grant?.role || grant.role.trim().toUpperCase() === "EXECUTOR";
-	const effectiveModel =
-		isExecutorRole && configuredExecutorModel
-			? configuredExecutorModel
-			: grant?.model?.trim() || defaultModel;
+	const grantModel = grant?.model?.trim() || "";
+	const effectiveModel = configuredGuildModel
+		? configuredGuildModel
+		: activeGuildId && grantModel
+			? grantModel
+			: isExecutorRole && configuredExecutorModel
+				? configuredExecutorModel
+				: grantModel || defaultModel;
 	const defaultOlId = useMemo(() => buildDefaultOlId(sessionId), [sessionId]);
 	const hasValidGrantOl = Boolean(
 		grant?.ownerOlId?.trim() && OL_ID_PATTERN.test(grant.ownerOlId.trim()),
@@ -140,6 +193,11 @@ export function HarnessGrantPanel({
 	const effectiveOlId = hasValidGrantOl ? grant!.ownerOlId.trim() : defaultOlId;
 
 	useEffect(() => {
+		setEditing(false);
+	}, [sessionId]);
+
+	useEffect(() => {
+		if (editing) return;
 		if (grant) {
 			setScope(grant.scope);
 			setRole(grant.role || "EXECUTOR");
@@ -162,7 +220,7 @@ export function HarnessGrantPanel({
 			setNote("");
 		}
 		setActionError(null);
-	}, [grant, effectiveModel, defaultOlId, sessionId]);
+	}, [editing, grant, effectiveModel, defaultOlId, sessionId]);
 
 	const draft = {
 		scope,
@@ -170,7 +228,7 @@ export function HarnessGrantPanel({
 		model,
 		ownerOlId,
 		phase,
-		...(guildId ? { guildId } : {}),
+		guildId: guildId.trim(),
 	};
 	const effectiveGrant = grant
 		? {
@@ -238,7 +296,8 @@ export function HarnessGrantPanel({
 			runInFlightRef.current ||
 			busy ||
 			isHarnessReviewLoopActive(review?.state) ||
-			review?.state?.escalationLocked
+			review?.state?.escalationLocked ||
+			effectiveReviewStage(review?.state) === "QUARANTINED"
 		) {
 			return;
 		}
@@ -476,7 +535,42 @@ export function HarnessGrantPanel({
 						</dd>
 						<dt className="text-muted-foreground">Pha</dt>
 						<dd className="text-foreground">{grant.phase}</dd>
+						{grant.approvalStatus !== "PENDING_APPROVAL" && grant.decisionNote?.trim() ? (
+							<>
+								<dt className="text-muted-foreground">Ghi chú</dt>
+								<dd
+									className={`break-words ${
+										grant.approvalStatus === "REJECTED"
+											? "text-rose-900 dark:text-rose-200"
+											: "text-foreground"
+									}`}
+									data-testid="harness-grant-decision-note"
+								>
+									{grant.decisionNote.trim()}
+								</dd>
+							</>
+						) : null}
 					</dl>
+
+					{grant.approvalStatus === "PENDING_APPROVAL" ? (
+						<div className="space-y-1">
+							<label
+								className="block text-[11px] text-muted-foreground"
+								htmlFor={decisionNoteInputId}
+							>
+								Ghi chú duyệt / từ chối (tùy chọn)
+							</label>
+							<Input
+								id={decisionNoteInputId}
+								data-testid="harness-grant-note-input"
+								className="h-7 text-xs"
+								disabled={busy}
+								onChange={(e) => setNote(e.target.value)}
+								placeholder="vd: Lý do từ chối hoặc lưu ý cho Executor"
+								value={note}
+							/>
+						</div>
+					) : null}
 
 					{grant.approvalStatus === "PENDING_APPROVAL" && missingFields.length > 0 ? (
 						<div
@@ -529,13 +623,20 @@ export function HarnessGrantPanel({
 						{isApprovedPhase2 ? (
 							<Button
 								data-testid="harness-run-btn"
-								disabled={busy || loopActive || Boolean(reviewState?.escalationLocked)}
+								disabled={
+									busy ||
+									loopActive ||
+									Boolean(reviewState?.escalationLocked) ||
+									activeStage === "QUARANTINED"
+								}
 								onClick={() => void handleRunHarness()}
 								size="sm"
 								title={
-									reviewState?.escalationLocked
-										? "Đã khóa leo thang QA: cần CTO hoặc Owner chốt hướng xử lý trước khi chạy lại."
-										: undefined
+									activeStage === "QUARANTINED"
+										? "Phiên đã bị cách ly (QUARANTINED): cần Owner kiểm tra nguyên nhân trước khi chạy lại."
+										: reviewState?.escalationLocked
+											? "Đã khóa leo thang QA: cần CTO hoặc Owner chốt hướng xử lý trước khi chạy lại."
+											: undefined
 								}
 								type="button"
 								variant="primary"

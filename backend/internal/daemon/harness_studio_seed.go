@@ -243,7 +243,7 @@ func buildHarnessStudioDAGDefaults(
 		batchRunner:     runner,
 		specQAFn:        buildHarnessSpecQAFn(store, launcher, roChecker, agentTokens, baseURLFn),
 		guildQAFn:       buildHarnessGuildQAFn(store, launcher, roChecker, agentTokens, baseURLFn),
-		integratedUATFn: buildHarnessIntegratedUATFn(store),
+		integratedUATFn: buildHarnessIntegratedUATFnWithReviewer(store, launcher, roChecker, agentTokens, baseURLFn),
 		redTeamFn:       buildHarnessRedTeamHackerFn(store, launcher, roChecker, agentTokens, baseURLFn),
 	}, nil
 }

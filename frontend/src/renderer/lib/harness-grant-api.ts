@@ -52,6 +52,7 @@ export interface UpsertHarnessGrantPayload {
 	ownerOlId: string;
 	phase: string;
 	guildId?: string;
+	clearGuildId?: boolean;
 	dagNodeId?: string;
 	qualityContractId?: string;
 	workspaceMode?: string;
@@ -76,6 +77,7 @@ export type HarnessReviewStage =
 	| "CTO_ARBITRATION"
 	| "STALE"
 	| "NEEDS_YOU"
+	| "QUARANTINED"
 	| "INTERRUPTED"
 	| (string & {});
 
@@ -86,9 +88,86 @@ export type HarnessRoleName =
 	| "PLANNER"
 	| "EXECUTOR"
 	| "TESTER"
+	| "QA_VERIFIER"
+	| "RED_TEAM"
+	| "BLACKBOX_HACKER"
 	| "CTO"
 	| "MAINTAINER"
 	| (string & {});
+
+export function normalizeHarnessRoleName(role?: string): string {
+	const upper = (role ?? "").trim().toUpperCase();
+	switch (upper) {
+		case "QA":
+		case "QA_VERIFIER":
+		case "REVIEWER":
+			return "TESTER";
+		case "BLACKBOX_HACKER":
+		case "BLACKBOX_REDTEAM":
+		case "REDTEAM":
+			return "RED_TEAM";
+		default:
+			return upper;
+	}
+}
+
+const KNOWN_HARNESS_PROVIDERS = new Set([
+	"agy",
+	"codex",
+	"claude-code",
+	"claude",
+	"openai",
+	"anthropic",
+	"gemini",
+]);
+const KNOWN_HARNESS_EFFORTS = new Set(["low", "medium", "high", "max", "xhigh", "minimal", "none"]);
+
+export function normalizeHarnessRoleFallback(raw: HarnessRoleFallback | string): HarnessRoleFallback {
+	if (typeof raw === "string") {
+		const trimmed = raw.trim();
+		if (!trimmed) return { provider: "", model: "" };
+		if (trimmed.includes("/")) {
+			const [head = "", effort = ""] = trimmed.split(":", 2);
+			const [provider = "", model = ""] = head.split("/", 2);
+			return {
+				provider: provider.trim(),
+				model: model.trim(),
+				...(effort.trim() ? { effort: effort.trim() } : {}),
+			};
+		}
+		if (trimmed.includes(":")) {
+			const [left = "", right = ""] = trimmed.split(":", 2);
+			const l = left.trim();
+			const r = right.trim();
+			if (KNOWN_HARNESS_PROVIDERS.has(l.toLowerCase())) {
+				if (!r || KNOWN_HARNESS_EFFORTS.has(r.toLowerCase())) {
+					return { provider: l, model: "", ...(r ? { effort: r } : {}) };
+				}
+				return { provider: l, model: r };
+			}
+			return { provider: "", model: l, ...(r ? { effort: r } : {}) };
+		}
+		if (KNOWN_HARNESS_PROVIDERS.has(trimmed.toLowerCase())) {
+			return { provider: trimmed, model: "" };
+		}
+		return { provider: "", model: trimmed };
+	}
+	const provider = (raw.provider ?? "").trim();
+	const model = (raw.model ?? "").trim();
+	const effort = (raw.effort ?? "").trim();
+	if (!provider && model && KNOWN_HARNESS_PROVIDERS.has(model.toLowerCase())) {
+		return {
+			provider: model,
+			model: "",
+			...(effort ? { effort } : {}),
+		};
+	}
+	return {
+		provider,
+		model,
+		...(effort ? { effort } : {}),
+	};
+}
 
 export interface HarnessRoleFallback {
 	provider: string;
@@ -117,10 +196,25 @@ export interface UpsertHarnessRoleConfigPayload {
 	fallbacks?: HarnessRoleFallback[];
 }
 
+export interface ProjectHarnessCommandsAutoFilled {
+	lintCmd: boolean;
+	testCmd: boolean;
+	realAppTestCmd: boolean;
+}
+
 export interface ProjectHarnessCommands {
 	lintCmd: string;
 	testCmd: string;
 	realAppTestCmd: string;
+	savedLintCmd?: string;
+	savedTestCmd?: string;
+	savedRealAppTestCmd?: string;
+	suggestedLintCmd?: string;
+	suggestedTestCmd?: string;
+	suggestedRealAppTestCmd?: string;
+	detectedProfile?: string;
+	detectedSource?: string;
+	autoFilled?: ProjectHarnessCommandsAutoFilled;
 }
 
 export interface UpdateProjectHarnessCommandsPayload {
@@ -185,6 +279,7 @@ export function effectiveReviewStage(state?: Pick<HarnessReviewState, "activeSta
 	if (!state) return "IDLE";
 	const status = (state.reviewStatus ?? "").trim();
 	const stage = (state.activeStage ?? "").trim();
+	if (status === "QUARANTINED" || stage === "QUARANTINED") return "QUARANTINED";
 	if (status === "STALE" || stage === "STALE") return "STALE";
 	if (status === "NEEDS_YOU" || stage === "NEEDS_YOU" || status === "LINT_FAIL" || stage === "LINT_FAIL") return "NEEDS_YOU";
 	// CDC publishes SQLite stages, while the review GET returns display stages.
@@ -198,6 +293,8 @@ export function effectiveReviewStage(state?: Pick<HarnessReviewState, "activeSta
 			return "BLACKBOX_REDTEAM";
 		case "FIX":
 			return "EXECUTOR_FIX";
+		case "CTO":
+			return "CTO_RUNNING";
 		case "IDLE":
 			return status || "IDLE";
 	}
@@ -216,7 +313,8 @@ export function isHarnessReviewLoopActive(state?: HarnessReviewState): boolean {
 		stage === "INTEGRATED_UAT" ||
 		stage === "BLACKBOX_REDTEAM" ||
 		stage === "RED_TEAM" ||
-		stage === "EXECUTOR_FIX"
+		stage === "EXECUTOR_FIX" ||
+		stage === "CTO_RUNNING"
 	);
 }
 
@@ -295,6 +393,7 @@ export type HarnessFullAutoItemStatus =
 	| "RUNNING"
 	| "DONE"
 	| "BLOCKED"
+	| "QUARANTINED"
 	| (string & {});
 
 export interface HarnessFullAutoRun {
@@ -399,6 +498,16 @@ export async function parseErrorMessage(response: Response): Promise<string> {
 	return `HTTP ${response.status} ${response.statusText}`.trim();
 }
 
+export class HarnessHttpError extends Error {
+	readonly status: number;
+
+	constructor(message: string, status: number) {
+		super(message);
+		this.name = "HarnessHttpError";
+		this.status = status;
+	}
+}
+
 export async function harnessFetch<T>(path: string, init?: RequestInit): Promise<T> {
 	const url = `${resolveApiBaseUrl()}${path}`;
 	const response = await fetch(url, {
@@ -409,7 +518,7 @@ export async function harnessFetch<T>(path: string, init?: RequestInit): Promise
 		},
 	});
 	if (!response.ok) {
-		throw new Error(await parseErrorMessage(response));
+		throw new HarnessHttpError(await parseErrorMessage(response), response.status);
 	}
 	return (await response.json()) as T;
 }
@@ -441,6 +550,7 @@ let harnessSseInvalidateAllFullAuto = false;
 let harnessSseInvalidateRoleConfigs = false;
 let harnessSseInvalidateStudioGuilds = false;
 let harnessSseInvalidateStudioPolicy = false;
+let harnessSseInvalidateProjectCommands = false;
 let harnessSseInvalidateDag = false;
 let harnessSseInvalidateContracts = false;
 let harnessSseInvalidateEvidence = false;
@@ -457,6 +567,7 @@ function clearHarnessSsePendingFlags() {
 	harnessSseInvalidateRoleConfigs = false;
 	harnessSseInvalidateStudioGuilds = false;
 	harnessSseInvalidateStudioPolicy = false;
+	harnessSseInvalidateProjectCommands = false;
 	harnessSseInvalidateDag = false;
 	harnessSseInvalidateContracts = false;
 	harnessSseInvalidateEvidence = false;
@@ -480,6 +591,7 @@ function flushHarnessSseInvalidations() {
 	const roleConfigs = harnessSseInvalidateRoleConfigs;
 	const studioGuilds = harnessSseInvalidateStudioGuilds;
 	const studioPolicy = harnessSseInvalidateStudioPolicy;
+	const projectCommands = harnessSseInvalidateProjectCommands;
 	const dag = harnessSseInvalidateDag;
 	const contracts = harnessSseInvalidateContracts;
 	const evidence = harnessSseInvalidateEvidence;
@@ -518,6 +630,9 @@ function flushHarnessSseInvalidations() {
 	if (studioPolicy) {
 		void qc.invalidateQueries({ queryKey: HARNESS_STUDIO_POLICY_QUERY_ROOT });
 	}
+	if (projectCommands) {
+		void qc.invalidateQueries({ queryKey: PROJECT_HARNESS_COMMANDS_QUERY_ROOT });
+	}
 	if (dag) {
 		void qc.invalidateQueries({ queryKey: HARNESS_DAG_QUERY_ROOT });
 	}
@@ -547,6 +662,7 @@ function scheduleHarnessSseInvalidation(opts: {
 	roleConfigs?: boolean;
 	studioGuilds?: boolean;
 	studioPolicy?: boolean;
+	projectCommands?: boolean;
 	dag?: boolean;
 	contracts?: boolean;
 	evidence?: boolean;
@@ -559,8 +675,10 @@ function scheduleHarnessSseInvalidation(opts: {
 		Boolean(opts.evidence) ||
 		Boolean(opts.leases) ||
 		Boolean(opts.memories) ||
+		Boolean(opts.roleConfigs) ||
 		Boolean(opts.studioGuilds) ||
-		Boolean(opts.studioPolicy);
+		Boolean(opts.studioPolicy) ||
+		Boolean(opts.projectCommands);
 	if (opts.sessionId) {
 		if (opts.grant) harnessSsePendingGrantSessions.add(opts.sessionId);
 		if (opts.review || (!opts.grant && !opts.fullAuto && !hasStudioSpecific)) {
@@ -576,6 +694,7 @@ function scheduleHarnessSseInvalidation(opts: {
 	if (opts.roleConfigs) harnessSseInvalidateRoleConfigs = true;
 	if (opts.studioGuilds) harnessSseInvalidateStudioGuilds = true;
 	if (opts.studioPolicy) harnessSseInvalidateStudioPolicy = true;
+	if (opts.projectCommands) harnessSseInvalidateProjectCommands = true;
 	if (opts.dag) harnessSseInvalidateDag = true;
 	if (opts.contracts) harnessSseInvalidateContracts = true;
 	if (opts.evidence) harnessSseInvalidateEvidence = true;
@@ -595,6 +714,7 @@ function recordHarnessLastEventId(event: Event) {
 
 interface HarnessEventInfo {
 	type?: string;
+	payloadKind?: string;
 	sessionId?: string;
 	projectId?: string;
 	grantPayload?: Partial<HarnessGrant>;
@@ -612,6 +732,7 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 			sessionId?: unknown;
 			projectId?: unknown;
 			payload?: {
+				kind?: unknown;
 				sessionId?: unknown;
 				projectId?: unknown;
 				approvalStatus?: unknown;
@@ -633,6 +754,7 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 			};
 		};
 		const type = typeof parsed.type === "string" ? parsed.type : undefined;
+		const payloadKind = typeof parsed.payload?.kind === "string" ? parsed.payload.kind : undefined;
 		const sessionId =
 			typeof parsed.sessionId === "string" && parsed.sessionId
 				? parsed.sessionId
@@ -685,7 +807,7 @@ function parseHarnessEventPayload(event: Event): HarnessEventInfo | null {
 						items: Array.isArray(p.items) ? (p.items as HarnessFullAutoItem[]) : [],
 					}
 				: undefined;
-		return { type, sessionId, projectId, grantPayload, reviewPayload, fullAutoPayload };
+		return { type, payloadKind, sessionId, projectId, grantPayload, reviewPayload, fullAutoPayload };
 	} catch {
 		return null;
 	}
@@ -782,6 +904,19 @@ function handleHarnessEvent(event: Event, isNamedEvent: boolean) {
 	const info = parseHarnessEventPayload(event);
 	if (!isNamedEvent && !isHarnessCdcEventType(info?.type)) return;
 	const effectiveType = isNamedEvent ? (info?.type ?? event.type) : (info?.type ?? "");
+	const payloadKind = (info?.payloadKind ?? "").toLowerCase();
+	if (payloadKind.includes("studio_guild")) {
+		scheduleHarnessSseInvalidation({ studioGuilds: true });
+		return;
+	}
+	if (payloadKind.includes("studio_policy")) {
+		scheduleHarnessSseInvalidation({ studioPolicy: true, projectCommands: true });
+		return;
+	}
+	if (payloadKind.includes("role_config")) {
+		scheduleHarnessSseInvalidation({ roleConfigs: true });
+		return;
+	}
 	const isGrant = effectiveType.includes("grant");
 	const isFullAuto = effectiveType.includes("full_auto");
 	const isDag = effectiveType.includes("dag");
@@ -812,6 +947,7 @@ function handleHarnessEvent(event: Event, isNamedEvent: boolean) {
 		roleConfigs: effectiveType.includes("role"),
 		studioGuilds: isGuild || effectiveType.includes("role"),
 		studioPolicy: isPolicy,
+		projectCommands: isPolicy,
 		dag: isDag || isLease,
 		contracts: isContract,
 		evidence: isEvidence,
@@ -828,6 +964,7 @@ function handleHarnessReconnect() {
 		roleConfigs: true,
 		studioGuilds: true,
 		studioPolicy: true,
+		projectCommands: true,
 		dag: true,
 		contracts: true,
 		evidence: true,
@@ -1043,8 +1180,17 @@ export async function fetchHarnessRoleConfigs(params?: {
 	const data = await harnessFetch<
 		HarnessRoleConfig[] | { configs?: HarnessRoleConfig[]; roleConfigs?: HarnessRoleConfig[] }
 	>(path);
-	if (Array.isArray(data)) return data;
-	return data.configs ?? data.roleConfigs ?? [];
+	if (Array.isArray(data)) {
+		return data.map((cfg) => ({
+			...cfg,
+			...(cfg.fallbacks ? { fallbacks: cfg.fallbacks.map(normalizeHarnessRoleFallback) } : {}),
+		}));
+	}
+	const list = data.configs ?? data.roleConfigs ?? [];
+	return list.map((cfg) => ({
+		...cfg,
+		...(cfg.fallbacks ? { fallbacks: cfg.fallbacks.map(normalizeHarnessRoleFallback) } : {}),
+	}));
 }
 
 export function useHarnessRoleConfigs(params?: {
@@ -1073,17 +1219,56 @@ export function useUpsertHarnessRoleConfig() {
 	});
 }
 
-export async function fetchProjectHarnessCommands(projectId: string): Promise<ProjectHarnessCommands> {
-	const data = await harnessFetch<{
-		lintCmd?: string;
-		testCmd?: string;
-		realAppTestCmd?: string;
-	}>(`/api/v1/projects/${encodeURIComponent(projectId)}/harness-commands`);
-	return {
+type RawProjectHarnessCommandsResponse = {
+	lintCmd?: string;
+	testCmd?: string;
+	realAppTestCmd?: string;
+	savedLintCmd?: string;
+	savedTestCmd?: string;
+	savedRealAppTestCmd?: string;
+	suggestedLintCmd?: string;
+	suggestedTestCmd?: string;
+	suggestedRealAppTestCmd?: string;
+	detectedProfile?: string;
+	detectedSource?: string;
+	autoFilled?: Partial<ProjectHarnessCommandsAutoFilled>;
+};
+
+function normalizeProjectHarnessCommands(
+	data: RawProjectHarnessCommandsResponse,
+): ProjectHarnessCommands {
+	const result: ProjectHarnessCommands = {
 		lintCmd: data.lintCmd ?? "",
 		testCmd: data.testCmd ?? "",
 		realAppTestCmd: data.realAppTestCmd ?? "",
 	};
+	if (typeof data.savedLintCmd === "string") result.savedLintCmd = data.savedLintCmd;
+	if (typeof data.savedTestCmd === "string") result.savedTestCmd = data.savedTestCmd;
+	if (typeof data.savedRealAppTestCmd === "string") {
+		result.savedRealAppTestCmd = data.savedRealAppTestCmd;
+	}
+	if (typeof data.suggestedLintCmd === "string") result.suggestedLintCmd = data.suggestedLintCmd;
+	if (typeof data.suggestedTestCmd === "string") result.suggestedTestCmd = data.suggestedTestCmd;
+	if (typeof data.suggestedRealAppTestCmd === "string") {
+		result.suggestedRealAppTestCmd = data.suggestedRealAppTestCmd;
+	}
+	if (typeof data.detectedProfile === "string") result.detectedProfile = data.detectedProfile;
+	if (typeof data.detectedSource === "string") result.detectedSource = data.detectedSource;
+	if (data.autoFilled && typeof data.autoFilled === "object") {
+		result.autoFilled = {
+			lintCmd: Boolean(data.autoFilled.lintCmd),
+			testCmd: Boolean(data.autoFilled.testCmd),
+			realAppTestCmd: Boolean(data.autoFilled.realAppTestCmd),
+		};
+	}
+	return result;
+}
+
+export async function fetchProjectHarnessCommands(projectId: string): Promise<ProjectHarnessCommands> {
+	const data = await harnessFetch<RawProjectHarnessCommandsResponse>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-commands`,
+	);
+	return normalizeProjectHarnessCommands(data);
 }
 
 export async function updateProjectHarnessCommands(
@@ -1095,26 +1280,22 @@ export async function updateProjectHarnessCommands(
 		testCmd: payload.testCmd,
 		...(payload.realAppTestCmd !== undefined ? { realAppTestCmd: payload.realAppTestCmd } : {}),
 	};
-	const data = await harnessFetch<{
-		lintCmd?: string;
-		testCmd?: string;
-		realAppTestCmd?: string;
-	}>(`/api/v1/projects/${encodeURIComponent(projectId)}/harness-commands`, {
-		method: "PUT",
-		body: JSON.stringify(body),
-	});
-	return {
-		lintCmd: data.lintCmd ?? "",
-		testCmd: data.testCmd ?? "",
-		realAppTestCmd: data.realAppTestCmd ?? "",
-	};
+	const data = await harnessFetch<RawProjectHarnessCommandsResponse>(
+		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-commands`,
+		{
+			method: "PUT",
+			body: JSON.stringify(body),
+		},
+	);
+	return normalizeProjectHarnessCommands(data);
 }
 
 export function useProjectHarnessCommands(projectId?: string, enabled = true) {
 	const active = enabled && Boolean(projectId);
-	return useQuery({
+	useHarnessEventsSubscription(active);
+	return useQuery<ProjectHarnessCommands>({
 		queryKey: projectId ? projectHarnessCommandsQueryKey(projectId) : ["harness", "project-commands", "none"],
-		queryFn: () =>
+		queryFn: (): Promise<ProjectHarnessCommands> =>
 			projectId
 				? fetchProjectHarnessCommands(projectId)
 				: Promise.resolve({ lintCmd: "", testCmd: "", realAppTestCmd: "" }),
@@ -1531,6 +1712,18 @@ function applyReviewStageToSession(
 				status: "needs_input",
 				displayStatus: formatHarnessReviewBlocker(review),
 			};
+		case "QUARANTINED": {
+			const qReason =
+				review?.state?.needsYouReason?.trim() ||
+				review?.rounds?.at(-1)?.summary?.trim() ||
+				"";
+			return {
+				...session,
+				kanbanColumn: "needs_review",
+				status: "needs_input",
+				displayStatus: formatQuarantinedDisplayStatus(qReason),
+			};
+		}
 		case "STALE":
 			return {
 				...session,
@@ -1623,21 +1816,33 @@ export function applyHarnessGrantToSession(
 		};
 	}
 	if (
-		batchItem?.status === "BLOCKED" &&
-		batchItem.blockReason?.trim() &&
+		(batchItem?.status === "QUARANTINED" ||
+			(batchItem?.status === "BLOCKED" && batchItem.blockReason?.trim())) &&
 		!hasActiveReviewRun &&
 		!isReviewPassed &&
 		grant?.approvalStatus !== "PENDING_APPROVAL" &&
 		grant?.approvalStatus !== "REJECTED" &&
 		(!review?.state?.updatedAt || Date.parse(batchItem.updatedAt) >= Date.parse(review.state.updatedAt))
 	) {
+		const rawBlockReason = batchItem.blockReason?.trim() ?? "";
+		const isBatchQuarantined =
+			batchItem.status === "QUARANTINED" || /^\[QUARANTINED\]/i.test(rawBlockReason);
+		if (isBatchQuarantined) {
+			const cleaned = rawBlockReason.replace(/^\[QUARANTINED\]\s*/i, "");
+			return {
+				...session,
+				kanbanColumn: "needs_review",
+				status: "needs_input",
+				displayStatus: formatQuarantinedDisplayStatus(cleaned),
+			};
+		}
 		return {
 			...session,
 			kanbanColumn: "needs_review",
 			status: "needs_input",
 			displayStatus: isHarnessQABlocked(review)
 				? formatHarnessReviewBlocker(review)
-				: formatNeedsYouDisplayStatus(batchItem.blockReason),
+				: formatNeedsYouDisplayStatus(rawBlockReason),
 		};
 	}
 	if (!grant) {

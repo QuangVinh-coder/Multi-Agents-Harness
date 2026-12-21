@@ -81,6 +81,7 @@ export type BoardSessionStatusPresentation = {
 	className: string;
 	indicatorClassName: string;
 	label: string;
+	needsAttention?: boolean;
 	tone?: string;
 };
 
@@ -587,7 +588,9 @@ export function SessionCardView({
 
 function boardSessionNeedsAttention(session: BoardSessionPresentation): boolean {
 	if (session.statusReadiness && session.statusReadiness !== "ready") return false;
-	if (session.statusPresentation) return false;
+	if (session.statusPresentation) {
+		return Boolean(session.statusPresentation.needsAttention);
+	}
 	switch (session.displayStatus) {
 		case "Blocked":
 		case "Needs input":
@@ -600,7 +603,7 @@ function boardSessionNeedsAttention(session: BoardSessionPresentation): boolean 
 				attentionZone(session.status) === "action" || session.activity?.state === "blocked"
 			);
 		default:
-			return false;
+			return session.status === "needs_input";
 	}
 }
 

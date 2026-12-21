@@ -1,7 +1,9 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { BookOpen, ShieldCheck } from "@/components/app-icons";
 import {
 	HARNESS_VERIFICATION_PROFILES,
+	projectHarnessCommandsQueryKey,
 	STUDIO_GUILD_CATALOG,
 	useHarnessExperienceMemories,
 	useHarnessProjectPolicy,
@@ -95,7 +97,11 @@ export function HarnessStudioGuildsSection({
 	const guildRowsLoading =
 		studioGuilds.isLoading || (scopeType === "PROJECT" && appStudioGuilds.isLoading);
 	const guildErrorMessage =
-		upsertStudioGuild.error instanceof Error ? upsertStudioGuild.error.message : undefined;
+		(upsertStudioGuild.error instanceof Error ? upsertStudioGuild.error.message : undefined) ??
+		(studioGuilds.error instanceof Error ? studioGuilds.error.message : undefined) ??
+		(scopeType === "PROJECT" && appStudioGuilds.error instanceof Error
+			? appStudioGuilds.error.message
+			: undefined);
 
 	return (
 		<SettingsSection
@@ -163,12 +169,28 @@ export function HarnessStudioGuildsSection({
 						onSave={(next) => {
 							if (!scopeReady) return;
 							const draftKey = `${scopeType}:${scopeId}:${guild.id}`;
+							const securitySource = ownGuild ?? effectiveGuild ?? rawGuild;
 							const nextGuild: HarnessStudioGuild = {
 								scopeType,
 								scopeId,
 								guildId: guild.id,
 								departmentNo: guild.departmentNo,
 								displayName: effectiveGuild?.displayName || guild.label,
+								...(securitySource?.allowedWriteGlobs !== undefined
+									? { allowedWriteGlobs: securitySource.allowedWriteGlobs }
+									: {}),
+								...(securitySource?.allowedMcpServers !== undefined
+									? { allowedMcpServers: securitySource.allowedMcpServers }
+									: {}),
+								...(securitySource?.requiredEvidenceKinds !== undefined
+									? { requiredEvidenceKinds: securitySource.requiredEvidenceKinds }
+									: {}),
+								...(securitySource?.defaultMutexKeys !== undefined
+									? { defaultMutexKeys: securitySource.defaultMutexKeys }
+									: {}),
+								...(securitySource?.antiMockRules !== undefined
+									? { antiMockRules: securitySource.antiMockRules }
+									: {}),
 								provider: next.provider,
 								model: next.model,
 								effort: next.effort,
@@ -203,10 +225,17 @@ export function HarnessStudioGuildsSection({
 export function HarnessStudioPolicySection({
 	projectId,
 	projectName,
+	scopeType,
+	projects,
+	onSelectProject,
 }: {
 	projectId: string;
 	projectName: string;
+	scopeType?: HarnessRoleScopeType;
+	projects?: ReadonlyArray<{ id: string; name: string }>;
+	onSelectProject?: (projectId: string) => void;
 }) {
+	const queryClient = useQueryClient();
 	const policyQuery = useHarnessProjectPolicy(projectId, Boolean(projectId));
 	const updatePolicy = useUpdateHarnessProjectPolicy(projectId);
 	const memoriesQuery = useHarnessExperienceMemories({
@@ -222,15 +251,18 @@ export function HarnessStudioPolicySection({
 	const protectedBranches = policy?.protectedBranches?.length
 		? policy.protectedBranches
 		: ["main", "master"];
-	const busy = policyQuery.isLoading || updatePolicy.isPending;
+	const policyLoadError =
+		policyQuery.error instanceof Error ? policyQuery.error.message : null;
+	const busy = policyQuery.isLoading || policyQuery.isError || updatePolicy.isPending;
 
-	const policyError = updatePolicy.error instanceof Error ? updatePolicy.error.message : null;
+	const policyError =
+		policyLoadError ?? (updatePolicy.error instanceof Error ? updatePolicy.error.message : null);
 
 	const handleToggleZeroTouch = (checked: boolean) => {
 		updatePolicy.mutate({
 			projectId,
 			autonomyMode: checked ? "ZERO_TOUCH_DEV_LEASE" : "MANUAL_GRANTS",
-			workspaceMode: checked ? "IN_PLACE_BRANCH_LEASE" : "WORKTREE",
+			workspaceMode: checked ? "IN_PLACE_BRANCH_LEASE" : workspaceMode,
 			verificationProfile,
 			protectedBranches,
 		});
@@ -247,13 +279,22 @@ export function HarnessStudioPolicySection({
 	};
 
 	const handleVerificationProfileChange = (nextProfile: string) => {
-		updatePolicy.mutate({
-			projectId,
-			autonomyMode: policy?.autonomyMode ?? "MANUAL_GRANTS",
-			workspaceMode,
-			verificationProfile: nextProfile as HarnessVerificationProfile,
-			protectedBranches,
-		});
+		updatePolicy.mutate(
+			{
+				projectId,
+				autonomyMode: policy?.autonomyMode ?? "MANUAL_GRANTS",
+				workspaceMode,
+				verificationProfile: nextProfile as HarnessVerificationProfile,
+				protectedBranches,
+			},
+			{
+				onSuccess: () => {
+					void queryClient.invalidateQueries({
+						queryKey: projectHarnessCommandsQueryKey(projectId),
+					});
+				},
+			},
+		);
 	};
 
 	const totalMemories = memoriesQuery.data?.length ?? 0;
@@ -269,6 +310,20 @@ export function HarnessStudioPolicySection({
 				grouped
 				description={`Áp dụng cho dự án ${projectName || projectId}: cấu hình quyền tự hành nhánh dev, hồ sơ kiểm chứng và sổ tay kinh nghiệm.`}
 			>
+				{scopeType === "APP" && projects && projects.length > 0 && onSelectProject ? (
+					<SettingsRow
+						label="Dự án áp dụng"
+						description="Chính sách Studio được cấu hình riêng theo từng dự án."
+					>
+						<SettingsOptionMenu
+							aria-label="Dự án áp dụng Studio Policy"
+							placeholder="Chọn dự án"
+							value={projectId}
+							options={projects.map((project) => ({ value: project.id, label: project.name }))}
+							onChange={onSelectProject}
+						/>
+					</SettingsRow>
+				) : null}
 				<SettingsRow
 					label="Zero-Touch Autonomy Lease (nhánh dev)"
 					description={
@@ -355,7 +410,7 @@ export function HarnessStudioPolicySection({
 
 				{policyError ? (
 					<div className="settings-content-row">
-						<p className="text-xs text-error" role="alert">
+						<p className="text-xs text-error" data-testid="studio-policy-error" role="alert">
 							{policyError}
 						</p>
 					</div>

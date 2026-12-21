@@ -164,8 +164,32 @@ describe("palette registry", () => {
 			expect(searchSettings(t, "preview build", [updates], developer)[0]).toMatchObject({ section: "updates", focus: "Feature build" });
 		});
 
+		it("indexes roleRouting in Cmd+K and settings search via studio/guild/routing keywords", () => {
+			const commands = buildSettingsCommands(t, regular);
+			const entry = commands.find((item) => item.id === "setting:roleRouting");
+			expect(entry).toMatchObject({
+				title: "Phân vai & Studio",
+				action: { kind: "open-settings-section", section: "roleRouting" },
+			});
+			for (const query of ["studio", "guild", "zero-touch", "cto", "redteam", "phân vai"]) {
+				expect(filterCommands(commands, query)[0]?.id).toBe("setting:roleRouting");
+				expect(searchSettings(t, query, [general, { id: "roleRouting", label: "Phân vai & Studio" }], regular)[0]).toEqual({
+					id: "setting:roleRouting",
+					section: "roleRouting",
+					title: "Phân vai & Studio",
+					focus: undefined,
+				});
+			}
+		});
+
 		it("finds a page the index does not name by its rail label", () => {
-			expect(searchSettings(t, "rout", [general, { id: "roleRouting", label: "Role Routing" }], regular)[0]).toEqual({ id: "setting:roleRouting", section: "roleRouting", title: "Role Routing", focus: undefined });
+			const unindexed = { id: "unindexedSection" as unknown as "general", label: "Custom Section" };
+			expect(searchSettings(t, "cust", [general, unindexed], regular)[0]).toEqual({
+				id: "setting:unindexedSection",
+				section: "unindexedSection",
+				title: "Custom Section",
+				focus: undefined,
+			});
 		});
 	});
 });

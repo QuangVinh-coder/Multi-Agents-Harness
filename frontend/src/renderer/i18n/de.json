@@ -2997,6 +2997,7 @@
 	"terminal.fontSizeAria": "Terminal-Schriftgröße: {{size}} Pixel",
 	"terminal.new": "Neues Terminal",
 	"tabMenu.close": "Tab schließen",
+	"tabMenu.newOrchestrator": "Neuer Orchestrator",
 	"tabMenu.splitDown": "Unten teilen",
 	"tabMenu.splitRight": "Rechts teilen",
 	"tabMenu.copyRelativePath": "Relativen Pfad kopieren",

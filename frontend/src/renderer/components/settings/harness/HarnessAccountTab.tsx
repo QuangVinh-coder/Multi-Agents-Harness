@@ -1,7 +1,13 @@
 import { BookOpen, Check, Copy, ExternalLink, LoaderCircle, LogOut } from "@/components/app-icons";
-import { useEffect, useRef, type ReactNode } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { agentAccountProviderFor } from "../../../hooks/useAgentAccounts";
+import {
+	agentAccountProviderFor,
+	isAgentAccountProviderSupported,
+	useAgentAccounts,
+	type AgentAccountProvider,
+} from "../../../hooks/useAgentAccounts";
 import { advisoryInUse, isWaitingForIdleJob, versionLabel, type HarnessInUse, type InstallJob } from "../../../hooks/useHarnessUpdates";
 import { IdleUpdateStatus } from "./HarnessSessionsDialog";
 import type { TerminalSessionState } from "../../../hooks/useTerminalSession";
@@ -60,8 +66,12 @@ export function HarnessAccountTab({ details, hostId, authWorkflowActive, signedI
 	// Sessions that must end first turn Update into a way to find them.
 	const blockedBy = advisoryInUse(details.advisory);
 	const updateBlocked = Boolean(blockedBy);
-	// Subscription accounts are for local Claude Code, Codex and agy.
-	const accountProvider = isInstalled ? agentAccountProviderFor(details.agentId) : null;
+	// Subscription accounts are for local Claude Code, Codex and (when enabled beyond POL-02) agy.
+	const rawAccountProvider = isInstalled ? agentAccountProviderFor(details.agentId) : null;
+	const hasQueryClient = Boolean(useContext(QueryClientContext));
+	const accountProvider: AgentAccountProvider | null =
+		rawAccountProvider === "agy" ? null : rawAccountProvider;
+	const checkAgyMultiAccounts = rawAccountProvider === "agy" && hasQueryClient;
 	// The running job's steps stay in the Installation card until it finishes on
 	// Done. Done needs readiness to confirm the harness is installed, not just the job.
 	const justFinished = useInstallJustFinished(job) && isInstalled && !failed;
@@ -112,6 +122,26 @@ export function HarnessAccountTab({ details, hostId, authWorkflowActive, signedI
 		: details.canRelogin || canStartUnknownLogin ? <Button type="button" data-terminal-focus-handoff="true" size="default" variant="secondary" className="min-w-20" disabled={authWorkflowActive} onClick={onLogin}>
 			{t(details.isDocumentationAction ? "settings.harness.viewDocumentation" : details.isSetupAction ? details.canRelogin ? "settings.harness.openSetup" : "settings.harness.setup" : details.canRelogin ? "settings.harness.loginAgain" : "settings.harness.login")}
 		</Button> : null;
+	const cliAccountCard = isInstalled || rowAuthWorkflow ? (
+		<HarnessDetailGroup title={t("settings.harness.account")}>
+			{!loginPanel && <HarnessDetailRow
+				label={authBusy && rowAuthWorkflow ? t(rowAuthWorkflow.action === "logout" ? "settings.harness.logoutInProgress" : "settings.harness.loginInProgress")
+					: !authBusy && details.authTone === "ok" ? <span className="inline-flex items-center gap-2"><HarnessStatusDot tone="ok" />{details.authSummary}</span>
+					: details.authSummary}
+				description={authBusy ? undefined : details.accountDescription}
+			>
+				{accountAction}
+				{isInstalled && authPlan?.logoutCommand && authPlan.available && (details.authStatus === "authorized" || details.authStatus === "configured") ? <Button type="button" size="sm" variant="secondary" disabled={details.busy || authWorkflowActive} onClick={onLogout}><LogOut aria-hidden="true" />{t("settings.harness.logout")}</Button> : null}
+			</HarnessDetailRow>}
+			{loginPanel}
+		</HarnessDetailGroup>
+	) : null;
+	const cliLoginControls = {
+		disabled: authBusy || authWorkflowActive || details.busy || !authPlan?.available || authPlan.action === "instructions",
+		canLogout: Boolean(authPlan?.logoutCommand),
+		onSignIn: onLogin,
+		onLogout,
+	};
 	return <div ref={rootRef} className="flex flex-col gap-6">
 		{/* Always mounted, so the change is announced. A bare live region, not
 		    role="status": the tab's own progress statuses stay the only ones. */}
@@ -138,27 +168,27 @@ export function HarnessAccountTab({ details, hostId, authWorkflowActive, signedI
 		{/* A harness with no installable method explains how it is maintained instead. */}
 		{isInstalled && details.manualOnly && plan?.reason && !(details.showUpdate && !details.canUpdate) ? <p className="-mt-3 text-xs text-settings-muted">{plan.reason}</p> : null}
 
-		{/* With accounts listed, the CLI's own login is a row there, not a card of its own. */}
-		{(isInstalled || rowAuthWorkflow) && !accountProvider ? <HarnessDetailGroup title={t("settings.harness.account")}>
-			{!loginPanel && <HarnessDetailRow
-				label={authBusy && rowAuthWorkflow ? t(rowAuthWorkflow.action === "logout" ? "settings.harness.logoutInProgress" : "settings.harness.loginInProgress")
-					: !authBusy && details.authTone === "ok" ? <span className="inline-flex items-center gap-2"><HarnessStatusDot tone="ok" />{details.authSummary}</span>
-					: details.authSummary}
-				description={authBusy ? undefined : details.accountDescription}
-			>
-				{accountAction}
-				{isInstalled && authPlan?.logoutCommand && authPlan.available && (details.authStatus === "authorized" || details.authStatus === "configured") ? <Button type="button" size="sm" variant="secondary" disabled={details.busy || authWorkflowActive} onClick={onLogout}><LogOut aria-hidden="true" />{t("settings.harness.logout")}</Button> : null}
-			</HarnessDetailRow>}
-			{loginPanel}
-		</HarnessDetailGroup> : null}
-		{savedKeys}
-		{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} signInBlocked={Boolean(loginPanel || rowAuthWorkflow)} cliLogin={{
-			disabled: authBusy || authWorkflowActive || details.busy || !authPlan?.available || authPlan.action === "instructions",
-			canLogout: Boolean(authPlan?.logoutCommand),
-			onSignIn: onLogin,
-			onLogout,
-		}} /> : null}
-		{accountProvider && loginPanel ? <HarnessDetailGroup title={t("settings.harness.account")}>{loginPanel}</HarnessDetailGroup> : null}
+		{/* With accounts listed, the CLI's own login is a row there, not a card of its own.
+		    For AGY under POL-02, fall back to the standard CLI Account card when multi-accounts are disabled. */}
+		{checkAgyMultiAccounts ? (
+			<AgyAccountSection
+				cliAccountCard={cliAccountCard}
+				cliLogin={cliLoginControls}
+				customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined}
+				hostId={hostId}
+				loginMethods={authPlan?.methods}
+				loginPanel={loginPanel}
+				savedKeys={savedKeys}
+				signInBlocked={Boolean(loginPanel || rowAuthWorkflow)}
+			/>
+		) : (
+			<>
+				{!accountProvider ? cliAccountCard : null}
+				{savedKeys}
+				{accountProvider ? <AgentAccountsPanel provider={accountProvider} hostId={hostId} loginMethods={authPlan?.methods} customEndpoint={isInstalled ? authPlan?.customEndpoint : undefined} signInBlocked={Boolean(loginPanel || rowAuthWorkflow)} cliLogin={cliLoginControls} /> : null}
+				{accountProvider && loginPanel ? <HarnessDetailGroup title={t("settings.harness.account")}>{loginPanel}</HarnessDetailGroup> : null}
+			</>
+		)}
 		{details.loginUnconfirmed && !authBusy ? <p className="-mt-3 text-xs text-settings-muted">{t("settings.harness.loginUnconfirmedHint")}</p> : null}
 		{authPlan?.action === "instructions" && authPlan.documentationUrl ? <div><Button type="button" size="sm" variant="secondary" onClick={() => void aoBridge.app.openExternal(authPlan.documentationUrl)}><BookOpen aria-hidden="true" />{t("settings.harness.instructions")}</Button></div> : null}
 		{rowAuthWorkflow ? <HarnessAuthTerminalPanel
@@ -190,4 +220,55 @@ export function HarnessAccountTab({ details, hostId, authWorkflowActive, signedI
 			</div> : null}
 		</div> : null}
 	</div>;
+}
+
+function AgyAccountSection({
+	cliAccountCard,
+	cliLogin,
+	customEndpoint,
+	hostId,
+	loginMethods,
+	loginPanel,
+	savedKeys,
+	signInBlocked,
+}: {
+	cliAccountCard: ReactNode;
+	cliLogin: {
+		disabled: boolean;
+		canLogout: boolean;
+		onSignIn: () => void;
+		onLogout: () => void;
+	};
+	customEndpoint?: NonNullable<HarnessDetails["authPlan"]>["customEndpoint"];
+	hostId?: string;
+	loginMethods?: NonNullable<HarnessDetails["authPlan"]>["methods"];
+	loginPanel?: ReactNode;
+	savedKeys?: ReactNode;
+	signInBlocked: boolean;
+}) {
+	const { t } = useTranslation();
+	const accounts = useAgentAccounts(true, hostId);
+	const supported = isAgentAccountProviderSupported("agy", accounts.data);
+	if (!supported) {
+		return (
+			<>
+				{cliAccountCard}
+				{savedKeys}
+			</>
+		);
+	}
+	return (
+		<>
+			{savedKeys}
+			<AgentAccountsPanel
+				provider="agy"
+				hostId={hostId}
+				loginMethods={loginMethods}
+				customEndpoint={customEndpoint}
+				signInBlocked={signInBlocked}
+				cliLogin={cliLogin}
+			/>
+			{loginPanel ? <HarnessDetailGroup title={t("settings.harness.account")}>{loginPanel}</HarnessDetailGroup> : null}
+		</>
+	);
 }

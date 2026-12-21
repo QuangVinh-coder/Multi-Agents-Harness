@@ -258,13 +258,26 @@ export function isVisualEvidenceArtifact(artifact: HarnessEvidenceArtifact): boo
 	return VISUAL_EVIDENCE_KINDS.has(artifact.kind);
 }
 
-export function resolveEvidencePreviewUrl(artifact: HarnessEvidenceArtifact): string | null {
+export function buildHarnessEvidenceRawUrl(artifact: HarnessEvidenceArtifact): string | null {
 	if (artifact.previewUrl?.trim()) return artifact.previewUrl.trim();
 	const fp = artifact.filePath?.trim() ?? "";
-	if (!fp) return null;
 	if (/^(https?:|data:|blob:|file:)/i.test(fp)) return fp;
-	if (artifact.sessionId) {
-		return `${resolveApiBaseUrl()}/api/v1/sessions/${encodeURIComponent(artifact.sessionId)}/files/raw?path=${encodeURIComponent(fp)}`;
+	const evidenceId = artifact.id?.trim() ?? "";
+	const hasRegisteredEvidenceId = Boolean(evidenceId) && evidenceId !== fp;
+	const projectId = artifact.projectId?.trim() ?? "";
+	const sessionId = artifact.sessionId?.trim() ?? "";
+	if (hasRegisteredEvidenceId && projectId) {
+		return `${resolveApiBaseUrl()}${HARNESS_STUDIO_ROUTES.projectEvidenceRaw(projectId, evidenceId)}`;
+	}
+	if (hasRegisteredEvidenceId && sessionId) {
+		return `${resolveApiBaseUrl()}${HARNESS_STUDIO_ROUTES.sessionEvidenceRaw(sessionId, evidenceId)}`;
+	}
+	if (sessionId && fp) {
+		return `${resolveApiBaseUrl()}/api/v1/sessions/${encodeURIComponent(sessionId)}/workspace/file/blob?path=${encodeURIComponent(fp)}`;
 	}
 	return null;
+}
+
+export function resolveEvidencePreviewUrl(artifact: HarnessEvidenceArtifact): string | null {
+	return buildHarnessEvidenceRawUrl(artifact);
 }

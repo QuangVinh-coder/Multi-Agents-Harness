@@ -22,6 +22,12 @@ type studioDAGChangeLogEmitter interface {
 	InsertProjectHarnessChangeLog(ctx context.Context, projectID, eventType string, payload any) (int64, error)
 }
 
+type studioDAGRunningNodeLister interface {
+	ListRunningHarnessProductionDAGNodes(ctx context.Context) ([]store.HarnessProductionDAGNode, error)
+}
+
+const studioDAGNodeStatusFailed = "FAILED"
+
 type studioDAGProgressCDCPayload struct {
 	ProjectID        domain.ProjectID                 `json:"projectId"`
 	BatchID          string                           `json:"batchId"`
@@ -464,6 +470,89 @@ func (r *StudioDAGBatchRunner) WaitAllBatches() {
 	}
 }
 
+// RecoverOnStartup finds any Studio Production DAG nodes left stuck in RUNNING after a
+// daemon crash/restart, reaps expired/orphaned resource leases, and transitions each stuck
+// node back to PENDING (or FAILED when startupRecoveryAttempts exceeds max repair iterations)
+// so interrupted batches can resume safely without manual SQLite cleanup.
+func (r *StudioDAGBatchRunner) RecoverOnStartup(ctx context.Context) (int, error) {
+	if r == nil || r.Orchestrator == nil || r.Orchestrator.Store == nil {
+		return 0, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := r.now().Truncate(time.Millisecond)
+	_, _ = r.Orchestrator.Store.ReapExpiredHarnessResourceLeases(ctx, now)
+
+	lister, ok := r.Orchestrator.Store.(studioDAGRunningNodeLister)
+	if !ok {
+		return 0, nil
+	}
+	runningNodes, err := lister.ListRunningHarnessProductionDAGNodes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if len(runningNodes) == 0 {
+		return 0, nil
+	}
+
+	activeLeases, _ := r.Orchestrator.Store.ListAllActiveHarnessResourceLeases(ctx)
+	recovered := 0
+	for _, node := range runningNodes {
+		// Never disturb a batch that is actively tracked in-memory by this daemon process.
+		if st, exists := r.GetBatchRunState(node.BatchID); exists && st.Status == StudioDAGBatchStatusRunning {
+			continue
+		}
+
+		// Release orphaned leases held by dead OS processes for this node's session or synthetic lease id.
+		syntheticSID := domain.SessionID("dag-node-" + node.ID)
+		for _, lease := range activeLeases {
+			if lease.HolderSessionID != node.SessionID && lease.HolderSessionID != syntheticSID {
+				continue
+			}
+			if lease.HolderPID <= 0 || !IsProcessAlive(lease.HolderPID) {
+				_, _ = r.Orchestrator.Store.ReleaseHarnessResourceLease(ctx, lease.ResourceKey, lease.HolderSessionID, lease.HolderRunID)
+			}
+		}
+
+		maxAttempts := store.HarnessDefaultMaxRepairIterations
+		if pol, pErr := r.Orchestrator.Store.GetHarnessProjectPolicy(ctx, node.ProjectID); pErr == nil && pol.MaxRepairIterations > 0 {
+			maxAttempts = pol.MaxRepairIterations
+		}
+
+		payload := make(map[string]any, len(node.HandoffPayload)+2)
+		for k, v := range node.HandoffPayload {
+			payload[k] = v
+		}
+		prevAttempts := 0
+		if raw, ok := payload["startupRecoveryAttempts"]; ok {
+			if n, convOK := jsonNumberToInt(raw); convOK && n > 0 {
+				prevAttempts = n
+			}
+		}
+		attempts := prevAttempts + 1
+		payload["startupRecoveryAttempts"] = attempts
+		payload["lastRecoveredAt"] = now.UTC().Format(time.RFC3339)
+
+		nextStatus := store.HarnessDAGNodePending
+		reason := ""
+		if attempts > maxAttempts {
+			nextStatus = studioDAGNodeStatusFailed
+			reason = "exceeded max startup recovery attempts after repeated daemon restarts while RUNNING"
+		}
+		if _, uErr := r.Orchestrator.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{
+			NodeID:         node.ID,
+			Status:         nextStatus,
+			HandoffPayload: payload,
+			BlockReason:    &reason,
+		}); uErr != nil {
+			return recovered, uErr
+		}
+		recovered++
+	}
+	return recovered, nil
+}
+
 func (r *StudioDAGBatchRunner) emitProgressCDC(ctx context.Context, state StudioDAGBatchRunState, nodes []store.HarnessProductionDAGNode) {
 	if r == nil || r.Orchestrator == nil || r.Orchestrator.Store == nil {
 		return
@@ -498,7 +587,7 @@ func summarizeDAGNodeIDs(nodes []store.HarnessProductionDAGNode) (done, quaranti
 			done = append(done, n.ID)
 		case StudioDAGNodeStatusQuarantined:
 			quarantined = append(quarantined, n.ID)
-		case store.HarnessDAGNodeBlocked:
+		case store.HarnessDAGNodeBlocked, studioDAGNodeStatusFailed:
 			blocked = append(blocked, n.ID)
 		case store.HarnessDAGNodeRunning:
 			running = append(running, n.ID)

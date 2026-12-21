@@ -360,6 +360,10 @@ export interface HarnessStudioDagSnapshot {
 	leases: HarnessResourceLease[];
 	currentPhase?: number;
 	batchId?: string;
+	batchRunStatus?: HarnessStudioDagBatchRunStatus;
+	quarantinedNodes?: string[];
+	blockedNodes?: string[];
+	batchRun?: HarnessStudioDagBatchRunState;
 }
 
 export interface RunHarnessStudioDagPayload {
@@ -380,10 +384,13 @@ export interface HarnessStudioDagBatchRunState {
 	projectId: string;
 	status: HarnessStudioDagBatchRunStatus;
 	currentPhase?: number;
+	completedPhase?: number;
 	doneNodes?: number;
 	quarantinedNodes?: number;
 	blockedNodes?: number;
 	totalNodes?: number;
+	finalRevision?: string;
+	error?: string;
 	startedAt?: string;
 	finishedAt?: string;
 	updatedAt?: string;
@@ -460,10 +467,14 @@ export const HARNESS_STUDIO_ROUTES = {
 		`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-contract`,
 	sessionEvidence: (sessionId: string) =>
 		`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-evidence`,
+	sessionEvidenceRaw: (sessionId: string, evidenceId: string) =>
+		`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-evidence/${encodeURIComponent(evidenceId)}/raw`,
 	projectEvidence: (projectId: string, sessionId?: string) => {
 		const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
 		return `/api/v1/projects/${encodeURIComponent(projectId)}/harness-evidence${qs}`;
 	},
+	projectEvidenceRaw: (projectId: string, evidenceId: string) =>
+		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-evidence/${encodeURIComponent(evidenceId)}/raw`,
 	projectLeases: (projectId: string) =>
 		`/api/v1/projects/${encodeURIComponent(projectId)}/harness-leases`,
 	projectExperienceQuery: (projectId: string, guildId?: string, limit?: number) => {

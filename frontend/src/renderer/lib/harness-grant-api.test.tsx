@@ -4,11 +4,13 @@ import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyHarnessGrantToSession,
+	buildHarnessEvidenceRawUrl,
 	computeDagWaitingBySession,
 	effectiveReviewStage,
 	fetchHarnessEvidenceArtifacts,
 	fetchHarnessExperienceMemories,
 	fetchHarnessQualityContracts,
+	fetchHarnessStudioDagSnapshot,
 	fetchProjectHarnessCommands,
 	formatHarnessReviewBlocker,
 	HARNESS_CONTRACTS_QUERY_ROOT,
@@ -16,6 +18,11 @@ import {
 	HARNESS_EVIDENCE_QUERY_ROOT,
 	HARNESS_LEASES_QUERY_ROOT,
 	HARNESS_MEMORIES_QUERY_ROOT,
+	HARNESS_ROLE_CONFIGS_QUERY_KEY,
+	HARNESS_STUDIO_GUILDS_QUERY_ROOT,
+	HARNESS_STUDIO_POLICY_QUERY_ROOT,
+	isHarnessReviewLoopActive,
+	PROJECT_HARNESS_COMMANDS_QUERY_ROOT,
 	runHarnessStudioDag,
 	summarizeDagDependencyQueue,
 	summarizeHardwareMutexLeases,
@@ -104,10 +111,32 @@ it.each([
 	["QA", "QA_REVIEW", "QA_REVIEW"],
 	["REVIEW", "QA_REVIEW", "QA_REVIEW"],
 	["FIX", "EXECUTOR_FIX", "EXECUTOR_FIX"],
+	["CTO", "CTO_RUNNING", "CTO_RUNNING"],
 	["IDLE", "QA_PASS", "QA_PASS"],
 ])("maps the persisted %s stage to the same column as the review read", (activeStage, reviewStatus, expected) => {
 	expect(effectiveReviewStage({ activeStage, reviewStatus })).toBe(expected);
 	expect(effectiveReviewStage({ activeStage: expected, reviewStatus })).toBe(expected);
+});
+
+it("M-04: normalizes raw CTO stage to CTO_RUNNING and treats it as active loop", () => {
+	expect(effectiveReviewStage({ activeStage: "CTO", reviewStatus: "" })).toBe("CTO_RUNNING");
+	expect(
+		isHarnessReviewLoopActive({
+			sessionId: "sess-1",
+			activeRunId: "",
+			activePid: 0,
+			activeStage: "CTO",
+			reviewStatus: "",
+			lintAttempts: 0,
+			qaFailCount: 2,
+			currentRevision: "rev-1",
+			lastLintDigest: "",
+			lintCmd: "",
+			testCmd: "",
+			escalationLocked: false,
+			updatedAt: "2026-12-21T12:00:00Z",
+		}),
+	).toBe(true);
 });
 
 describe("applyHarnessGrantToSession 5 status categories and blocker clarity", () => {
@@ -715,5 +744,168 @@ describe("Studio DAG, Contracts, Evidence, Leases, Experience, and 5 Studio SSE 
 		expect(projected.displayStatus).toBe(
 			"QUARANTINED · CTO fallback exhausted: non-manifold UV island",
 		);
+
+		const quarantinedBatchItem: HarnessFullAutoItem = {
+			batchId: "b-1",
+			sessionId: "sess-a",
+			worktreePath: "/tmp/wt",
+			seqOrder: 1,
+			isIntegration: false,
+			status: "BLOCKED",
+			blockReason: "[QUARANTINED] Rolled back after CTO escalation",
+			updatedAt: "2026-12-20T00:00:00Z",
+		};
+		const projectedFromItem = applyHarnessGrantToSession(
+			baseSession,
+			undefined,
+			undefined,
+			undefined,
+			quarantinedBatchItem,
+		);
+		expect(projectedFromItem.kanbanColumn).toBe("needs_review");
+		expect(projectedFromItem.displayStatus).toBe("QUARANTINED · Rolled back after CTO escalation");
+	});
+
+	it("H9: builds raw evidence URLs via project/session raw routes with workspace blob fallback", () => {
+		expect(
+			buildHarnessEvidenceRawUrl({
+				id: "ev-1",
+				projectId: "proj/1",
+				sessionId: "sess-1",
+				runId: "run-1",
+				kind: "contact_sheet_6view",
+				filePath: "QA_Artifacts/hero.png",
+				sha256: "abc",
+				metrics: {},
+				verifiedRevision: "rev-1",
+			}),
+		).toBe("http://127.0.0.1:3148/api/v1/projects/proj%2F1/harness-evidence/ev-1/raw");
+
+		expect(
+			buildHarnessEvidenceRawUrl({
+				id: "ev-2",
+				projectId: "",
+				sessionId: "sess-1",
+				runId: "run-1",
+				kind: "playmode_screenshot",
+				filePath: "QA_Artifacts/play.png",
+				sha256: "abc",
+				metrics: {},
+				verifiedRevision: "rev-1",
+			}),
+		).toBe("http://127.0.0.1:3148/api/v1/sessions/sess-1/harness-evidence/ev-2/raw");
+
+		expect(
+			buildHarnessEvidenceRawUrl({
+				id: "QA_Artifacts/unregistered.png",
+				projectId: "proj-1",
+				sessionId: "sess-1",
+				runId: "run-1",
+				kind: "playmode_screenshot",
+				filePath: "QA_Artifacts/unregistered.png",
+				sha256: "abc",
+				metrics: {},
+				verifiedRevision: "rev-1",
+			}),
+		).toBe(
+			"http://127.0.0.1:3148/api/v1/sessions/sess-1/workspace/file/blob?path=QA_Artifacts%2Funregistered.png",
+		);
+	});
+
+	it("M4: invalidates Guilds, Policy, Project Commands, and Role Configs on CDC SSE payload kinds", () => {
+		vi.useFakeTimers();
+		vi.stubGlobal("EventSource", EventSourceStub);
+		const client = new QueryClient();
+		const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+		const wrapper = ({ children }: { children: ReactNode }) => (
+			<QueryClientProvider client={client}>{children}</QueryClientProvider>
+		);
+		const subscription = renderHook(() => useHarnessEventsSubscription(), { wrapper });
+		const source = EventSourceStub.instances[0]!;
+
+		// Guild update via harness_dag_updated payload.kind
+		invalidateSpy.mockClear();
+		source.dispatchEvent(
+			new MessageEvent("harness_dag_updated", {
+				data: JSON.stringify({
+					type: "harness_dag_updated",
+					projectId: "proj-1",
+					payload: { kind: "harness_studio_guild_updated", guildId: "guild.3d_techart" },
+				}),
+			}),
+		);
+		vi.advanceTimersByTime(200);
+		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: HARNESS_STUDIO_GUILDS_QUERY_ROOT });
+
+		// Policy update via harness_dag_updated payload.kind also invalidates project commands
+		invalidateSpy.mockClear();
+		source.dispatchEvent(
+			new MessageEvent("harness_dag_updated", {
+				data: JSON.stringify({
+					type: "harness_dag_updated",
+					projectId: "proj-1",
+					payload: { kind: "harness_studio_policy_updated", verificationProfile: "unity-3d-studio" },
+				}),
+			}),
+		);
+		vi.advanceTimersByTime(200);
+		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: HARNESS_STUDIO_POLICY_QUERY_ROOT });
+		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: PROJECT_HARNESS_COMMANDS_QUERY_ROOT });
+
+		// Role config update via harness_review_updated payload.kind
+		invalidateSpy.mockClear();
+		source.dispatchEvent(
+			new MessageEvent("harness_review_updated", {
+				data: JSON.stringify({
+					type: "harness_review_updated",
+					projectId: "proj-1",
+					payload: { kind: "harness_role_config_updated", role: "TESTER" },
+				}),
+			}),
+		);
+		vi.advanceTimersByTime(200);
+		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: HARNESS_ROLE_CONFIGS_QUERY_KEY });
+
+		subscription.unmount();
+	});
+
+	it("H-03: fetchHarnessStudioDagSnapshot preserves batchRunStatus, batchRun.error, quarantinedNodes, and blockedNodes", async () => {
+		const fetchMock = vi.fn().mockResolvedValue(
+			new Response(
+				JSON.stringify({
+					projectId: "proj-1",
+					batchId: "batch-99",
+					currentPhase: 2,
+					batchRunStatus: "FAILED",
+					quarantinedNodes: ["n-q1"],
+					blockedNodes: ["n-b1"],
+					batchRun: {
+						batchId: "batch-99",
+						projectId: "proj-1",
+						status: "FAILED",
+						currentPhase: 2,
+						completedPhase: 1,
+						finalRevision: "sha-abc",
+						error: "SPEC_QA timed out waiting for Quality Contract",
+					},
+					nodes: [],
+					leases: [],
+				}),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+
+		const snap = await fetchHarnessStudioDagSnapshot("proj-1", "batch-99");
+		expect(snap.batchRunStatus).toBe("FAILED");
+		expect(snap.quarantinedNodes).toEqual(["n-q1"]);
+		expect(snap.blockedNodes).toEqual(["n-b1"]);
+		expect(snap.batchRun).toMatchObject({
+			batchId: "batch-99",
+			status: "FAILED",
+			completedPhase: 1,
+			finalRevision: "sha-abc",
+			error: "SPEC_QA timed out waiting for Quality Contract",
+		});
 	});
 });

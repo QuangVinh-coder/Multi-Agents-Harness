@@ -432,7 +432,7 @@ Instructions:
 {
   "status": "CONTRACT_LOCKED",
   "normalizedBrief": "<crisp normalized engineering & artistic specification>",
-  "criteria": [
+  "acceptanceCriteria": [
     {
       "id": "AC-1",
       "guildId": "guild.gameplay_ui",
@@ -444,14 +444,13 @@ Instructions:
       "mandatory": true
     }
   ],
-  "rubric": [
-    {
-      "dimension": "Functional & Visual Fidelity",
+  "rubric": {
+    "Functional & Visual Fidelity": {
       "description": "<grading standard>",
       "weight": 1.0,
       "passThreshold": "All mandatory AC-1..N pass with revision-fenced SHA-256 evidence and zero Console errors"
     }
-  ],
+  },
   "interfaceContracts": {}
 }
 `+"```"+``,

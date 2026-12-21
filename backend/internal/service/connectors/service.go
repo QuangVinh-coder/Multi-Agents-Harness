@@ -53,11 +53,12 @@ type Service struct {
 	swept    time.Time
 	sources  map[string]*savingSource
 
-	sessions       map[string]*sessionUse
-	sessionLookup  func(ctx context.Context, sessionID string) (projectID string, open bool)
-	importProjects func(ctx context.Context) []ImportProject
-	proposals      map[string]*Proposal
-	tokenKey       []byte
+	sessions               map[string]*sessionUse
+	sessionLookup          func(ctx context.Context, sessionID string) (projectID string, open bool)
+	sessionConnectorFilter func(ctx context.Context, sessionID, projectID, connectorKey string) bool
+	importProjects         func(ctx context.Context) []ImportProject
+	proposals              map[string]*Proposal
+	tokenKey               []byte
 }
 
 // New returns a Service that keeps its file in dataDir. baseURL is the loopback address of the daemon.

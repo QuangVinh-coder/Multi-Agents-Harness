@@ -100,7 +100,7 @@ func TestIsAllowedReviewerMCPToolRoleBoundariesAndMutationBlocks(t *testing.T) {
 		{"RedTeam allows playtest UI probe", ReviewerRoleRedTeam, "playtest-probe", "playtest_inspect_ui", true},
 		{"RedTeam allows cua screenshot", ReviewerRoleRedTeam, "cua", "capture_screenshot", true},
 		{"RedTeam blocks cua click mutation", ReviewerRoleRedTeam, "cua", "click", false},
-		{"RedTeam allows redteam_submit", ReviewerRoleRedTeam, "ao", "redteam_submit", true},
+		{"RedTeam blocks ao server tools completely", ReviewerRoleRedTeam, "ao", "redteam_submit", false},
 		{"Integrated UAT allows playtest probe", ReviewerRoleIntegratedUAT, "playtest-probe", "playtest_get_telemetry", true},
 		{"QA regular blocks playtest probe", ReviewerRoleQAVerifier, "playtest-probe", "playtest_get_telemetry", false},
 		{"Spoofed server name with valid tool blocked", ReviewerRoleQAVerifier, "evil-server", "inspect_mesh_metrics", false},
@@ -141,7 +141,7 @@ func TestFilterReviewerMCPServersForRole(t *testing.T) {
 	for _, srv := range rtFiltered {
 		rtNames = append(rtNames, srv.Name)
 	}
-	if !slices.Equal(rtNames, []string{"unity-antigravity-v2", "playtest-probe", "ao"}) {
+	if !slices.Equal(rtNames, []string{"unity-antigravity-v2", "playtest-probe"}) {
 		t.Fatalf("RedTeam filtered servers = %v", rtNames)
 	}
 }

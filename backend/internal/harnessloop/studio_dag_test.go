@@ -519,3 +519,76 @@ func TestStudioDAG_EndToEnd6Phases_TopologicalMCPExperienceLeaseAntimockRedTeamD
 	require.NotEmpty(t, res.Distillation.PromotedDAGNodes)
 	require.Equal(t, store.HarnessGuildPipelineTooling, res.Distillation.PromotedDAGNodes[0].GuildID)
 }
+
+func TestRunPhase1IntakeDAG_MarksPreUpsertedPhase1NodesDone(t *testing.T) {
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	require.NoError(t, st.SeedDefaultHarnessStudioGuilds(ctx))
+
+	pid := domain.ProjectID("proj-preupserted-p1")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pid),
+		Path:         t.TempDir(),
+		RegisteredAt: time.Now().UTC().Truncate(time.Second),
+	}))
+
+	batchID := "batch-preupserted-p1"
+	_, err := st.UpsertHarnessProductionDAGNodes(ctx, pid, batchID, []store.UpsertHarnessProductionDAGNodeInput{
+		{
+			ID:                "p1-intake",
+			PhaseNo:           store.HarnessDAGPhaseNoIntakeDAG,
+			PhaseKind:         store.HarnessDAGPhaseIntakeDAG,
+			GuildID:           store.HarnessGuildHarnessMeta,
+			Title:             "Studio Intake",
+			TaskPrompt:        "Pre-upserted DAG intake node",
+			AllowedFilesScope: ".harness/**",
+			Status:            store.HarnessDAGNodePending,
+		},
+		{
+			ID:                "p2-contract",
+			PhaseNo:           store.HarnessDAGPhaseNoQualityContract,
+			PhaseKind:         store.HarnessDAGPhaseQualityContract,
+			GuildID:           store.HarnessGuildQAPerfRedTeam,
+			Title:             "Spec QA Contract",
+			TaskPrompt:        "Lock contract",
+			DependsOnNodeIDs:  []string{"p1-intake"},
+			AllowedFilesScope: "READ_ONLY",
+			Status:            store.HarnessDAGNodePending,
+		},
+		{
+			ID:                "p3-impl",
+			PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
+			PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
+			GuildID:           store.HarnessGuildNetcodeBackend,
+			Title:             "Implement Endpoint",
+			TaskPrompt:        "Add /status endpoint",
+			DependsOnNodeIDs:  []string{"p2-contract"},
+			AllowedFilesScope: "main.go, main_test.go",
+			Status:            store.HarnessDAGNodePending,
+		},
+	})
+	require.NoError(t, err)
+
+	orch := &StudioDAGOrchestrator{Store: st}
+	// Pre-upserted batch run: InitialNodes is empty and IntakePlannerFn is nil.
+	snap, err := orch.RunPhase1IntakeDAG(ctx, StudioDAGRunRequest{
+		ProjectID: pid,
+		BatchID:   batchID,
+	})
+	require.NoError(t, err)
+	require.Len(t, snap.Nodes, 3)
+
+	statusByID := make(map[string]string, len(snap.Nodes))
+	for _, n := range snap.Nodes {
+		statusByID[n.ID] = n.Status
+	}
+	require.Equal(t, store.HarnessDAGNodeDone, statusByID["p1-intake"], "pre-upserted Phase 1 node must be marked DONE")
+	require.Equal(t, store.HarnessDAGNodePending, statusByID["p2-contract"])
+	require.Equal(t, store.HarnessDAGNodePending, statusByID["p3-impl"])
+	require.Equal(t, store.HarnessDAGPhaseNoQualityContract, DeriveStudioDAGCurrentPhase(snap.Nodes, false))
+
+	// Confirm the DONE status is durably persisted in SQLite.
+	persisted, err := st.GetHarnessProductionDAGNode(ctx, "p1-intake")
+	require.NoError(t, err)
+	require.Equal(t, store.HarnessDAGNodeDone, persisted.Status)
+}

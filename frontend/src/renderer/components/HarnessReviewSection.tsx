@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { TriangleAlert } from "@/components/app-icons";
+import { ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import {
 	isHarnessQABlocked,
 	type HarnessGrant,
@@ -38,6 +38,8 @@ function reviewStageBadgeClasses(stage: HarnessReviewStage): string {
 		case "CTO_ARBITRATION":
 		case "NEEDS_YOU":
 			return "border-rose-500/40 bg-rose-500/15 text-rose-900 dark:text-rose-200";
+		case "QUARANTINED":
+			return "border-rose-600/50 bg-amber-500/15 text-rose-950 dark:border-amber-400/55 dark:bg-rose-500/20 dark:text-amber-100";
 		default:
 			return "border-border bg-background/60 text-muted-foreground";
 	}
@@ -82,6 +84,8 @@ function reviewStageLabel(stage: HarnessReviewStage): string {
 			return "Cần kiểm lại";
 		case "NEEDS_YOU":
 			return "Needs you";
+		case "QUARANTINED":
+			return "Đã cách ly (QUARANTINED)";
 		default:
 			return stage;
 	}
@@ -150,7 +154,9 @@ export function HarnessReviewSection({
 
 	const violatingFiles = reviewState?.violatingFiles ?? [];
 	const showMissingCommandsHint = isMissingProjectCommandsReason(reviewState?.needsYouReason);
+	const isQuarantined = activeStage === "QUARANTINED";
 	const showNeedsYou =
+		isQuarantined ||
 		activeStage === "NEEDS_YOU" ||
 		activeStage === "CTO_ARBITRATION" ||
 		Boolean(reviewState?.escalationLocked) ||
@@ -232,21 +238,34 @@ export function HarnessReviewSection({
 
 			{showNeedsYou ? (
 				<div
-					className="space-y-1.5 rounded border border-rose-500/40 bg-rose-500/10 p-2 text-[11px] text-rose-900 dark:text-rose-200"
+					className={`space-y-1.5 rounded border p-2 text-[11px] ${
+						isQuarantined
+							? "border-rose-600/50 bg-amber-500/15 text-rose-950 dark:border-amber-400/55 dark:bg-rose-500/20 dark:text-amber-100"
+							: "border-rose-500/40 bg-rose-500/10 text-rose-900 dark:text-rose-200"
+					}`}
 					data-testid="harness-needs-you-alert"
 					role="alert"
 				>
 					<div className="flex items-center gap-1.5 font-semibold text-rose-900 dark:text-rose-100">
-						<TriangleAlert
-							className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
-							aria-hidden="true"
-						/>
+						{isQuarantined ? (
+							<ShieldAlert
+								className="size-3.5 shrink-0 text-rose-600 dark:text-amber-300"
+								aria-hidden="true"
+							/>
+						) : (
+							<TriangleAlert
+								className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400"
+								aria-hidden="true"
+							/>
+						)}
 						<span>
-							{qaBlocked
-								? "QA chưa kiểm xong"
-								: activeStage === "CTO_ARBITRATION"
-									? "Chờ CTO phân xử"
-									: "Needs you"}
+							{isQuarantined
+								? "Đã cách ly (QUARANTINED)"
+								: qaBlocked
+									? "QA chưa kiểm xong"
+									: activeStage === "CTO_ARBITRATION"
+										? "Chờ CTO phân xử"
+										: "Needs you"}
 						</span>
 					</div>
 					<p className="text-muted-foreground">
@@ -254,9 +273,12 @@ export function HarnessReviewSection({
 					</p>
 					<p className="break-words text-foreground">
 						{reviewState?.needsYouReason?.trim() ||
-							(reviewState?.escalationLocked
-								? "Phiên đã tạm khóa sau khi chạm ngưỡng leo thang QA."
-								: "Cần can thiệp thủ công trước khi tiếp tục.")}
+							(isQuarantined
+								? latestRound?.summary?.trim() ||
+									"Phiên đã bị cách ly sau khi hết ngưỡng phục hồi tự động. Cần Owner xem lại trước khi chạy tiếp."
+								: reviewState?.escalationLocked
+									? "Phiên đã tạm khóa sau khi chạm ngưỡng leo thang QA."
+									: "Cần can thiệp thủ công trước khi tiếp tục.")}
 					</p>
 					{showMissingCommandsHint ? (
 						<p

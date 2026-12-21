@@ -52,6 +52,7 @@ type HarnessStudioStore interface {
 	ListHarnessProductionDAGNodes(ctx context.Context, projectID domain.ProjectID, batchID string) ([]store.HarnessProductionDAGNode, error)
 
 	RegisterHarnessEvidenceArtifact(ctx context.Context, in store.RegisterHarnessEvidenceArtifactInput) (store.HarnessEvidenceArtifact, error)
+	GetHarnessEvidenceArtifact(ctx context.Context, id string) (store.HarnessEvidenceArtifact, error)
 	ListHarnessEvidenceArtifactsForSession(ctx context.Context, sessionID domain.SessionID, verifiedRevision string) ([]store.HarnessEvidenceArtifact, error)
 	ListHarnessEvidenceArtifactsForRun(ctx context.Context, sessionID domain.SessionID, runID string) ([]store.HarnessEvidenceArtifact, error)
 	ListHarnessEvidenceArtifactsForProject(ctx context.Context, projectID domain.ProjectID, limit int) ([]store.HarnessEvidenceArtifact, error)
@@ -92,6 +93,7 @@ type HarnessStudioController struct {
 	DAGRunner         HarnessStudioDAGRunner
 	CleanupReviewerFn func(ctx context.Context, req harnessloop.QARequest) error
 	DefaultSeedPath   string
+	DataDir           string
 }
 
 // Register mounts all Studio policy, guild, contract, DAG, evidence, lease, experience, and submit endpoints under /api/v1.
@@ -116,7 +118,9 @@ func (c *HarnessStudioController) Register(r chi.Router) {
 	r.Get("/projects/{projectId}/harness-dag/{batchId}/run", c.getProjectDAGRun)
 
 	r.Get("/projects/{projectId}/harness-evidence", c.listProjectEvidence)
+	r.Get("/projects/{projectId}/harness-evidence/{evidenceId}/raw", c.getProjectEvidenceRaw)
 	r.Get("/sessions/{sessionId}/harness-evidence", c.listSessionEvidence)
+	r.Get("/sessions/{sessionId}/harness-evidence/{evidenceId}/raw", c.getSessionEvidenceRaw)
 	r.Post("/sessions/{sessionId}/harness-evidence", c.registerSessionEvidence)
 
 	r.Get("/projects/{projectId}/harness-leases", c.listProjectLeases)
@@ -411,6 +415,22 @@ func (c *HarnessStudioController) handleUpsertStudioGuild(w http.ResponseWriter,
 	scopeType := firstNonEmptyTrimmed(forcedScopeType, in.ScopeType, store.HarnessRoleScopeApp)
 	scopeID := firstNonEmptyTrimmed(forcedScopeID, in.ScopeID)
 	_ = c.Store.SeedDefaultHarnessStudioGuilds(r.Context())
+	if model := strings.TrimSpace(in.Model); model != "" {
+		if validator, ok := c.Store.(interface {
+			ValidateProjectFourPolarRoleIndependence(ctx context.Context, projectID, sessionID string) (store.HarnessFourPolarRoles, error)
+		}); ok {
+			pidForCheck := ""
+			if strings.EqualFold(scopeType, store.HarnessRoleScopeProject) {
+				pidForCheck = scopeID
+			}
+			if roles, rErr := validator.ValidateProjectFourPolarRoleIndependence(r.Context(), pidForCheck, ""); rErr == nil {
+				if indErr := store.CheckStudioGuildFourPolarIndependence(strings.TrimSpace(in.GuildID), strings.TrimSpace(in.Provider), model, roles); indErr != nil {
+					writeHarnessStudioError(w, r, indErr)
+					return
+				}
+			}
+		}
+	}
 	updated, err := c.Store.UpsertHarnessStudioGuild(r.Context(), store.UpsertHarnessStudioGuildInput{
 		ScopeType:             scopeType,
 		ScopeID:               scopeID,

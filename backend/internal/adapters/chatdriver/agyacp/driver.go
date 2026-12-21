@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -239,23 +240,33 @@ func permissionPolicy(permission ports.PermissionMode, request acpsdk.RequestPer
 func agyReadOnlySession(cfg acpdriver.LaunchConfig) acpdriver.ReadOnlySession {
 	return acpdriver.ReadOnlySession{
 		Mode: modeDefault,
-		PermissionPolicy: reviewerPermissionPolicyWithRole(
+		PermissionPolicy: reviewerPermissionPolicyWithRoleAndRoot(
 			strings.TrimSpace(cfg.Env["AO_REVIEW_WORKER_SESSION_ID"]),
 			strings.TrimSpace(cfg.Env["AO_REVIEW_ROLE"]),
+			strings.TrimSpace(cfg.WorkspacePath),
 		),
 	}
 }
 
 func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy {
-	return reviewerPermissionPolicyWithRole(workerSessionID, "")
+	return reviewerPermissionPolicyWithRoleAndRoot(workerSessionID, "", "")
 }
 
 func reviewerPermissionPolicyWithRole(workerSessionID, reviewerRole string) acpdriver.PermissionPolicy {
+	return reviewerPermissionPolicyWithRoleAndRoot(workerSessionID, reviewerRole, "")
+}
+
+func reviewerPermissionPolicyWithRoleAndRoot(workerSessionID, reviewerRole, workspacePath string) acpdriver.PermissionPolicy {
+	normRole := claudecode.NormalizeReviewerRole(reviewerRole)
 	return func(_ ports.PermissionMode, params acpsdk.RequestPermissionRequest) (acpsdk.PermissionOptionId, bool) {
 		if params.ToolCall.Kind != nil {
 			switch *params.ToolCall.Kind {
 			case acpsdk.ToolKindRead, acpsdk.ToolKindSearch, acpsdk.ToolKindThink:
-				if srv, tl, isMCP := extractAgyMCPTool(params.ToolCall); isMCP && srv != "" && !claudecode.IsAllowedReviewerMCPTool(reviewerRole, srv, tl) {
+				if srv, tl, isMCP := extractAgyMCPTool(params.ToolCall); isMCP {
+					if !claudecode.IsAllowedReviewerMCPTool(reviewerRole, srv, tl) {
+						break
+					}
+				} else if normRole == claudecode.ReviewerRoleRedTeam && !isRedTeamSandboxInputAllowed(params.ToolCall.RawInput, workspacePath) {
 					break
 				}
 				if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
@@ -263,7 +274,7 @@ func reviewerPermissionPolicyWithRole(workerSessionID, reviewerRole string) acpd
 				}
 			case acpsdk.ToolKindExecute:
 				command := extractExecuteCommand(params.ToolCall.RawInput)
-				if claudecode.ReviewerSubmitCommandAllowed(command, workerSessionID) || isReadOnlyReviewerCommand(command) {
+				if claudecode.ReviewerSubmitCommandAllowed(command, workerSessionID) || isReadOnlyReviewerCommandForRole(command, normRole) {
 					if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
 						return id, true
 					}
@@ -289,6 +300,49 @@ func reviewerPermissionPolicyWithRole(workerSessionID, reviewerRole string) acpd
 		}
 		return acpdriver.CancelPermission, true
 	}
+}
+
+func isRedTeamSandboxInputAllowed(rawInput any, sandboxRoot string) bool {
+	input, ok := rawInput.(map[string]any)
+	if !ok || len(input) == 0 {
+		return true
+	}
+	var absRoot string
+	if strings.TrimSpace(sandboxRoot) != "" {
+		if resolved, err := filepath.Abs(strings.TrimSpace(sandboxRoot)); err == nil {
+			absRoot = filepath.Clean(resolved)
+		}
+	}
+	for _, key := range []string{"Path", "path", "file_path", "filePath", "SearchPath", "searchPath", "DirectoryPath", "directoryPath", "target", "Target", "cwd", "dir"} {
+		rawVal, exists := input[key]
+		if !exists {
+			continue
+		}
+		strVal, isStr := rawVal.(string)
+		if !isStr || strings.TrimSpace(strVal) == "" {
+			continue
+		}
+		candidate := strings.TrimSpace(strVal)
+		if isSafeWorktreeRelPath(candidate) {
+			continue
+		}
+		if absRoot == "" {
+			return false
+		}
+		absCand, err := filepath.Abs(candidate)
+		if err != nil {
+			return false
+		}
+		rel, err := filepath.Rel(absRoot, filepath.Clean(absCand))
+		if err != nil {
+			return false
+		}
+		slash := filepath.ToSlash(filepath.Clean(rel))
+		if slash == ".." || strings.HasPrefix(slash, "../") {
+			return false
+		}
+	}
+	return true
 }
 
 func extractAgyMCPTool(call acpsdk.ToolCallUpdate) (serverName, toolName string, ok bool) {
@@ -322,6 +376,10 @@ func extractExecuteCommand(rawInput any) string {
 }
 
 func isReadOnlyReviewerCommand(command string) bool {
+	return isReadOnlyReviewerCommandForRole(command, "")
+}
+
+func isReadOnlyReviewerCommandForRole(command, normRole string) bool {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return false
@@ -342,7 +400,7 @@ func isReadOnlyReviewerCommand(command string) bool {
 		}
 		for _, rawStage := range stages {
 			stage := strings.TrimSpace(rawStage)
-			if stage == "" || !isReadOnlySingleReviewerCommand(stage) {
+			if stage == "" || !isReadOnlySingleReviewerCommandForRole(stage, normRole) {
 				return false
 			}
 			hasSegment = true
@@ -407,9 +465,19 @@ func isSafeWorktreeRelPath(raw string) bool {
 }
 
 func isReadOnlySingleReviewerCommand(command string) bool {
+	return isReadOnlySingleReviewerCommandForRole(command, "")
+}
+
+func isReadOnlySingleReviewerCommandForRole(command, normRole string) bool {
 	fields := strings.Fields(command)
 	if len(fields) == 0 {
 		return false
+	}
+	if normRole == claudecode.ReviewerRoleRedTeam {
+		switch fields[0] {
+		case "git", "gh", "go":
+			return false
+		}
 	}
 	switch fields[0] {
 	case "git":

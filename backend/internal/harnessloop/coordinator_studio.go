@@ -188,6 +188,8 @@ type studioRuntimeContext struct {
 	AllowedMCPServers     []string
 	ExperiencePromptBlock string
 	LeaseEnvVars          []string
+	BaseTreeSHA           string
+	StudioInjectedPrompt  string
 	AcceptanceCriteria    []QualityContractAC
 	RequiredEvidenceKinds []string
 	EvidenceArtifacts     []EvidenceArtifactInput
@@ -231,6 +233,8 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 		AllowedMCPServers:     append([]string(nil), in.AllowedMCPServers...),
 		ExperiencePromptBlock: in.ExperiencePromptBlock,
 		LeaseEnvVars:          append([]string(nil), in.LeaseEnvVars...),
+		BaseTreeSHA:           strings.TrimSpace(in.BaseTreeSHA),
+		StudioInjectedPrompt:  strings.TrimSpace(in.StudioInjectedPrompt),
 		AcceptanceCriteria:    append([]QualityContractAC(nil), in.AcceptanceCriteria...),
 		RequiredEvidenceKinds: append([]string(nil), in.RequiredEvidenceKinds...),
 		EvidenceArtifacts:     append([]EvidenceArtifactInput(nil), in.EvidenceArtifacts...),
@@ -333,6 +337,19 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 		if exp != nil {
 			if block, _, err := exp.FormatTopGuildExperiencePromptBlock(ctx, domain.ProjectID(projectID), rc.GuildID, DefaultExperienceTopK); err == nil {
 				rc.ExperiencePromptBlock = block
+			}
+		}
+	}
+
+	if rc.BaseTreeSHA == "" && (strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(rc.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)) {
+		if leaseSt, ok := c.Store.(WorkspaceLeaseStore); ok {
+			if leases, lErr := leaseSt.ListAllActiveHarnessResourceLeases(ctx); lErr == nil {
+				for _, l := range leases {
+					if l.HolderSessionID == sid && strings.TrimSpace(l.PreLeaseTreeSHA) != "" {
+						rc.BaseTreeSHA = strings.TrimSpace(l.PreLeaseTreeSHA)
+						break
+					}
+				}
 			}
 		}
 	}

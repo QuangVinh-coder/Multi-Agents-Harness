@@ -164,9 +164,9 @@ var catalog = []Action{
 	onSession("harness.review.run", LevelOperate, http.MethodPost, "/harness-review/run"),
 
 	{ID: "harness.full-auto.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-full-auto", Project: ProjectParam, Key: "projectId"},
-	{ID: "harness.full-auto.start", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start", Project: ProjectParam, Key: "projectId"},
-	{ID: "harness.full-auto.start-selected", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start-selected", Project: ProjectParam, Key: "projectId"},
-	{ID: "harness.full-auto.stop", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/stop", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.full-auto.start", Level: LevelManage, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.full-auto.start-selected", Level: LevelManage, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/start-selected", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.full-auto.stop", Level: LevelManage, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-full-auto/stop", Project: ProjectParam, Key: "projectId"},
 
 	{ID: "harness.policy.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-policy", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.policy.set", Level: LevelManage, Method: http.MethodPut, Path: "/api/v1/projects/{projectId}/harness-policy", Project: ProjectParam, Key: "projectId"},

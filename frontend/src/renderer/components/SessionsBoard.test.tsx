@@ -129,6 +129,7 @@ vi.mock("../lib/platform", async (importOriginal) => {
 	};
 });
 
+import { HARNESS_GRANTS_QUERY_KEY, type HarnessGrant } from "../lib/harness-grant-api";
 import { isMacPlatform } from "../lib/platform";
 import { useUiStore } from "../stores/ui-store";
 import { sessionScmSummaryQueryKey } from "../hooks/useSessionScmSummary";
@@ -2131,6 +2132,104 @@ describe("SessionsBoard artifacts", () => {
 
 		await screen.findByText("Fix the bug");
 		expect(screen.queryByTestId("board-session-artifacts")).not.toBeInTheDocument();
+	});
+
+	it("keeps Artifacts inspector view open when opening artifacts of a Harness-granted session (H-06)", async () => {
+		workspaceQueryMock.mockReturnValue({
+			data: [workspaceWithSessions([boardSession({
+				id: "s-harness-art",
+				title: "Harness report",
+				status: "working",
+				outputType: "artifact",
+				artifactFiles: Array.from({ length: 12 }, (_, index) =>
+					artifact(`file-${String(index + 1).padStart(2, "0")}.md`, "2026-01-01T00:00:00Z")),
+			})])],
+			isError: false,
+			isSuccess: true,
+		});
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const grant: HarnessGrant = {
+			sessionId: "s-harness-art",
+			scope: "WORKSPACE_WRITE",
+			role: "EXECUTOR",
+			model: "gpt-5.4",
+			ownerOlId: "OL-1",
+			phase: "PHASE_2",
+			approvalStatus: "APPROVED_WAITING_RUN",
+			decisionNote: "",
+			updatedAt: "2026-01-01T00:00:00Z",
+		};
+		queryClient.setQueryData(HARNESS_GRANTS_QUERY_KEY, new Map([["s-harness-art", grant]]));
+		renderBoardWithClient(queryClient, "p1");
+
+		const list = await screen.findByTestId("board-session-artifacts");
+		await userEvent.click(within(list).getByRole("button", { name: "+10 more" }));
+		await userEvent.click(within(list).getByRole("button", { name: "Open in inspector" }));
+
+		expect(useUiStore.getState().inspectorSessions["s-harness-art"]).toMatchObject({
+			isOpen: true,
+			view: "artifacts",
+		});
+		expect(navigateMock).toHaveBeenCalledWith({
+			to: "/projects/$projectId/sessions/$sessionId",
+			params: { projectId: "p1", sessionId: "s-harness-art" },
+		});
+	});
+
+	it("preserves waiting-for-chat labels and attention highlight for Harness sessions (H-04)", () => {
+		const waiting = toBoardSessionPresentation(
+			boardSession({
+				id: "s-wait-chat",
+				title: "Waiting task",
+				status: "needs_input",
+				displayStatus: "Chờ thao tác trong chat",
+				kanbanColumn: "needs_review",
+				activity: { state: "waiting_input", lastActivityAt: "2026-01-01T00:00:00Z" },
+			}),
+			undefined,
+			{
+				sessionId: "s-wait-chat",
+				scope: "WORKSPACE_WRITE",
+				role: "EXECUTOR",
+				model: "gpt-5.4",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "RUNNING",
+				decisionNote: "",
+				updatedAt: "2026-01-01T00:00:00Z",
+			},
+		);
+		expect(waiting.statusPresentation).toMatchObject({
+			label: "Chờ thao tác trong chat",
+			needsAttention: true,
+		});
+
+		const accept = toBoardSessionPresentation(
+			boardSession({
+				id: "s-wait-accept",
+				title: "Accept task",
+				status: "needs_input",
+				displayStatus: "Chờ duyệt (Accept)",
+				kanbanColumn: "needs_review",
+				activity: { state: "blocked", lastActivityAt: "2026-01-01T00:00:00Z" },
+			}),
+			undefined,
+			{
+				sessionId: "s-wait-accept",
+				scope: "WORKSPACE_WRITE",
+				role: "EXECUTOR",
+				model: "gpt-5.4",
+				ownerOlId: "OL-1",
+				phase: "PHASE_2",
+				approvalStatus: "RUNNING",
+				decisionNote: "",
+				updatedAt: "2026-01-01T00:00:00Z",
+			},
+		);
+		expect(accept.statusPresentation).toMatchObject({
+			label: "Chờ duyệt (Accept)",
+			needsAttention: true,
+		});
 	});
 });
 

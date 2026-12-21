@@ -219,6 +219,21 @@ func buildHarnessAutoFixFreshSessionFn(
 
 		dispatched := false
 		crossProvider := targetExec.Provider != "" && curHarness != "" && !strings.EqualFold(curHarness, targetExec.Provider)
+		syncLockedGrantRole := func() {
+			if store == nil || !hasGrant || (!hasSwitch && !crossProvider) {
+				return
+			}
+			if _, upErr := store.UpdateHarnessGrantLockedRoleConfig(
+				ctx,
+				req.SessionID,
+				"EXECUTOR",
+				cmp.Or(targetExec.Provider, curHarness),
+				targetExec.Model,
+				targetEffort,
+			); upErr != nil && log != nil {
+				log.Warn("sync locked Grant EXECUTOR config after CTO fallback switch failed", "sessionId", req.SessionID, "err", upErr)
+			}
+		}
 
 		if chatDriver != nil && crossProvider {
 			_, swErr := chatDriver.SwitchProviderAndSend(ctx, req.SessionID, domain.ProviderSwitchRequest{
@@ -230,6 +245,7 @@ func buildHarnessAutoFixFreshSessionFn(
 			}, userMsg)
 			if swErr == nil {
 				dispatched = true
+				syncLockedGrantRole()
 			} else if log != nil {
 				log.Warn("harness CTO fresh-session SwitchProviderAndSend fallback path", "sessionId", req.SessionID, "err", swErr)
 			}
@@ -248,6 +264,7 @@ func buildHarnessAutoFixFreshSessionFn(
 			// with zero prior stuck turns while preserving session worktree and Grant.
 			if _, editErr := chatDriver.EditMessage(ctx, req.SessionID, firstHumanTurnID, userMsg); editErr == nil {
 				dispatched = true
+				syncLockedGrantRole()
 			} else if log != nil {
 				log.Warn("harness CTO fresh-session EditMessage clean-branch fallback path", "sessionId", req.SessionID, "err", editErr)
 			}
@@ -267,6 +284,7 @@ func buildHarnessAutoFixFreshSessionFn(
 					log.Warn("harness CTO TUI provider switch failed", "sessionId", req.SessionID, "err", swErr)
 				}
 			}
+			syncLockedGrantRole()
 			sendTarget := executorRoleTarget{
 				provider: targetExec.Provider,
 				model:    targetExec.Model,

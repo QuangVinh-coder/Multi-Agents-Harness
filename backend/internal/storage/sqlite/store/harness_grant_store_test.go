@@ -472,6 +472,26 @@ func TestHarnessGrantStudioColumnsAndFix8NoRootWildcardAutoGrant(t *testing.T) {
 		t.Fatalf("partial upsert must preserve studio links, got %+v err=%v", g1Edited, err)
 	}
 
+	// M-03: Explicit ClearGuildID clears guild_id while keeping other studio links intact.
+	g1Cleared, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:    w1,
+		Scope:        "Assets/Scripts/UI/**",
+		Role:         "EXECUTOR",
+		Model:        "gpt-5.4",
+		OwnerOLID:    "OL-2026-12-18-S1",
+		ClearGuildID: true,
+	})
+	if err != nil {
+		t.Fatalf("upsert clear guild: %v", err)
+	}
+	if g1Cleared.GuildID != "" || g1Cleared.DAGNodeID != "dag-node-1" {
+		t.Fatalf("expected cleared guild_id with preserved dagNodeId, got %+v", g1Cleared)
+	}
+	g1Reloaded, err := s.GetHarnessGrant(ctx, w1)
+	if err != nil || g1Reloaded.GuildID != "" {
+		t.Fatalf("expected persisted empty guild_id after reload, got %+v err=%v", g1Reloaded, err)
+	}
+
 	// 2. Fix #8: Missing grant with no DAG node or Guild MUST fail closed (never auto-assign scope = ".").
 	wUnbounded := makeWorker().SessionID
 	if _, _, err := s.AutoApproveGrantForFullAuto(ctx, wUnbounded); !errors.Is(err, sqlitestore.ErrHarnessGrantScopeUnbounded) {

@@ -89,6 +89,10 @@ export async function fetchHarnessStudioDagSnapshot(
 				leases?: unknown[];
 				currentPhase?: unknown;
 				batchId?: unknown;
+				batchRunStatus?: unknown;
+				quarantinedNodes?: unknown;
+				blockedNodes?: unknown;
+				batchRun?: unknown;
 		  }
 	>(HARNESS_STUDIO_ROUTES.projectDag(projectId, batchId));
 	if (!raw) {
@@ -107,13 +111,45 @@ export async function fetchHarnessStudioDagSnapshot(
 		.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
 		.map(normalizeResourceLease)
 		.filter((item): item is HarnessResourceLease => item !== null);
+	const resolvedBatchId =
+		!Array.isArray(raw) && typeof raw.batchId === "string" ? raw.batchId : undefined;
+	const batchRun =
+		!Array.isArray(raw) &&
+		raw.batchRun &&
+		typeof raw.batchRun === "object" &&
+		!Array.isArray(raw.batchRun)
+			? normalizeStudioDagBatchRunState(
+					projectId,
+					resolvedBatchId || batchId || "latest",
+					raw.batchRun,
+					"IDLE",
+				)
+			: undefined;
+	const rawBatchRunStatus =
+		!Array.isArray(raw) && typeof raw.batchRunStatus === "string" && raw.batchRunStatus.trim()
+			? (raw.batchRunStatus.trim() as HarnessStudioDagBatchRunStatus)
+			: batchRun?.status;
+	const quarantinedNodes = !Array.isArray(raw)
+		? parseJsonArray<string>(raw.quarantinedNodes).filter(
+				(id): id is string => typeof id === "string" && Boolean(id.trim()),
+			)
+		: [];
+	const blockedNodes = !Array.isArray(raw)
+		? parseJsonArray<string>(raw.blockedNodes).filter(
+				(id): id is string => typeof id === "string" && Boolean(id.trim()),
+			)
+		: [];
 	return {
 		nodes,
 		leases,
 		...(!Array.isArray(raw) && typeof raw.currentPhase === "number"
 			? { currentPhase: raw.currentPhase }
 			: {}),
-		...(!Array.isArray(raw) && typeof raw.batchId === "string" ? { batchId: raw.batchId } : {}),
+		...(resolvedBatchId !== undefined ? { batchId: resolvedBatchId } : {}),
+		...(rawBatchRunStatus ? { batchRunStatus: rawBatchRunStatus } : {}),
+		...(quarantinedNodes.length > 0 ? { quarantinedNodes } : {}),
+		...(blockedNodes.length > 0 ? { blockedNodes } : {}),
+		...(batchRun ? { batchRun } : {}),
 	};
 }
 
@@ -154,6 +190,7 @@ function normalizeStudioDagBatchRunState(
 	projectId: string,
 	batchId: string,
 	raw: unknown,
+	defaultStatus: HarnessStudioDagBatchRunStatus = "RUNNING",
 ): HarnessStudioDagBatchRunState {
 	const obj =
 		raw && typeof raw === "object" && !Array.isArray(raw)
@@ -168,14 +205,19 @@ function normalizeStudioDagBatchRunState(
 		projectId: typeof obj.projectId === "string" && obj.projectId ? obj.projectId : projectId,
 		status: (typeof obj.status === "string" && obj.status
 			? obj.status
-			: "RUNNING") as HarnessStudioDagBatchRunStatus,
+			: defaultStatus) as HarnessStudioDagBatchRunStatus,
 		...(typeof obj.currentPhase === "number" ? { currentPhase: obj.currentPhase } : {}),
+		...(typeof obj.completedPhase === "number" ? { completedPhase: obj.completedPhase } : {}),
 		...(typeof obj.doneNodes === "number" ? { doneNodes: obj.doneNodes } : {}),
 		...(typeof obj.quarantinedNodes === "number"
 			? { quarantinedNodes: obj.quarantinedNodes }
 			: {}),
 		...(typeof obj.blockedNodes === "number" ? { blockedNodes: obj.blockedNodes } : {}),
 		...(typeof obj.totalNodes === "number" ? { totalNodes: obj.totalNodes } : {}),
+		...(typeof obj.finalRevision === "string" && obj.finalRevision.trim()
+			? { finalRevision: obj.finalRevision.trim() }
+			: {}),
+		...(typeof obj.error === "string" && obj.error.trim() ? { error: obj.error.trim() } : {}),
 		...(typeof obj.startedAt === "string" ? { startedAt: obj.startedAt } : {}),
 		...(typeof obj.finishedAt === "string" ? { finishedAt: obj.finishedAt } : {}),
 		...(typeof obj.updatedAt === "string" ? { updatedAt: obj.updatedAt } : {}),

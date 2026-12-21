@@ -9,6 +9,7 @@ import type {
 	HarnessQualityContract,
 	HarnessReviewSnapshot,
 	HarnessRoleConfig,
+	HarnessStudioGuild,
 } from "../lib/harness-grant-api";
 
 vi.mock("../lib/api-client", () => ({
@@ -93,8 +94,10 @@ describe("HarnessGrantPanel", () => {
 	let currentReview: HarnessReviewSnapshot | null;
 	let currentContract: HarnessQualityContract | null;
 	let currentEvidence: HarnessEvidenceArtifact[];
+	let projectEvidence: HarnessEvidenceArtifact[];
 	let currentMemories: HarnessExperienceMemory[];
 	let roleConfigs: HarnessRoleConfig[];
+	let studioGuilds: HarnessStudioGuild[];
 	let fetchSpy: ReturnType<typeof vi.fn>;
 
 	beforeEach(() => {
@@ -104,7 +107,9 @@ describe("HarnessGrantPanel", () => {
 		currentReview = null;
 		currentContract = null;
 		currentEvidence = [];
+		projectEvidence = [];
 		currentMemories = [];
+		studioGuilds = [];
 		currentGrant = {
 			sessionId: "sess-1",
 			scope: "frontend/src/renderer/components/HarnessGrantPanel.tsx",
@@ -173,6 +178,13 @@ describe("HarnessGrantPanel", () => {
 			if (url.endsWith("/api/v1/harness/role-configs") && method === "GET") {
 				return createJsonResponse({ roleConfigs });
 			}
+			if (
+				(url.endsWith("/api/v1/projects/proj-1/harness-guilds") ||
+					url.includes("/api/v1/harness/guilds")) &&
+				method === "GET"
+			) {
+				return createJsonResponse({ projectId: "proj-1", guilds: studioGuilds });
+			}
 			if (url.endsWith("/api/v1/sessions/sess-1/harness-grant") && method === "PUT") {
 				const body = JSON.parse(String(init?.body ?? "{}")) as Partial<HarnessGrant>;
 				currentGrant = {
@@ -183,9 +195,21 @@ describe("HarnessGrantPanel", () => {
 				return createJsonResponse(currentGrant);
 			}
 			if (url.endsWith("/api/v1/sessions/sess-1/harness-grant/approve") && method === "POST") {
+				const body = JSON.parse(String(init?.body ?? "{}")) as { note?: string };
 				currentGrant = {
 					...currentGrant,
 					approvalStatus: "APPROVED_WAITING_RUN",
+					decisionNote: body.note ?? "",
+					updatedAt: new Date().toISOString(),
+				};
+				return createJsonResponse(currentGrant);
+			}
+			if (url.endsWith("/api/v1/sessions/sess-1/harness-grant/reject") && method === "POST") {
+				const body = JSON.parse(String(init?.body ?? "{}")) as { note?: string };
+				currentGrant = {
+					...currentGrant,
+					approvalStatus: "REJECTED",
+					decisionNote: body.note ?? "",
 					updatedAt: new Date().toISOString(),
 				};
 				return createJsonResponse(currentGrant);
@@ -207,6 +231,12 @@ describe("HarnessGrantPanel", () => {
 					projectId: "proj-1",
 					sessionId: "sess-1",
 					artifacts: currentEvidence,
+				});
+			}
+			if (url.endsWith("/api/v1/projects/proj-1/harness-evidence") && method === "GET") {
+				return createJsonResponse({
+					projectId: "proj-1",
+					artifacts: [...currentEvidence, ...projectEvidence],
 				});
 			}
 			if (url.includes("/api/v1/projects/proj-1/harness-experience") && method === "GET") {
@@ -494,7 +524,10 @@ describe("HarnessGrantPanel", () => {
 		expect(screen.getByTestId("evidence-kind-ev-contact-6")).toHaveTextContent(
 			"6-view Contact Sheet",
 		);
-		expect(screen.getByTestId("evidence-preview-img-ev-contact-6")).toBeInTheDocument();
+		expect(screen.getByTestId("evidence-preview-img-ev-contact-6")).toHaveAttribute(
+			"src",
+			"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-evidence/ev-contact-6/raw",
+		);
 		expect(screen.getByTestId("evidence-sha256-ev-contact-6")).toHaveTextContent(
 			"sha256:9f86d081884c…",
 		);
@@ -547,5 +580,223 @@ describe("HarnessGrantPanel", () => {
 				"URP 8-frame Filmstrip",
 			);
 		});
+	});
+
+	it("H4-UI: preserves guild-configured model over generic EXECUTOR model when displaying and approving a guild grant", async () => {
+		currentGrant = {
+			...currentGrant,
+			guildId: "guild.3d_techart",
+			model: "stale-model",
+			approvalStatus: "PENDING_APPROVAL",
+		};
+		studioGuilds = [
+			{
+				scopeType: "PROJECT",
+				scopeId: "proj-1",
+				guildId: "guild.3d_techart",
+				departmentNo: 3,
+				displayName: "3D Modeling & TechArt",
+				provider: "agy",
+				model: "gemini-3.1-pro",
+				effort: "high",
+			},
+		];
+
+		renderPanel("sess-1");
+
+		await waitFor(() => {
+			expect(screen.getByTestId("harness-grant-model-val")).toHaveTextContent("gemini-3.1-pro");
+		});
+		const olText = screen.getByTestId("harness-grant-ol-val").textContent ?? "";
+
+		fireEvent.click(screen.getByTestId("harness-grant-approve-btn"));
+
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/sessions/sess-1/harness-grant",
+				expect.objectContaining({
+					method: "PUT",
+					body: JSON.stringify({
+						scope: "frontend/src/renderer/components/HarnessGrantPanel.tsx",
+						role: "EXECUTOR",
+						model: "gemini-3.1-pro",
+						ownerOlId: olText,
+						phase: "PHASE_2",
+						guildId: "guild.3d_techart",
+					}),
+				}),
+			);
+		});
+	});
+
+	it("H9: displays Phase 4 UAT and Phase 5 Red-Team project-level evidence alongside session artifacts with raw preview URLs", async () => {
+		currentGrant = { ...currentGrant, approvalStatus: "RUNNING" };
+		currentEvidence = [
+			{
+				id: "ev-session-1",
+				projectId: "proj-1",
+				sessionId: "sess-1",
+				runId: "run-1",
+				kind: "contact_sheet_6view",
+				filePath: "QA_Artifacts/hero_6view.png",
+				sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				metrics: {},
+				verifiedRevision: "rev-1",
+			},
+		];
+		projectEvidence = [
+			{
+				id: "ev-uat-4",
+				projectId: "proj-1",
+				sessionId: "studio-uat-batch-1",
+				runId: "studio-uat-batch-1",
+				kind: "playmode_screenshot",
+				filePath: "QA_Artifacts/playmode_boss.png",
+				sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				metrics: { fps: 60 },
+				verifiedRevision: "rev-1",
+			},
+			{
+				id: "ev-rt-5",
+				projectId: "proj-1",
+				sessionId: "studio-redteam-batch-1",
+				runId: "studio-redteam-batch-1",
+				kind: "redteam_poc",
+				filePath: "studio-redteam-pocs/poc_1.json",
+				sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+				metrics: {},
+				verifiedRevision: "rev-1",
+			},
+		];
+
+		renderPanel("sess-1");
+
+		expect(await screen.findByTestId("harness-evidence-gallery")).toHaveTextContent(
+			"Multimodal Evidence Gallery (3)",
+		);
+		expect(screen.getByTestId("evidence-phase-ev-uat-4")).toHaveTextContent("Phase 4 UAT");
+		expect(screen.getByTestId("evidence-phase-ev-rt-5")).toHaveTextContent("Phase 5 Red-Team");
+		expect(screen.getByTestId("evidence-preview-img-ev-uat-4")).toHaveAttribute(
+			"src",
+			"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-evidence/ev-uat-4/raw",
+		);
+	});
+
+	it("H-02: does not render another session's Quality Contract via list[0] fallback", async () => {
+		currentGrant = {
+			...currentGrant,
+			approvalStatus: "RUNNING",
+			qualityContractId: undefined,
+		};
+		currentContract = {
+			id: "qc-other-session",
+			projectId: "proj-1",
+			rootSessionId: "sess-other",
+			normalizedBrief: "Contract belonging to another session",
+			architectProvider: "claude-code",
+			architectModel: "claude-opus-4-7",
+			acceptanceCriteria: [
+				{
+					id: "AC-OTHER",
+					title: "Should not bleed into sess-1",
+					mandatory: true,
+				},
+			],
+		};
+
+		renderPanel("sess-1");
+
+		await screen.findByTestId("harness-grant-panel");
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/sessions/sess-1/harness-contract",
+			);
+		});
+		expect(screen.queryByTestId("harness-quality-contract")).not.toBeInTheDocument();
+	});
+
+	it("M-03: captures and displays decisionNote on reject and sends explicit empty guildId on guild unassign", async () => {
+		currentGrant = {
+			...currentGrant,
+			approvalStatus: "PENDING_APPROVAL",
+			guildId: "guild.3d_techart",
+			ownerOlId: "OL-2026-12-21-M03",
+		};
+
+		renderPanel("sess-1");
+
+		const noteInput = await screen.findByTestId("harness-grant-note-input");
+		fireEvent.change(noteInput, { target: { value: "Thu hẹp phạm vi về Assets/UI/**" } });
+		fireEvent.click(screen.getByTestId("harness-grant-reject-btn"));
+
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/sessions/sess-1/harness-grant/reject",
+				expect.objectContaining({
+					method: "POST",
+					body: JSON.stringify({ note: "Thu hẹp phạm vi về Assets/UI/**" }),
+				}),
+			);
+		});
+
+		expect(await screen.findByTestId("harness-grant-decision-note")).toHaveTextContent(
+			"Thu hẹp phạm vi về Assets/UI/**",
+		);
+
+		// Edit Grant -> choose "Không gán phòng ban" -> Save sends explicit guildId: ""
+		fireEvent.click(screen.getByRole("button", { name: "Sửa" }));
+		const guildSelect = await screen.findByLabelText("Phòng ban Studio (Guild)");
+		fireEvent.change(guildSelect, { target: { value: "" } });
+		fireEvent.click(screen.getByTestId("harness-grant-save-btn"));
+
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/sessions/sess-1/harness-grant",
+				expect.objectContaining({
+					method: "PUT",
+					body: expect.stringContaining('"guildId":""'),
+				}),
+			);
+		});
+		await waitFor(() => {
+			expect(screen.queryByTestId("harness-grant-guild-val")).not.toBeInTheDocument();
+		});
+	});
+
+	it("M-04: renders dedicated QUARANTINED badge & alert banner and disables Chạy Harness button", async () => {
+		currentGrant = {
+			...currentGrant,
+			approvalStatus: "RUNNING",
+		};
+		currentReview = {
+			state: {
+				sessionId: "sess-1",
+				activeRunId: "",
+				activePid: 0,
+				activeStage: "QUARANTINED",
+				reviewStatus: "QUARANTINED",
+				lintAttempts: 2,
+				qaFailCount: 2,
+				currentRevision: "rev-q",
+				lastLintDigest: "",
+				lintCmd: "npm run lint",
+				testCmd: "npm test",
+				escalationLocked: false,
+				needsYouReason: "Rolled back after CTO recovery exhausted",
+				updatedAt: "2026-12-21T12:00:00Z",
+			},
+			rounds: [],
+		};
+
+		renderPanel("sess-1");
+
+		const badge = await screen.findByTestId("harness-review-stage-badge");
+		expect(badge).toHaveTextContent("QUARANTINED");
+		expect(badge.className).toContain("border-rose-600");
+
+		const alert = screen.getByTestId("harness-needs-you-alert");
+		expect(alert).toHaveTextContent("Đã cách ly (QUARANTINED)");
+		expect(alert).toHaveTextContent("Rolled back after CTO recovery exhausted");
+		expect(screen.getByTestId("harness-run-btn")).toBeDisabled();
 	});
 });

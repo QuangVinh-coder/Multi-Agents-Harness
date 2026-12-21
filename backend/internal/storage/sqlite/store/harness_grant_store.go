@@ -90,6 +90,7 @@ type UpsertHarnessGrantInput struct {
 	Phase             string
 	BaseRevision      string
 	GuildID           string
+	ClearGuildID      bool
 	DAGNodeID         string
 	QualityContractID string
 	WorkspaceMode     string
@@ -239,6 +240,11 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 	olID := strings.TrimSpace(in.OwnerOLID)
 	baseRev := strings.TrimSpace(in.BaseRevision)
 	guildID := strings.ToLower(strings.TrimSpace(in.GuildID))
+	clearGuildFlag := 0
+	if in.ClearGuildID {
+		guildID = ""
+		clearGuildFlag = 1
+	}
 	dagNodeID := strings.TrimSpace(in.DAGNodeID)
 	contractID := strings.TrimSpace(in.QualityContractID)
 	wsMode := strings.ToUpper(strings.TrimSpace(in.WorkspaceMode))
@@ -270,6 +276,7 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 				ELSE harness_session_grants.base_revision
 			END,
 			guild_id = CASE
+				WHEN ? = 1 THEN ''
 				WHEN excluded.guild_id != '' THEN excluded.guild_id
 				ELSE harness_session_grants.guild_id
 			END,
@@ -316,7 +323,7 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 			END,
 			updated_at = excluded.updated_at
 	`, string(in.SessionID), scope, role, model, olID, phase, string(HarnessGrantPending), baseRev,
-		guildID, dagNodeID, contractID, wsMode, leaseID, now); err != nil {
+		guildID, dagNodeID, contractID, wsMode, leaseID, now, clearGuildFlag); err != nil {
 		return HarnessGrant{}, errors.Errorf("upsert harness grant %s: %w", in.SessionID, err)
 	}
 
@@ -631,6 +638,35 @@ func resolveAndLockGrantRoleConfigsTx(ctx context.Context, tx *sql.Tx, g Harness
 			Model:     cfg.Model,
 			Effort:    cfg.Effort,
 			Fallbacks: fallbacks,
+		}
+	}
+	if guildID := strings.TrimSpace(g.GuildID); guildID != "" {
+		if guild, gErr := resolveStudioGuildQuery(ctx, tx, projectID, string(g.SessionID), guildID); gErr == nil {
+			if strings.TrimSpace(guild.Provider) != "" || strings.TrimSpace(guild.Model) != "" || len(guild.Fallbacks) > 0 {
+				execCfg := locked["EXECUTOR"]
+				if strings.TrimSpace(guild.Provider) != "" {
+					if !strings.EqualFold(strings.TrimSpace(guild.Provider), strings.TrimSpace(execCfg.Provider)) {
+						execCfg.Model = ""
+						execCfg.Effort = ""
+					}
+					execCfg.Provider = strings.TrimSpace(guild.Provider)
+				}
+				if strings.TrimSpace(guild.Model) != "" {
+					execCfg.Model = strings.TrimSpace(guild.Model)
+				}
+				if strings.TrimSpace(guild.Effort) != "" {
+					execCfg.Effort = strings.TrimSpace(guild.Effort)
+				}
+				if len(guild.Fallbacks) > 0 {
+					merged := append([]string(nil), guild.Fallbacks...)
+					merged = append(merged, execCfg.Fallbacks...)
+					execCfg.Fallbacks = normalizeStringSlice(merged)
+				}
+				if execCfg.Fallbacks == nil {
+					execCfg.Fallbacks = []string{}
+				}
+				locked["EXECUTOR"] = execCfg
+			}
 		}
 	}
 	return locked, nil
@@ -1326,10 +1362,19 @@ func autoApproveSessionGrantWithOverridesTx(
 		if fb == nil {
 			fb = []string{}
 		}
+		prev := lockedConfigs[role]
+		effProvider := strings.TrimSpace(resolvedGuild.Provider)
+		if effProvider == "" {
+			effProvider = prev.Provider
+		}
+		effEffort := strings.TrimSpace(resolvedGuild.Effort)
+		if effEffort == "" && strings.EqualFold(effProvider, prev.Provider) {
+			effEffort = prev.Effort
+		}
 		lockedConfigs[role] = LockedHarnessRoleConfig{
-			Provider:  resolvedGuild.Provider,
+			Provider:  effProvider,
 			Model:     model,
-			Effort:    resolvedGuild.Effort,
+			Effort:    effEffort,
 			Fallbacks: fb,
 		}
 	}
@@ -1384,4 +1429,87 @@ func autoApproveSessionGrantWithOverridesTx(
 		return HarnessGrant{}, false, err
 	}
 	return updated, true, nil
+}
+
+// UpdateHarnessGrantLockedRoleConfig updates a single role entry inside an approved Grant's
+// locked_role_configs_json (and Grant.Model when role == "EXECUTOR"), keeping the Grant lock
+// synchronized after CTO Arbitration switches an Executor onto an independent fallback provider/model.
+func (s *Store) UpdateHarnessGrantLockedRoleConfig(
+	ctx context.Context,
+	sessionID domain.SessionID,
+	role, provider, model, effort string,
+) (HarnessGrant, error) {
+	sid := strings.TrimSpace(string(sessionID))
+	normRole := strings.ToUpper(strings.TrimSpace(role))
+	cleanProvider := strings.TrimSpace(provider)
+	cleanModel := strings.TrimSpace(model)
+	cleanEffort := strings.TrimSpace(effort)
+	if sid == "" || normRole == "" {
+		return HarnessGrant{}, errors.New("sessionId and role are required")
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("begin update locked role config tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	g, err := loadHarnessGrantTx(ctx, tx, sid)
+	if err != nil {
+		if stderrors.Is(err, sql.ErrNoRows) {
+			return HarnessGrant{}, ErrHarnessGrantNotFound
+		}
+		return HarnessGrant{}, errors.Errorf("load harness grant %s: %w", sid, err)
+	}
+	if g.LockedRoleConfigs == nil {
+		g.LockedRoleConfigs = make(map[string]LockedHarnessRoleConfig)
+	}
+	entry := g.LockedRoleConfigs[normRole]
+	if cleanProvider != "" {
+		if entry.Provider != "" && !strings.EqualFold(entry.Provider, cleanProvider) && cleanEffort == "" {
+			entry.Effort = ""
+		}
+		entry.Provider = cleanProvider
+	}
+	if cleanModel != "" {
+		entry.Model = cleanModel
+	}
+	if cleanEffort != "" {
+		entry.Effort = cleanEffort
+	}
+	if entry.Fallbacks == nil {
+		entry.Fallbacks = []string{}
+	}
+	g.LockedRoleConfigs[normRole] = entry
+
+	nextGrantModel := g.Model
+	if normRole == "EXECUTOR" && cleanModel != "" {
+		nextGrantModel = cleanModel
+	}
+	lockedBytes, err := json.Marshal(g.LockedRoleConfigs)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("marshal updated locked role configs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE harness_session_grants
+		SET model = ?, locked_role_configs_json = ?, updated_at = ?
+		WHERE session_id = ?
+	`, nextGrantModel, string(lockedBytes), now, sid); err != nil {
+		return HarnessGrant{}, errors.Errorf("update locked role config for %s: %w", sid, err)
+	}
+	updated, err := loadHarnessGrantTx(ctx, tx, sid)
+	if err != nil {
+		return HarnessGrant{}, errors.Errorf("reload harness grant %s: %w", sid, err)
+	}
+	if _, err := insertHarnessChangeLogTx(ctx, tx, sid, ChangeLogEventHarnessGrantUpdated, grantChangeLogPayload(updated), now); err != nil {
+		return HarnessGrant{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessGrant{}, errors.Errorf("commit update locked role config %s: %w", sid, err)
+	}
+	return updated, nil
 }

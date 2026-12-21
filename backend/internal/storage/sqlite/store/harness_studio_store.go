@@ -365,7 +365,13 @@ func (s *Store) UpsertHarnessProjectPolicy(ctx context.Context, in UpsertHarness
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	_, err := s.writeDB.ExecContext(ctx, `
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return HarnessProjectPolicy{}, errors.Errorf("begin upsert harness project policy tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_project_policies (
 			project_id, autonomy_mode, workspace_mode, protected_branches_json, verification_profile,
 			ignore_globs_json, auto_pair_sidecar_exts_json, active_process_names_json,
@@ -387,6 +393,17 @@ func (s *Store) UpsertHarnessProjectPolicy(ctx context.Context, in UpsertHarness
 		pol.MaxRedteamRounds, pol.MaxRepairIterations, now)
 	if err != nil {
 		return HarnessProjectPolicy{}, errors.Errorf("upsert harness project policy %s: %w", pid, err)
+	}
+	cdcPayload := map[string]any{
+		"kind":      "harness_studio_policy_updated",
+		"projectId": pid,
+		"policy":    pol,
+	}
+	if _, err := insertProjectHarnessChangeLogTx(ctx, tx, pid, ChangeLogEventHarnessDAGUpdated, cdcPayload, now); err != nil {
+		return HarnessProjectPolicy{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return HarnessProjectPolicy{}, errors.Errorf("commit upsert harness project policy %s: %w", pid, err)
 	}
 	return pol, nil
 }

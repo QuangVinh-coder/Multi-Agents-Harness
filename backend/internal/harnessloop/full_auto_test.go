@@ -2123,3 +2123,181 @@ func TestFullAuto_AutoApprovesPendingAndMissingGrantsAndEnqueuesNewSessions(t *t
 	require.Equal(t, store.FullAutoStatusCompleted, finalSnap.Run.Status)
 	require.Equal(t, 3, finalSnap.Run.DoneCount)
 }
+
+func TestFullAuto_H3_UnityIgnoreGlobsAndAutoPairMetaSidecar_NotStaleOrCommitted(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "codex", Model: "gpt-5.4", Effort: "high",
+	})
+	require.NoError(t, err)
+	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
+		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "agy", Model: "gemini-4-carbon-high", Effort: "medium",
+	})
+	require.NoError(t, err)
+
+	wt := initTestWorktree(t)
+	pid := "proj-h3-unity"
+	policyOpts := DiffScopeOptions{
+		IgnoreGlobs:         []string{"Library/**", "Temp/**", "QA_Artifacts/**"},
+		AutoPairSidecarExts: []string{".meta"},
+	}
+	baseRev, _, err := ComputeWorktreeRevisionWithOptions(ctx, wt, policyOpts.IgnoreGlobs)
+	require.NoError(t, err)
+
+	_ = seedFullAutoSession(t, s, pid, "sess-h3-unity", wt, "Assets/Scripts/Player.cs", baseRev)
+	_, err = s.UpsertHarnessProjectPolicy(ctx, store.UpsertHarnessProjectPolicyInput{
+		ProjectID:           domain.ProjectID(pid),
+		AutonomyMode:        store.HarnessAutonomyManualGrants,
+		WorkspaceMode:       store.HarnessWorkspaceModeWorktree,
+		VerificationProfile: store.HarnessVerificationProfileUnity3DStudio,
+		IgnoreGlobs:         policyOpts.IgnoreGlobs,
+		AutoPairSidecarExts: policyOpts.AutoPairSidecarExts,
+	})
+	require.NoError(t, err)
+
+	coord := &Coordinator{
+		Store: s,
+		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			require.NoError(t, os.MkdirAll(filepath.Join(wt, "Assets", "Scripts"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(wt, "Library"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(wt, "QA_Artifacts"), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "Assets", "Scripts", "Player.cs"), []byte("public class Player {}\n"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "Assets", "Scripts", "Player.cs.meta"), []byte("guid: 1234\n"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "Library", "cache.bin"), []byte("unity-cache\n"), 0o644))
+			return os.WriteFile(filepath.Join(wt, "QA_Artifacts", "playmode.png"), []byte("png-data\n"), 0o644)
+		},
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			// Write another ignored QA artifact right during/after QA before handoff checkpoint runs.
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "QA_Artifacts", "qa_summary.txt"), []byte("ok\n"), 0o644))
+			return QAResult{Status: store.HarnessRoundStatusPass, Summary: "unity asset ok"}, nil
+		},
+	}
+
+	mgr := &FullAutoManager{Store: s, Coordinator: coord}
+	_, err = mgr.Start(ctx, StartFullAutoInput{
+		ProjectID: domain.ProjectID(pid),
+		Mode:      store.FullAutoModeUntilDone,
+	})
+	require.NoError(t, err)
+	mgr.Wait()
+
+	finalSnap, err := mgr.GetLatest(ctx, domain.ProjectID(pid))
+	require.NoError(t, err)
+	require.Equal(t, store.FullAutoStatusCompleted, finalSnap.Run.Status)
+	require.Equal(t, 1, finalSnap.Run.DoneCount)
+	require.Equal(t, 0, finalSnap.Run.BlockedCount)
+
+	// Verify handoff commit contains Player.cs + paired Player.cs.meta, and NEVER Library/ or QA_Artifacts/.
+	committedOut, err := runGitCommand(ctx, wt, "show", "--name-only", "--pretty=format:", "HEAD")
+	require.NoError(t, err)
+	committed := string(committedOut)
+	require.Contains(t, committed, "Assets/Scripts/Player.cs")
+	require.Contains(t, committed, "Assets/Scripts/Player.cs.meta")
+	require.NotContains(t, committed, "Library/")
+	require.NotContains(t, committed, "QA_Artifacts/")
+}
+
+func TestFullAuto_HIGH08_InPlaceLeaseQuarantinePersistsRealBaseTreeSHA(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	wt := initTestWorktree(t)
+	runGit(t, wt, "config", "core.autocrlf", "false")
+	runGit(t, wt, "checkout", "-b", "dev")
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "stuck"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "sibling"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "stuck", "mod.txt"), []byte("baseline\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "sibling", "keep.txt"), []byte("baseline\n"), 0o644))
+	runGit(t, wt, "add", ".")
+	runGit(t, wt, "commit", "-m", "seed dev")
+
+	// Pre-existing uncommitted sibling edit that must survive rollback under IN_PLACE_BRANCH_LEASE.
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "sibling", "keep.txt"), []byte("pre-existing-dirty-edit\n"), 0o644))
+
+	pid := "proj-high08-quarantine"
+	sid := seedFullAutoSession(t, s, pid, "sess-high08-stuck", wt, "stuck/**", "")
+	_, err := s.UpsertHarnessProjectPolicy(ctx, store.UpsertHarnessProjectPolicyInput{
+		ProjectID:           domain.ProjectID(pid),
+		AutonomyMode:        store.HarnessAutonomyZeroTouchDevLease,
+		WorkspaceMode:       store.HarnessWorkspaceModeInPlaceBranchLease,
+		VerificationProfile: store.HarnessVerificationProfileGeneric,
+	})
+	require.NoError(t, err)
+	for _, rc := range []store.UpsertRoleConfigInput{
+		{ScopeType: store.HarnessRoleScopeProject, ScopeID: pid, Role: "EXECUTOR", Provider: "codex", Model: "gpt-6.2-sol"},
+		{ScopeType: store.HarnessRoleScopeProject, ScopeID: pid, Role: "TESTER", Provider: "agy", Model: "gemini-4-carbon-high"},
+		{ScopeType: store.HarnessRoleScopeProject, ScopeID: pid, Role: "CTO", Provider: "claude-code", Model: "claude-opus-4-6"},
+	} {
+		_, err := s.UpsertRoleConfig(ctx, rc)
+		require.NoError(t, err)
+	}
+	_, err = s.UpsertHarnessProductionDAGNode(ctx, store.UpsertHarnessProductionDAGNodeInput{
+		ID:                "dag-high08-stuck",
+		BatchID:           "batch-high08",
+		ProjectID:         domain.ProjectID(pid),
+		SessionID:         sid,
+		PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
+		PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
+		GuildID:           store.HarnessGuildGameplayUI,
+		Title:             "Stuck task",
+		TaskPrompt:        "Edit stuck/mod.txt",
+		AllowedFilesScope: "stuck/**",
+	})
+	require.NoError(t, err)
+
+	coord := &Coordinator{
+		Store:        s,
+		RetryBackoff: time.Millisecond,
+		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true, Digest: "ok"}, nil
+		},
+		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			return os.WriteFile(filepath.Join(wt, "stuck", "mod.txt"), []byte("bad-edit\n"), 0o644)
+		},
+		DefaultAutoFixFn: func(ctx context.Context, req FixRequest) error { return nil },
+		DefaultAutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			return QAResult{
+				Status:  store.HarnessRoundStatusQAFail,
+				Summary: "unrecoverable",
+				Findings: []store.HarnessReviewFinding{{
+					ID: "AC-1", File: "stuck/mod.txt", Title: "Broken",
+				}},
+			}, nil
+		},
+		DefaultAutoCTOFn: func(ctx context.Context, req CTORequest) (CTOResult, error) {
+			return CTOResult{
+				Decision: CTODecisionEscalateOwner,
+				Reason:   "quarantine stuck task",
+				Provider: "claude-code",
+				Model:    "claude-opus-4-6",
+			}, nil
+		},
+	}
+
+	mgr := &FullAutoManager{Store: s, Coordinator: coord, QuarantineOnStuck: true}
+	_, err = mgr.Start(ctx, StartFullAutoInput{
+		ProjectID:         domain.ProjectID(pid),
+		Mode:              store.FullAutoModeUntilDone,
+		QuarantineOnStuck: true,
+	})
+	require.NoError(t, err)
+	mgr.Wait()
+
+	// Stuck file rolled back while pre-existing dirty sibling file survived intact.
+	stuckBytes, err := os.ReadFile(filepath.Join(wt, "stuck", "mod.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "baseline\n", string(stuckBytes))
+	siblingBytes, err := os.ReadFile(filepath.Join(wt, "sibling", "keep.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "pre-existing-dirty-edit\n", string(siblingBytes))
+
+	// DAG node persisted real 40-hex baseTreeSHA (never empty or "snap:...").
+	dagNode, err := s.GetHarnessProductionDAGNodeBySession(ctx, sid)
+	require.NoError(t, err)
+	require.Equal(t, StudioDAGNodeStatusQuarantined, dagNode.Status)
+	require.Regexp(t, `^[0-9a-f]{40}$`, dagNode.CheckpointRevision)
+	require.Equal(t, dagNode.CheckpointRevision, dagNode.HandoffPayload["baseTreeSha"])
+}

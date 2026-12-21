@@ -2,6 +2,7 @@ import { StrictMode, useEffect, type ReactNode } from "react";
 import { noPRDetails } from "../lib/pr-display";
 import { queryShown } from "../lib/dom-selectors";
 import type { SessionPRSummary } from "../hooks/useSessionScmSummary";
+import { harnessGrantQueryKey } from "../lib/harness-grant-api";
 import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
 import { createPortal } from "react-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -191,6 +192,9 @@ vi.mock("../lib/api-client", () => ({
 				? resumeAgentPostMock(path, ...args)
 				: chatViewPostMock(path, ...args)),
 	},
+	getApiBaseUrl: () => "http://127.0.0.1:3001",
+	hasTrustedApiBaseUrl: () => false,
+	subscribeApiBaseUrl: () => () => {},
 	apiErrorCode: (error: { code?: string }) => error.code,
 	apiErrorMessage: (_error: unknown, fallback: string) => fallback,
 }));
@@ -5738,5 +5742,41 @@ describe("SessionView", () => {
 		workerSession("sess-1").previewRevision = 1;
 		rerender(<SessionView sessionId="sess-1" />);
 		expect(browserUnseen("sess-1")).toBe(false);
+	});
+
+	it("blocks TUI/interface switch in session tab menu for READ_ONLY audit sessions (C-01)", () => {
+		workspaces[0].sessions[0].mode = "chat";
+		interfaceTransitionState.status = {
+			supported: true,
+			targetMode: "tui",
+			currentMode: "chat",
+		} as unknown as SessionInterfaceTransitionStatus;
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		client.setQueryData(harnessGrantQueryKey("sess-1"), {
+			sessionId: "sess-1",
+			scope: "READ_ONLY",
+			role: "QA_VERIFIER",
+			model: "gpt-5.4",
+			ownerOlId: "OL-1",
+			phase: "PHASE_2",
+			approvalStatus: "RUNNING",
+			decisionNote: "",
+			updatedAt: "2026-01-01T00:00:00Z",
+		});
+		try {
+			rtlRender(
+				<QueryClientProvider client={client}>
+					<TooltipProvider>
+						<SessionTopbarProvider>
+							<SessionView sessionId="sess-1" />
+						</SessionTopbarProvider>
+					</TooltipProvider>
+				</QueryClientProvider>,
+			);
+			expect(screen.queryByRole("button", { name: "Switch to terminal UI" })).not.toBeInTheDocument();
+		} finally {
+			workspaces[0].sessions[0].mode = undefined;
+			interfaceTransitionState.status = undefined;
+		}
 	});
 });

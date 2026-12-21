@@ -304,6 +304,7 @@ vi.mock("./ChatWorkspace", async () => {
 	};
 });
 
+import { harnessGrantQueryKey } from "../../lib/harness-grant-api";
 import { sessionUiKey } from "../../lib/hosts";
 import { SessionChatSurface } from "./SessionChatSurface";
 import { rememberLaunchSettings } from "./LaunchSettingsBar";
@@ -2593,5 +2594,42 @@ describe("selection side-chat operation ownership", () => {
 		view.unmount();
 		await act(async()=>{resolve({id:"old-side"});await expect(request).rejects.toThrow("no longer active");});
 		expect(sideMocks.show).not.toHaveBeenCalled();
+	});
+});
+
+describe("SessionChatSurface READ_ONLY audit lock (C-01)", () => {
+	it("omits agentSwitch and hides interfaceSwitch fallback when grant scope is READ_ONLY", () => {
+		conversationState.snapshot = { ...snapshotFor(session.id), harness: "claude-code" };
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		client.setQueryData(harnessGrantQueryKey(session.id), {
+			sessionId: session.id,
+			scope: "READ_ONLY",
+			role: "QA_VERIFIER",
+			model: "gpt-5.4",
+			ownerOlId: "OL-1",
+			phase: "PHASE_2",
+			approvalStatus: "RUNNING",
+			decisionNote: "",
+			updatedAt: "2026-01-01T00:00:00Z",
+		});
+		const view = render(
+			<Wrapper client={client}>
+				<SessionChatSurface session={session} />
+			</Wrapper>,
+		);
+		expect(sideMocks.agentSwitch).toBeUndefined();
+		expect(screen.getByTestId("remember-available")).toHaveTextContent("false");
+
+		conversationState.snapshot = undefined;
+		conversationState.unavailable = { message: "Controller unavailable" };
+		view.rerender(
+			<Wrapper client={client}>
+				<SessionChatSurface
+					session={{ ...session }}
+					interfaceSwitch={{ control: <button type="button">Switch to terminal UI</button> }}
+				/>
+			</Wrapper>,
+		);
+		expect(screen.queryByRole("button", { name: "Switch to terminal UI" })).not.toBeInTheDocument();
 	});
 });

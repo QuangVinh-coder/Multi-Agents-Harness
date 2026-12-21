@@ -56,8 +56,14 @@ func buildHarnessSpecQAFn(
 			}
 		}
 
+		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
 		var workspacePath string
-		if inv.RootSessionID != "" {
+		if strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) {
+			if proj, found, err := store.GetProject(ctx, string(inv.ProjectID)); err == nil && found {
+				workspacePath = strings.TrimSpace(proj.Path)
+			}
+		}
+		if workspacePath == "" && inv.RootSessionID != "" {
 			if sess, found, err := store.GetSession(ctx, inv.RootSessionID); err == nil && found {
 				workspacePath = strings.TrimSpace(sess.Metadata.WorkspacePath)
 			}
@@ -67,7 +73,6 @@ func buildHarnessSpecQAFn(
 				workspacePath = strings.TrimSpace(proj.Path)
 			}
 		}
-		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
 		baseRev := "HEAD"
 		if workspacePath != "" {
 			if rev, _, rErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, workspacePath, pol.IgnoreGlobs); rErr == nil && rev != "" {
@@ -101,17 +106,13 @@ func buildHarnessSpecQAFn(
 
 		launchID := uuid.NewString()
 		roundTag := launchID[:8]
-		reviewSessionID := "harness-specqa-" + string(cmp.Or(inv.RootSessionID, domain.SessionID(inv.ProjectID))) + "-" + roundTag
-		now := time.Now().UTC()
-		if inv.RootSessionID != "" {
-			_ = store.UpsertReview(ctx, domain.Review{
-				ID:        reviewSessionID,
-				SessionID: inv.RootSessionID,
-				ProjectID: inv.ProjectID,
-				Harness:   domain.ReviewerHarness(provider + "-specqa-" + roundTag),
-				CreatedAt: now,
-				UpdatedAt: now,
-			})
+		reviewAnchorSID, anchorErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, inv.RootSessionID, "", provider+"-specqa-"+roundTag)
+		if anchorErr != nil {
+			return harnessloop.SpecQAOutput{}, fmt.Errorf("prepare SPEC_QA review session: %w", anchorErr)
+		}
+		reviewSessionID := "harness-specqa-" + string(reviewAnchorSID) + "-" + roundTag
+		if _, recErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, reviewAnchorSID, reviewSessionID, provider+"-specqa-"+roundTag); recErr != nil {
+			return harnessloop.SpecQAOutput{}, fmt.Errorf("persist SPEC_QA review record: %w", recErr)
 		}
 
 		spec := reviewcore.LaunchSpec{
@@ -119,7 +120,7 @@ func buildHarnessSpecQAFn(
 			BatchID:         cmp.Or(inv.BatchID, runID),
 			ReviewSessionID: reviewSessionID,
 			LaunchID:        launchID,
-			WorkerID:        inv.RootSessionID,
+			WorkerID:        reviewAnchorSID,
 			ProjectID:       inv.ProjectID,
 			Harness:         rHarness,
 			AgentConfig:     domain.AgentConfig{Model: model, Effort: effort},
@@ -211,28 +212,141 @@ func parseHarnessSpecQAContract(text, provider, model string) (harnessloop.SpecQ
 		ID                 string                                  `json:"id"`
 		NormalizedBrief    string                                  `json:"normalizedBrief"`
 		AcceptanceCriteria []sqlitestore.HarnessAcceptanceCriterion `json:"acceptanceCriteria"`
-		Rubric             map[string]any                          `json:"rubric"`
-		InterfaceContracts map[string]any                          `json:"interfaceContracts"`
+		Criteria           []sqlitestore.HarnessAcceptanceCriterion `json:"criteria"`
+		Rubric             json.RawMessage                         `json:"rubric"`
+		InterfaceContracts json.RawMessage                         `json:"interfaceContracts"`
 	}
 	for _, block := range slices.Backward(extractJSONBlocks(trimmed)) {
 		var parsed rawContract
 		if err := json.Unmarshal([]byte(block), &parsed); err != nil {
 			continue
 		}
-		if len(parsed.AcceptanceCriteria) == 0 {
+		criteria := parsed.AcceptanceCriteria
+		if len(criteria) == 0 {
+			criteria = parsed.Criteria
+		}
+		if len(criteria) == 0 {
 			continue
 		}
 		return harnessloop.SpecQAOutput{
 			ContractID:         strings.TrimSpace(parsed.ID),
 			NormalizedBrief:    strings.TrimSpace(parsed.NormalizedBrief),
-			AcceptanceCriteria: parsed.AcceptanceCriteria,
-			Rubric:             parsed.Rubric,
-			InterfaceContracts: parsed.InterfaceContracts,
+			AcceptanceCriteria: criteria,
+			Rubric:             normalizeSpecQARubricJSON(parsed.Rubric),
+			InterfaceContracts: normalizeSpecQAObjectOrArrayJSON(parsed.InterfaceContracts, "contracts"),
 			ArchitectProvider:  provider,
 			ArchitectModel:     model,
 		}, nil
 	}
 	return harnessloop.SpecQAOutput{}, errors.New("SPEC_QA response did not contain a valid QualityContract JSON object")
+}
+
+func normalizeSpecQARubricJSON(raw json.RawMessage) map[string]any {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err == nil && obj != nil {
+		return obj
+	}
+	var arr []any
+	if err := json.Unmarshal(trimmed, &arr); err == nil {
+		out := make(map[string]any, len(arr))
+		for i, item := range arr {
+			if m, ok := item.(map[string]any); ok {
+				dim, _ := m["dimension"].(string)
+				if strings.TrimSpace(dim) == "" {
+					dim, _ = m["name"].(string)
+				}
+				if strings.TrimSpace(dim) == "" {
+					dim, _ = m["id"].(string)
+				}
+				key := strings.TrimSpace(dim)
+				if key == "" {
+					key = fmt.Sprintf("dimension_%d", i+1)
+				}
+				out[key] = m
+			} else {
+				out[fmt.Sprintf("criterion_%d", i+1)] = item
+			}
+		}
+		return out
+	}
+	return map[string]any{}
+}
+
+func normalizeSpecQAObjectOrArrayJSON(raw json.RawMessage, arrayKey string) map[string]any {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return map[string]any{}
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err == nil && obj != nil {
+		return obj
+	}
+	var arr []any
+	if err := json.Unmarshal(trimmed, &arr); err == nil {
+		return map[string]any{arrayKey: arr}
+	}
+	return map[string]any{}
+}
+
+func ensureStudioReviewRecord(
+	ctx context.Context,
+	store *sqlite.Store,
+	projectID domain.ProjectID,
+	preferredSessionID domain.SessionID,
+	reviewSessionID string,
+	harnessLabel string,
+) (domain.SessionID, error) {
+	if store == nil {
+		return preferredSessionID, nil
+	}
+	anchorSID := domain.SessionID(strings.TrimSpace(string(preferredSessionID)))
+	if anchorSID != "" {
+		if _, found, err := store.GetSession(ctx, anchorSID); err != nil || !found {
+			anchorSID = ""
+		}
+	}
+	if anchorSID == "" && projectID != "" {
+		if sessions, err := store.ListSessions(ctx, projectID); err == nil {
+			for _, sess := range sessions {
+				if !sess.IsTerminated && sess.Kind == domain.KindOrchestrator {
+					anchorSID = sess.ID
+					break
+				}
+			}
+			if anchorSID == "" {
+				for _, sess := range sessions {
+					if !sess.IsTerminated {
+						anchorSID = sess.ID
+						break
+					}
+				}
+			}
+			if anchorSID == "" && len(sessions) > 0 {
+				anchorSID = sessions[0].ID
+			}
+		}
+	}
+	if anchorSID == "" {
+		return "", fmt.Errorf("no registered session found in project %s to anchor reviewer conversation", projectID)
+	}
+	if strings.TrimSpace(reviewSessionID) != "" {
+		now := time.Now().UTC()
+		if err := store.UpsertReview(ctx, domain.Review{
+			ID:        strings.TrimSpace(reviewSessionID),
+			SessionID: anchorSID,
+			ProjectID: projectID,
+			Harness:   domain.ReviewerHarness(strings.TrimSpace(harnessLabel)),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return "", fmt.Errorf("upsert review %s for session %s: %w", reviewSessionID, anchorSID, err)
+		}
+	}
+	return anchorSID, nil
 }
 
 func buildHarnessRedTeamHackerFn(
@@ -301,17 +415,13 @@ func buildHarnessRedTeamHackerFn(
 
 		launchID := uuid.NewString()
 		roundTag := launchID[:8]
-		reviewSessionID := "harness-redteam-" + string(cmp.Or(inv.SessionID, domain.SessionID(inv.ProjectID))) + "-" + roundTag
-		now := time.Now().UTC()
-		if inv.SessionID != "" {
-			_ = store.UpsertReview(ctx, domain.Review{
-				ID:        reviewSessionID,
-				SessionID: inv.SessionID,
-				ProjectID: inv.ProjectID,
-				Harness:   domain.ReviewerHarness(string(rHarness) + "-redteam-" + roundTag),
-				CreatedAt: now,
-				UpdatedAt: now,
-			})
+		reviewAnchorSID, anchorErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, inv.SessionID, "", string(rHarness)+"-redteam-"+roundTag)
+		if anchorErr != nil {
+			return harnessloop.RedTeamTurnOutput{}, fmt.Errorf("prepare RED_TEAM review session: %w", anchorErr)
+		}
+		reviewSessionID := "harness-redteam-" + string(reviewAnchorSID) + "-" + roundTag
+		if _, recErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, reviewAnchorSID, reviewSessionID, string(rHarness)+"-redteam-"+roundTag); recErr != nil {
+			return harnessloop.RedTeamTurnOutput{}, fmt.Errorf("persist RED_TEAM review record: %w", recErr)
 		}
 
 		// Strictly isolated LaunchSpec: WorkingDir is inv.SandboxDir (SurfaceManifest.json ONLY);
@@ -321,7 +431,7 @@ func buildHarnessRedTeamHackerFn(
 			BatchID:         cmp.Or(inv.BatchID, runID+"-"+strconv.Itoa(inv.RoundNo)),
 			ReviewSessionID: reviewSessionID,
 			LaunchID:        launchID,
-			WorkerID:        inv.SessionID,
+			WorkerID:        reviewAnchorSID,
 			ProjectID:       inv.ProjectID,
 			Harness:         rHarness,
 			AgentConfig:     domain.AgentConfig{Model: strings.TrimSpace(inv.HackerModel)},
@@ -331,15 +441,16 @@ func buildHarnessRedTeamHackerFn(
 			SurfaceManifest: surfaceSpec,
 			ProjectEnv:      buildReviewerGitAndTokenEnv(tokSecret),
 			HarnessRedTeam: &reviewcore.HarnessRedTeamSpec{
-				SessionID:        inv.SessionID,
-				ProjectID:        inv.ProjectID,
-				BatchID:          inv.BatchID,
-				RunID:            runID,
-				RoundNo:          inv.RoundNo,
-				ExpectedRevision: inv.TargetRevision,
-				SurfaceManifest:  surfaceSpec,
-				DaemonURL:        daemonURL,
-				AccessToken:      tokSecret,
+				SessionID:           inv.SessionID,
+				ProjectID:           inv.ProjectID,
+				BatchID:             inv.BatchID,
+				RunID:               runID,
+				RoundNo:             inv.RoundNo,
+				VerificationProfile: pol.VerificationProfile,
+				ExpectedRevision:    inv.TargetRevision,
+				SurfaceManifest:     surfaceSpec,
+				DaemonURL:           daemonURL,
+				AccessToken:         tokSecret,
 			},
 		}
 		res, err := launcher.Spawn(ctx, spec)
@@ -399,20 +510,70 @@ func parseHarnessRedTeamVerdict(text string) (harnessloop.RedTeamTurnOutput, err
 	if trimmed == "" {
 		return harnessloop.RedTeamTurnOutput{}, errors.New("RED_TEAM hacker returned empty response")
 	}
+	type rawFinding struct {
+		ID              string   `json:"id,omitempty"`
+		GuildID         string   `json:"guildId,omitempty"`
+		Severity        string   `json:"severity,omitempty"`
+		Surface         string   `json:"surface,omitempty"`
+		Title           string   `json:"title,omitempty"`
+		Message         string   `json:"message,omitempty"`
+		Description     string   `json:"description,omitempty"`
+		Evidence        string   `json:"evidence,omitempty"`
+		Suggestion      string   `json:"suggestion,omitempty"`
+		AttackVector    string   `json:"attackVector,omitempty"`
+		PoCSteps        []string `json:"pocSteps,omitempty"`
+		PoCArtifactPath string   `json:"pocArtifactPath,omitempty"`
+		PoCSHA256       string   `json:"pocSha256,omitempty"`
+		Reproducible    *bool    `json:"reproducible,omitempty"`
+	}
+	type rawVerdict struct {
+		Status   string       `json:"status"`
+		Summary  string       `json:"summary"`
+		Findings []rawFinding `json:"findings,omitempty"`
+	}
 	for _, block := range slices.Backward(extractJSONBlocks(trimmed)) {
-		var parsed harnessloop.RedTeamTurnOutput
-		if err := json.Unmarshal([]byte(block), &parsed); err != nil {
+		var raw rawVerdict
+		if err := json.Unmarshal([]byte(block), &raw); err != nil {
 			continue
 		}
-		st := strings.ToUpper(strings.TrimSpace(parsed.Status))
+		st := strings.ToUpper(strings.TrimSpace(raw.Status))
+		var normStatus string
 		switch st {
 		case harnessloop.RedTeamStatusPass, "PASS", "QA_PASS":
-			parsed.Status = harnessloop.RedTeamStatusPass
-			return parsed, nil
+			normStatus = harnessloop.RedTeamStatusPass
 		case harnessloop.RedTeamStatusFail, "FAIL", "QA_FAIL":
-			parsed.Status = harnessloop.RedTeamStatusFail
-			return parsed, nil
+			normStatus = harnessloop.RedTeamStatusFail
+		case "REDTEAM_BLOCKED", "BLOCKED":
+			reason := strings.TrimSpace(raw.Summary)
+			if reason == "" {
+				reason = "black-box red-team probes could not execute"
+			}
+			return harnessloop.RedTeamTurnOutput{}, errors.Errorf("RED_TEAM blocked: %s", reason)
+		default:
+			continue
 		}
+		findings := make([]harnessloop.RedTeamRawFinding, 0, len(raw.Findings))
+		for _, rf := range raw.Findings {
+			findings = append(findings, harnessloop.RedTeamRawFinding{
+				ID:              rf.ID,
+				GuildID:         rf.GuildID,
+				Severity:        rf.Severity,
+				Surface:         rf.Surface,
+				Title:           cmp.Or(strings.TrimSpace(rf.Title), strings.TrimSpace(rf.Message)),
+				Description:     cmp.Or(strings.TrimSpace(rf.Description), strings.TrimSpace(rf.Evidence)),
+				Suggestion:      rf.Suggestion,
+				AttackVector:    rf.AttackVector,
+				PoCSteps:        rf.PoCSteps,
+				PoCArtifactPath: rf.PoCArtifactPath,
+				PoCSHA256:       rf.PoCSHA256,
+				Reproducible:    rf.Reproducible,
+			})
+		}
+		return harnessloop.RedTeamTurnOutput{
+			Status:   normStatus,
+			Summary:  raw.Summary,
+			Findings: findings,
+		}, nil
 	}
 	return harnessloop.RedTeamTurnOutput{}, errors.New("RED_TEAM hacker response did not contain a valid JSON verdict")
 }

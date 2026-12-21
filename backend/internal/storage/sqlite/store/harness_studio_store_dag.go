@@ -558,6 +558,34 @@ func (s *Store) ListReadyHarnessProductionDAGNodes(ctx context.Context, projectI
 	return ready, nil
 }
 
+// ListRunningHarnessProductionDAGNodes returns all DAG nodes currently recorded in RUNNING state
+// across all projects/batches so startup recovery can safely reconcile interrupted nodes.
+func (s *Store) ListRunningHarnessProductionDAGNodes(ctx context.Context) ([]HarnessProductionDAGNode, error) {
+	rows, err := s.readDB.QueryContext(ctx, `
+		SELECT `+harnessProductionDAGNodeColumns+`
+		FROM harness_production_dag_nodes
+		WHERE UPPER(status) = ?
+		ORDER BY updated_at ASC, phase_no ASC, seq_order ASC, id ASC
+	`, HarnessDAGNodeRunning)
+	if err != nil {
+		return nil, errors.Errorf("list running dag nodes: %w", err)
+	}
+	defer rows.Close()
+
+	out := []HarnessProductionDAGNode{}
+	for rows.Next() {
+		n, scanErr := scanDAGNode(rows)
+		if scanErr != nil {
+			return nil, errors.Errorf("scan running dag node: %w", scanErr)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func listDAGNodesByBatchQuery(ctx context.Context, qr fullAutoQueryer, pid, bid string) ([]HarnessProductionDAGNode, error) {
 	var (
 		rows *sql.Rows

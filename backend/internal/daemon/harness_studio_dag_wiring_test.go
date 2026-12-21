@@ -40,6 +40,9 @@ func TestHarnessFullAutoAndStudioDAGRunner_QuarantineOnStuckAndProtectedBranch(t
 	if err := store.SetProjectHarnessCommands(ctx, pid, "go version", "go version"); err != nil {
 		t.Fatalf("set project commands: %v", err)
 	}
+	if err := store.SetProjectRealAppTestCommand(ctx, pid, "go version"); err != nil {
+		t.Fatalf("set project real_app_test_cmd: %v", err)
+	}
 
 	// Configure 4-polar independent roles.
 	for _, rc := range []sqlitestore.UpsertRoleConfigInput{
@@ -355,5 +358,111 @@ func TestHarnessFullAutoAndStudioDAGRunner_QuarantineOnStuckAndProtectedBranch(t
 	}
 	if !sawQuarantinedReason {
 		t.Fatalf("expected stuck FullAuto item to carry quarantine block reason, items=%+v", faSnap.Items)
+	}
+}
+
+func TestHarnessStudioDAGBridge_C8FailClosedAndH7SurfaceManifest(t *testing.T) {
+	ctx := context.Background()
+	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	worktree, _ := initTestGitWorktree(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	const pid = domain.ProjectID("proj-c8-h7")
+	if err := store.UpsertProject(ctx, domain.ProjectRecord{ID: string(pid), Path: worktree, RegisteredAt: now}); err != nil {
+		t.Fatalf("upsert project: %v", err)
+	}
+	if _, err := store.UpsertHarnessProjectPolicy(ctx, sqlitestore.UpsertHarnessProjectPolicyInput{
+		ProjectID:           pid,
+		AutonomyMode:        sqlitestore.HarnessAutonomyZeroTouchDevLease,
+		WorkspaceMode:       sqlitestore.HarnessWorkspaceModeInPlaceBranchLease,
+		VerificationProfile: sqlitestore.HarnessVerificationProfileUnity3DStudio,
+	}); err != nil {
+		t.Fatalf("upsert policy: %v", err)
+	}
+
+	// C8: buildHarnessIntegratedUATFn MUST fail closed when real_app_test_cmd is unset and no reviewer is wired.
+	uatFn := buildHarnessIntegratedUATFn(store)
+	uatOut, uatErr := uatFn(ctx, harnessloop.IntegratedUATInvocation{
+		ProjectID:           pid,
+		BatchID:             "batch-c8",
+		RunID:               "uat-c8",
+		WorkspaceRoot:       worktree,
+		VerificationProfile: sqlitestore.HarnessVerificationProfileUnity3DStudio,
+	})
+	if uatErr != nil {
+		t.Fatalf("unexpected uat error: %v", uatErr)
+	}
+	if uatOut.Passed {
+		t.Fatalf("C8 regression: Phase 4 Integrated UAT auto-passed when real_app_test_cmd was empty: %+v", uatOut)
+	}
+
+	// H7: buildSurfaceManifestFn aggregates Phase 3 & Phase 4 completed node handoff payloads (not empty Phase 5 node).
+	if _, err := store.UpsertHarnessProductionDAGNodes(ctx, pid, "batch-h7", []sqlitestore.UpsertHarnessProductionDAGNodeInput{
+		{
+			ID:                "p3-net",
+			BatchID:           "batch-h7",
+			ProjectID:         pid,
+			PhaseNo:           sqlitestore.HarnessDAGPhaseNoSpecialistExec,
+			GuildID:           sqlitestore.HarnessGuildNetcodeBackend,
+			Title:             "API Server",
+			TaskPrompt:        "Build API",
+			AllowedFilesScope: "backend/**",
+			Status:            sqlitestore.HarnessDAGNodeDone,
+			HandoffPayload: map[string]any{
+				"serverEndpoints": []string{"http://127.0.0.1:8080/health"},
+				"ports":           []int{8080},
+				"buildPath":       filepath.Join(t.TempDir(), "server.exe"),
+			},
+			SeqOrder: 1,
+		},
+		{
+			ID:                "p4-uat",
+			BatchID:           "batch-h7",
+			ProjectID:         pid,
+			PhaseNo:           sqlitestore.HarnessDAGPhaseNoIntegratedUAT,
+			GuildID:           sqlitestore.HarnessGuildQAPerfRedTeam,
+			Title:             "Integrated UAT",
+			TaskPrompt:        "Run UAT",
+			AllowedFilesScope: "QA_Artifacts/**",
+			Status:            sqlitestore.HarnessDAGNodeDone,
+			HandoffPayload: map[string]any{
+				"playtestRpcAddr": "127.0.0.1:19999",
+				"inputControls":   []map[string]any{{"name": "Attack", "binding": "Mouse0"}},
+			},
+			SeqOrder: 2,
+		},
+		{
+			ID:                "p5-rt",
+			BatchID:           "batch-h7",
+			ProjectID:         pid,
+			PhaseNo:           sqlitestore.HarnessDAGPhaseNoBlackboxRedTeam,
+			GuildID:           sqlitestore.HarnessGuildQAPerfRedTeam,
+			Title:             "Red Team",
+			TaskPrompt:        "Attack build",
+			AllowedFilesScope: "QA_Artifacts/**",
+			Status:            sqlitestore.HarnessDAGNodePending,
+			SeqOrder:          3,
+		},
+	}); err != nil {
+		t.Fatalf("upsert H7 nodes: %v", err)
+	}
+
+	svc := &harnessStudioDAGService{store: store}
+	manifest, mErr := svc.buildSurfaceManifestFn(pid, "batch-h7", worktree)(ctx, "rev-1")
+	if mErr != nil {
+		t.Fatalf("buildSurfaceManifestFn: %v", mErr)
+	}
+	if len(manifest.ServerEndpoints) != 1 || manifest.ServerEndpoints[0] != "http://127.0.0.1:8080/health" {
+		t.Fatalf("expected Phase 3 ServerEndpoints aggregated, got %+v", manifest)
+	}
+	if len(manifest.Ports) != 1 || manifest.Ports[0] != 8080 {
+		t.Fatalf("expected Phase 3 Ports aggregated, got %+v", manifest)
+	}
+	if manifest.PlaytestRPCAddr != "127.0.0.1:19999" || len(manifest.InputControls) != 1 {
+		t.Fatalf("expected Phase 4 RPC & InputControls aggregated, got %+v", manifest)
 	}
 }

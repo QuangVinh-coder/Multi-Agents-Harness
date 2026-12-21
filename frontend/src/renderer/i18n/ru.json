@@ -3595,6 +3595,7 @@
 	"terminal.fontSizeAria": "Размер шрифта терминала: {{size}} пикс.",
 	"terminal.new": "Новый терминал",
 	"tabMenu.close": "Закрыть вкладку",
+	"tabMenu.newOrchestrator": "Новый оркестратор",
 	"tabMenu.splitDown": "Разделить вниз",
 	"tabMenu.splitRight": "Разделить вправо",
 	"tabMenu.copyRelativePath": "Копировать относительный путь",

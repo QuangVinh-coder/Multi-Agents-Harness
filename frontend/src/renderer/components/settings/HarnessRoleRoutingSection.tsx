@@ -4,6 +4,8 @@ import { useSettings } from "../../hooks/useSettings";
 import { useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { AGENT_OPTIONS, agentLabel } from "../../lib/agent-options";
 import {
+	normalizeHarnessRoleName,
+	useHarnessProjectPolicy,
 	useHarnessRoleConfigs,
 	useProjectHarnessCommands,
 	useUpdateProjectHarnessCommands,
@@ -54,30 +56,103 @@ export const HARNESS_ROUTING_ROLES: ReadonlyArray<{
 
 const APP_SCOPE_ID = "default";
 
+function resolveCommandField(value?: string, suggested?: string, autoFilled?: boolean): string {
+	if (value && value.trim()) return value;
+	if (autoFilled !== false && suggested && suggested.trim()) return suggested;
+	return value ?? "";
+}
+
+function realAppCommandPlaceholder(profile: string): string {
+	switch (profile) {
+		case "unity-3d-studio":
+			return "vd: powershell -File scripts/run-unity-playmode-uat.ps1";
+		case "web":
+			return "vd: npm run test:e2e";
+		case "go-daemon":
+			return "vd: go test -count=1 ./internal/daemon/...";
+		default:
+			return "vd: node tests/e2e.mjs";
+	}
+}
+
 function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 	const commandsQuery = useProjectHarnessCommands(projectId);
+	const policyQuery = useHarnessProjectPolicy(projectId, Boolean(projectId));
 	const updateCommands = useUpdateProjectHarnessCommands(projectId);
 
-	const [lintCmd, setLintCmd] = useState(commandsQuery.data?.lintCmd ?? "");
-	const [testCmd, setTestCmd] = useState(commandsQuery.data?.testCmd ?? "");
-	const [realAppTestCmd, setRealAppTestCmd] = useState(commandsQuery.data?.realAppTestCmd ?? "");
+	const data = commandsQuery.data;
+	const [lintCmd, setLintCmd] = useState(() =>
+		resolveCommandField(data?.lintCmd, data?.suggestedLintCmd, data?.autoFilled?.lintCmd),
+	);
+	const [testCmd, setTestCmd] = useState(() =>
+		resolveCommandField(data?.testCmd, data?.suggestedTestCmd, data?.autoFilled?.testCmd),
+	);
+	const [realAppTestCmd, setRealAppTestCmd] = useState(() =>
+		resolveCommandField(
+			data?.realAppTestCmd,
+			data?.suggestedRealAppTestCmd,
+			data?.autoFilled?.realAppTestCmd,
+		),
+	);
 	const [saved, setSaved] = useState(false);
 	const [saveError, setSaveError] = useState<string | null>(null);
 
 	useEffect(() => {
-		if (!commandsQuery.data) return;
-		setLintCmd(commandsQuery.data.lintCmd);
-		setTestCmd(commandsQuery.data.testCmd);
-		setRealAppTestCmd(commandsQuery.data.realAppTestCmd);
+		if (!data) return;
+		setLintCmd(resolveCommandField(data.lintCmd, data.suggestedLintCmd, data.autoFilled?.lintCmd));
+		setTestCmd(resolveCommandField(data.testCmd, data.suggestedTestCmd, data.autoFilled?.testCmd));
+		setRealAppTestCmd(
+			resolveCommandField(
+				data.realAppTestCmd,
+				data.suggestedRealAppTestCmd,
+				data.autoFilled?.realAppTestCmd,
+			),
+		);
 	}, [
-		commandsQuery.data?.lintCmd,
-		commandsQuery.data?.testCmd,
-		commandsQuery.data?.realAppTestCmd,
+		data?.lintCmd,
+		data?.testCmd,
+		data?.realAppTestCmd,
+		data?.suggestedLintCmd,
+		data?.suggestedTestCmd,
+		data?.suggestedRealAppTestCmd,
+		data?.autoFilled?.lintCmd,
+		data?.autoFilled?.testCmd,
+		data?.autoFilled?.realAppTestCmd,
 	]);
+
+	const activeProfile = (
+		policyQuery.data?.verificationProfile ||
+		data?.detectedProfile ||
+		"generic"
+	)
+		.trim()
+		.toLowerCase();
+	const requiresRealAppUat =
+		activeProfile === "unity-3d-studio" || activeProfile === "web" || activeProfile === "go-daemon";
+	const hasSuggestions = Boolean(
+		data?.suggestedLintCmd?.trim() ||
+			data?.suggestedTestCmd?.trim() ||
+			data?.suggestedRealAppTestCmd?.trim(),
+	);
+	const hasAnyAutoFilled = Boolean(
+		data?.autoFilled?.lintCmd || data?.autoFilled?.testCmd || data?.autoFilled?.realAppTestCmd,
+	);
+	const detectedSourceLabel = [data?.detectedSource?.trim(), data?.detectedProfile?.trim()]
+		.filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+		.join(" · ");
 
 	const busy = commandsQuery.isLoading || updateCommands.isPending;
 	const errorMessage =
 		saveError ?? (commandsQuery.error instanceof Error ? commandsQuery.error.message : undefined);
+
+	const handleApplySuggestions = () => {
+		if (!data) return;
+		if (data.suggestedLintCmd?.trim()) setLintCmd(data.suggestedLintCmd);
+		if (data.suggestedTestCmd?.trim()) setTestCmd(data.suggestedTestCmd);
+		if (data.suggestedRealAppTestCmd?.trim()) setRealAppTestCmd(data.suggestedRealAppTestCmd);
+		setSaved(false);
+		setSaveError(null);
+	};
 
 	const handleSave = async () => {
 		setSaved(false);
@@ -104,6 +179,18 @@ function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 			sectionId="projectHarnessCommands"
 			grouped
 			description="Lệnh lint, test và kiểm thử ứng dụng thật chạy trên worktree khi xác minh task."
+			toolbar={
+				hasAnyAutoFilled || (hasSuggestions && detectedSourceLabel) ? (
+					<p
+						className="px-(--settings-row-inset) pb-2 text-pretty text-control leading-4 text-settings-muted"
+						data-testid="harness-commands-autofill-hint"
+					>
+						{hasAnyAutoFilled
+							? `Đã tự điền lệnh gợi ý từ cấu trúc dự án${detectedSourceLabel ? ` (${detectedSourceLabel})` : ""}. Bấm Lưu lệnh dự án để chốt cấu hình.`
+							: `Phát hiện cấu trúc dự án (${detectedSourceLabel}). Bấm Tự điền theo dự án để áp dụng lệnh gợi ý.`}
+					</p>
+				) : undefined
+			}
 		>
 			<SettingsRow label={<label htmlFor="harness-project-lint-cmd">Lệnh lint (lintCmd)</label>}>
 				<Input
@@ -139,11 +226,18 @@ function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 						Lệnh kiểm thử app thật (realAppTestCmd)
 					</label>
 				}
+				description={
+					<span data-testid="harness-real-app-cmd-description">
+						{requiresRealAppUat
+							? `Bắt buộc cho hồ sơ ${activeProfile}: chạy UAT 2 lớp (Lớp 1 Executor + Lớp 2 QA chỉ đọc độc lập trên app/engine thật).`
+							: "Chạy UAT 2 lớp (Lớp 1 Executor + Lớp 2 QA chỉ đọc độc lập xác minh app thật)."}
+					</span>
+				}
 			>
 				<Input
 					id="harness-project-real-app-test-cmd"
 					className="w-80 max-w-full font-mono text-xs"
-					placeholder="vd: node tests/e2e.mjs (tùy chọn)"
+					placeholder={realAppCommandPlaceholder(activeProfile)}
 					value={realAppTestCmd}
 					disabled={busy}
 					onChange={(event) => {
@@ -169,15 +263,29 @@ function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 						</span>
 					) : null}
 				</div>
-				<Button
-					type="button"
-					size="sm"
-					variant="primary"
-					disabled={busy}
-					onClick={() => void handleSave()}
-				>
-					{updateCommands.isPending ? "Đang lưu…" : "Lưu lệnh dự án"}
-				</Button>
+				<div className="flex flex-wrap items-center justify-end gap-2">
+					{hasSuggestions ? (
+						<Button
+							type="button"
+							size="sm"
+							variant="secondary"
+							data-testid="harness-commands-autofill-btn"
+							disabled={busy}
+							onClick={handleApplySuggestions}
+						>
+							Tự điền theo dự án
+						</Button>
+					) : null}
+					<Button
+						type="button"
+						size="sm"
+						variant="primary"
+						disabled={busy}
+						onClick={() => void handleSave()}
+					>
+						{updateCommands.isPending ? "Đang lưu…" : "Lưu lệnh dự án"}
+					</Button>
+				</div>
 			</div>
 		</SettingsSection>
 	);
@@ -241,11 +349,11 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 	const configByRole = useMemo(() => {
 		const map = new Map<string, HarnessRoleConfig>();
 		for (const cfg of roleConfigs.data ?? []) {
-			map.set(cfg.role.toUpperCase(), cfg);
+			map.set(normalizeHarnessRoleName(cfg.role), cfg);
 		}
 		for (const [key, draft] of Object.entries(drafts)) {
 			if (draft.scopeType === scopeType && draft.scopeId === scopeId) {
-				map.set(key.split(":").pop() ?? draft.role.toUpperCase(), draft);
+				map.set(normalizeHarnessRoleName(key.split(":").pop() ?? draft.role), draft);
 			}
 		}
 		return map;
@@ -254,7 +362,7 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 	const appConfigByRole = useMemo(() => {
 		const map = new Map<string, HarnessRoleConfig>();
 		for (const cfg of appRoleConfigs.data ?? []) {
-			map.set(cfg.role.toUpperCase(), cfg);
+			map.set(normalizeHarnessRoleName(cfg.role), cfg);
 		}
 		return map;
 	}, [appRoleConfigs.data]);
@@ -398,6 +506,9 @@ export function HarnessRoleRoutingSection({ titleHidden = false }: { titleHidden
 					key={`policy-${effectiveProjectId}`}
 					projectId={effectiveProjectId}
 					projectName={effectiveProjectName}
+					scopeType={scopeType}
+					projects={projects.map((project) => ({ id: project.id, name: project.name }))}
+					onSelectProject={setSelectedProjectId}
 				/>
 			) : null}
 

@@ -255,13 +255,11 @@ func (e *ExperienceEngine) ensurePipelineToolingGatePromotionTask(
 	batchID string,
 	mem store.HarnessExperienceMemory,
 ) (store.HarnessProductionDAGNode, bool, error) {
-	bid := strings.TrimSpace(batchID)
-	if bid == "" {
-		bid = "experience-promotion-" + string(projectID)
-	}
-	nodeID := fmt.Sprintf("promote-gate-%s-%s", bid, slugifyShort(mem.ID, 24))
+	sourceBatchID := strings.TrimSpace(batchID)
+	backlogBatchID := "experience-promotion-" + string(projectID)
+	nodeID := fmt.Sprintf("promote-gate-%s-%s", backlogBatchID, slugifyShort(mem.ID, 24))
 
-	existingNodes, err := e.Store.ListHarnessProductionDAGNodes(ctx, projectID, bid)
+	existingNodes, err := e.Store.ListHarnessProductionDAGNodes(ctx, projectID, backlogBatchID)
 	if err == nil {
 		for _, n := range existingNodes {
 			if n.ID == nodeID || (n.GuildID == store.HarnessGuildPipelineTooling && strings.Contains(n.TaskPrompt, mem.DefectFingerprint)) {
@@ -283,9 +281,19 @@ func (e *ExperienceEngine) ensurePipelineToolingGatePromotionTask(
 		mem.HitCount, mem.GuildID, mem.DefectFingerprint, mem.Symptom, mem.RootCause, mem.GuardrailRule, firstNonEmptyStr(mem.ReproCheck, "N/A"), scope,
 	)
 
+	handoffPayload := map[string]any{
+		"sourceMemoryId":    mem.ID,
+		"sourceGuildId":     mem.GuildID,
+		"defectFingerprint": mem.DefectFingerprint,
+		"hitCount":          mem.HitCount,
+	}
+	if sourceBatchID != "" {
+		handoffPayload["sourceBatchId"] = sourceBatchID
+	}
+
 	node, err := e.Store.UpsertHarnessProductionDAGNode(ctx, store.UpsertHarnessProductionDAGNodeInput{
 		ID:                nodeID,
-		BatchID:           bid,
+		BatchID:           backlogBatchID,
 		ProjectID:         projectID,
 		PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
 		PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
@@ -294,13 +302,8 @@ func (e *ExperienceEngine) ensurePipelineToolingGatePromotionTask(
 		TaskPrompt:        prompt,
 		AllowedFilesScope: scope,
 		Status:            store.HarnessDAGNodePending,
-		HandoffPayload: map[string]any{
-			"sourceMemoryId":    mem.ID,
-			"sourceGuildId":     mem.GuildID,
-			"defectFingerprint": mem.DefectFingerprint,
-			"hitCount":          mem.HitCount,
-		},
-		SeqOrder: len(existingNodes) + 100,
+		HandoffPayload:    handoffPayload,
+		SeqOrder:          len(existingNodes) + 100,
 	})
 	if err != nil {
 		return store.HarnessProductionDAGNode{}, false, err

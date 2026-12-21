@@ -8,6 +8,11 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
+func isUnityRedTeamProfile(profile string) bool {
+	p := strings.ToLower(strings.TrimSpace(profile))
+	return p == "unity-3d-studio" || strings.Contains(p, "unity")
+}
+
 // BuildHarnessRedTeamPrompt constructs the isolated Phase 5 Black-Box Red-Team
 // Hacker prompt (`RED_TEAM`). To enforce strict black-box information isolation,
 // it injects ONLY `SurfaceManifest.json` controls/endpoints/PoC output directory
@@ -19,6 +24,7 @@ func BuildHarnessRedTeamPrompt(spec LaunchSpec) (prompt, systemPrompt string) {
 	runID := spec.RunID
 	expectedRev := spec.TargetSHA
 	roundNo := 1
+	verificationProfile := ""
 	if rt != nil {
 		if rt.SessionID != "" {
 			sessionID = rt.SessionID
@@ -32,10 +38,16 @@ func BuildHarnessRedTeamPrompt(spec LaunchSpec) (prompt, systemPrompt string) {
 		if rt.RoundNo > 0 {
 			roundNo = rt.RoundNo
 		}
+		verificationProfile = strings.TrimSpace(rt.VerificationProfile)
 		manifest = rt.SurfaceManifest
 	}
 	if manifest == nil {
 		manifest = spec.SurfaceManifest
+	}
+	unityProfile := isUnityRedTeamProfile(verificationProfile)
+	profileLabel := verificationProfile
+	if profileLabel == "" {
+		profileLabel = "generic"
 	}
 
 	systemPrompt = `## Harness Phase 5 Adversarial Black-Box Red-Team Hacker (Isolated Surface)
@@ -46,24 +58,41 @@ You are an independent, adversarial Phase 5 Black-Box Red-Team Hacker.
 - NEVER modify target application source files or project assets.
 - ZERO SPECULATION RULE: Report ONLY reproducible defects/exploits backed by a concrete attackVector, deterministic pocSteps, and observed runtime failure evidence (crash, exception, state/economy desync, security bypass, UI soft-lock, negative/NaN/overflow exploit, or severe FPS/VRAM degradation).`
 
-	toolRule := `1. Read ` + "`SurfaceManifest.json`" + ` using built-in ` + "`read_file`" + ` and probe the live target strictly through your allowlisted black-box observation & playtest probe MCP tools (` + "`playtest-probe`" + ` UI/entity/telemetry inspection, ` + "`cua`" + ` window/screenshot inspection, and ` + "`unity-antigravity-v2`" + ` ` + "`unity_capture_playmode`" +` / ` + "`unity_get_console_logs_live`" + `).
+	var toolRule, attackScopeRule, reproGateRule string
+	if unityProfile {
+		toolRule = `1. Read ` + "`SurfaceManifest.json`" + ` using built-in ` + "`read_file`" + ` and probe the live target strictly through your allowlisted black-box observation & playtest probe MCP tools (` + "`playtest-probe`" + ` UI/entity/telemetry inspection, ` + "`cua`" + ` window/screenshot inspection, and ` + "`unity-antigravity-v2`" + ` ` + "`unity_capture_playmode`" + ` / ` + "`unity_get_console_logs_live`" + `).
    CRITICAL: Do NOT invoke shell commands (` + "`run_command`" + `, PowerShell, bash, compilers, or git) — the sandbox denies shell execution.`
-	if spec.Harness == domain.ReviewerCodex {
-		toolRule = `1. Read ` + "`SurfaceManifest.json`" + ` in your isolated working directory using read-only inspection commands and probe the live target strictly through your allowlisted black-box observation & playtest probe MCP tools (` + "`playtest-probe`" + `, ` + "`cua`" + ` window/screenshot inspection, and ` + "`unity-antigravity-v2`" + ` ` + "`unity_capture_playmode`" + ` / ` + "`unity_get_console_logs_live`" + `).
+		if spec.Harness == domain.ReviewerCodex {
+			toolRule = `1. Read ` + "`SurfaceManifest.json`" + ` in your isolated working directory using read-only inspection commands and probe the live target strictly through your allowlisted black-box observation & playtest probe MCP tools (` + "`playtest-probe`" + `, ` + "`cua`" + ` window/screenshot inspection, and ` + "`unity-antigravity-v2`" + ` ` + "`unity_capture_playmode`" + ` / ` + "`unity_get_console_logs_live`" + `).
    Do NOT modify target source files, escape the isolated directory, or run compilers/build mutators — your sandbox is strictly read-only.`
+		}
+		attackScopeRule = `2. Systematically attack the exposed player controls, UI inputs, state transitions, and endpoints listed in ` + "`SurfaceManifest.json`" + `:
+   - Boundary & malformed input attacks: negative quantities/prices, ` + "`0`" + `, ` + "`Int32.MaxValue`" + `/overflow, ` + "`NaN`" + `/` + "`Infinity`" + `, empty/oversized/injection strings in UI fields and endpoints.
+   - Concurrency & state-machine attacks: rapid double-click / simultaneous purchase-or-loot spam, mid-animation/mid-transition cancel, out-of-order actions, and reconnect/desync races.
+   - Runtime health & visual integrity: inspect live Console errors/exceptions, UI soft-locks/unclickable overlays, ` + "`1920x1080`" + ` screenshots, and FPS/VRAM telemetry spikes.`
+		reproGateRule = `3. Reproducibility Gate: Re-verify every candidate exploit before reporting. Discard theoretical guesses that you did not reproduce against the exposed surface. Save or reference concrete PoC screenshots/telemetry under ` + "`pocOutputDir`" + ` when applicable.`
+	} else {
+		toolRule = `1. Read ` + "`SurfaceManifest.json`" + ` using built-in ` + "`read_file`" + ` and probe the live target through your allowlisted black-box observation MCP tools (` + "`cua`" + ` window/screenshot inspection and ` + "`playtest-probe`" + ` when available).
+   CRITICAL: Do NOT invoke shell commands (` + "`run_command`" + `, PowerShell, bash, compilers, or git) — the sandbox denies shell execution.`
+		if spec.Harness == domain.ReviewerCodex {
+			toolRule = fmt.Sprintf(`1. Read `+"`SurfaceManifest.json`"+` in your isolated working directory using read-only inspection commands. For this non-Unity profile (`+"`%s`"+`), you may execute read-only loopback black-box HTTP probes (`+"`curl`"+` or PowerShell `+"`Invoke-WebRequest`"+` / `+"`Invoke-RestMethod`"+` strictly targeting `+"`127.0.0.1`"+` or `+"`localhost`"+` URLs/ports declared in `+"`SurfaceManifest.json`"+`), in addition to any allowlisted black-box MCP observation tools (`+"`cua`"+` / `+"`playtest-probe`"+`) if available.
+   STRICT READ-ONLY SANDBOX BOUNDARIES: NEVER read repository source code, docs, Quality Contracts, or any files outside your isolated working directory; NEVER edit or create project files; NEVER run compilers, test runners, `+"`git`"+`, or `+"`gh`"+`; and NEVER send network requests to any non-loopback host.`, profileLabel)
+		}
+		attackScopeRule = `2. Systematically attack the exposed loopback HTTP endpoints, ports, UI inputs, and controls listed in ` + "`SurfaceManifest.json`" + `:
+   - Boundary & malformed input attacks: invalid HTTP methods, unexpected paths/traversal segments, malformed/oversized JSON bodies, negative/zero/overflow numbers, ` + "`NaN`" + `/` + "`Infinity`" + `, empty/null/injection strings, and missing/invalid headers.
+   - Concurrency & state-machine attacks: rapid bursts / parallel loopback requests, out-of-order transitions, replay/idempotency races, and error-handling resilience (checking for 500s, panics, crashes, or sensitive leaks).
+   - Runtime health & contract behavior: verify endpoints stay responsive after adversarial probes and inspect status codes, headers, and response payloads.`
+		reproGateRule = `3. Reproducibility Gate: Re-verify every candidate exploit before reporting. Discard theoretical guesses that you did not reproduce against the exposed surface. Inside ` + "`--sandbox read-only`" + `, if writing files to ` + "`pocOutputDir`" + ` is disallowed by the sandbox, record the exact probe commands, HTTP status codes, and response snippets inline in ` + "`summary`" + ` / ` + "`findings[].description`" + ` / ` + "`pocSteps`" + ` and leave ` + "`pocArtifactPath`" + ` empty (always leave ` + "`pocArtifactPath`" + ` empty on a clean ` + "`REDTEAM_PASS`" + `).`
 	}
 
 	manifestBlock := formatSurfaceManifestSection(manifest)
 
-	prompt = fmt.Sprintf(`Execute Phase 5 Adversarial Black-Box Red-Team testing for target session %[1]s (runId=%[2]s, round=%[3]d, targetRevision=%[4]s).
-%[5]s
-Adversarial Black-Box Protocol:
+	prompt = fmt.Sprintf(`Execute Phase 5 Adversarial Black-Box Red-Team testing for target session %[1]s (runId=%[2]s, round=%[3]d, targetRevision=%[4]s, verificationProfile=%[5]s).
 %[6]s
-2. Systematically attack the exposed player controls, UI inputs, state transitions, and endpoints listed in `+"`SurfaceManifest.json`"+`:
-   - Boundary & malformed input attacks: negative quantities/prices, `+"`0`"+`, `+"`Int32.MaxValue`"+`/overflow, `+"`NaN`"+`/`+"`Infinity`"+`, empty/oversized/injection strings in UI fields and endpoints.
-   - Concurrency & state-machine attacks: rapid double-click / simultaneous purchase-or-loot spam, mid-animation/mid-transition cancel, out-of-order actions, and reconnect/desync races.
-   - Runtime health & visual integrity: inspect live Console errors/exceptions, UI soft-locks/unclickable overlays, `+"`1920x1080`"+` screenshots, and FPS/VRAM telemetry spikes.
-3. Reproducibility Gate: Re-verify every candidate exploit before reporting. Discard theoretical guesses that you did not reproduce against the exposed surface. Save or reference concrete PoC screenshots/telemetry under `+"`pocOutputDir`"+` when applicable.
+Adversarial Black-Box Protocol:
+%[7]s
+%[8]s
+%[9]s
 4. End your response with a single `+"`json`"+` code block:
    - If the target withstands all black-box attacks with zero reproducible exploits or critical runtime failures:
 `+"```json"+`
@@ -82,16 +111,20 @@ Adversarial Black-Box Protocol:
     {
       "id": "RT-1",
       "guildId": "<target guild if identifiable, e.g. guild.gameplay_ui or guild.netcode_backend>",
-      "severity": "critical",
-      "tier": "TIER_C",
-      "message": "<short exploit or failure title>",
+      "severity": "CRITICAL",
+      "surface": "<affected endpoint, UI screen, or player control surface>",
+      "title": "<short reproducible exploit or failure title>",
+      "description": "<observed runtime error, console stack trace, or state/economy desync details>",
+      "suggestion": "<optional 3-layer remediation hint>",
       "attackVector": "<exact exposed control, UI input, race condition, or endpoint vector attacked>",
       "pocSteps": [
         "1. <exact deterministic step 1>",
         "2. <exact deterministic step 2>",
         "3. <observed exploit/exception/desync vs expected safe behavior>"
       ],
-      "evidence": "<observed runtime error, console stack trace, state corruption, and PoC screenshot/artifact path + sha256>"
+      "pocArtifactPath": "<optional path to PoC screenshot/log saved under pocOutputDir>",
+      "pocSha256": "<optional lowercase hex sha256 of pocArtifactPath>",
+      "reproducible": true
     }
   ]
 }
@@ -100,8 +133,11 @@ Adversarial Black-Box Protocol:
 		runID,
 		roundNo,
 		expectedRev,
+		profileLabel,
 		manifestBlock,
 		toolRule,
+		attackScopeRule,
+		reproGateRule,
 	)
 	return prompt, systemPrompt
 }

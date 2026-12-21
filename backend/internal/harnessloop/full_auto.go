@@ -191,6 +191,7 @@ func (m *FullAutoManager) selectBatchItems(ctx context.Context, pid domain.Proje
 	var regularItems []store.CreateHarnessFullAutoItemInput
 	var integrationItem *store.CreateHarnessFullAutoItemInput
 	queued := make(map[domain.SessionID]struct{}, len(selected))
+	_, diffOpts := m.projectDiffScopeOptions(ctx, pid)
 
 	for _, g := range grants {
 		if _, included := selected[g.SessionID]; len(selected) > 0 && !included && g.SessionID != integrationID {
@@ -245,7 +246,7 @@ func (m *FullAutoManager) selectBatchItems(ctx context.Context, pid domain.Proje
 				prior.HandoffRevision != "" &&
 				prior.HandoffRevision == revSnap.State.CurrentRevision &&
 				worktreeQueueKey(prior.WorktreePath) == worktreeQueueKey(wt) {
-				if _, err := EnforceTreeDiffScope(ctx, wt, g.BaseRevision, prior.HandoffRevision, g.Scope); err != nil {
+				if _, err := EnforceTreeDiffScopeWithOptions(ctx, wt, g.BaseRevision, prior.HandoffRevision, g.Scope, diffOpts); err != nil {
 					return nil, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
 				}
 				item.HandoffRevision = prior.HandoffRevision
@@ -254,7 +255,7 @@ func (m *FullAutoManager) selectBatchItems(ctx context.Context, pid domain.Proje
 		} else if reuseReady && revSnap.State.ActiveRunID == "" {
 			revision := revSnap.State.CurrentRevision
 			if revision != "" && !strings.HasPrefix(revision, "snap:") {
-				if _, err := EnforceTreeDiffScope(ctx, wt, g.BaseRevision, revision, g.Scope); err != nil {
+				if _, err := EnforceTreeDiffScopeWithOptions(ctx, wt, g.BaseRevision, revision, g.Scope, diffOpts); err != nil {
 					return nil, fmt.Errorf("%w: cannot reuse approved source %s: %v", store.ErrFullAutoNoEligibleTasks, g.SessionID, err)
 				}
 				item.HandoffRevision = revision
@@ -429,6 +430,7 @@ func (m *FullAutoManager) RecoverOnStartup(ctx context.Context) error {
 			}
 		}
 
+		_, startupDiffOpts := m.projectDiffScopeOptions(ctx, snap.Run.ProjectID)
 		for i, item := range snap.Items {
 			if item.IsIntegration || item.Status != store.FullAutoItemDone {
 				continue
@@ -446,7 +448,7 @@ func (m *FullAutoManager) RecoverOnStartup(ctx context.Context) error {
 				continue
 			}
 			if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass && item.HandoffRevision != "" && !m.laterItemTouchedWorktree(ctx, snap.Items[i+1:], item.WorktreePath) {
-				actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, item.WorktreePath, item.HandoffRevision)
+				actualRev, drifted, revErr := VerifyWorktreeRevisionWithOptions(ctx, item.WorktreePath, item.HandoffRevision, startupDiffOpts.IgnoreGlobs)
 				if revErr != nil {
 					reason := FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Cannot verify worktree on startup recovery: %v", revErr), "Restore valid git worktree and re-run QA", BlockerActorOwner)
 					_, _ = m.Store.MarkNeedsYou(ctx, item.SessionID, reason, nil)
@@ -499,13 +501,42 @@ func (m *FullAutoManager) launchBatch(ctx context.Context, snap store.HarnessFul
 	m.launchBatchWithOptions(ctx, snap, scoped, false)
 }
 
-func (m *FullAutoManager) isQuarantineEnabledForProject(ctx context.Context, projectID domain.ProjectID, explicit bool) (bool, store.HarnessProjectPolicy) {
+func (m *FullAutoManager) projectDiffScopeOptions(ctx context.Context, projectID domain.ProjectID) (store.HarnessProjectPolicy, DiffScopeOptions) {
 	pol := store.DefaultHarnessProjectPolicy(projectID)
-	if studioSt, ok := m.Store.(StudioReviewStore); ok && strings.TrimSpace(string(projectID)) != "" {
-		if loaded, err := studioSt.GetHarnessProjectPolicy(ctx, projectID); err == nil {
-			pol = loaded
+	if m != nil && m.Store != nil && strings.TrimSpace(string(projectID)) != "" {
+		if studioSt, ok := m.Store.(StudioReviewStore); ok {
+			if loaded, err := studioSt.GetHarnessProjectPolicy(ctx, projectID); err == nil {
+				pol = loaded
+			}
 		}
 	}
+	ignoreGlobs := ensureInPlaceLeaseIgnoreGlobs(pol.WorkspaceMode, pol.IgnoreGlobs)
+	return pol, DiffScopeOptions{
+		IgnoreGlobs:         ignoreGlobs,
+		AutoPairSidecarExts: pol.AutoPairSidecarExts,
+	}
+}
+
+func (m *FullAutoManager) sessionDiffScopeOptions(ctx context.Context, sessionID domain.SessionID) (store.HarnessProjectPolicy, DiffScopeOptions) {
+	var pid domain.ProjectID
+	if m != nil && m.Store != nil && strings.TrimSpace(string(sessionID)) != "" {
+		if sess, found, err := m.Store.GetSession(ctx, sessionID); err == nil && found {
+			pid = sess.ProjectID
+		}
+	}
+	return m.projectDiffScopeOptions(ctx, pid)
+}
+
+func nonSnapRevision(rev string) string {
+	trimmed := strings.TrimSpace(rev)
+	if trimmed == "" || strings.HasPrefix(trimmed, "snap:") {
+		return ""
+	}
+	return trimmed
+}
+
+func (m *FullAutoManager) isQuarantineEnabledForProject(ctx context.Context, projectID domain.ProjectID, explicit bool) (bool, store.HarnessProjectPolicy) {
+	pol, _ := m.projectDiffScopeOptions(ctx, projectID)
 	if explicit || m.QuarantineOnStuck || strings.EqualFold(strings.TrimSpace(pol.AutonomyMode), store.HarnessAutonomyZeroTouchDevLease) {
 		return true, pol
 	}
@@ -523,6 +554,7 @@ func (m *FullAutoManager) quarantineStuckFullAutoItem(
 	projectID domain.ProjectID,
 	item store.HarnessFullAutoItem,
 	handoffRev string,
+	preTaskTreeSHA string,
 	policy store.HarnessProjectPolicy,
 	resSnap store.HarnessReviewSnapshot,
 	runErr error,
@@ -543,8 +575,32 @@ func (m *FullAutoManager) quarantineStuckFullAutoItem(
 		}
 	}
 
+	isInPlace := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), store.HarnessWorkspaceModeInPlaceBranchLease)
+	effectiveIgnoreGlobs := ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
+
+	realBaseTreeSHA := strings.TrimSpace(preTaskTreeSHA)
+	if realBaseTreeSHA == "" && isInPlace {
+		if leaseSt, ok := m.Store.(interface {
+			ListHarnessResourceLeases(ctx context.Context, projectID domain.ProjectID) ([]store.HarnessResourceLease, error)
+		}); ok {
+			if leases, lErr := leaseSt.ListHarnessResourceLeases(cleanCtx, projectID); lErr == nil {
+				for _, l := range leases {
+					if l.HolderSessionID == item.SessionID && strings.TrimSpace(l.PreLeaseTreeSHA) != "" {
+						realBaseTreeSHA = strings.TrimSpace(l.PreLeaseTreeSHA)
+						break
+					}
+				}
+			}
+		}
+	}
+
 	allowedScope := firstNonEmpty(grant.Scope, dagNode.AllowedFilesScope)
-	baseRev := firstNonEmpty(handoffRev, grant.BaseRevision, "HEAD")
+	var baseRev string
+	if isInPlace {
+		baseRev = firstNonEmpty(realBaseTreeSHA, nonSnapRevision(dagNode.CheckpointRevision), nonSnapRevision(handoffRev), nonSnapRevision(grant.BaseRevision), "HEAD")
+	} else {
+		baseRev = firstNonEmpty(nonSnapRevision(handoffRev), nonSnapRevision(grant.BaseRevision), realBaseTreeSHA, "HEAD")
+	}
 	guildID := firstNonEmpty(dagNode.GuildID, grant.GuildID)
 
 	rbReq := NodeRollbackRequest{
@@ -557,7 +613,7 @@ func (m *FullAutoManager) quarantineStuckFullAutoItem(
 		AllowedFilesScope:   allowedScope,
 		BaseRevision:        baseRev,
 		ProtectedBranches:   policy.ProtectedBranches,
-		IgnoreGlobs:         policy.IgnoreGlobs,
+		IgnoreGlobs:         effectiveIgnoreGlobs,
 		AutoPairSidecarExts: policy.AutoPairSidecarExts,
 		Reason:              rawReason,
 	}
@@ -571,17 +627,34 @@ func (m *FullAutoManager) quarantineStuckFullAutoItem(
 		}
 	}
 
-	markSessionReviewQuarantined(cleanCtx, m.Store, item.SessionID, item.WorktreePath, guildID, rawReason, policy.IgnoreGlobs)
+	if isInPlace && baseRev != "" && baseRev != "HEAD" && grant.SessionID != "" {
+		if strings.TrimSpace(grant.BaseRevision) == "" || strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") {
+			_ = m.Store.UpdateHarnessGrantBaseRevision(cleanCtx, item.SessionID, baseRev)
+		}
+	}
+
+	markSessionReviewQuarantined(cleanCtx, m.Store, item.SessionID, item.WorktreePath, guildID, rawReason, effectiveIgnoreGlobs)
 
 	if hasDAGNode {
 		if studioSt, ok := m.Store.(StudioReviewStore); ok {
 			emptyHandoff := ""
-			_, _ = studioSt.UpdateHarnessProductionDAGNodeState(cleanCtx, store.UpdateHarnessProductionDAGNodeStateInput{
+			updIn := store.UpdateHarnessProductionDAGNodeStateInput{
 				NodeID:          dagNode.ID,
 				Status:          StudioDAGNodeStatusQuarantined,
 				HandoffRevision: &emptyHandoff,
 				BlockReason:     &rawReason,
-			})
+			}
+			if isInPlace && baseRev != "" && baseRev != "HEAD" {
+				persistedBase := baseRev
+				updIn.CheckpointRevision = &persistedBase
+				payload := make(map[string]any, len(dagNode.HandoffPayload)+1)
+				for k, v := range dagNode.HandoffPayload {
+					payload[k] = v
+				}
+				payload["baseTreeSha"] = persistedBase
+				updIn.HandoffPayload = payload
+			}
+			_, _ = studioSt.UpdateHarnessProductionDAGNodeState(cleanCtx, updIn)
 		}
 		if dagSt, ok := m.Store.(StudioDAGStore); ok {
 			_, _ = PropagateQuarantineToDownstreamDAGNodes(cleanCtx, dagSt, projectID, dagNode.BatchID, dagNode.ID)
@@ -668,6 +741,7 @@ func (m *FullAutoManager) launchBatchWithOptions(ctx context.Context, snap store
 		var integrationItem *store.HarnessFullAutoItem
 
 		quarantineEnabled, projectPolicy := m.isQuarantineEnabledForProject(ctx, run.ProjectID, explicitQuarantine)
+		_, projectDiffOpts := m.projectDiffScopeOptions(ctx, run.ProjectID)
 
 		for !shouldStop() {
 			byWorktree := map[string][]store.HarnessFullAutoItem{}
@@ -759,6 +833,12 @@ func (m *FullAutoManager) launchBatchWithOptions(ctx context.Context, snap store
 								return
 							}
 						}
+						var preTaskTreeSHA string
+						if strings.TrimSpace(item.WorktreePath) != "" {
+							if preSnap, snapErr := captureWorktreeSnapshotWithOptions(ctx, item.WorktreePath, projectDiffOpts.IgnoreGlobs); snapErr == nil && preSnap.TreeSHA != "" {
+								preTaskTreeSHA = preSnap.TreeSHA
+							}
+						}
 						resSnap, err := m.runScheduledReview(ctx, run.ID, stopCh, false, TriggerReviewInput{
 							SessionID:          item.SessionID,
 							WorktreePath:       item.WorktreePath,
@@ -789,7 +869,7 @@ func (m *FullAutoManager) launchBatchWithOptions(ctx context.Context, snap store
 							continue
 						}
 						if quarantineEnabled && isQuarantinableNodeFailure(ctx, err) {
-							if quarantined, _ := m.quarantineStuckFullAutoItem(ctx, run.ID, run.ProjectID, item, handoffRev, projectPolicy, resSnap, err); quarantined {
+							if quarantined, _ := m.quarantineStuckFullAutoItem(ctx, run.ID, run.ProjectID, item, handoffRev, preTaskTreeSHA, projectPolicy, resSnap, err); quarantined {
 								continue
 							}
 						}
@@ -849,7 +929,7 @@ func (m *FullAutoManager) launchBatchWithOptions(ctx context.Context, snap store
 					_, _ = m.Store.PauseFullAutoItem(ctx, run.ID, integrationItem.SessionID, resSnap.State.ActiveStage)
 				} else if err == nil && resSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
 					expectedRev := strings.TrimSpace(resSnap.State.CurrentRevision)
-					actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, integrationItem.WorktreePath, expectedRev)
+					actualRev, drifted, revErr := VerifyWorktreeRevisionWithOptions(ctx, integrationItem.WorktreePath, expectedRev, projectDiffOpts.IgnoreGlobs)
 					switch {
 					case expectedRev == "":
 						reason := FormatStructuredBlocker(BlockerStepMerge, "integration QA_PASS missing verified currentRevision", "Re-run integration QA on a valid worktree revision", BlockerActorOwner)
@@ -1059,7 +1139,9 @@ func (m *FullAutoManager) verifyAndCheckpointHandoffWithOptions(ctx context.Cont
 		return "", errors.New(reason)
 	}
 
-	wtSnap, snapErr := captureWorktreeSnapshot(ctx, trimmedPath)
+	_, diffOpts := m.sessionDiffScopeOptions(ctx, sessionID)
+
+	wtSnap, snapErr := captureWorktreeSnapshotWithOptions(ctx, trimmedPath, diffOpts.IgnoreGlobs)
 	if snapErr != nil {
 		reason := FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("cannot verify worktree before handoff: %v", snapErr), "Restore valid git worktree and re-run", BlockerActorOwner)
 		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
@@ -1087,7 +1169,7 @@ func (m *FullAutoManager) verifyAndCheckpointHandoffWithOptions(ctx context.Cont
 	}
 
 	if grant, gErr := m.Store.GetHarnessGrant(ctx, sessionID); gErr == nil && strings.TrimSpace(grant.Scope) != "" {
-		diffRes, diffErr := EnforceTreeDiffScope(ctx, trimmedPath, grant.BaseRevision, wtSnap.TreeSHA, grant.Scope)
+		diffRes, diffErr := EnforceTreeDiffScopeWithOptions(ctx, trimmedPath, grant.BaseRevision, wtSnap.TreeSHA, grant.Scope, diffOpts)
 		if errors.Is(diffErr, ErrScopeViolation) {
 			reason := FormatStructuredBlocker(BlockerStepGrant, diffErr.Error(), "Revert out-of-scope files or expand Grant AllowedFiles scope and resume", BlockerActorOwner)
 			_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, diffRes.ViolatingFiles)
@@ -1105,7 +1187,7 @@ func (m *FullAutoManager) verifyAndCheckpointHandoffWithOptions(ctx context.Cont
 		committedRev, hErr := commitVerifiedSnapshotTree(ctx, trimmedPath, sessionID, wtSnap, m.handoffHooks)
 		if hErr != nil {
 			if errors.Is(hErr, errHandoffHeadMoved) {
-				actualRev, _, revErr := ComputeWorktreeRevision(ctx, trimmedPath)
+				actualRev, _, revErr := ComputeWorktreeRevisionWithOptions(ctx, trimmedPath, diffOpts.IgnoreGlobs)
 				if revErr != nil {
 					actualRev = wtSnap.Revision
 				}
@@ -1127,7 +1209,7 @@ func (m *FullAutoManager) verifyAndCheckpointHandoffWithOptions(ctx context.Cont
 		return "", errors.New("checkpoint worktree handoff produced empty commit revision")
 	}
 
-	postRev, dirty, postErr := ComputeWorktreeRevision(ctx, trimmedPath)
+	postRev, dirty, postErr := ComputeWorktreeRevisionWithOptions(ctx, trimmedPath, diffOpts.IgnoreGlobs)
 	if postErr != nil {
 		reason := FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("cannot verify worktree after handoff commit: %v", postErr), "Restore valid git worktree and resume", BlockerActorOwner)
 		_, _ = m.Store.MarkNeedsYou(ctx, sessionID, reason, nil)
@@ -1150,7 +1232,7 @@ func (m *FullAutoManager) verifyAndCheckpointHandoffWithOptions(ctx context.Cont
 	if aErr == nil && afterSnap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
 		return "", errors.New(firstNonEmpty(afterSnap.State.StaleReason, afterSnap.State.NeedsYouReason, afterSnap.State.ReviewStatus))
 	}
-	postRev2, dirty2, postErr2 := ComputeWorktreeRevision(ctx, trimmedPath)
+	postRev2, dirty2, postErr2 := ComputeWorktreeRevisionWithOptions(ctx, trimmedPath, diffOpts.IgnoreGlobs)
 	if postErr2 != nil || dirty2 || postRev2 != curRev {
 		reason := "worktree modified after checkpoint handoff"
 		_, _ = m.Store.MarkStale(ctx, sessionID, postRev2, reason)
@@ -1198,7 +1280,8 @@ func (m *FullAutoManager) verifyPredecessorBeforeNextTask(ctx context.Context, b
 	if nErr == nil && (nextSnap.State.InitialExecDone || nextSnap.State.ReviewStatus != "" || len(nextSnap.Rounds) > 0) {
 		return true
 	}
-	actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, worktreePath, handoffRev)
+	_, diffOpts := m.sessionDiffScopeOptions(ctx, nextSessionID)
+	actualRev, drifted, revErr := VerifyWorktreeRevisionWithOptions(ctx, worktreePath, handoffRev, diffOpts.IgnoreGlobs)
 	if revErr != nil {
 		reason := fmt.Sprintf("cannot verify predecessor worktree before next task: %v", revErr)
 		if prevSessionID != "" {
@@ -1227,6 +1310,7 @@ func (m *FullAutoManager) verifyReadyItemsBeforeIntegration(ctx context.Context,
 	var wtOrder []string
 
 	quarantineEnabled, _ := m.isQuarantineEnabledForProject(ctx, projectID, false)
+	_, diffOpts := m.projectDiffScopeOptions(ctx, projectID)
 	for _, it := range items {
 		if it.IsIntegration {
 			continue
@@ -1277,7 +1361,7 @@ func (m *FullAutoManager) verifyReadyItemsBeforeIntegration(ctx context.Context,
 			readyWorktrees = append(readyWorktrees, lastIt.WorktreePath)
 			continue
 		}
-		actualRev, drifted, revErr := VerifyWorktreeRevision(ctx, lastIt.WorktreePath, lastIt.HandoffRevision)
+		actualRev, drifted, revErr := VerifyWorktreeRevisionWithOptions(ctx, lastIt.WorktreePath, lastIt.HandoffRevision, diffOpts.IgnoreGlobs)
 		if revErr != nil {
 			reason := FormatStructuredBlocker(BlockerStepMerge, fmt.Sprintf("cannot verify worktree before integration: %v", revErr), "Restore source worktree and re-run integration", BlockerActorOwner)
 			_, _ = m.Store.MarkNeedsYou(ctx, lastIt.SessionID, reason, nil)

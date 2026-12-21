@@ -57,7 +57,7 @@ export function HarnessStudioContractSection({
 			const exact = list.find((c) => c.id === normalizedTarget);
 			if (exact) return exact;
 		}
-		return list.find((c) => c.rootSessionId === sessionId) ?? list[0] ?? null;
+		return list.find((c) => c.rootSessionId === sessionId) ?? null;
 	}, [contractsQuery.data, sessionId, targetContractId]);
 
 	if (!activeContract || activeContract.acceptanceCriteria.length === 0) {

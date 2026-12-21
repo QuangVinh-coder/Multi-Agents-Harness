@@ -85,6 +85,12 @@ func TestExperienceEngine_DistillsMarkdownCardAndPromotesToPipelineToolingAtHitC
 	require.Len(t, res2.PromotedDAGNodes, 1)
 	require.Equal(t, store.HarnessGuildPipelineTooling, res2.PromotedDAGNodes[0].GuildID)
 	require.Equal(t, store.HarnessDAGPhaseNoSpecialistExec, res2.PromotedDAGNodes[0].PhaseNo)
+	expectedBacklogBatchID := "experience-promotion-" + string(pid)
+	require.Equal(t, expectedBacklogBatchID, res2.PromotedDAGNodes[0].BatchID, "M1: promoted node must go into separate backlog batch so completed batch never regresses to Phase 3")
+	require.Equal(t, "batch-studio-1", res2.PromotedDAGNodes[0].HandoffPayload["sourceBatchId"])
+	origBatchNodes, err := st.ListHarnessProductionDAGNodes(ctx, pid, "batch-studio-1")
+	require.NoError(t, err)
+	require.Empty(t, origBatchNodes, "original completed batch must remain untouched")
 
 	// Updated markdown card reflects PROMOTED status and hits=2.
 	cardBytes2, err := os.ReadFile(cardPath)

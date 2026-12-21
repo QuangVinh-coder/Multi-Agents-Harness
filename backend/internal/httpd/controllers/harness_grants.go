@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -77,6 +78,20 @@ func (c *HarnessGrantsController) get(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusOK, g)
 }
 
+type harnessGrantUpsertWire struct {
+	Scope             string  `json:"scope"`
+	Role              string  `json:"role"`
+	Model             string  `json:"model"`
+	OwnerOLID         string  `json:"ownerOlId"`
+	Phase             string  `json:"phase"`
+	GuildID           *string `json:"guildId"`
+	ClearGuildID      bool    `json:"clearGuildId"`
+	DAGNodeID         string  `json:"dagNodeId"`
+	QualityContractID string  `json:"qualityContractId"`
+	WorkspaceMode     string  `json:"workspaceMode"`
+	AutonomyLeaseID   string  `json:"autonomyLeaseId"`
+}
+
 func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request) {
 	if c.Svc == nil {
 		apispec.NotImplemented(w, r, http.MethodPut, "/api/v1/sessions/{sessionId}/harness-grant")
@@ -86,10 +101,18 @@ func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request)
 		writeFromAgent(w, r)
 		return
 	}
-	var in HarnessGrantUpsertRequest
+	var in harnessGrantUpsertWire
 	if err := decodeJSON(r, &in); err != nil {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
+	}
+	guildID := ""
+	clearGuildID := in.ClearGuildID
+	if in.GuildID != nil {
+		guildID = strings.TrimSpace(*in.GuildID)
+		if guildID == "" {
+			clearGuildID = true
+		}
 	}
 	g, err := c.Svc.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
 		SessionID:         sessionID(r),
@@ -98,7 +121,8 @@ func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request)
 		Model:             in.Model,
 		OwnerOLID:         in.OwnerOLID,
 		Phase:             in.Phase,
-		GuildID:           in.GuildID,
+		GuildID:           guildID,
+		ClearGuildID:      clearGuildID,
 		DAGNodeID:         in.DAGNodeID,
 		QualityContractID: in.QualityContractID,
 		WorkspaceMode:     in.WorkspaceMode,

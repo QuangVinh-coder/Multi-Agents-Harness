@@ -262,6 +262,16 @@ func TestHarnessAutoFixFreshSessionFn_FallbackSwitchFourPolarIndependenceAndClea
 		}
 	}
 
+	// C7: Verify Grant LockedRoleConfigs["EXECUTOR"] was synchronized in SQLite after cross-provider switch!
+	reloadedGrant, reloadErr := store.GetHarnessGrant(ctx, sessRec.ID)
+	if reloadErr != nil {
+		t.Fatalf("reload grant after CTO switch: %v", reloadErr)
+	}
+	lockedAfterSwitch, okLocked := reloadedGrant.LockedRoleConfig("EXECUTOR")
+	if !okLocked || lockedAfterSwitch.Provider != "claude-code" || lockedAfterSwitch.Model != "claude-opus-4-6" {
+		t.Fatalf("C7 regression: locked EXECUTOR config not synced in SQLite after CTO cross-provider switch: %+v", lockedAfterSwitch)
+	}
+
 	// Verify resolveExecutorRoleTarget honors authorized fallback target without reverting to locked primary model.
 	resolved := resolveExecutorRoleTarget(ctx, store, sessRec.ID, grant, true, "claude-code", "claude-opus-4-6", "high")
 	if resolved.provider != "claude-code" || resolved.model != "claude-opus-4-6" {

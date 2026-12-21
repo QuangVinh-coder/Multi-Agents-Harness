@@ -452,6 +452,12 @@ func TestBuildHarnessRedTeamPromptEnforcesBlackBoxIsolation(t *testing.T) {
 		"MerchantQuantityField",
 		"PoC_Artifacts/round-2",
 		`"status": "REDTEAM_FAIL"`,
+		`"title"`,
+		`"description"`,
+		`"pocArtifactPath"`,
+		`"pocSha256"`,
+		`"surface"`,
+		`"reproducible"`,
 		`"attackVector"`,
 		`"pocSteps"`,
 		"using read-only inspection commands",
@@ -467,5 +473,112 @@ func TestBuildHarnessRedTeamPromptEnforcesBlackBoxIsolation(t *testing.T) {
 	}
 	if !strings.Contains(system, "INFORMATION ISOLATION") {
 		t.Errorf("RedTeam system prompt missing INFORMATION ISOLATION:\n%s", system)
+	}
+}
+
+func TestBuildHarnessRedTeamPromptProfileAwareToolRules(t *testing.T) {
+	baseManifest := &SurfaceManifestSpec{
+		ManifestPath: "SurfaceManifest.json",
+		Endpoints:    []string{"http://127.0.0.1:19877/health", "http://127.0.0.1:19877/status"},
+		Ports:        []int{19877},
+		PoCOutputDir: "PoC_Artifacts/round-1",
+	}
+
+	t.Run("unity-3d-studio enforces strict Unity MCP-only rules even on Codex", func(t *testing.T) {
+		prompt, _ := reviewTexts(LaunchSpec{
+			Harness:      domain.ReviewerCodex,
+			WorkerID:     "sess-rt-unity",
+			RunID:        "run-rt-unity",
+			TargetSHA:    "rev-unity",
+			ReviewerRole: ReviewerRoleRedTeam,
+			HarnessRedTeam: &HarnessRedTeamSpec{
+				SessionID:           "sess-rt-unity",
+				RunID:               "run-rt-unity",
+				RoundNo:             1,
+				VerificationProfile: "unity-3d-studio",
+				ExpectedRevision:    "rev-unity",
+				SurfaceManifest:     baseManifest,
+			},
+		})
+		for _, want := range []string{
+			"verificationProfile=unity-3d-studio",
+			"unity-antigravity-v2",
+			"unity_capture_playmode",
+			"1920x1080",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("unity-3d-studio RedTeam prompt missing %q:\n%s", want, prompt)
+			}
+		}
+		for _, forbidden := range []string{"Invoke-WebRequest", "curl"} {
+			if strings.Contains(prompt, forbidden) {
+				t.Errorf("unity-3d-studio RedTeam prompt must not allow shell HTTP tool %q:\n%s", forbidden, prompt)
+			}
+		}
+	})
+
+	for _, profile := range []string{"go-daemon", "web-app", "web", "generic"} {
+		t.Run("Codex "+profile+" allows loopback HTTP black-box probes with strict read-only boundaries", func(t *testing.T) {
+			prompt, _ := reviewTexts(LaunchSpec{
+				Harness:      domain.ReviewerCodex,
+				WorkerID:     domain.SessionID("sess-rt-" + profile),
+				RunID:        "run-rt-" + profile,
+				TargetSHA:    "rev-1",
+				ReviewerRole: ReviewerRoleRedTeam,
+				HarnessRedTeam: &HarnessRedTeamSpec{
+					SessionID:           domain.SessionID("sess-rt-" + profile),
+					RunID:               "run-rt-" + profile,
+					RoundNo:             1,
+					VerificationProfile: profile,
+					ExpectedRevision:    "rev-1",
+					SurfaceManifest:     baseManifest,
+				},
+			})
+			for _, want := range []string{
+				"verificationProfile=" + profile,
+				"read-only loopback black-box HTTP probes",
+				"curl",
+				"Invoke-WebRequest",
+				"127.0.0.1",
+				"NEVER read repository source code",
+				"NEVER send network requests to any non-loopback host",
+				"leave `pocArtifactPath` empty",
+			} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("%s Codex RedTeam prompt missing %q:\n%s", profile, want, prompt)
+				}
+			}
+			if strings.Contains(prompt, "unity_capture_playmode") {
+				t.Errorf("%s Codex RedTeam prompt must not require Unity MCP tools:\n%s", profile, prompt)
+			}
+		})
+	}
+
+	for _, harness := range []domain.ReviewerHarness{domain.ReviewerAgy, domain.ReviewerClaudeCode} {
+		t.Run(string(harness)+" non-Unity keeps strict no-shell rule", func(t *testing.T) {
+			prompt, _ := reviewTexts(LaunchSpec{
+				Harness:      harness,
+				WorkerID:     "sess-rt-ro",
+				RunID:        "run-rt-ro",
+				TargetSHA:    "rev-1",
+				ReviewerRole: ReviewerRoleRedTeam,
+				HarnessRedTeam: &HarnessRedTeamSpec{
+					SessionID:           "sess-rt-ro",
+					RunID:               "run-rt-ro",
+					RoundNo:             1,
+					VerificationProfile: "go-daemon",
+					ExpectedRevision:    "rev-1",
+					SurfaceManifest:     baseManifest,
+				},
+			})
+			if !strings.Contains(prompt, "CRITICAL: Do NOT invoke shell commands") {
+				t.Errorf("%s RedTeam prompt must keep strict no-shell rule:\n%s", harness, prompt)
+			}
+			for _, forbidden := range []string{"Invoke-WebRequest", "curl"} {
+				if strings.Contains(prompt, forbidden) {
+					t.Errorf("%s RedTeam prompt must not suggest shell tool %q:\n%s", harness, forbidden, prompt)
+				}
+			}
+		})
 	}
 }

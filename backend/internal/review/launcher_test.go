@@ -2071,7 +2071,7 @@ func TestLauncherSpawnPropagatesReviewerRoleAndFiltersVerificationMCPServers(t *
 		for _, s := range chat.started.MCPServers {
 			names = append(names, s.Name)
 		}
-		want := []string{"unity-antigravity-v2", "playtest-probe", "ao"}
+		want := []string{"unity-antigravity-v2", "playtest-probe"}
 		if strings.Join(names, ",") != strings.Join(want, ",") {
 			t.Fatalf("filtered RedTeam MCPServers = %v, want %v", names, want)
 		}

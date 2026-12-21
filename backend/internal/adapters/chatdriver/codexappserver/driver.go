@@ -446,7 +446,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	// thread/start has no top-level effort field either; carry the durable AO
 	// choice as a config override like thread/resume does, so a fresh thread
 	// does not silently fall back to the provider default.
-	if config := threadConfig(cfg.Effort, cfg.MCPServers); len(config) > 0 {
+	if config := threadConfigForMode(cfg.Effort, cfg.MCPServers, conv.readOnly); len(config) > 0 {
 		params["config"] = config
 	}
 	if cfg.SystemPrompt != "" {
@@ -551,7 +551,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 	// thread/resume has no top-level effort field. Codex exposes persistent
 	// reasoning effort as a config override, so carry the durable AO choice into
 	// the resumed thread instead of silently falling back to the provider default.
-	if config := threadConfig(cfg.Effort, cfg.MCPServers); len(config) > 0 {
+	if config := threadConfigForMode(cfg.Effort, cfg.MCPServers, conv.readOnly); len(config) > 0 {
 		params["config"] = config
 	}
 	// Developer instructions are launch context, not durable conversation
@@ -633,6 +633,10 @@ const aoToolTimeoutSec = 150
 // run_steps batch, which may run the driver's full 60 s before its report and
 // closing read; the daemon allows that call two minutes.
 func threadConfig(effort string, servers []ports.ChatMCPServerConfig) map[string]any {
+	return threadConfigForMode(effort, servers, false)
+}
+
+func threadConfigForMode(effort string, servers []ports.ChatMCPServerConfig, readOnly bool) map[string]any {
 	config := map[string]any{}
 	if effort != "" {
 		config["model_reasoning_effort"] = effort
@@ -644,7 +648,9 @@ func threadConfig(effort string, servers []ports.ChatMCPServerConfig) map[string
 	for _, server := range servers {
 		entry := map[string]any{}
 		if server.Name == "ao" {
-			entry["default_tools_approval_mode"] = "approve"
+			if !readOnly {
+				entry["default_tools_approval_mode"] = "approve"
+			}
 			entry["tool_timeout_sec"] = aoToolTimeoutSec
 		}
 		if server.Type == "http" {
@@ -1064,7 +1070,7 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceProviderConversationID,
 	}
 	// Same overrides as thread/start and thread/resume: without the MCP servers
 	// a fresh fork has no AO tools until a restart resumes it.
-	if config := threadConfig(cfg.Effort, cfg.MCPServers); len(config) > 0 {
+	if config := threadConfigForMode(cfg.Effort, cfg.MCPServers, conv.readOnly); len(config) > 0 {
 		params["config"] = config
 	}
 	if cfg.SystemPrompt != "" {

@@ -269,6 +269,60 @@ func EnforceWorktreeDiffScopeWithOptions(ctx context.Context, worktreePath, base
 	return evaluateDiffScopeWithOptions(base, changed, scope, opts)
 }
 
+// CaptureWorktreeTreeSHAWithOptions captures the canonical worktree revision and git tree SHA
+// while excluding ignoreGlobs, allowing accurate tree-to-tree diff scoping on dirty in-place dev branches.
+func CaptureWorktreeTreeSHAWithOptions(ctx context.Context, worktreePath string, ignoreGlobs []string) (rev string, treeSHA string, err error) {
+	snap, err := captureWorktreeSnapshotWithOptions(ctx, worktreePath, ignoreGlobs)
+	if err != nil {
+		return "", "", err
+	}
+	return snap.Revision, snap.TreeSHA, nil
+}
+
+// ListWorktreeChangedFilesAgainstTreeWithOptions returns all non-ignored files changed between
+// baseTreeSHA (a 40-char git tree or commit SHA) and the current worktree snapshot.
+func ListWorktreeChangedFilesAgainstTreeWithOptions(ctx context.Context, worktreePath, baseTreeSHA string, ignoreGlobs []string) ([]string, error) {
+	base := strings.TrimSpace(baseTreeSHA)
+	if base == "" || strings.HasPrefix(base, "snap:") {
+		return ListWorktreeChangedFilesWithOptions(ctx, worktreePath, base, ignoreGlobs)
+	}
+	curSnap, err := captureWorktreeSnapshotWithOptions(ctx, worktreePath, ignoreGlobs)
+	if err != nil {
+		return nil, err
+	}
+	diffOut, err := runGitCommand(ctx, worktreePath, "diff-tree", "-r", "-M", "--name-status", "-z", base, curSnap.TreeSHA)
+	if err != nil {
+		return nil, fmt.Errorf("git diff-tree %s %s: %w", base, curSnap.TreeSHA, err)
+	}
+	seen := make(map[string]struct{})
+	for _, p := range parseNameStatusZ(diffOut) {
+		norm := normalizeRepoPath(p)
+		if norm != "" && !MatchesAnyIgnoreGlob(norm, ignoreGlobs) {
+			seen[norm] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// EnforceWorktreeScopeAgainstTreeWithOptions compares the current worktree snapshot against baseTreeSHA
+// (avoiding fallback to HEAD when a dirty in-place branch already has prior guilds' uncommitted edits).
+func EnforceWorktreeScopeAgainstTreeWithOptions(ctx context.Context, worktreePath, baseTreeSHA, scope string, opts DiffScopeOptions) (DiffScopeResult, error) {
+	base := strings.TrimSpace(baseTreeSHA)
+	if base == "" || strings.HasPrefix(base, "snap:") {
+		return EnforceWorktreeDiffScopeWithOptions(ctx, worktreePath, base, scope, opts)
+	}
+	curSnap, err := captureWorktreeSnapshotWithOptions(ctx, worktreePath, opts.IgnoreGlobs)
+	if err != nil {
+		return DiffScopeResult{BaseRevision: base}, err
+	}
+	return EnforceTreeDiffScopeWithOptions(ctx, worktreePath, base, curSnap.TreeSHA, scope, opts)
+}
+
 // EnforceTreeDiffScope compares treeSHA against baseRevision using git diff-tree
 // and enforces AllowedFiles before commit creation.
 func EnforceTreeDiffScope(ctx context.Context, worktreePath, baseRevision, treeSHA, scope string) (DiffScopeResult, error) {

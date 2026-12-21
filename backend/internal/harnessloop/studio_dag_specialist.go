@@ -44,6 +44,17 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 		InjectedMemories:  len(specCtx.TopExperienceMemories),
 	}
 
+	sessionID := specCtx.Node.SessionID
+	if sessionID == "" && req.EnsureNodeSessionFn != nil {
+		ensuredSID, sErr := req.EnsureNodeSessionFn(ctx, specCtx.Node, specCtx.Guild)
+		if sErr != nil {
+			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, sErr.Error()), sErr
+		}
+		sessionID = ensuredSID
+		specCtx.Node.SessionID = sessionID
+		report.SessionID = sessionID
+	}
+
 	wsRoot := strings.TrimSpace(req.WorkspaceRoot)
 	if req.ResolveNodeWorkspaceFn != nil {
 		resolvedWS, wsErr := req.ResolveNodeWorkspaceFn(ctx, specCtx.Node)
@@ -54,17 +65,6 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	}
 	if wsRoot == "" {
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, ErrWorktreeMissing.Error()), ErrWorktreeMissing
-	}
-
-	sessionID := specCtx.Node.SessionID
-	if sessionID == "" && req.EnsureNodeSessionFn != nil {
-		ensuredSID, sErr := req.EnsureNodeSessionFn(ctx, specCtx.Node, specCtx.Guild)
-		if sErr != nil {
-			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, sErr.Error()), sErr
-		}
-		sessionID = ensuredSID
-		specCtx.Node.SessionID = sessionID
-		report.SessionID = sessionID
 	}
 
 	runID := uuid.NewString()
@@ -110,6 +110,25 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	baseRev := preSnap.Revision
 	baseTreeSHA := preSnap.TreeSHA
 
+	var savedRealAppCmd string
+	if cmdReader, ok := o.Store.(interface {
+		GetProjectRealAppTestCommand(ctx context.Context, projectID domain.ProjectID) (string, error)
+	}); ok {
+		if rc, rcErr := cmdReader.GetProjectRealAppTestCommand(ctx, req.ProjectID); rcErr == nil {
+			savedRealAppCmd = rc
+		}
+	}
+	resolvedCmds := ResolveProjectHarnessCommands(wsRoot, policy.VerificationProfile, req.LintCmd, req.TestCmd, savedRealAppCmd)
+	if uatSection := FormatExecutorUATPromptSection(
+		resolvedCmds,
+		policy.VerificationProfile,
+		specCtx.RequiredEvidenceKinds,
+		specCtx.AllowedMCPServers,
+		lease.EnvVars(),
+	); uatSection != "" {
+		specCtx.InjectedPrompt = strings.TrimSpace(specCtx.InjectedPrompt + "\n\n" + uatSection)
+	}
+
 	var sidPtr *domain.SessionID
 	if sessionID != "" {
 		sidPtr = &sessionID
@@ -152,6 +171,8 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 			SessionID:                 sessionID,
 			WorktreePath:              wsRoot,
 			RequireInitialExec:        true,
+			BaseTreeSHA:               baseTreeSHA,
+			StudioInjectedPrompt:      specCtx.InjectedPrompt,
 			GuildID:                   specCtx.Guild.GuildID,
 			DAGNodeID:                 specCtx.Node.ID,
 			QualityContractID:         contract.ID,

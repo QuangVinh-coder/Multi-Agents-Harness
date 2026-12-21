@@ -331,15 +331,16 @@ type HarnessSpecQASpec struct {
 
 // HarnessRedTeamSpec configures an isolated Phase 5 Black-Box Red-Team Hacker session.
 type HarnessRedTeamSpec struct {
-	SessionID        domain.SessionID
-	ProjectID        domain.ProjectID
-	BatchID          string
-	RunID            string
-	RoundNo          int
-	ExpectedRevision string
-	SurfaceManifest  *SurfaceManifestSpec
-	DaemonURL        string
-	AccessToken      string
+	SessionID           domain.SessionID
+	ProjectID           domain.ProjectID
+	BatchID             string
+	RunID               string
+	RoundNo             int
+	VerificationProfile string
+	ExpectedRevision    string
+	SurfaceManifest     *SurfaceManifestSpec
+	DaemonURL           string
+	AccessToken         string
 }
 
 // HarnessCTOSpec configures a local read-only Harness CTO arbitration session.

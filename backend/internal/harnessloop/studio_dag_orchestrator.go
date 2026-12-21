@@ -213,37 +213,40 @@ func (o *StudioDAGOrchestrator) RunPhase1IntakeDAG(ctx context.Context, req Stud
 		}
 		rawNodes = planned
 	}
+	var snap store.HarnessProductionDAGSnapshot
 	if len(rawNodes) == 0 {
 		existing, err := o.Store.GetHarnessProductionDAGSnapshot(ctx, req.ProjectID, req.BatchID)
 		if err != nil {
 			return store.HarnessProductionDAGSnapshot{}, err
 		}
-		return existing, nil
+		snap = existing
+	} else {
+		normalized := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(rawNodes))
+		for i, n := range rawNodes {
+			canonicalGuild, _, ok := ResolveCanonicalStudioGuildID(n.GuildID)
+			if !ok {
+				return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: %q", ErrUnknownStudioGuild, n.GuildID)
+			}
+			n.GuildID = canonicalGuild
+			if n.PhaseNo == 0 && strings.TrimSpace(n.PhaseKind) == "" {
+				n.PhaseNo = store.HarnessDAGPhaseNoSpecialistExec
+				n.PhaseKind = store.HarnessDAGPhaseSpecialistExec
+			}
+			if n.SeqOrder == 0 {
+				n.SeqOrder = i + 1
+			}
+			normalized = append(normalized, n)
+		}
+
+		var err error
+		snap, err = o.Store.UpsertHarnessProductionDAGNodes(ctx, req.ProjectID, req.BatchID, normalized)
+		if err != nil {
+			return store.HarnessProductionDAGSnapshot{}, err
+		}
 	}
 
-	normalized := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(rawNodes))
-	for i, n := range rawNodes {
-		canonicalGuild, _, ok := ResolveCanonicalStudioGuildID(n.GuildID)
-		if !ok {
-			return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: %q", ErrUnknownStudioGuild, n.GuildID)
-		}
-		n.GuildID = canonicalGuild
-		if n.PhaseNo == 0 && strings.TrimSpace(n.PhaseKind) == "" {
-			n.PhaseNo = store.HarnessDAGPhaseNoSpecialistExec
-			n.PhaseKind = store.HarnessDAGPhaseSpecialistExec
-		}
-		if n.SeqOrder == 0 {
-			n.SeqOrder = i + 1
-		}
-		normalized = append(normalized, n)
-	}
-
-	snap, err := o.Store.UpsertHarnessProductionDAGNodes(ctx, req.ProjectID, req.BatchID, normalized)
-	if err != nil {
-		return store.HarnessProductionDAGSnapshot{}, err
-	}
-
-	// Mark any explicit Phase 1 INTAKE_DAG nodes as DONE now that the DAG is validated & committed.
+	// Mark any explicit Phase 1 INTAKE_DAG nodes as DONE now that the DAG is validated & committed
+	// (including batches whose nodes were pre-upserted before triggering the run).
 	markedPhase1 := false
 	for _, n := range snap.Nodes {
 		if n.PhaseNo == store.HarnessDAGPhaseNoIntakeDAG && n.Status != store.HarnessDAGNodeDone {

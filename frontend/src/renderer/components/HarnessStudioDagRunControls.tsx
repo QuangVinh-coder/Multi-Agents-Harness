@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	ArrowRight,
 	Check,
@@ -24,12 +24,47 @@ import {
 	useRunHarnessStudioDag,
 	type HardwareMutexPillSummary,
 	type HarnessFullAutoRun,
+	type HarnessResourceLease,
 	type StudioDagPhaseState,
 	type StudioDagPhaseSummary,
 	type StudioDagQueueEntry,
 } from "../lib/harness-grant-api";
 import { isOrchestratorSession, sessionIsActive } from "../types/workspace";
 import { Button } from "./ui/button";
+
+const MAX_LEASE_TIMEOUT_MS = 2_147_483_000;
+
+export function useLeaseExpiryNow(leases: ReadonlyArray<HarnessResourceLease>): number {
+	const [nowMs, setNowMs] = useState(() => Date.now());
+
+	const nextExpiryMs = useMemo(() => {
+		let earliest = Number.POSITIVE_INFINITY;
+		for (const lease of leases) {
+			if (!lease.holderSessionId?.trim() || !lease.expiresAt) continue;
+			const exp = Date.parse(lease.expiresAt);
+			if (!Number.isNaN(exp) && exp > nowMs && exp < earliest) {
+				earliest = exp;
+			}
+		}
+		return Number.isFinite(earliest) ? earliest : null;
+	}, [leases, nowMs]);
+
+	useEffect(() => {
+		if (nextExpiryMs === null) return;
+		const delay = nextExpiryMs - Date.now();
+		if (delay <= 0) {
+			setNowMs(Date.now());
+			return;
+		}
+		if (delay > MAX_LEASE_TIMEOUT_MS) return;
+		const timer = setTimeout(() => {
+			setNowMs(Date.now());
+		}, delay + 50);
+		return () => clearTimeout(timer);
+	}, [nextExpiryMs]);
+
+	return nowMs;
+}
 
 function isBatchActive(run?: HarnessFullAutoRun | null): run is HarnessFullAutoRun {
 	return Boolean(run && (run.status === "RUNNING" || run.status === "STOPPING"));
@@ -186,12 +221,19 @@ export function HarnessStudioDagToolbar({ projectId }: { projectId: string }) {
 
 	const dagNodes = dagSnapshotQuery.data?.nodes ?? [];
 	const leases =
-		(leasesQuery.data && leasesQuery.data.length > 0
+		leasesQuery.data !== undefined
 			? leasesQuery.data
-			: dagSnapshotQuery.data?.leases) ?? [];
+			: (dagSnapshotQuery.data?.leases ?? []);
+	const leaseNowMs = useLeaseExpiryNow(leases);
 	const resolvedBatchId =
 		dagSnapshotQuery.data?.batchId?.trim() || dagNodes[0]?.batchId?.trim() || "latest";
-	const hasRunningDagNode = dagNodes.some((node) => node.status === "RUNNING");
+	const batchRun = dagSnapshotQuery.data?.batchRun;
+	const batchRunStatus = dagSnapshotQuery.data?.batchRunStatus ?? batchRun?.status;
+	const hasRunningDagNode =
+		batchRunStatus === "RUNNING" || dagNodes.some((node) => node.status === "RUNNING");
+	const dagRunError =
+		(runDag.error instanceof Error ? runDag.error.message : null) ??
+		(batchRun?.error?.trim() || null);
 	const quarantinedNodes = useMemo(
 		() => dagNodes.filter((node) => node.status === "QUARANTINED"),
 		[dagNodes],
@@ -200,7 +242,10 @@ export function HarnessStudioDagToolbar({ projectId }: { projectId: string }) {
 		() => summarizeStudioDagPhases(dagNodes, highestActiveReviewPhase),
 		[dagNodes, highestActiveReviewPhase],
 	);
-	const leasePills = useMemo(() => summarizeHardwareMutexLeases(leases), [leases]);
+	const leasePills = useMemo(
+		() => summarizeHardwareMutexLeases(leases, leaseNowMs),
+		[leases, leaseNowMs],
+	);
 	const waitingMap = useMemo(
 		() => computeDagWaitingBySession(dagNodes, leases, projectSessions),
 		[dagNodes, leases, projectSessions],
@@ -210,6 +255,9 @@ export function HarnessStudioDagToolbar({ projectId }: { projectId: string }) {
 		dagNodes.length > 0 ||
 		leasePills.some((pill) => pill.held) ||
 		isBatchActive(fullAutoQuery.data?.run) ||
+		batchRunStatus === "RUNNING" ||
+		batchRunStatus === "FAILED" ||
+		Boolean(dagRunError) ||
 		policyQuery.data?.autonomyMode === "ZERO_TOUCH_DEV_LEASE" ||
 		policyQuery.data?.verificationProfile === "unity-3d-studio";
 
@@ -278,10 +326,19 @@ export function HarnessStudioDagToolbar({ projectId }: { projectId: string }) {
 						}
 					>
 						<Play className="size-3" aria-hidden="true" />
-						<span>{runDag.isPending ? "Đang chạy DAG…" : "Run Studio DAG"}</span>
+						<span>{runDag.isPending || hasRunningDagNode ? "Đang chạy DAG…" : "Run Studio DAG"}</span>
 					</Button>
 				) : null}
 			</div>
+			{dagRunError ? (
+				<p
+					role="alert"
+					className="w-full text-[11px] text-destructive"
+					data-testid="toolbar-studio-dag-error"
+				>
+					{dagRunError}
+				</p>
+			) : null}
 		</div>
 	);
 }
@@ -365,7 +422,7 @@ export function HarnessStudioDagPopoverSection({
 					onClick={onRunDag}
 				>
 					<Play className="size-3" aria-hidden="true" />
-					<span>{runDagPending ? "Đang chạy DAG…" : "Run Studio DAG"}</span>
+					<span>{runDagPending || hasRunningDagNode ? "Đang chạy DAG…" : "Run Studio DAG"}</span>
 				</Button>
 			</div>
 			<div className="flex flex-wrap gap-1">

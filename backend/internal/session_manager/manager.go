@@ -1882,6 +1882,10 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	// provisioning, attachments. From here the two modes launch different
 	// controllers, and exactly one of them runs.
 	if mode == domain.SessionModeChat {
+		chatPrompt := prompt
+		if cfg.DeferInitialTurn {
+			chatPrompt = ""
+		}
 		started := BeginSpawnStep(ctx, SpawnStepAgentStart)
 		rec, err = m.launchChatController(ctx, chatSpawn{
 			cfg:              cfg,
@@ -1890,7 +1894,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			record:           rec,
 			workspace:        ws,
 			workspaceProject: workspaceProject,
-			prompt:           prompt,
+			prompt:           chatPrompt,
 			systemPrompt:     systemPrompt,
 			systemPromptFile: systemPromptFile,
 		})
@@ -1947,6 +1951,9 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	// A text-handoff fork's agent starts with the original's conversation as
 	// its first message. It is not the session's task, so it isn't saved as one.
 	launchPrompt := prompt
+	if cfg.DeferInitialTurn {
+		launchPrompt = ""
+	}
 	if fork := cfg.Fork; fork != nil && fork.Handoff != nil && fork.PrepareTerminal == nil {
 		note, noteErr := fork.Handoff(ctx, ports.ForkTarget{SessionID: id, DataDir: m.dataDir, WorkspacePath: ws.Path, Env: env})
 		if noteErr != nil {
@@ -2765,6 +2772,22 @@ func (m *Manager) createSessionWorkspaceAt(ctx context.Context, project domain.P
 		projectKind = domain.ProjectKindScratch
 	}
 	if projectKind != domain.ProjectKindWorkspace {
+		if cfg.InPlaceWorkspace && projectKind == domain.ProjectKindSingleRepo && strings.TrimSpace(project.Path) != "" {
+			cleanPath := filepath.Clean(strings.TrimSpace(project.Path))
+			activeBranch := branch
+			if out, err := exec.CommandContext(ctx, "git", "-C", cleanPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
+				if resolved := strings.TrimSpace(string(out)); resolved != "" && resolved != "HEAD" {
+					activeBranch = resolved
+				}
+			}
+			return ports.WorkspaceInfo{
+				ProjectID: cfg.ProjectID,
+				SessionID: id,
+				Path:      cleanPath,
+				RepoPath:  cleanPath,
+				Branch:    activeBranch,
+			}, nil, nil
+		}
 		baseBranch := project.Config.WorktreeBaseBranch()
 		if projectKind == domain.ProjectKindScratch {
 			baseBranch = ""
@@ -2963,7 +2986,7 @@ func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceI
 		} else {
 			err = m.workspace.Destroy(ctx, ws)
 		}
-	} else {
+	} else if !m.isPrimaryProjectWorkspace(ctx, ws.ProjectID, ws.Path) {
 		err = m.workspace.Destroy(ctx, ws)
 	}
 	if err != nil {
@@ -2971,6 +2994,18 @@ func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceI
 	}
 	_ = m.store.DeleteSessionWorktrees(ctx, ws.SessionID)
 	return true
+}
+
+func (m *Manager) isPrimaryProjectWorkspace(ctx context.Context, projectID domain.ProjectID, wsPath string) bool {
+	trimmedWS := strings.TrimSpace(wsPath)
+	if m == nil || m.store == nil || projectID == "" || trimmedWS == "" {
+		return false
+	}
+	proj, found, err := m.store.GetProject(ctx, string(projectID))
+	if err != nil || !found || strings.TrimSpace(proj.Path) == "" {
+		return false
+	}
+	return strings.EqualFold(filepath.Clean(trimmedWS), filepath.Clean(strings.TrimSpace(proj.Path)))
 }
 
 var spawnRollbackBudget = 30 * time.Second
@@ -3649,11 +3684,15 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, backgroundClean
 			m.cleanupAgentWorkspace(ctx, rec, ws.Path)
 		}
 	} else if ws.Path != "" {
-		if err := m.workspace.Destroy(ctx, ws); err != nil {
-			return KillResult{}, m.terminateWithPreservedWorkspace(ctx, rec, cleanupRefusalFor(err), err, true)
+		if !m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, ws.Path) {
+			if err := m.workspace.Destroy(ctx, ws); err != nil {
+				return KillResult{}, m.terminateWithPreservedWorkspace(ctx, rec, cleanupRefusalFor(err), err, true)
+			}
+			freed = true
+			m.cleanupAgentWorkspace(ctx, rec, ws.Path)
+		} else {
+			ws.Path = ""
 		}
-		freed = true
-		m.cleanupAgentWorkspace(ctx, rec, ws.Path)
 	}
 	// Clearing the restore marker keeps the next boot's RestoreAll from
 	// resurrecting a killed session (#2319). For workspace projects it must

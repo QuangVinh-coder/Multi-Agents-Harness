@@ -5,7 +5,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -20,6 +23,7 @@ import (
 
 type harnessStudioDAGService struct {
 	daemonCtx    context.Context
+	dataDir      string
 	store        *sqlite.Store
 	coord        *harnessloop.Coordinator
 	defaults     harnessStudioDAGDefaults
@@ -52,6 +56,19 @@ func buildHarnessStudioDAGRunner(
 		agentCatalog: agentCatalog,
 		log:          log,
 	}
+}
+
+func (s *harnessStudioDAGService) SetDataDir(dir string) {
+	if s != nil {
+		s.dataDir = strings.TrimSpace(dir)
+	}
+}
+
+func (s *harnessStudioDAGService) RecoverOnStartup(ctx context.Context) (int, error) {
+	if s == nil || s.defaults.batchRunner == nil {
+		return 0, nil
+	}
+	return s.defaults.batchRunner.RecoverOnStartup(ctx)
 }
 
 func (s *harnessStudioDAGService) WaitAll() {
@@ -110,6 +127,7 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 	}
 	workspaceRoot := strings.TrimSpace(proj.Path)
 	policy := resolveProjectStudioPolicy(ctx, s.store, pid)
+	policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
 
 	batchID := strings.TrimSpace(in.BatchID)
 	if batchID == "" || strings.EqualFold(batchID, "latest") {
@@ -190,9 +208,15 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 
 	lintCmd, testCmd := strings.TrimSpace(in.LintCmd), strings.TrimSpace(in.TestCmd)
 	if lintCmd == "" && testCmd == "" {
-		pLint, pTest, _ := s.store.GetProjectHarnessCommands(ctx, pid)
-		lintCmd, testCmd = strings.TrimSpace(pLint), strings.TrimSpace(pTest)
+		resolvedCmds := resolveEffectiveProjectHarnessCommands(ctx, s.store, pid, workspaceRoot)
+		lintCmd, testCmd = strings.TrimSpace(resolvedCmds.LintCmd), strings.TrimSpace(resolvedCmds.TestCmd)
 	}
+
+	persistPoCBase := filepath.Join(os.TempDir(), "ao-studio-redteam-pocs")
+	if strings.TrimSpace(s.dataDir) != "" {
+		persistPoCBase = filepath.Join(strings.TrimSpace(s.dataDir), "studio-redteam-pocs")
+	}
+	persistPoCDir := filepath.Join(persistPoCBase, sanitizeStudioPathSegment(string(pid)), sanitizeStudioPathSegment(batchID))
 
 	quarantineOnStuck := strings.EqualFold(strings.TrimSpace(policy.AutonomyMode), sqlitestore.HarnessAutonomyZeroTouchDevLease)
 	disableQuarantine := false
@@ -220,6 +244,8 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 		}
 	}
 
+	inPlaceMode := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
+
 	runReq := harnessloop.StudioDAGRunRequest{
 		ProjectID:             pid,
 		BatchID:               batchID,
@@ -236,6 +262,9 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 		QualityContract:       lockedContractPtr,
 		SpecQAFn:              s.defaults.specQAFn,
 		ResolveNodeWorkspaceFn: func(rCtx context.Context, node sqlitestore.HarnessProductionDAGNode) (string, error) {
+			if inPlaceMode && workspaceRoot != "" {
+				return workspaceRoot, nil
+			}
 			if node.SessionID != "" {
 				if sess, ok, sErr := s.store.GetSession(rCtx, node.SessionID); sErr == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
 					return strings.TrimSpace(sess.Metadata.WorkspacePath), nil
@@ -243,7 +272,7 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 			}
 			return workspaceRoot, nil
 		},
-		EnsureNodeSessionFn:   s.buildEnsureNodeSessionFn(policy, rootSID),
+		EnsureNodeSessionFn:   s.buildEnsureNodeSessionFn(policy, workspaceRoot, rootSID),
 		InitialExecFn:         s.coord.DefaultInitialExecFn,
 		AutoFixFn:             s.coord.DefaultAutoFixFn,
 		AutoFixFreshSessionFn: s.coord.AutoFixFreshSessionFn,
@@ -251,9 +280,11 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 		AutoCTOFn:             s.coord.DefaultAutoCTOFn,
 		GuildQAFn:             s.defaults.guildQAFn,
 		IntegratedUATFn:       s.defaults.integratedUATFn,
-		BuildManifestFn:       s.buildSurfaceManifestFn(pid, batchID),
+		BuildManifestFn:       s.buildSurfaceManifestFn(pid, batchID, workspaceRoot),
 		RunRedTeamHackerFn:    redTeamHackerFn,
 		RedTeamRepairFn:       s.buildRedTeamRepairFn(pid, batchID, workspaceRoot),
+		PersistRedTeamPoCDir:  persistPoCDir,
+		ReleaseMergeFn:        buildStudioReleaseMergeFn(s.store, s.dataDir, policy, workspaceRoot, s.log),
 		CheckInteractiveFn:    checkInteractive,
 	}
 
@@ -262,11 +293,13 @@ func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controll
 
 func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 	policy sqlitestore.HarnessProjectPolicy,
+	workspaceRoot string,
 	rootSID domain.SessionID,
 ) func(ctx context.Context, node sqlitestore.HarnessProductionDAGNode, guild sqlitestore.HarnessStudioGuild) (domain.SessionID, error) {
-	if s.sessionSvc == nil || strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) {
+	if s.sessionSvc == nil {
 		return nil
 	}
+	inPlace := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
 	return func(ctx context.Context, node sqlitestore.HarnessProductionDAGNode, guild sqlitestore.HarnessStudioGuild) (domain.SessionID, error) {
 		if node.SessionID != "" {
 			return node.SessionID, nil
@@ -285,6 +318,9 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 			DisplayNameExplicit: strings.TrimSpace(node.Title) != "",
 			KeepDisplayName:     strings.TrimSpace(node.Title) != "",
 			GrantScope:          strings.TrimSpace(node.AllowedFilesScope),
+			GuildID:             guild.GuildID,
+			InPlaceWorkspace:    inPlace,
+			DeferInitialTurn:    true,
 			AgentConfig: ports.AgentConfig{
 				Model:  strings.TrimSpace(guild.Model),
 				Effort: strings.TrimSpace(guild.Effort),
@@ -294,13 +330,24 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 			return "", err
 		}
 		if s.store != nil {
+			wsForRev := strings.TrimSpace(spawned.Metadata.WorkspacePath)
+			if inPlace && strings.TrimSpace(workspaceRoot) != "" {
+				wsForRev = strings.TrimSpace(workspaceRoot)
+			}
+			var baseRev string
+			if wsForRev != "" {
+				if rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, wsForRev, policy.IgnoreGlobs); revErr == nil {
+					baseRev = rev
+				}
+			}
 			_, _ = s.store.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
 				SessionID:     spawned.ID,
 				Scope:         strings.TrimSpace(node.AllowedFilesScope),
 				Role:          "EXECUTOR",
-				Model:         cmp.Or(strings.TrimSpace(guild.Model), "default"),
-				OwnerOLID:     "OL-STUDIO-DAG-" + node.BatchID,
+				Model:         cmp.Or(strings.TrimSpace(guild.Model), strings.TrimSpace(spawned.Metadata.Model), "default"),
+				OwnerOLID:     "OL-STUDIO-DAG-" + sanitizeStudioPathSegment(node.BatchID),
 				Phase:         sqlitestore.HarnessPhase2,
+				BaseRevision:  baseRev,
 				GuildID:       guild.GuildID,
 				DAGNodeID:     node.ID,
 				WorkspaceMode: policy.WorkspaceMode,
@@ -313,6 +360,7 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 func (s *harnessStudioDAGService) buildSurfaceManifestFn(
 	projectID domain.ProjectID,
 	batchID string,
+	workspaceRoot string,
 ) func(ctx context.Context, targetRevision string) (harnessloop.SurfaceManifest, error) {
 	return func(ctx context.Context, targetRevision string) (harnessloop.SurfaceManifest, error) {
 		manifest := harnessloop.SurfaceManifest{
@@ -323,23 +371,138 @@ func (s *harnessStudioDAGService) buildSurfaceManifestFn(
 		if s.store == nil {
 			return manifest, nil
 		}
-		if snap, err := s.store.GetHarnessProductionDAGSnapshot(ctx, projectID, batchID); err == nil {
+		snap, err := s.store.GetHarnessProductionDAGSnapshot(ctx, projectID, batchID)
+		if err != nil {
+			return manifest, nil
+		}
+
+		cleanWorkspaceRoot := ""
+		if strings.TrimSpace(workspaceRoot) != "" {
+			if abs, absErr := filepath.Abs(strings.TrimSpace(workspaceRoot)); absErr == nil {
+				cleanWorkspaceRoot = filepath.Clean(abs)
+			}
+		}
+
+		seenEndpoints := map[string]bool{}
+		seenPorts := map[int]bool{}
+		seenControls := map[string]bool{}
+		addEndpoint := func(raw string) {
+			ep := strings.TrimSpace(raw)
+			if ep == "" || seenEndpoints[ep] {
+				return
+			}
+			seenEndpoints[ep] = true
+			manifest.ServerEndpoints = append(manifest.ServerEndpoints, ep)
+		}
+		addPort := func(p int) {
+			if p <= 0 || seenPorts[p] {
+				return
+			}
+			seenPorts[p] = true
+			manifest.Ports = append(manifest.Ports, p)
+		}
+		addControl := func(ctrl harnessloop.SurfaceInputControl) {
+			ctrl.Name = strings.TrimSpace(ctrl.Name)
+			ctrl.Binding = strings.TrimSpace(ctrl.Binding)
+			if ctrl.Name == "" && ctrl.Binding == "" {
+				return
+			}
+			key := strings.ToLower(ctrl.Name) + "|" + strings.ToLower(ctrl.Binding)
+			if seenControls[key] {
+				return
+			}
+			seenControls[key] = true
+			manifest.InputControls = append(manifest.InputControls, ctrl)
+		}
+		setBuildPath := func(raw string) {
+			cand := strings.TrimSpace(raw)
+			if cand == "" {
+				return
+			}
+			// Never expose the raw source workspace root as BuildOrServerPath (would trip isolation check).
+			if cleanWorkspaceRoot != "" {
+				if abs, absErr := filepath.Abs(cand); absErr == nil && strings.EqualFold(filepath.Clean(abs), cleanWorkspaceRoot) {
+					return
+				}
+			}
+			manifest.BuildOrServerPath = cand
+		}
+
+		// Aggregate surface descriptors from completed Phase 3 & Phase 4 nodes first,
+		// then allow explicit Phase 5 handoff payload overrides.
+		for _, phase := range []int{
+			sqlitestore.HarnessDAGPhaseNoSpecialistExec,
+			sqlitestore.HarnessDAGPhaseNoIntegratedUAT,
+			sqlitestore.HarnessDAGPhaseNoBlackboxRedTeam,
+		} {
 			for _, n := range snap.Nodes {
-				if n.PhaseNo != sqlitestore.HarnessDAGPhaseNoBlackboxRedTeam || len(n.HandoffPayload) == 0 {
+				if n.PhaseNo != phase || len(n.HandoffPayload) == 0 {
 					continue
 				}
-				if rawEndpoints, ok := n.HandoffPayload["serverEndpoints"].([]any); ok {
-					for _, item := range rawEndpoints {
-						if ep, sOK := item.(string); sOK && strings.TrimSpace(ep) != "" {
-							manifest.ServerEndpoints = append(manifest.ServerEndpoints, strings.TrimSpace(ep))
+				if phase != sqlitestore.HarnessDAGPhaseNoBlackboxRedTeam &&
+					!strings.EqualFold(strings.TrimSpace(n.Status), sqlitestore.HarnessDAGNodeDone) {
+					continue
+				}
+				for _, epKey := range []string{"serverEndpoints", "endpoints"} {
+					if rawList, ok := n.HandoffPayload[epKey].([]any); ok {
+						for _, item := range rawList {
+							if ep, sOK := item.(string); sOK {
+								addEndpoint(ep)
+							}
 						}
 					}
 				}
-				if buildPath, ok := n.HandoffPayload["buildOrServerPath"].(string); ok && strings.TrimSpace(buildPath) != "" {
-					manifest.BuildOrServerPath = strings.TrimSpace(buildPath)
+				for _, singleKey := range []string{"serverEndpoint", "endpoint", "baseUrl", "url"} {
+					if ep, ok := n.HandoffPayload[singleKey].(string); ok {
+						addEndpoint(ep)
+					}
 				}
-				if rpcAddr, ok := n.HandoffPayload["playtestRpcAddr"].(string); ok && strings.TrimSpace(rpcAddr) != "" {
-					manifest.PlaytestRPCAddr = strings.TrimSpace(rpcAddr)
+				for _, bpKey := range []string{"buildOrServerPath", "buildPath", "serverPath", "artifactPath"} {
+					if bp, ok := n.HandoffPayload[bpKey].(string); ok && strings.TrimSpace(bp) != "" {
+						setBuildPath(bp)
+					}
+				}
+				for _, rpcKey := range []string{"playtestRpcAddr", "rpcAddr"} {
+					if rpcAddr, ok := n.HandoffPayload[rpcKey].(string); ok && strings.TrimSpace(rpcAddr) != "" {
+						manifest.PlaytestRPCAddr = strings.TrimSpace(rpcAddr)
+					}
+				}
+				if rawPorts, ok := n.HandoffPayload["ports"].([]any); ok {
+					for _, item := range rawPorts {
+						switch v := item.(type) {
+						case float64:
+							addPort(int(v))
+						case int:
+							addPort(v)
+						}
+					}
+				}
+				if rawPort, ok := n.HandoffPayload["port"]; ok {
+					switch v := rawPort.(type) {
+					case float64:
+						addPort(int(v))
+					case int:
+						addPort(v)
+					}
+				}
+				if rawCtrls, ok := n.HandoffPayload["inputControls"].([]any); ok {
+					for _, item := range rawCtrls {
+						switch v := item.(type) {
+						case string:
+							addControl(harnessloop.SurfaceInputControl{Name: v})
+						case map[string]any:
+							name, _ := v["name"].(string)
+							binding, _ := v["binding"].(string)
+							ctype, _ := v["controlType"].(string)
+							desc, _ := v["description"].(string)
+							addControl(harnessloop.SurfaceInputControl{
+								Name:        name,
+								Binding:     binding,
+								ControlType: ctype,
+								Description: desc,
+							})
+						}
+					}
 				}
 			}
 		}
@@ -373,27 +536,94 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 		if targetNode == nil {
 			return "", fmt.Errorf("no session-bound Phase 3 DAG node found for owning guild %s", order.GuildID)
 		}
+		policy := resolveProjectStudioPolicy(ctx, s.store, projectID)
+		policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
+		inPlace := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
 		nodeWS := workspaceRoot
-		if sess, ok, sErr := s.store.GetSession(ctx, targetNode.SessionID); sErr == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
-			nodeWS = strings.TrimSpace(sess.Metadata.WorkspacePath)
+		if !inPlace {
+			if sess, ok, sErr := s.store.GetSession(ctx, targetNode.SessionID); sErr == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
+				nodeWS = strings.TrimSpace(sess.Metadata.WorkspacePath)
+			}
 		}
-		if fixErr := s.coord.DefaultAutoFixFn(ctx, harnessloop.FixRequest{
-			SessionID:    targetNode.SessionID,
-			WorktreePath: nodeWS,
-			Stage:        sqlitestore.HarnessStageRedTeam,
-			Revision:     order.TargetRevision,
-			Summary:      order.RepairPrompt,
-			Findings:     order.Findings,
-			GuildID:      order.GuildID,
-			DAGNodeID:    targetNode.ID,
-		}); fixErr != nil {
+
+		mutexKeys := append([]string(nil), targetNode.RequiredMutexKeys...)
+		var allowedMCP []string
+		var requiredEv []string
+		if guild, gErr := s.store.ResolveHarnessStudioGuild(ctx, string(projectID), string(targetNode.SessionID), order.GuildID); gErr == nil {
+			if len(mutexKeys) == 0 {
+				mutexKeys = append([]string(nil), guild.DefaultMutexKeys...)
+			}
+			allowedMCP, _ = harnessloop.FilterGuildMCPServers(guild, nil)
+			requiredEv = append([]string(nil), guild.RequiredEvidenceKinds...)
+		}
+
+		repairRunID := "redteam-repair-" + uuid.NewString()[:8]
+		leaseMgr := s.coord.LeaseManager
+		if leaseMgr == nil {
+			leaseMgr = &harnessloop.WorkspaceLeaseManager{Store: s.store}
+		}
+		lease, leaseErr := leaseMgr.Acquire(ctx, harnessloop.AcquireWorkspaceLeaseRequest{
+			ProjectID:         projectID,
+			SessionID:         targetNode.SessionID,
+			RunID:             repairRunID,
+			GuildID:           order.GuildID,
+			WorkspaceRoot:     nodeWS,
+			WorkspaceMode:     policy.WorkspaceMode,
+			AutonomyMode:      policy.AutonomyMode,
+			ProtectedBranches: policy.ProtectedBranches,
+			IgnoreGlobs:       policy.IgnoreGlobs,
+			RequiredMutexKeys: mutexKeys,
+			WaitTimeout:       2 * time.Minute,
+		})
+		if leaseErr != nil {
+			return "", fmt.Errorf("acquire workspace lease for red-team repair on %s: %w", order.GuildID, leaseErr)
+		}
+		defer func() {
+			_ = lease.Release(context.WithoutCancel(ctx))
+		}()
+
+		preRev, preTreeSHA, _ := harnessloop.CaptureWorktreeTreeSHAWithOptions(ctx, nodeWS, policy.IgnoreGlobs)
+		if preTreeSHA == "" {
+			preTreeSHA = lease.PreLeaseTreeSHA
+		}
+
+		// Hold an active review run lock during DefaultAutoFixFn so the background StaleWatcher
+		// does not race and mark the previously QA_PASS session STALE mid-repair.
+		acquiredFixLock := false
+		if _, acqErr := s.store.AcquireHarnessRun(ctx, storeAcquireRedTeamFixRun(targetNode.SessionID, repairRunID, cmp.Or(preRev, order.TargetRevision), order.GuildID, strings.Join(lease.ResourceKeys, ","))); acqErr == nil {
+			acquiredFixLock = true
+		}
+
+		fixErr := s.coord.DefaultAutoFixFn(ctx, harnessloop.FixRequest{
+			SessionID:             targetNode.SessionID,
+			WorktreePath:          nodeWS,
+			Stage:                 sqlitestore.HarnessStageRedTeam,
+			Revision:              cmp.Or(preRev, order.TargetRevision),
+			Summary:               order.RepairPrompt,
+			Findings:              order.Findings,
+			AllowedScope:          targetNode.AllowedFilesScope,
+			GuildID:               order.GuildID,
+			DAGNodeID:             targetNode.ID,
+			AllowedMCPServers:     allowedMCP,
+			RequiredEvidenceKinds: requiredEv,
+			LeaseEnvVars:          lease.EnvVars(),
+		})
+		if acquiredFixLock {
+			_, _ = s.store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), targetNode.SessionID, repairRunID)
+		}
+		if fixErr != nil {
 			return "", fixErr
 		}
+
 		revSnap, trigErr := s.coord.TriggerReview(ctx, harnessloop.TriggerReviewInput{
-			SessionID: targetNode.SessionID,
-			WorktreePath: nodeWS,
-			GuildID:   order.GuildID,
-			DAGNodeID: targetNode.ID,
+			SessionID:             targetNode.SessionID,
+			WorktreePath:          nodeWS,
+			GuildID:               order.GuildID,
+			DAGNodeID:             targetNode.ID,
+			BaseTreeSHA:           preTreeSHA,
+			AllowedMCPServers:     allowedMCP,
+			RequiredEvidenceKinds: requiredEv,
+			LeaseEnvVars:          lease.EnvVars(),
 		})
 		if trigErr != nil {
 			return "", trigErr
@@ -402,5 +632,17 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 			return "", fmt.Errorf("post-redteam repair GuildQA status=%s on session %s", revSnap.State.ReviewStatus, targetNode.SessionID)
 		}
 		return revSnap.State.CurrentRevision, nil
+	}
+}
+
+func storeAcquireRedTeamFixRun(sid domain.SessionID, runID, rev, guildID, mutexKey string) sqlitestore.AcquireHarnessRunInput {
+	return sqlitestore.AcquireHarnessRunInput{
+		SessionID:      sid,
+		RunID:          runID,
+		Stage:          sqlitestore.HarnessStageFix,
+		Revision:       rev,
+		GuildID:        guildID,
+		CurrentPhase:   sqlitestore.HarnessDAGPhaseNoBlackboxRedTeam,
+		ActiveMutexKey: mutexKey,
 	}
 }

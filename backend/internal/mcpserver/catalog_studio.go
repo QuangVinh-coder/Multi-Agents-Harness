@@ -135,7 +135,10 @@ func pickHarnessReviewSnapshot(m map[string]any) any {
 }
 
 func pickHarnessDAGSnapshot(m map[string]any) any {
-	out := keep(m, "projectId", "batchId", "currentPhase", "batchRunStatus", "quarantinedNodes", "blockedNodes", "batchRun")
+	out := keep(m, "projectId", "batchId", "currentPhase", "batchRunStatus", "quarantinedNodes", "blockedNodes")
+	if batchRun, ok := m["batchRun"].(map[string]any); ok {
+		out["batchRun"] = pickHarnessDAGBatchRun(batchRun)
+	}
 	out["nodes"] = each(m["nodes"], func(n map[string]any) map[string]any {
 		return keep(n, "id", "batchId", "projectId", "sessionId", "phaseNo", "phaseKind", "guildId", "title", "taskPrompt", "dependsOnNodeIds", "allowedFilesScope", "requiredMutexKeys", "status", "checkpointRevision", "handoffRevision", "handoffPayload", "blockReason", "seqOrder", "updatedAt")
 	})
