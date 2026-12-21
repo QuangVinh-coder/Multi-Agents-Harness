@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -221,13 +222,23 @@ func (o *StudioDAGOrchestrator) RunPhase1IntakeDAG(ctx context.Context, req Stud
 		}
 		snap = existing
 	} else {
+		var pol store.HarnessProjectPolicy
+		if loadedPol, pErr := o.Store.GetHarnessProjectPolicy(ctx, req.ProjectID); pErr == nil {
+			pol = loadedPol
+		}
+		guildPack := ResolveGuildPackForBinding(req.WorkspaceRoot, pol, req.PackID)
 		normalized := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(rawNodes))
 		for i, n := range rawNodes {
-			canonicalGuild, _, ok := ResolveCanonicalStudioGuildID(n.GuildID)
+			canonicalGuild, _, ok := ResolveGuildIDForPack(guildPack, n.GuildID)
 			if !ok {
 				return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: %q", ErrUnknownStudioGuild, n.GuildID)
 			}
 			n.GuildID = canonicalGuild
+			if strings.TrimSpace(n.AllowedFilesScope) == "" && guildPack != nil {
+				if spec, found := packs.ResolveGuildInPack(*guildPack, canonicalGuild); found && len(spec.AllowedWriteGlobs) > 0 {
+					n.AllowedFilesScope = strings.Join(spec.AllowedWriteGlobs, ", ")
+				}
+			}
 			if n.PhaseNo == 0 && strings.TrimSpace(n.PhaseKind) == "" {
 				n.PhaseNo = store.HarnessDAGPhaseNoSpecialistExec
 				n.PhaseKind = store.HarnessDAGPhaseSpecialistExec
@@ -446,8 +457,8 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 				if strings.TrimSpace(n.HandoffRevision) != "" {
 					latestRev = strings.TrimSpace(n.HandoffRevision)
 				}
-			case StudioDAGNodeStatusQuarantined:
-				quarantinedPhase3 = append(quarantinedPhase3, fmt.Sprintf("%s (%s)", n.ID, firstNonEmptyStr(n.BlockReason, "quarantined")))
+			case StudioDAGNodeStatusQuarantined, ReviewStatusBlockedWithEvidence:
+				quarantinedPhase3 = append(quarantinedPhase3, fmt.Sprintf("%s (%s)", n.ID, firstNonEmptyStr(n.BlockReason, strings.ToLower(st))))
 			case store.HarnessDAGNodeBlocked:
 				if isUpstreamQuarantineBlockReason(n.BlockReason) {
 					quarantineBlockedPhase3 = append(quarantineBlockedPhase3, fmt.Sprintf("%s (%s)", n.ID, n.BlockReason))
@@ -487,7 +498,8 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 			propagatedAny := false
 			for _, n := range snap.Nodes {
 				if n.PhaseNo == store.HarnessDAGPhaseNoSpecialistExec &&
-					strings.EqualFold(strings.TrimSpace(n.Status), StudioDAGNodeStatusQuarantined) {
+					(strings.EqualFold(strings.TrimSpace(n.Status), StudioDAGNodeStatusQuarantined) ||
+						strings.EqualFold(strings.TrimSpace(n.Status), ReviewStatusBlockedWithEvidence)) {
 					blockedDeps, pErr := PropagateQuarantineToDownstreamDAGNodes(ctx, o.Store, req.ProjectID, req.BatchID, n.ID)
 					if pErr == nil && len(blockedDeps) > 0 {
 						propagatedAny = true
@@ -523,7 +535,7 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 			if rep.HandoffRevision != "" {
 				latestRev = rep.HandoffRevision
 			}
-			if strings.EqualFold(rep.Status, StudioDAGNodeStatusQuarantined) {
+			if strings.EqualFold(rep.Status, StudioDAGNodeStatusQuarantined) || strings.EqualFold(rep.Status, ReviewStatusBlockedWithEvidence) {
 				blockedDeps, pErr := PropagateQuarantineToDownstreamDAGNodes(ctx, o.Store, req.ProjectID, req.BatchID, rep.NodeID)
 				if pErr == nil {
 					for _, dep := range blockedDeps {

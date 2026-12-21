@@ -98,9 +98,13 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 					Message: fmt.Sprintf("this harness token carries unknown role %q", who.Grant.Harness.Role)})
 				return
 			}
-			if r.Method != http.MethodPost || pattern != allowedPattern {
+			role := who.Grant.Harness.EffectiveRole()
+			evidenceAllowed := r.Method == http.MethodPost &&
+				pattern == "/api/v1/sessions/{sessionId}/harness-evidence" &&
+				(role == access.HarnessRoleQAVerifier || role == access.HarnessRoleRedTeam)
+			if !evidenceAllowed && (r.Method != http.MethodPost || pattern != allowedPattern) {
 				writeGrantRefused(w, r, &access.Refusal{Reason: access.ReasonCatalog,
-					Message: fmt.Sprintf("this %s harness token is restricted to POST %s", who.Grant.Harness.EffectiveRole(), allowedPattern)})
+					Message: fmt.Sprintf("this %s harness token is restricted to POST %s", role, allowedPattern)})
 				return
 			}
 			reqSessionID := rctx.URLParam("sessionId")
@@ -111,7 +115,7 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 			}
 			if who.Grant.Harness.SessionID == "" || who.Grant.Harness.RunID == "" || who.Grant.Harness.Revision == "" || reqSessionID != who.Grant.Harness.SessionID {
 				writeGrantRefused(w, r, &access.Refusal{Action: allowedActionID, Level: access.LevelOperate, Reason: access.ReasonProject,
-					Message: fmt.Sprintf("this %s harness token does not match the target session or lacks complete run/revision binding", who.Grant.Harness.EffectiveRole())})
+					Message: fmt.Sprintf("this %s harness token does not match the target session or lacks complete run/revision binding", role)})
 				return
 			}
 		}
@@ -119,9 +123,29 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		action, found := access.ActionForRoute(r.Method, pattern)
-		if !found && who.Grant.Harness != nil {
+		var (
+			action access.Action
+			found  bool
+		)
+		if who.Grant.Harness != nil {
 			action, found = access.HarnessReviewerActionForRoute(r.Method, pattern, who.Grant.Harness)
+			if !found && r.Method == http.MethodPost && pattern == "/api/v1/sessions/{sessionId}/harness-evidence" {
+				role := who.Grant.Harness.EffectiveRole()
+				if role == access.HarnessRoleQAVerifier || role == access.HarnessRoleRedTeam {
+					allowedActionID, _, _ := who.Grant.Harness.AllowedSubmitTarget()
+					action = access.Action{
+						ID:      allowedActionID,
+						Level:   access.LevelOperate,
+						Method:  http.MethodPost,
+						Path:    "/api/v1/sessions/{sessionId}/harness-evidence",
+						Project: access.ProjectSession,
+						Key:     "sessionId",
+					}
+					found = true
+				}
+			}
+		} else {
+			action, found = access.ActionForRoute(r.Method, pattern)
 		}
 		if !found {
 			writeGrantRefused(w, r, catalogRefusal(r.Method, pattern))

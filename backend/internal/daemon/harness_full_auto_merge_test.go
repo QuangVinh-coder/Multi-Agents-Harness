@@ -567,7 +567,7 @@ func TestBuildHarnessMergeBranchesFn_FullAutoBlocksIntegrationOnConflict(t *test
 			return harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass, Summary: "ok " + req.Revision}, nil
 		},
 	}
-	mgr := &harnessloop.FullAutoManager{
+	mgr := &harnessloop.UnifiedFullAutoCompat{
 		Store:       store,
 		Coordinator: coord,
 		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, ready []string, req harnessloop.InitialExecRequest) error {
@@ -580,7 +580,7 @@ func TestBuildHarnessMergeBranchesFn_FullAutoBlocksIntegrationOnConflict(t *test
 		Mode:                 sqlitestore.FullAutoModeUntilDone,
 		IntegrationSessionID: sessInt,
 	}); err != nil {
-		t.Fatalf("FullAutoManager.Start: %v", err)
+		t.Fatalf("UnifiedFullAutoCompat.Start: %v", err)
 	}
 	mgr.Wait()
 
@@ -757,7 +757,7 @@ func TestBuildHarnessMergeBranchesFn_PostMergeFailureRecovery(t *testing.T) {
 			return harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass, Summary: "ok " + req.Revision}, nil
 		},
 	}
-	mgr := &harnessloop.FullAutoManager{
+	mgr := &harnessloop.UnifiedFullAutoCompat{
 		Store:       store,
 		Coordinator: coord,
 		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, ready []string, req harnessloop.InitialExecRequest) error {
@@ -770,7 +770,7 @@ func TestBuildHarnessMergeBranchesFn_PostMergeFailureRecovery(t *testing.T) {
 		Mode:                 sqlitestore.FullAutoModeUntilDone,
 		IntegrationSessionID: sessInt,
 	}); err != nil {
-		t.Fatalf("FullAutoManager.Start: %v", err)
+		t.Fatalf("UnifiedFullAutoCompat.Start: %v", err)
 	}
 	mgr.Wait()
 

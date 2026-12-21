@@ -582,3 +582,188 @@ func TestBuildHarnessRedTeamPromptProfileAwareToolRules(t *testing.T) {
 		})
 	}
 }
+
+func TestPackPromptContext_LazyNonUnityQAAndSpecQAOmitUnityBoilerplateAndRenderProducer(t *testing.T) {
+	goDaemonBackendPack := &PackPromptContext{
+		PackID: "go-daemon", PackDisplayName: "Go Daemon & Backend Services",
+		GuildID: "guild.netcode_backend", GuildDisplayName: "01 - Go Daemon, Storage & Loopback API",
+		RequiredEvidenceKinds: []string{"http_transcript", "test_report"},
+		AntiMockRules:         []string{"no_in_memory_fake_db_in_live_uat", "no_skipped_or_ignored_tests"},
+		AllowedMCPServers:     []string{"ao"},
+		RedTeamMode:           "loopback_http",
+	}
+	unityForbidden := []string{
+		"Unity", "Blender", "URP", "PlayMode",
+		"contact_sheet_6view", "wireframe", "uv_checker",
+		"blender_viewport_8view", "urp_filmstrip_8frame", "playmode_screenshot",
+		"3d-qa-inspector", "unity-antigravity-v2",
+	}
+
+	t.Run("non-Unity QA omits Unity/Blender/URP boilerplate and renders Producer column", func(t *testing.T) {
+		qaPrompt, qaSys := BuildHarnessQAPrompt(LaunchSpec{
+			Harness: domain.ReviewerAgy, WorkerID: "sess-go-1", RunID: "run-go-1",
+			PackContext: goDaemonBackendPack,
+			HarnessQA: &HarnessQASpec{
+				SessionID: "sess-go-1", RunID: "run-go-1", GuildID: "guild.netcode_backend",
+				ExpectedRevision: "rev-go-42", BaseRevision: "rev-go-00",
+				AllowedFiles: "backend/internal/daemon/**", TaskTitle: "Verify SQLite transaction fencing",
+				TaskPrompt: "Add revision fence check for loopback endpoint.",
+				EvidenceArtifacts: []EvidenceArtifactSpec{
+					{ACID: "AC-1", Kind: "test_report", Producer: "executor", FilePath: "artifacts/self_report.json", SHA256: "1111aaaa", VerifiedRevision: "rev-go-42"},
+					{ACID: "AC-1", Kind: "realapp_runner_report", Producer: "harness_runner", FilePath: "harness-runner-evidence/p/run/realapp_runner_report.json", SHA256: "2222bbbb", VerifiedRevision: "rev-go-42"},
+					{ACID: "AC-2", Kind: "http_transcript", Producer: "independent_qa", FilePath: "qa-evidence/transcript.json", SHA256: "3333cccc", VerifiedRevision: "rev-go-42"},
+				},
+			},
+		})
+		for _, want := range []string{
+			"Go Daemon & Backend Services (`go-daemon`)",
+			"01 - Go Daemon, Storage & Loopback API (`guild.netcode_backend`)",
+			"`http_transcript`, `test_report`",
+			"`no_in_memory_fake_db_in_live_uat`, `no_skipped_or_ignored_tests`",
+			"| # | AC | Kind | Producer | Real File Path |",
+			"| `test_report` | `executor` |",
+			"| `realapp_runner_report` | `harness_runner` |",
+			"| `http_transcript` | `independent_qa` |",
+			"distrust `executor`-only artifacts for Layer 2",
+		} {
+			if !strings.Contains(qaPrompt, want) {
+				t.Errorf("non-Unity QA prompt missing %q:\n%s", want, qaPrompt)
+			}
+		}
+		for _, bad := range unityForbidden {
+			if strings.Contains(qaPrompt, bad) || strings.Contains(qaSys, bad) {
+				t.Errorf("non-Unity QA prompt leaked Unity/3D string %q", bad)
+			}
+		}
+	})
+
+	t.Run("non-Unity SpecQA renders only active pack/guild evidence and omits Unity boilerplate", func(t *testing.T) {
+		specPrompt, specSys := BuildHarnessSpecQAPrompt(LaunchSpec{
+			Harness: domain.ReviewerClaudeCode, WorkerID: "sess-go-spec", BatchID: "batch-go-1",
+			RunID: "run-spec-go", ReviewerRole: ReviewerRoleSpecQA, PackContext: goDaemonBackendPack,
+			HarnessSpecQA: &HarnessSpecQASpec{
+				SessionID: "sess-go-spec", BatchID: "batch-go-1", RunID: "run-spec-go",
+				GuildID: "guild.netcode_backend", TaskTitle: "Loopback SSE replay cursor",
+				TaskPrompt: "Ensure change_log replay resumes after seq without gaps.", AllowedFiles: "backend/internal/httpd/**",
+			},
+		})
+		for _, want := range []string{
+			"Go Daemon & Backend Services (`go-daemon`)",
+			`"guildId": "guild.netcode_backend"`,
+			`"requiredEvidenceKind": "http_transcript"`,
+			"`no_in_memory_fake_db_in_live_uat`",
+			"(`ao`)",
+		} {
+			if !strings.Contains(specPrompt, want) {
+				t.Errorf("non-Unity SpecQA prompt missing %q:\n%s", want, specPrompt)
+			}
+		}
+		for _, bad := range unityForbidden {
+			if strings.Contains(specPrompt, bad) || strings.Contains(specSys, bad) {
+				t.Errorf("non-Unity SpecQA prompt leaked Unity/3D string %q", bad)
+			}
+		}
+	})
+
+	t.Run("custom pack with visual evidence marks visual mode and defaults empty producer to executor", func(t *testing.T) {
+		webPack := &PackPromptContext{
+			PackID: "custom-web", PackDisplayName: "Custom Web Pack",
+			GuildID: "guild.frontend_ui", GuildDisplayName: "01 - Frontend UI",
+			RequiredEvidenceKinds: []string{"browser_screenshot"},
+			VisualEvidenceKinds:   []string{"browser_screenshot"},
+			AntiMockRules:         []string{"no_mock_api_in_e2e"},
+			AllowedMCPServers:     []string{"ao", "cua"},
+		}
+		qaPrompt, qaSys := BuildHarnessQAPrompt(LaunchSpec{
+			Harness: domain.ReviewerAgy, WorkerID: "sess-web-1", RunID: "run-web-1",
+			PackContext: webPack,
+			HarnessQA: &HarnessQASpec{
+				SessionID: "sess-web-1", RunID: "run-web-1", ExpectedRevision: "rev-web-1",
+				EvidenceArtifacts: []EvidenceArtifactSpec{
+					{ACID: "AC-1", Kind: "browser_screenshot", FilePath: "shots/home.bin", SHA256: "aaaa", VerifiedRevision: "rev-web-1"},
+				},
+			},
+		})
+		for _, want := range []string{
+			"Visual Evidence Kinds: `browser_screenshot`",
+			"| `browser_screenshot` | `executor` |",
+			"**MULTIMODAL_VISUAL_INSPECTION_REQUIRED**",
+			"(`ao`, `cua`)",
+		} {
+			if !strings.Contains(qaPrompt, want) {
+				t.Errorf("custom visual pack QA prompt missing %q:\n%s", want, qaPrompt)
+			}
+		}
+		for _, bad := range unityForbidden {
+			if strings.Contains(qaPrompt, bad) || strings.Contains(qaSys, bad) {
+				t.Errorf("custom visual pack QA prompt leaked Unity/3D string %q", bad)
+			}
+		}
+	})
+}
+
+func TestPackPromptContext_RedTeamRespectsModeMCPAndCodexLoopbackPolicy(t *testing.T) {
+	manifest := &SurfaceManifestSpec{
+		ManifestPath: "SurfaceManifest.json",
+		Endpoints:    []string{"http://127.0.0.1:19877/api/v1/health"},
+		Ports:        []int{19877},
+		PoCOutputDir: "PoC_Artifacts/round-1",
+	}
+
+	t.Run("Codex loopback_http allows loopback probes, renders pack rules, omits Unity and white-box secrets", func(t *testing.T) {
+		prompt, sys := BuildHarnessRedTeamPrompt(LaunchSpec{
+			Harness: domain.ReviewerCodex, WorkerID: "sess-rt-go", RunID: "run-rt-go",
+			TargetSHA: "rev-go-1", ReviewerRole: ReviewerRoleRedTeam,
+			QualityContract: &QualityContractSpec{ID: "SHOULD_NEVER_LEAK", NormalizedBrief: "TOP_SECRET_WHITEBOX_BRIEF"},
+			PackContext: &PackPromptContext{
+				PackID: "go-daemon", PackDisplayName: "Go Daemon & Backend Services",
+				GuildID: "guild.qa_perf_redteam", AllowedMCPServers: []string{"cua", "playtest-probe"},
+				RedTeamMode: "loopback_http", AllowCodexLoopbackHTTP: true,
+				RedTeamPromptRules: []string{"Verify bearer token rejection on protected loopback routes.", "Test malformed JSON bodies and concurrent request bursts."},
+			},
+			HarnessRedTeam: &HarnessRedTeamSpec{
+				SessionID: "sess-rt-go", RunID: "run-rt-go", RoundNo: 1,
+				ExpectedRevision: "rev-go-1", SurfaceManifest: manifest,
+			},
+		})
+		for _, want := range []string{
+			"redTeamMode=loopback_http", "read-only loopback black-box HTTP probes", "curl", "Invoke-WebRequest",
+			"Verify bearer token rejection on protected loopback routes.", "Test malformed JSON bodies and concurrent request bursts.",
+		} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("Codex loopback_http RedTeam prompt missing %q:\n%s", want, prompt)
+			}
+		}
+		for _, bad := range []string{"SHOULD_NEVER_LEAK", "TOP_SECRET_WHITEBOX_BRIEF", "unity-antigravity-v2", "unity_capture_playmode", "1920x1080", "VRAM"} {
+			if strings.Contains(prompt, bad) || strings.Contains(sys, bad) {
+				t.Errorf("Codex loopback_http RedTeam prompt leaked forbidden string %q", bad)
+			}
+		}
+	})
+
+	t.Run("Codex custom mobile_probe with AllowCodexLoopbackHTTP=false blocks curl/Invoke-WebRequest", func(t *testing.T) {
+		prompt, _ := BuildHarnessRedTeamPrompt(LaunchSpec{
+			Harness: domain.ReviewerCodex, WorkerID: "sess-rt-mob", RunID: "run-rt-mob",
+			TargetSHA: "rev-mob-1", ReviewerRole: ReviewerRoleRedTeam,
+			PackContext: &PackPromptContext{
+				PackID: "custom-mobile", PackDisplayName: "Custom Mobile Pack",
+				AllowedMCPServers: []string{"cua"}, RedTeamMode: "mobile_probe",
+				AllowCodexLoopbackHTTP: false, RedTeamPromptRules: []string{"Exercise deep-link navigation bounds via cua only."},
+			},
+			HarnessRedTeam: &HarnessRedTeamSpec{
+				SessionID: "sess-rt-mob", RunID: "run-rt-mob", RoundNo: 1,
+				ExpectedRevision: "rev-mob-1", SurfaceManifest: manifest,
+			},
+		})
+		for _, want := range []string{"redTeamMode=mobile_probe", "shell HTTP probing is disabled", "Exercise deep-link navigation bounds via cua only.", "(`cua`)"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("mobile_probe RedTeam prompt missing %q:\n%s", want, prompt)
+			}
+		}
+		for _, forbidden := range []string{"curl", "Invoke-WebRequest", "unity-antigravity-v2"} {
+			if strings.Contains(prompt, forbidden) {
+				t.Errorf("mobile_probe RedTeam prompt must not contain %q:\n%s", forbidden, prompt)
+			}
+		}
+	})
+}

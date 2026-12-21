@@ -693,4 +693,21 @@ func TestAccessGatePreservesQASubmitCarveOut(t *testing.T) {
 	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-review/contract-submit", token: redTeamSecret}); status != http.StatusForbidden {
 		t.Fatalf("RED_TEAM token on contract-submit = %d, want 403", status)
 	}
+
+	// Hinge 3: QA_VERIFIER and RED_TEAM tokens may register evidence on their bound session, while SPEC_QA and regular tokens cannot.
+	f.router.Post("/api/v1/sessions/{sessionId}/harness-evidence", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-evidence", token: qaSecret}); status != http.StatusOK {
+		t.Fatalf("QA_VERIFIER token on bound harness-evidence = %d, want 200", status)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-evidence", token: redTeamSecret}); status != http.StatusOK {
+		t.Fatalf("RED_TEAM token on bound harness-evidence = %d, want 200", status)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/api-1/harness-evidence", token: specQASecret}); status != http.StatusForbidden {
+		t.Fatalf("SPEC_QA token on harness-evidence = %d, want 403", status)
+	}
+	if status, _, _ := f.do(gateCall{method: http.MethodPost, path: "/api/v1/sessions/web-1/harness-evidence", token: qaSecret}); status != http.StatusForbidden {
+		t.Fatalf("QA_VERIFIER token on wrong session harness-evidence = %d, want 403", status)
+	}
 }

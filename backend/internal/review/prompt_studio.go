@@ -170,7 +170,7 @@ func formatQualityContractSection(contract *QualityContractSpec) string {
 	return b.String()
 }
 
-func formatEvidenceArtifactsSection(artifacts []EvidenceArtifactSpec, expectedRevision string, harness domain.ReviewerHarness) string {
+func formatEvidenceArtifactsSection(artifacts []EvidenceArtifactSpec, expectedRevision string, harness domain.ReviewerHarness, packCtx *PackPromptContext) string {
 	if len(artifacts) == 0 {
 		return ""
 	}
@@ -179,14 +179,29 @@ func formatEvidenceArtifactsSection(artifacts []EvidenceArtifactSpec, expectedRe
 	if harness == domain.ReviewerCodex {
 		visualTool = "read-only file inspection & allowed verification MCP tools"
 	}
+	hasVisual := false
+	for _, a := range artifacts {
+		if IsVisualEvidenceArtifact(a) || (packCtx != nil && packCtx.IsVisualKind(a.Kind)) {
+			hasVisual = true
+			break
+		}
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "\nRegistered Evidence Artifacts (%d artifact(s) — verify `sha256` & `verifiedRevision == %s`, and inspect EVERY visual image via %s):\n", len(artifacts), expected, visualTool)
-	b.WriteString("| # | AC | Kind | Real File Path | SHA-256 | Verified Revision | Fence Status | Inspection Mode | Metrics JSON |\n")
-	b.WriteString("|---|----|------|----------------|---------|-------------------|--------------|-----------------|--------------|\n")
+	if packCtx != nil && !packCtx.HasVisualEvidence() && !hasVisual {
+		fmt.Fprintf(&b, "\nRegistered Evidence Artifacts (%d artifact(s) — verify `sha256`, `verifiedRevision == %s`, and `Producer` provenance; distrust `executor`-only artifacts for Layer 2 and require `harness_runner` or `independent_qa`):\n", len(artifacts), expected)
+	} else {
+		fmt.Fprintf(&b, "\nRegistered Evidence Artifacts (%d artifact(s) — verify `sha256`, `verifiedRevision == %s`, and `Producer` provenance (distrust `executor`-only artifacts for Layer 2), and inspect EVERY visual image via %s):\n", len(artifacts), expected, visualTool)
+	}
+	b.WriteString("| # | AC | Kind | Producer | Real File Path | SHA-256 | Verified Revision | Fence Status | Inspection Mode | Metrics JSON |\n")
+	b.WriteString("|---|----|------|----------|----------------|---------|-------------------|--------------|-----------------|--------------|\n")
 	for i, a := range artifacts {
 		acID := strings.TrimSpace(a.ACID)
 		if acID == "" {
 			acID = "-"
+		}
+		producer := strings.ToLower(strings.TrimSpace(a.Producer))
+		if producer == "" {
+			producer = "executor"
 		}
 		rev := strings.TrimSpace(a.VerifiedRevision)
 		fence := "MATCH"
@@ -196,15 +211,15 @@ func formatEvidenceArtifactsSection(artifacts []EvidenceArtifactSpec, expectedRe
 			fence = "MISSING_SHA256"
 		}
 		mode := "Telemetry / JSON audit"
-		if IsVisualEvidenceArtifact(a) {
+		if IsVisualEvidenceArtifact(a) || (packCtx != nil && packCtx.IsVisualKind(a.Kind)) {
 			mode = "MULTIMODAL_VISUAL_INSPECTION_REQUIRED"
 		}
 		metrics := strings.TrimSpace(a.MetricsJSON)
 		if metrics == "" {
 			metrics = "{}"
 		}
-		fmt.Fprintf(&b, "| %d | `%s` | `%s` | `%s` | `%s` | `%s` | **%s** | **%s** | `%s` |\n",
-			i+1, acID, strings.TrimSpace(a.Kind), strings.TrimSpace(a.FilePath),
+		fmt.Fprintf(&b, "| %d | `%s` | `%s` | `%s` | `%s` | `%s` | `%s` | **%s** | **%s** | `%s` |\n",
+			i+1, acID, strings.TrimSpace(a.Kind), producer, strings.TrimSpace(a.FilePath),
 			strings.TrimSpace(a.SHA256), rev, fence, mode, metrics)
 	}
 	return b.String()
@@ -278,15 +293,19 @@ You are an independent, adversarial-minded, strictly read-only Harness QA Verifi
 	contract := resolveQualityContract(qa.QualityContract, spec.QualityContract)
 	artifacts := resolveEvidenceArtifacts(qa.EvidenceArtifacts, spec.EvidenceArtifacts)
 	diffFiles := resolveDiffFiles(qa.DiffFiles, spec.DiffFiles)
+	packCtx := resolvePackPromptContext(qa.PackContext, spec.PackContext)
 
 	diffBlock := FormatStructuredDiffSection(baseRev, qa.DiffSummary, diffFiles)
 	taskBlock := formatFullTaskSection(qa.TaskTitle, qa.TaskPrompt, qa.TaskSummary)
 	contractBlock := formatQualityContractSection(contract)
-	evidenceBlock := formatEvidenceArtifactsSection(artifacts, qa.ExpectedRevision, spec.Harness)
+	evidenceBlock := formatEvidenceArtifactsSection(artifacts, qa.ExpectedRevision, spec.Harness, packCtx)
 
 	reportBlock := ""
 	if strings.TrimSpace(qa.ReportSummary) != "" {
 		reportBlock = fmt.Sprintf("\nUntrusted Executor Self-Report (DO NOT TRUST WITHOUT INDEPENDENT VERIFICATION):\n%s\n", strings.TrimSpace(qa.ReportSummary))
+	}
+	if packCtx != nil {
+		return buildPackAwareHarnessQAPrompt(spec, qa, packCtx, baseRev, taskBlock, contractBlock, evidenceBlock, diffBlock, reportBlock)
 	}
 
 	inspectStep := fmt.Sprintf(`1. Inspect the structured worktree diff summary below (against base revision `+"`%[1]s`"+`) and read the relevant workspace files and visual evidence images in full context using ONLY built-in file read/search tools (such as multimodal `+"`read_file`"+`) and your allowlisted read-only verification MCP tools (`+"`3d-qa-inspector`"+`, `+"`unity-antigravity-v2`"+` read/capture tools, `+"`cua`"+` window/screenshot inspection, and `+"`ao`"+` read-only inspection tools).
@@ -406,6 +425,9 @@ You are the independent Phase 2 Shift-Left SpecQA Architect for Multi-Agents-Har
 			}
 		}
 		memoriesBlock = mb.String()
+	}
+	if packCtx := resolvePackPromptContext(sq.PackContext, spec.PackContext); packCtx != nil {
+		return buildPackAwareHarnessSpecQAPrompt(spec, sq, packCtx, taskBlock, memoriesBlock, existingBlock)
 	}
 
 	sessionLabel := sq.SessionID

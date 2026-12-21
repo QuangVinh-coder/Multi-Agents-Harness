@@ -63,6 +63,7 @@ func runIndependentIntegratedUATReviewer(
 			ACID:             a.ACID,
 			GuildID:          a.GuildID,
 			Kind:             a.Kind,
+			Producer:         a.Producer,
 			FilePath:         a.FilePath,
 			SHA256:           a.SHA256,
 			MIMEType:         a.MimeType,
@@ -113,6 +114,7 @@ func runIndependentIntegratedUATReviewer(
 		reportBlock = "Phase 4 real_app_test_cmd Output (exit 0):\n" + cmdOutputTail
 	}
 
+	packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, inv.WorkspaceRoot, sqlitestore.HarnessGuildQAPerfRedTeam, "")
 	spec := reviewcore.LaunchSpec{
 		RunID:             cmp.Or(inv.RunID, "uat-"+roundTag),
 		BatchID:           cmp.Or(inv.BatchID, "uat-"+roundTag),
@@ -128,6 +130,7 @@ func runIndependentIntegratedUATReviewer(
 		QualityContract:   qcSpec,
 		EvidenceArtifacts: evSpecs,
 		DiffFiles:         diffFiles,
+		PackContext:       packCtx,
 		ProjectEnv:        buildReviewerGitAndTokenEnv(tokSecret),
 		HarnessQA: &reviewcore.HarnessQASpec{
 			SessionID:           anchorSID,
@@ -144,6 +147,7 @@ func runIndependentIntegratedUATReviewer(
 			DiffFiles:           diffFiles,
 			QualityContract:     qcSpec,
 			EvidenceArtifacts:   evSpecs,
+			PackContext:         packCtx,
 			ReportSummary:       reportBlock,
 			DaemonURL:           daemonURL,
 			AccessToken:         tokSecret,

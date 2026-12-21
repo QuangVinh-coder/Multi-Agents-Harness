@@ -497,7 +497,7 @@ func TestFullAutoManager_QuarantineOnStuck_RollsBackStuckItemAndCompletesHealthy
 		},
 	}
 
-	mgr := &FullAutoManager{
+	mgr := &UnifiedFullAutoCompat{
 		Store:             s,
 		Coordinator:       coord,
 		QuarantineOnStuck: true,

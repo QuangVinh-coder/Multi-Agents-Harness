@@ -1,0 +1,214 @@
+package harnessloop
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+)
+
+func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
+	ctx context.Context,
+	req StudioDAGRunRequest,
+	policy store.HarnessProjectPolicy,
+	activePack *packs.DomainPack,
+	contract store.HarnessQualityContract,
+	specCtx StudioSpecialistContext,
+	sessionID domain.SessionID,
+	wsRoot string,
+	baseTreeSHA string,
+	lease *ActiveWorkspaceLease,
+	report StudioNodeExecutionReport,
+) (StudioNodeExecutionReport, error) {
+	packID := req.PackID
+	if packID == "" && activePack != nil {
+		packID = activePack.ID
+	}
+	snap, trigErr := o.Coordinator.TriggerReview(ctx, TriggerReviewInput{
+		SessionID: sessionID, BatchID: req.BatchID, PackID: packID, WorktreePath: wsRoot,
+		RequireInitialExec: true, BaseTreeSHA: baseTreeSHA, StudioInjectedPrompt: specCtx.InjectedPrompt,
+		GuildID: specCtx.Guild.GuildID, DAGNodeID: specCtx.Node.ID, QualityContractID: contract.ID,
+		VerificationProfile: policy.VerificationProfile, IgnoreGlobs: policy.IgnoreGlobs,
+		AutoPairSidecarExts: policy.AutoPairSidecarExts, ActiveProcessNames: policy.ActiveProcessNames,
+		ProtectedVerificationGlobs:   req.ProtectedVerificationGlobs,
+		HoldoutVerificationDir:       firstNonEmptyStr(req.HoldoutVerificationDir, policy.HoldoutVerificationDir),
+		HoldoutVerificationCmd:       firstNonEmptyStr(req.HoldoutVerificationCmd, policy.HoldoutVerificationCmd),
+		MaxFilesPerNode:              firstNonZeroInt(req.MaxFilesPerNode, policy.MaxFilesPerNode),
+		MaxDiffLines:                 firstNonZeroInt(req.MaxDiffLines, policy.MaxDiffLines),
+		SliceEnforcement:             firstNonEmptyStr(req.SliceEnforcement, policy.SliceEnforcement),
+		EnforceTrustedProducerLayer2: req.EnforceTrustedProducerLayer2,
+		TrustedProducerEvidenceKinds: req.TrustedProducerEvidenceKinds,
+		AcceptanceCriteria:           QualityContractACsFromStore(specCtx.AcceptanceCriteria),
+		RequiredEvidenceKinds:        specCtx.RequiredEvidenceKinds,
+		LeaseEnvVars:                 lease.EnvVars(), AllowedMCPServers: specCtx.AllowedMCPServers,
+		ExperiencePromptBlock: specCtx.ExperiencePromptBlock, FallbackCandidates: req.FallbackCandidates,
+		ExcludedProvidersOrModels: req.ExcludedProvidersOrModels, ShouldStopFn: req.ShouldStopFn,
+		InitialExecFn: req.InitialExecFn, AutoFixFn: req.AutoFixFn, AutoFixFreshSessionFn: req.AutoFixFreshSessionFn,
+		AutoQAFn: req.AutoQAFn, AutoCTOFn: req.AutoCTOFn, CheckInteractiveFn: req.CheckInteractiveFn,
+	})
+	if trigErr != nil {
+		if shouldQuarantineStuckNode(req, policy) && isQuarantinableNodeFailure(ctx, trigErr) {
+			latestSnap, _ := o.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sessionID)
+			if latestSnap.State.SessionID == "" {
+				latestSnap = snap
+			}
+			reason := buildQuarantineBlockReason(latestSnap, trigErr, latestSnap.State.ReviewStatus)
+			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, baseTreeSHA, sessionID, lease, report, reason, trigErr)
+		}
+		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, trigErr.Error()), trigErr
+	}
+	if snap.State.ReviewStatus == ReviewStatusBlockedWithEvidence {
+		reason := firstNonEmptyStr(snap.State.NeedsYouReason, ReviewStatusBlockedWithEvidence)
+		if len(snap.Rounds) > 0 && strings.TrimSpace(snap.Rounds[len(snap.Rounds)-1].Summary) != "" {
+			reason = strings.TrimSpace(snap.Rounds[len(snap.Rounds)-1].Summary)
+		}
+		return o.markNodeBlockedWithEvidence(ctx, specCtx.Node.ID, report, reason), nil
+	}
+	if snap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
+		reason := buildQuarantineBlockReason(snap, nil, firstNonEmptyStr(snap.State.NeedsYouReason, snap.State.StaleReason, snap.State.ReviewStatus))
+		failErr := fmt.Errorf("%w: node %s ended in %s (%s)", ErrStudioDAGBlocked, specCtx.Node.ID, snap.State.ReviewStatus, reason)
+		if strings.Contains(snap.State.NeedsYouReason, AntimockCodeProtectedVerificationModified) {
+			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), fmt.Errorf("%w: %s", ErrProtectedVerificationTampered, reason)
+		}
+		if shouldQuarantineStuckNode(req, policy) && isQuarantinableNodeFailure(ctx, failErr) {
+			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, baseTreeSHA, sessionID, lease, report, reason, failErr)
+		}
+		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), failErr
+	}
+	report.Status, report.AntimockPassed, report.GuildQAPassed = store.HarnessDAGNodeDone, true, true
+	report.HandoffRevision = snap.State.CurrentRevision
+	report.ResolvedDefects = ExtractResolvedDefectsFromSnapshot(sessionID, specCtx.Guild.GuildID, snap)
+	handoff, emptyReason := report.HandoffRevision, ""
+	_, _ = o.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{
+		NodeID: specCtx.Node.ID, Status: store.HarnessDAGNodeDone, HandoffRevision: &handoff, BlockReason: &emptyReason,
+	})
+	return report, nil
+}
+
+func (o *StudioDAGOrchestrator) checkSpecialistProtectedPaths(
+	ctx context.Context,
+	req StudioDAGRunRequest,
+	policy store.HarnessProjectPolicy,
+	specCtx StudioSpecialistContext,
+	sessionID domain.SessionID,
+	runID, wsRoot, baseTreeSHA, postTreeSHA, verifiedRev string,
+	effectiveProtectedGlobs []string,
+	allowProjectVerificationWrite bool,
+) (string, error) {
+	safeIgnore := filterIgnoreGlobsExcludingProtected(policy.IgnoreGlobs, packs.SystemProtectedVerificationGlobs(), effectiveProtectedGlobs)
+	changedFiles, _ := listTreeChangedFiles(ctx, wsRoot, baseTreeSHA, postTreeSHA, safeIgnore)
+	sysViol, projViol := CheckProtectedVerificationPaths(changedFiles, packs.SystemProtectedVerificationGlobs(), effectiveProtectedGlobs, allowProjectVerificationWrite)
+	if len(sysViol) > 0 || len(projViol) > 0 {
+		allViol := mergeSortedUniqueStrings(sysViol, projViol)
+		reason := formatProtectedVerificationBlocker(sysViol, projViol)
+		recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+			ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: specCtx.Node.ID,
+			SessionID: sessionID, RunID: runID, PhaseNo: specCtx.Node.PhaseNo,
+			StepKind: TraceStepProtectedPathGate, Status: TraceStatusFail, ActorRole: "HARNESS_RUNNER",
+			Revision: verifiedRev, Payload: map[string]any{
+				"code": AntimockCodeProtectedVerificationModified, "systemViolations": sysViol, "projectViolations": projViol,
+			},
+		})
+		if sessionID != "" {
+			if revSt, ok := o.Store.(ReviewStore); ok {
+				_, _ = revSt.MarkNeedsYou(context.WithoutCancel(ctx), sessionID, reason, allViol)
+			}
+		}
+		return reason, fmt.Errorf("%w: %s (%s)", ErrProtectedVerificationTampered, AntimockCodeProtectedVerificationModified, strings.Join(allViol, ", "))
+	}
+	recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: specCtx.Node.ID,
+		SessionID: sessionID, RunID: runID, PhaseNo: specCtx.Node.PhaseNo,
+		StepKind: TraceStepProtectedPathGate, Status: TraceStatusPass, ActorRole: "HARNESS_RUNNER", Revision: verifiedRev,
+	})
+	return "", nil
+}
+
+func (o *StudioDAGOrchestrator) checkSpecialistSliceLimits(
+	ctx context.Context,
+	req StudioDAGRunRequest,
+	policy store.HarnessProjectPolicy,
+	specCtx StudioSpecialistContext,
+	sessionID domain.SessionID,
+	runID, wsRoot, baseTreeSHA, postTreeSHA, verifiedRev string,
+) error {
+	maxFiles := firstNonZeroInt(req.MaxFilesPerNode, policy.MaxFilesPerNode)
+	maxLines := firstNonZeroInt(req.MaxDiffLines, policy.MaxDiffLines)
+	if maxFiles <= 0 && maxLines <= 0 {
+		return nil
+	}
+	sliceMode := firstNonEmptyStr(req.SliceEnforcement, policy.SliceEnforcement)
+	sliceRes, sliceErr := EvaluateWorktreeSliceLimits(ctx, wsRoot, baseTreeSHA, postTreeSHA, policy.IgnoreGlobs, policy.AutoPairSidecarExts, maxFiles, maxLines, sliceMode)
+	sStatus := TraceStatusPass
+	if sliceErr != nil {
+		sStatus = TraceStatusFail
+	} else if sliceRes.Exceeded {
+		sStatus = TraceStatusWarn
+	}
+	recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: specCtx.Node.ID,
+		SessionID: sessionID, RunID: runID, PhaseNo: specCtx.Node.PhaseNo,
+		StepKind: TraceStepSliceLimitGate, Status: sStatus, ActorRole: "HARNESS_RUNNER", Revision: verifiedRev,
+		Payload: map[string]any{"filesChanged": sliceRes.FilesChanged, "diffLines": sliceRes.DiffLines, "exceeded": sliceRes.Exceeded, "enforcement": sliceRes.Enforcement},
+	})
+	return sliceErr
+}
+
+func (o *StudioDAGOrchestrator) runSpecialistLintAndHoldout(
+	ctx context.Context,
+	req StudioDAGRunRequest,
+	policy store.HarnessProjectPolicy,
+	specCtx StudioSpecialistContext,
+	leaseSessionID domain.SessionID,
+	runID, wsRoot, verifiedRev string,
+	lease *ActiveWorkspaceLease,
+	report *StudioNodeExecutionReport,
+) (LintTestResult, bool, error) {
+	if strings.TrimSpace(req.LintCmd) == "" && strings.TrimSpace(req.TestCmd) == "" && req.RunLintFn == nil {
+		return LintTestResult{Passed: true}, false, nil
+	}
+	lintTimeout := req.LintTimeout
+	if lintTimeout <= 0 {
+		lintTimeout = 5 * time.Minute
+	}
+	var lintRes LintTestResult
+	var lintErr error
+	if req.RunLintFn != nil {
+		lintRes, lintErr = req.RunLintFn(ctx, wsRoot, req.LintCmd, req.TestCmd, lease.EnvVars(), lintTimeout)
+	} else {
+		lintRes, lintErr = RunLintTestWithEnv(ctx, wsRoot, req.LintCmd, req.TestCmd, lease.EnvVars(), lintTimeout, nil)
+	}
+	if lintErr != nil {
+		return lintRes, false, lintErr
+	}
+	holdoutDir := firstNonEmptyStr(req.HoldoutVerificationDir, policy.HoldoutVerificationDir)
+	holdoutCmd := firstNonEmptyStr(req.HoldoutVerificationCmd, policy.HoldoutVerificationCmd)
+	if lintRes.Passed && holdoutDir != "" && holdoutCmd != "" {
+		hRes, hErr := RunHoldoutVerification(ctx, holdoutDir, holdoutCmd, req.WorkspaceRoot, wsRoot, verifiedRev, lease.EnvVars(), lintTimeout)
+		if hErr != nil {
+			return lintRes, true, hErr
+		}
+		for _, hArt := range hRes.EvidenceArtifacts {
+			if regArt, regErr := o.registerNodeEvidenceArtifact(ctx, req.ProjectID, leaseSessionID, runID, specCtx.Guild.GuildID, verifiedRev, wsRoot, hArt); regErr == nil {
+				report.RegisteredArts = append(report.RegisteredArts, regArt)
+			}
+		}
+		if !hRes.Passed {
+			lintRes.Passed, lintRes.Output = false, hRes.Summary
+		}
+	}
+	return lintRes, false, nil
+}
+
+func firstNonZeroInt(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
+}

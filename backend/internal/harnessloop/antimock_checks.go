@@ -460,14 +460,36 @@ func inspectMandatoryEvidenceArtifacts(wt string, in AntimockInput) []AntimockVi
 	for _, req := range required {
 		lowerKind := strings.ToLower(req.kind)
 		candidates := validByKind[lowerKind]
-		matched := false
+		var matching []EvidenceArtifactInput
 		for _, c := range candidates {
 			if req.acID == "" || strings.TrimSpace(c.ACID) == "" || strings.EqualFold(strings.TrimSpace(c.ACID), req.acID) {
-				matched = true
-				break
+				matching = append(matching, c)
 			}
 		}
-		if matched {
+		if len(matching) > 0 {
+			if in.EnforceTrustedProducerLayer2 && requiresTrustedProducerLayer2(lowerKind, in.TrustedProducerEvidenceKinds) {
+				hasTrusted := false
+				for _, m := range matching {
+					if IsTrustedLayer2EvidenceProducer(m.Producer) {
+						hasTrusted = true
+						break
+					}
+				}
+				if !hasTrusted {
+					acLabel := req.kind
+					if req.acID != "" {
+						acLabel = fmt.Sprintf("%s (%s)", req.kind, req.acID)
+					}
+					violations = append(violations, AntimockViolation{
+						Code:        AntimockCodeUntrustedProducer,
+						File:        strings.TrimSpace(matching[0].FilePath),
+						ACID:        req.acID,
+						Title:       fmt.Sprintf("Untrusted Layer-2 evidence producer for %s", acLabel),
+						Description: fmt.Sprintf("Layer-2 verification requires evidence kind %q to be produced by harness_runner or independent_qa, but only executor-produced artifact(s) exist.", req.kind),
+						Suggestion:  "Capture and register this verification artifact from the daemon harness_runner or independent read-only QA session.",
+					})
+				}
+			}
 			continue
 		}
 		// Avoid emitting a duplicate missing-kind violation if we already emitted a file-missing/sha256-mismatch violation for that kind.
@@ -488,6 +510,13 @@ func inspectMandatoryEvidenceArtifacts(wt string, in AntimockInput) []AntimockVi
 	}
 
 	return violations
+}
+
+func requiresTrustedProducerLayer2(lowerKind string, trustedKinds map[string]bool) bool {
+	if len(trustedKinds) == 0 {
+		return true
+	}
+	return trustedKinds[lowerKind]
 }
 
 func resolveEvidenceFilePath(wt, filePath string) string {

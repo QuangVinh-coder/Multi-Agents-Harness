@@ -16,7 +16,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
-	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -165,36 +164,6 @@ func buildHarnessScopedRollbackFn(store *sqlite.Store, log *slog.Logger) func(ct
 	}
 }
 
-type policyAwareFullAutoService struct {
-	store *sqlite.Store
-	mgr   *harnessloop.FullAutoManager
-}
-
-func buildHarnessFullAutoService(store *sqlite.Store, mgr *harnessloop.FullAutoManager) controllers.HarnessFullAutoService {
-	if mgr == nil {
-		return nil
-	}
-	return &policyAwareFullAutoService{store: store, mgr: mgr}
-}
-
-func (s *policyAwareFullAutoService) Start(ctx context.Context, in harnessloop.StartFullAutoInput) (sqlitestore.HarnessFullAutoSnapshot, error) {
-	if s.store != nil && strings.TrimSpace(string(in.ProjectID)) != "" && !in.QuarantineOnStuck {
-		pol := resolveProjectStudioPolicy(ctx, s.store, in.ProjectID)
-		if strings.EqualFold(strings.TrimSpace(pol.AutonomyMode), sqlitestore.HarnessAutonomyZeroTouchDevLease) {
-			in.QuarantineOnStuck = true
-		}
-	}
-	return s.mgr.Start(ctx, in)
-}
-
-func (s *policyAwareFullAutoService) Stop(ctx context.Context, projectID domain.ProjectID) (sqlitestore.HarnessFullAutoSnapshot, error) {
-	return s.mgr.Stop(ctx, projectID)
-}
-
-func (s *policyAwareFullAutoService) GetLatest(ctx context.Context, projectID domain.ProjectID) (sqlitestore.HarnessFullAutoSnapshot, error) {
-	return s.mgr.GetLatest(ctx, projectID)
-}
-
 // =========================================================================
 // Enhancement #1: 6-Phase Studio DAG Batch Runner Service & Phase Callbacks
 // =========================================================================
@@ -241,6 +210,7 @@ func buildHarnessGuildQAFn(
 				ACID:             a.ACID,
 				GuildID:          a.GuildID,
 				Kind:             a.Kind,
+				Producer:         a.Producer,
 				FilePath:         a.FilePath,
 				SHA256:           a.SHA256,
 				MIMEType:         a.MimeType,
@@ -277,6 +247,7 @@ func buildHarnessGuildQAFn(
 			return harnessloop.QAResult{}, fmt.Errorf("persist GuildQA review record: %w", recErr)
 		}
 
+		packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, inv.WorkspaceRoot, inv.Guild.GuildID, "")
 		spec := reviewcore.LaunchSpec{
 			RunID:             inv.RunID,
 			BatchID:           cmp.Or(inv.BatchID, inv.RunID),
@@ -292,6 +263,7 @@ func buildHarnessGuildQAFn(
 			QualityContract:   qcSpec,
 			EvidenceArtifacts: evSpecs,
 			DiffFiles:         diffFiles,
+			PackContext:       packCtx,
 			ProjectEnv:        buildReviewerGitAndTokenEnv(tokSecret),
 			HarnessQA: &reviewcore.HarnessQASpec{
 				SessionID:           inv.Node.SessionID,
@@ -309,6 +281,7 @@ func buildHarnessGuildQAFn(
 				DiffFiles:           diffFiles,
 				QualityContract:     qcSpec,
 				EvidenceArtifacts:   evSpecs,
+				PackContext:         packCtx,
 				DaemonURL:           daemonURL,
 				AccessToken:         tokSecret,
 			},
@@ -372,9 +345,14 @@ func buildHarnessIntegratedUATFnWithReviewer(
 	roChecker reviewcore.ReadOnlyChecker,
 	agentTokens *access.Registry,
 	baseURLFn func() string,
+	dataDir ...string,
 ) func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
 	if store == nil {
 		return nil
+	}
+	configuredDataDir := ""
+	if len(dataDir) > 0 {
+		configuredDataDir = strings.TrimSpace(dataDir[0])
 	}
 	return func(ctx context.Context, inv harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
 		if strings.TrimSpace(inv.WorkspaceRoot) == "" {
@@ -397,7 +375,7 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			}, nil
 		}
 
-		// Layer 2A: Execute resolved realAppTestCmd when present.
+		// Layer 2A: Execute resolved realAppTestCmd when present, stamping captured artifacts with producer=harness_runner.
 		ranCmdPassed := false
 		var cmdOutputTail string
 		if realAppCmd != "" {
@@ -407,13 +385,20 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			}
 			defer os.RemoveAll(tmpDataDir)
 
-			isoEnv := make([]string, 0, len(inv.LeaseEnvVars)+3)
+			uatRunKey := cmp.Or(strings.TrimSpace(inv.RunID), strings.TrimSpace(inv.BatchID), "uat-"+uuid.NewString()[:8])
+			evidenceDir, _ := prepareHarnessRunnerEvidenceDir(configuredDataDir, inv.ProjectID, uatRunKey)
+
+			isoEnv := make([]string, 0, len(inv.LeaseEnvVars)+5)
 			isoEnv = append(isoEnv, inv.LeaseEnvVars...)
 			isoEnv = append(isoEnv,
 				"AO_DATA_DIR="+tmpDataDir,
 				"AO_RUN_FILE="+filepath.Join(tmpDataDir, "running.json"),
 				"HARNESS_DATA_DIR="+tmpDataDir,
+				envHarnessRevision+"="+strings.TrimSpace(inv.Revision),
 			)
+			if evidenceDir != "" {
+				isoEnv = append(isoEnv, envHarnessEvidenceDir+"="+evidenceDir)
+			}
 			var cleanupDevVars func()
 			if proj, found, pErr := store.GetProject(ctx, string(inv.ProjectID)); pErr == nil && found && strings.TrimSpace(proj.Path) != "" {
 				cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, inv.WorkspaceRoot)
@@ -422,12 +407,23 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			if timeout <= 0 {
 				timeout = 5 * time.Minute
 			}
+			runStart := time.Now()
 			res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, isoEnv, timeout, nil)
+			elapsed := time.Since(runStart)
 			if cleanupDevVars != nil {
 				cleanupDevVars()
 			}
 			if runErr != nil {
 				return harnessloop.IntegratedUATOutput{}, runErr
+			}
+			if evidenceDir != "" && batchSessionID != "" {
+				if captured, capErr := captureHarnessRunnerEvidenceArtifacts(
+					ctx, store, inv.ProjectID, batchSessionID, uatRunKey, "",
+					sqlitestore.HarnessGuildQAPerfRedTeam, cmp.Or(strings.TrimSpace(inv.Revision), "HEAD"),
+					profile, evidenceDir, realAppCmd, res, elapsed,
+				); capErr == nil && len(captured) > 0 {
+					batchEvidence = append(batchEvidence, captured...)
+				}
 			}
 			cmdOutputTail = strings.TrimSpace(res.Output)
 			if len(cmdOutputTail) > 2500 {

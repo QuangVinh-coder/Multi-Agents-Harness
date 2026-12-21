@@ -7,14 +7,17 @@ import {
 	isHarnessReviewLoopActive,
 	isRedTeamFinding,
 	missingPhase2Fields,
-	STUDIO_GUILD_CATALOG,
 	studioGuildInfo,
+	useHarnessBatchTrace,
 	useHarnessGrant,
 	useHarnessGrantMutations,
+	useHarnessProjectPolicy,
 	useHarnessReview,
 	useHarnessReviewMutations,
 	useHarnessRoleConfigs,
+	useHarnessStudioDag,
 	useHarnessStudioGuilds,
+	useProjectHarnessUnifiedRuns,
 	type HarnessApprovalStatus,
 	type HarnessGrant,
 	type HarnessReviewFinding,
@@ -22,6 +25,12 @@ import {
 	type HarnessRoleConfig,
 	type HarnessStudioGuild,
 } from "../lib/harness-grant-api";
+import { HarnessBatchTracePanel } from "./HarnessBatchTracePanel";
+import {
+	HarnessGrantEditForm,
+	HarnessGrantViewTabs,
+	HarnessProtectedWriteOverrideCheckbox,
+} from "./HarnessGrantV2Controls";
 import { HarnessReviewSection } from "./HarnessReviewSection";
 import { HarnessStudioContractSection } from "./HarnessStudioContractSection";
 import { HarnessStudioEvidenceSection } from "./HarnessStudioEvidenceSection";
@@ -140,6 +149,8 @@ export function HarnessGrantPanel({
 	const [ownerOlId, setOwnerOlId] = useState("");
 	const [phase, setPhase] = useState("PHASE_2");
 	const [note, setNote] = useState("");
+	const [allowProtectedWrite, setAllowProtectedWrite] = useState(false);
+	const [activeTab, setActiveTab] = useState<"overview" | "trace">("overview");
 	const [actionError, setActionError] = useState<string | null>(null);
 	const decisionNoteInputId = useId();
 
@@ -151,6 +162,32 @@ export function HarnessGrantPanel({
 		}
 		return undefined;
 	}, [workspaceQuery.data, sessionId]);
+
+	const policyQuery = useHarnessProjectPolicy(projectId, Boolean(projectId));
+	const studioDagQuery = useHarnessStudioDag(projectId, Boolean(projectId));
+	const unifiedRunsQuery = useProjectHarnessUnifiedRuns(projectId, Boolean(projectId));
+	const autoApproveActive =
+		policyQuery.data?.autonomyMode === "ZERO_TOUCH_DEV_LEASE" ||
+		Boolean(grant?.autonomyLeaseId?.trim());
+
+	const linkedDagNode = useMemo(() => {
+		const nodes = studioDagQuery.data ?? [];
+		if (grant?.dagNodeId) {
+			const exact = nodes.find((n) => n.id === grant.dagNodeId);
+			if (exact) return exact;
+		}
+		return nodes.find((n) => n.sessionId === sessionId);
+	}, [grant?.dagNodeId, sessionId, studioDagQuery.data]);
+
+	const linkedBatchId = useMemo(() => {
+		if (linkedDagNode?.batchId) return linkedDagNode.batchId;
+		const runs = unifiedRunsQuery.data ?? [];
+		const matched = runs.find(
+			(r) =>
+				r.selectedSessionIds?.includes(sessionId) || r.integrationSessionId === sessionId,
+		);
+		return matched?.batchId ?? "";
+	}, [linkedDagNode?.batchId, sessionId, unifiedRunsQuery.data]);
 
 	const activeGuildId = editing ? guildId.trim() : grant?.guildId?.trim() || guildId.trim();
 	const projectGuildsQuery = useHarnessStudioGuilds({
@@ -194,7 +231,14 @@ export function HarnessGrantPanel({
 
 	useEffect(() => {
 		setEditing(false);
+		setActiveTab("overview");
 	}, [sessionId]);
+
+	useEffect(() => {
+		if (autoApproveActive) {
+			setAllowProtectedWrite(false);
+		}
+	}, [autoApproveActive]);
 
 	useEffect(() => {
 		if (editing) return;
@@ -210,6 +254,7 @@ export function HarnessGrantPanel({
 			setOwnerOlId(grant.ownerOlId?.trim() || defaultOlId);
 			setPhase(grant.phase || "PHASE_2");
 			setNote(grant.decisionNote || "");
+			setAllowProtectedWrite(autoApproveActive ? false : Boolean(grant.allowProtectedVerificationWrite));
 		} else {
 			setScope("");
 			setRole("EXECUTOR");
@@ -218,10 +263,12 @@ export function HarnessGrantPanel({
 			setOwnerOlId(defaultOlId);
 			setPhase("PHASE_2");
 			setNote("");
+			setAllowProtectedWrite(false);
 		}
 		setActionError(null);
-	}, [editing, grant, effectiveModel, defaultOlId, sessionId]);
+	}, [autoApproveActive, editing, grant, effectiveModel, defaultOlId, sessionId]);
 
+	const effectiveAllowProtectedWrite = autoApproveActive ? false : allowProtectedWrite;
 	const draft = {
 		scope,
 		role,
@@ -229,6 +276,9 @@ export function HarnessGrantPanel({
 		ownerOlId,
 		phase,
 		guildId: guildId.trim(),
+		...(effectiveAllowProtectedWrite || grant?.allowProtectedVerificationWrite
+			? { allowProtectedVerificationWrite: effectiveAllowProtectedWrite }
+			: {}),
 	};
 	const effectiveGrant = grant
 		? {
@@ -262,9 +312,11 @@ export function HarnessGrantPanel({
 		try {
 			if (grant) {
 				const nextModel = effectiveModel || grant.model;
+				const prevAllow = Boolean(grant.allowProtectedVerificationWrite);
 				const needsSync =
 					effectiveOlId !== grant.ownerOlId.trim() ||
-					(Boolean(nextModel) && nextModel !== grant.model);
+					(Boolean(nextModel) && nextModel !== grant.model) ||
+					effectiveAllowProtectedWrite !== prevAllow;
 				if (needsSync) {
 					await upsert.mutateAsync({
 						scope: grant.scope,
@@ -273,6 +325,9 @@ export function HarnessGrantPanel({
 						ownerOlId: effectiveOlId,
 						phase: grant.phase || "PHASE_2",
 						...(grant.guildId ? { guildId: grant.guildId } : {}),
+						...(effectiveAllowProtectedWrite || prevAllow
+							? { allowProtectedVerificationWrite: effectiveAllowProtectedWrite }
+							: {}),
 					});
 				}
 			}
@@ -355,6 +410,15 @@ export function HarnessGrantPanel({
 
 	const grantGuildInfo = studioGuildInfo(grant?.guildId);
 	const targetContractId = grant?.qualityContractId || reviewState?.qualityContractId;
+	const escapeTracesQuery = useHarnessBatchTrace(
+		projectId,
+		linkedBatchId || undefined,
+		{
+			...(linkedDagNode?.id ? { nodeId: linkedDagNode.id } : {}),
+			stepKind: "ESCAPE_HATCH",
+		},
+		Boolean(projectId && linkedBatchId && activeStage === "BLOCKED_WITH_EVIDENCE"),
+	);
 
 	if (isLoading) {
 		return null;
@@ -379,6 +443,23 @@ export function HarnessGrantPanel({
 				) : null}
 			</div>
 
+			<HarnessGrantViewTabs
+				activeTab={activeTab}
+				onTabChange={setActiveTab}
+				batchId={linkedBatchId || undefined}
+			/>
+
+			{activeTab === "trace" && projectId && linkedBatchId ? (
+				<HarnessBatchTracePanel
+					projectId={projectId}
+					batchId={linkedBatchId}
+					sessionId={sessionId}
+					initialNodeId={linkedDagNode?.id || grant?.dagNodeId || ""}
+					compact
+				/>
+			) : (
+				<>
+
 			{!grant && !editing ? (
 				<Button
 					className="w-full"
@@ -391,115 +472,27 @@ export function HarnessGrantPanel({
 					Gán Assignment Grant
 				</Button>
 			) : editing || !grant ? (
-				<div className="space-y-2 rounded-md border border-border bg-surface p-2.5 text-xs">
-					<div>
-						<label className="mb-1 block text-muted-foreground" htmlFor="harness-grant-scope">
-							Phạm vi (Scope)
-						</label>
-						<Input
-							id="harness-grant-scope"
-							onChange={(e) => setScope(e.target.value)}
-							placeholder="vd: backend/internal/httpd/controllers/harness_grants.go"
-							value={scope}
-						/>
-					</div>
-					<div className="grid grid-cols-2 gap-2">
-						<div>
-							<label className="mb-1 block text-muted-foreground" htmlFor="harness-grant-role">
-								Vai (Role)
-							</label>
-							<select
-								className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
-								id="harness-grant-role"
-								onChange={(e) => setRole(e.target.value)}
-								value={role}
-							>
-								{HARNESS_ROLES.map((item) => (
-									<option key={item} value={item}>
-										{item}
-									</option>
-								))}
-							</select>
-						</div>
-						<div>
-							<label className="mb-1 block text-muted-foreground" htmlFor="harness-grant-phase">
-								Pha
-							</label>
-							<select
-								className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
-								id="harness-grant-phase"
-								onChange={(e) => setPhase(e.target.value)}
-								value={phase}
-							>
-								<option value="PHASE_2">PHASE_2</option>
-								<option value="PHASE_1">PHASE_1</option>
-							</select>
-						</div>
-					</div>
-					<div>
-						<label className="mb-1 block text-muted-foreground" htmlFor="harness-grant-guild">
-							Phòng ban Studio (Guild)
-						</label>
-						<select
-							className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
-							id="harness-grant-guild"
-							onChange={(e) => setGuildId(e.target.value)}
-							value={guildId}
-						>
-							<option value="">Không gán phòng ban</option>
-							{STUDIO_GUILD_CATALOG.map((g) => (
-								<option key={g.id} value={g.id}>
-									{g.code} · {g.label} ({g.id})
-								</option>
-							))}
-						</select>
-					</div>
-					<div className="grid grid-cols-2 gap-2">
-						<div>
-							<label className="mb-1 block text-muted-foreground" htmlFor="harness-grant-model">
-								Model
-							</label>
-							<Input
-								id="harness-grant-model"
-								onChange={(e) => setModel(e.target.value)}
-								placeholder="vd: gpt-5.4"
-								value={model}
-							/>
-						</div>
-						<div>
-							<label className="mb-1 block text-muted-foreground" htmlFor="harness-grant-ol">
-								Mã OL
-							</label>
-							<Input
-								id="harness-grant-ol"
-								onChange={(e) => setOwnerOlId(e.target.value)}
-								placeholder="OL-2026-12-08-C09"
-								value={ownerOlId}
-							/>
-						</div>
-					</div>
-					<div className="flex items-center justify-end gap-2 pt-1">
-						<Button
-							disabled={busy}
-							onClick={() => setEditing(false)}
-							size="sm"
-							type="button"
-							variant="quiet"
-						>
-							Hủy
-						</Button>
-						<Button
-							data-testid="harness-grant-save-btn"
-							disabled={busy}
-							onClick={() => void handleSave()}
-							size="sm"
-							type="button"
-							variant="primary"
-						>
-							Lưu Grant
-						</Button>
-					</div>
-				</div>
+				<HarnessGrantEditForm
+					scope={scope}
+					onScopeChange={setScope}
+					role={role}
+					onRoleChange={setRole}
+					phase={phase}
+					onPhaseChange={setPhase}
+					guildId={guildId}
+					onGuildIdChange={setGuildId}
+					model={model}
+					onModelChange={setModel}
+					ownerOlId={ownerOlId}
+					onOwnerOlIdChange={setOwnerOlId}
+					allowProtectedWrite={allowProtectedWrite}
+					onAllowProtectedWriteChange={setAllowProtectedWrite}
+					autoApproveActive={autoApproveActive}
+					busy={busy}
+					roles={HARNESS_ROLES}
+					onCancel={() => setEditing(false)}
+					onSave={() => void handleSave()}
+				/>
 			) : (
 				<div className="space-y-2.5 rounded-md border border-border bg-surface p-2.5 text-xs">
 					<dl className="grid grid-cols-[88px_minmax(0,1fr)] gap-x-2 gap-y-1.5">
@@ -535,6 +528,17 @@ export function HarnessGrantPanel({
 						</dd>
 						<dt className="text-muted-foreground">Pha</dt>
 						<dd className="text-foreground">{grant.phase}</dd>
+						{grant.allowProtectedVerificationWrite ? (
+							<>
+								<dt className="text-muted-foreground">Tệp kiểm định</dt>
+								<dd
+									className="font-medium text-amber-900 dark:text-amber-200"
+									data-testid="harness-grant-protected-write-enabled"
+								>
+									Owner mở quyền sửa (phiên này)
+								</dd>
+							</>
+						) : null}
 						{grant.approvalStatus !== "PENDING_APPROVAL" && grant.decisionNote?.trim() ? (
 							<>
 								<dt className="text-muted-foreground">Ghi chú</dt>
@@ -553,22 +557,30 @@ export function HarnessGrantPanel({
 					</dl>
 
 					{grant.approvalStatus === "PENDING_APPROVAL" ? (
-						<div className="space-y-1">
-							<label
-								className="block text-[11px] text-muted-foreground"
-								htmlFor={decisionNoteInputId}
-							>
-								Ghi chú duyệt / từ chối (tùy chọn)
-							</label>
-							<Input
-								id={decisionNoteInputId}
-								data-testid="harness-grant-note-input"
-								className="h-7 text-xs"
+						<div className="space-y-2">
+							<HarnessProtectedWriteOverrideCheckbox
+								checked={allowProtectedWrite}
+								onChange={setAllowProtectedWrite}
 								disabled={busy}
-								onChange={(e) => setNote(e.target.value)}
-								placeholder="vd: Lý do từ chối hoặc lưu ý cho Executor"
-								value={note}
+								autoApproveActive={autoApproveActive}
 							/>
+							<div className="space-y-1">
+								<label
+									className="block text-[11px] text-muted-foreground"
+									htmlFor={decisionNoteInputId}
+								>
+									Ghi chú duyệt / từ chối (tùy chọn)
+								</label>
+								<Input
+									id={decisionNoteInputId}
+									data-testid="harness-grant-note-input"
+									className="h-7 text-xs"
+									disabled={busy}
+									onChange={(e) => setNote(e.target.value)}
+									placeholder="vd: Lý do từ chối hoặc lưu ý cho Executor"
+									value={note}
+								/>
+							</div>
 						</div>
 					) : null}
 
@@ -678,6 +690,8 @@ export function HarnessGrantPanel({
 					activeStage={activeStage}
 					qaFindings={qaFindings}
 					redTeamFindings={redTeamFindings}
+					traces={escapeTracesQuery.data}
+					onOpenTrace={linkedBatchId ? () => setActiveTab("trace") : undefined}
 				/>
 			) : null}
 
@@ -689,6 +703,8 @@ export function HarnessGrantPanel({
 				reviewEvidenceArtifacts={reviewState?.evidenceArtifacts}
 				sortedRounds={sortedRounds}
 			/>
+				</>
+			)}
 		</section>
 	);
 }

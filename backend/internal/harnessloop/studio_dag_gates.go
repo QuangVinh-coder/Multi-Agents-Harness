@@ -110,9 +110,69 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 
 	if !uatOut.Passed {
 		reason := firstNonEmptyStr(uatOut.Summary, "Integrated UAT failed")
+		recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+			ProjectID: req.ProjectID, BatchID: req.BatchID, SessionID: uatSID, RunID: runID,
+			PhaseNo: store.HarnessDAGPhaseNoIntegratedUAT, StepKind: TraceStepRealAppUAT, Status: TraceStatusFail,
+			ActorRole: "HARNESS_RUNNER", Revision: currentRevision, Payload: map[string]any{"summary": reason},
+		})
 		o.markPhaseNodesBlocked(ctx, phase4Nodes, reason)
 		return &uatOut, nil, currentRevision, fmt.Errorf("%w: phase 4 INTEGRATED_UAT failed: %s", ErrStudioDAGBlocked, reason)
 	}
+
+	// Hinge 3: Enforce Layer-2 trusted evidence producer (harness_runner / independent_qa) on Phase 4 Integrated UAT when active.
+	enforceLayer2 := req.EnforceTrustedProducerLayer2 || strings.TrimSpace(req.PackID) != "" || strings.TrimSpace(policy.PackID) != ""
+	if enforceLayer2 {
+		trustedKinds := req.TrustedProducerEvidenceKinds
+		if len(trustedKinds) == 0 {
+			if activePack, ok := ResolveActiveDomainPack(req.WorkspaceRoot, policy, req.PackID); ok {
+				pCopy := activePack
+				trustedKinds = TrustedProducerEvidenceKindsFromPack(&pCopy)
+			}
+		}
+		var uatRequiredKinds []string
+		for _, a := range uatOut.EvidenceArtifacts {
+			if k := strings.ToLower(strings.TrimSpace(a.Kind)); k != "" && requiresTrustedProducerLayer2(k, trustedKinds) {
+				uatRequiredKinds = append(uatRequiredKinds, k)
+			}
+		}
+		if len(contract.AcceptanceCriteria) > 0 || len(uatRequiredKinds) > 0 {
+			var allArts []EvidenceArtifactInput
+			if storedUAT, sErr := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, uatSID, currentRevision); sErr == nil {
+				allArts = mergeEvidenceArtifactInputs(allArts, EvidenceArtifactInputsFromStore(storedUAT))
+			}
+			for _, n := range snap.Nodes {
+				if n.SessionID != "" {
+					if nArts, nErr := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, n.SessionID, ""); nErr == nil {
+						allArts = mergeEvidenceArtifactInputs(allArts, EvidenceArtifactInputsFromStore(nArts))
+					}
+				}
+			}
+			allArts = mergeEvidenceArtifactInputs(allArts, uatOut.EvidenceArtifacts)
+			l2Res := verifyLayer2TrustedEvidence(
+				req.WorkspaceRoot, "", "", QualityContractACsFromStore(contract.AcceptanceCriteria), uatRequiredKinds, allArts, trustedKinds,
+			)
+			evStatus := TraceStatusPass
+			if !l2Res.Passed {
+				evStatus = TraceStatusFail
+			}
+			recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+				ProjectID: req.ProjectID, BatchID: req.BatchID, SessionID: uatSID, RunID: runID,
+				PhaseNo: store.HarnessDAGPhaseNoIntegratedUAT, StepKind: TraceStepEvidenceCheck, Status: evStatus,
+				ActorRole: "HARNESS_RUNNER", Revision: currentRevision,
+				Payload: map[string]any{"layer": 2, "passed": l2Res.Passed, "summary": l2Res.Summary},
+			})
+			if !l2Res.Passed {
+				o.markPhaseNodesBlocked(ctx, phase4Nodes, l2Res.Summary)
+				return &uatOut, nil, currentRevision, fmt.Errorf("%w: %s", ErrAntimockRejected, l2Res.Summary)
+			}
+		}
+	}
+
+	recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+		ProjectID: req.ProjectID, BatchID: req.BatchID, SessionID: uatSID, RunID: runID,
+		PhaseNo: store.HarnessDAGPhaseNoIntegratedUAT, StepKind: TraceStepRealAppUAT, Status: TraceStatusPass,
+		ActorRole: "HARNESS_RUNNER", Revision: currentRevision, Payload: map[string]any{"summary": uatOut.Summary},
+	})
 
 	emptyReason := ""
 	revCopy := currentRevision

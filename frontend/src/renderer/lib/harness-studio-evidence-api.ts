@@ -31,6 +31,9 @@ function normalizeEvidenceArtifact(raw: Record<string, unknown>): HarnessEvidenc
 		...(typeof raw.acId === "string" ? { acId: raw.acId } : {}),
 		...(typeof raw.guildId === "string" ? { guildId: raw.guildId } : {}),
 		kind: (typeof raw.kind === "string" ? raw.kind : "playmode_screenshot") as HarnessEvidenceKind,
+		...(typeof raw.producer === "string" && raw.producer.trim()
+			? { producer: raw.producer.trim().toLowerCase() }
+			: {}),
 		filePath,
 		sha256: typeof raw.sha256 === "string" ? raw.sha256 : "",
 		...(typeof raw.mimeType === "string" ? { mimeType: raw.mimeType } : {}),
@@ -230,6 +233,12 @@ export function evidenceKindLabel(kind: HarnessEvidenceKind): string {
 			return "URP 8-frame Filmstrip";
 		case "playmode_screenshot":
 			return "PlayMode Screenshot";
+		case "browser_screenshot":
+			return "Browser Screenshot";
+		case "http_transcript":
+			return "HTTP Transcript";
+		case "test_report":
+			return "Test Report";
 		case "audio_sync_report":
 			return "Audio Sync Report";
 		case "acid_race_report":
@@ -250,6 +259,7 @@ const VISUAL_EVIDENCE_KINDS = new Set<string>([
 	"blender_viewport_8view",
 	"urp_filmstrip_8frame",
 	"playmode_screenshot",
+	"browser_screenshot",
 ]);
 
 export function isVisualEvidenceArtifact(artifact: HarnessEvidenceArtifact): boolean {

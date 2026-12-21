@@ -9,8 +9,42 @@ import (
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
+
+// ResolveActiveDomainPack resolves the effective V2 DomainPack for a workspace & policy:
+// requestedPackID -> policy.PackID -> packs.ResolvePack(workspaceRoot, "") -> legacy VerificationProfile fallback.
+func ResolveActiveDomainPack(workspaceRoot string, policy store.HarnessProjectPolicy, requestedPackID string) (packs.DomainPack, bool) {
+	reqID := strings.ToLower(strings.TrimSpace(firstNonEmptyStr(requestedPackID, policy.PackID)))
+	root := strings.TrimSpace(workspaceRoot)
+	if reqID != "" {
+		if p, err := packs.ResolvePack(root, reqID); err == nil && p.ID != "" {
+			return p, true
+		}
+	}
+	if root != "" {
+		if p, err := packs.ResolvePack(root, ""); err == nil && p.ID != "" {
+			if reqID == "" && strings.EqualFold(policy.VerificationProfile, store.HarnessVerificationProfileUnity3DStudio) && p.ID == packs.PackIDGeneric {
+				if up, uErr := packs.ResolvePack(root, packs.PackIDUnity3DStudio); uErr == nil && up.ID != "" {
+					return up, true
+				}
+			}
+			return p, true
+		}
+	}
+	fallbackID := packs.PackIDGeneric
+	switch strings.ToLower(strings.TrimSpace(policy.VerificationProfile)) {
+	case store.HarnessVerificationProfileUnity3DStudio:
+		fallbackID = packs.PackIDUnity3DStudio
+	case store.HarnessVerificationProfileGoDaemon:
+		fallbackID = packs.PackIDGoDaemon
+	}
+	if p, err := packs.ResolvePack("", fallbackID); err == nil && p.ID != "" {
+		return p, true
+	}
+	return packs.DomainPack{}, false
+}
 
 // ResolveCanonicalStudioGuildID resolves either a canonical guild ID ("guild.3d_techart")
 // or a 2-digit / numeric department code ("01".."12" or "1".."12") to its canonical guild ID and department number.
@@ -32,9 +66,74 @@ func ResolveCanonicalStudioGuildID(guildIDOrCode string) (guildID string, depart
 	return "", 0, false
 }
 
+// ResolveGuildPackForBinding returns the DomainPack that owns guild ID/alias resolution.
+// When neither policy.PackID nor requestedPackID is set and detection falls back to the
+// builtin "generic" pack, it returns nil so legacy V1 12-Guild Studio codes ("01".."12")
+// continue resolving to the 12 canonical SQLite Studio guilds.
+func ResolveGuildPackForBinding(workspaceRoot string, policy store.HarnessProjectPolicy, requestedPackID string) *packs.DomainPack {
+	p, ok := ResolveActiveDomainPack(workspaceRoot, policy, requestedPackID)
+	if !ok {
+		return nil
+	}
+	explicit := strings.TrimSpace(firstNonEmptyStr(requestedPackID, policy.PackID)) != ""
+	if !explicit && p.ID == packs.PackIDGeneric && (p.Source == "" || p.Source == packs.PackSourceBuiltin) {
+		return nil
+	}
+	return &p
+}
+
+// ResolveGuildIDForPack resolves a guild ID, alias, short code, or department number against pack first,
+// falling back to the 12 canonical Unity Studio guilds (01..12) for full backwards compatibility.
+func ResolveGuildIDForPack(pack *packs.DomainPack, guildIDOrCode string) (guildID string, departmentNo int, ok bool) {
+	if pack != nil {
+		if g, found := packs.ResolveGuildInPack(*pack, guildIDOrCode); found {
+			return g.ID, g.DepartmentNo, true
+		}
+	}
+	return ResolveCanonicalStudioGuildID(guildIDOrCode)
+}
+
+func studioGuildFromPackSpec(packID string, spec packs.GuildSpec) store.HarnessStudioGuild {
+	return store.HarnessStudioGuild{
+		ScopeType:             store.HarnessRoleScopeApp,
+		ScopeID:               store.HarnessAppScopeDefaultID,
+		GuildID:               spec.ID,
+		PackID:                packID,
+		DepartmentNo:          spec.DepartmentNo,
+		DisplayName:           spec.DisplayName,
+		AllowedWriteGlobs:     append([]string(nil), spec.AllowedWriteGlobs...),
+		AllowedMCPServers:     append([]string(nil), spec.AllowedMCPServers...),
+		RequiredEvidenceKinds: append([]string(nil), spec.RequiredEvidenceKinds...),
+		DefaultMutexKeys:      append([]string(nil), spec.DefaultMutexKeys...),
+		AntiMockRules:         append([]string(nil), spec.AntiMockRules...),
+		Fallbacks:             []string{},
+	}
+}
+
+func resolveEffectiveStudioGuild(
+	ctx context.Context,
+	st interface {
+		ResolveHarnessStudioGuild(ctx context.Context, projectID, sessionID, guildID string) (store.HarnessStudioGuild, error)
+	},
+	pack *packs.DomainPack,
+	projectID, sessionID, guildID string,
+) (store.HarnessStudioGuild, error) {
+	if st != nil {
+		if g, err := st.ResolveHarnessStudioGuild(ctx, projectID, sessionID, guildID); err == nil {
+			return g, nil
+		} else if !errors.Is(err, store.ErrHarnessStudioGuildNotFound) {
+			return store.HarnessStudioGuild{}, err
+		}
+	}
+	if pack != nil {
+		if spec, ok := packs.ResolveGuildInPack(*pack, guildID); ok {
+			return studioGuildFromPackSpec(pack.ID, spec), nil
+		}
+	}
+	return store.HarnessStudioGuild{}, store.ErrHarnessStudioGuildNotFound
+}
+
 // FilterGuildMCPServers enforces per-guild MCP tool isolation during Phase 3 SPECIALIST_EXEC.
-// If requestedMCPServers is empty, it returns the guild's full AllowedMCPServers allowlist.
-// Otherwise it partitions requestedMCPServers into allowed and blocked lists case-insensitively.
 func FilterGuildMCPServers(guild store.HarnessStudioGuild, requestedMCPServers []string) (allowed []string, blocked []string) {
 	allowSet := make(map[string]string, len(guild.AllowedMCPServers))
 	allowList := make([]string, 0, len(guild.AllowedMCPServers))
@@ -65,11 +164,9 @@ func FilterGuildMCPServers(guild store.HarnessStudioGuild, requestedMCPServers [
 				seenAllowed[lower] = struct{}{}
 				allowed = append(allowed, canonical)
 			}
-		} else {
-			if _, dup := seenBlocked[lower]; !dup {
-				seenBlocked[lower] = struct{}{}
-				blocked = append(blocked, clean)
-			}
+		} else if _, dup := seenBlocked[lower]; !dup {
+			seenBlocked[lower] = struct{}{}
+			blocked = append(blocked, clean)
 		}
 	}
 	return allowed, blocked
@@ -85,8 +182,7 @@ func DeriveStudioDAGCurrentPhase(nodes []store.HarnessProductionDAGNode, hasLock
 	}
 	hasHealthyPhase3Done := false
 	for _, n := range nodes {
-		if n.PhaseNo == store.HarnessDAGPhaseNoSpecialistExec &&
-			strings.EqualFold(strings.TrimSpace(n.Status), store.HarnessDAGNodeDone) {
+		if n.PhaseNo == store.HarnessDAGPhaseNoSpecialistExec && strings.EqualFold(strings.TrimSpace(n.Status), store.HarnessDAGNodeDone) {
 			hasHealthyPhase3Done = true
 			break
 		}
@@ -102,7 +198,7 @@ func DeriveStudioDAGCurrentPhase(nodes []store.HarnessProductionDAGNode, hasLock
 			continue
 		}
 		if n.PhaseNo == store.HarnessDAGPhaseNoSpecialistExec && hasHealthyPhase3Done {
-			if st == StudioDAGNodeStatusQuarantined {
+			if st == StudioDAGNodeStatusQuarantined || st == ReviewStatusBlockedWithEvidence {
 				continue
 			}
 			if st == store.HarnessDAGNodeBlocked && isUpstreamQuarantineBlockReason(n.BlockReason) {
@@ -138,8 +234,7 @@ type StudioSpecialistContext struct {
 	InjectedPrompt        string                           `json:"injectedPrompt"`
 }
 
-// BuildSpecialistExecutionContext prepares the guild-scoped execution context for a Phase 3 DAG node,
-// applying guild MCP filtering and injecting the top-K (default 6) verified ExperienceMemories.
+// BuildSpecialistExecutionContext prepares the guild-scoped execution context for a Phase 3 DAG node.
 func BuildSpecialistExecutionContext(
 	ctx context.Context,
 	st StudioDAGStore,
@@ -149,16 +244,31 @@ func BuildSpecialistExecutionContext(
 	requestedMCPServers []string,
 	experienceTopK int,
 ) (StudioSpecialistContext, error) {
+	return BuildSpecialistExecutionContextWithPack(ctx, st, exp, nil, node, contract, requestedMCPServers, experienceTopK)
+}
+
+// BuildSpecialistExecutionContextWithPack prepares the guild-scoped execution context using pack when present,
+// enabling custom drop-in YAML guilds alongside the 12 canonical Unity Studio guilds.
+func BuildSpecialistExecutionContextWithPack(
+	ctx context.Context,
+	st StudioDAGStore,
+	exp *ExperienceEngine,
+	pack *packs.DomainPack,
+	node store.HarnessProductionDAGNode,
+	contract *store.HarnessQualityContract,
+	requestedMCPServers []string,
+	experienceTopK int,
+) (StudioSpecialistContext, error) {
 	if st == nil {
 		return StudioSpecialistContext{}, errors.New("studio DAG store is required")
 	}
-	canonicalGuildID, _, ok := ResolveCanonicalStudioGuildID(node.GuildID)
+	resolvedGuildID, _, ok := ResolveGuildIDForPack(pack, node.GuildID)
 	if !ok {
 		return StudioSpecialistContext{}, fmt.Errorf("%w: %q on node %s", ErrUnknownStudioGuild, node.GuildID, node.ID)
 	}
-	node.GuildID = canonicalGuildID
+	node.GuildID = resolvedGuildID
 
-	guild, err := st.ResolveHarnessStudioGuild(ctx, string(node.ProjectID), string(node.SessionID), canonicalGuildID)
+	guild, err := resolveEffectiveStudioGuild(ctx, st, pack, string(node.ProjectID), string(node.SessionID), resolvedGuildID)
 	if err != nil {
 		return StudioSpecialistContext{}, err
 	}
@@ -170,7 +280,7 @@ func BuildSpecialistExecutionContext(
 	if experienceTopK <= 0 {
 		experienceTopK = DefaultExperienceTopK
 	}
-	expBlock, memories, err := exp.FormatTopGuildExperiencePromptBlock(ctx, node.ProjectID, canonicalGuildID, experienceTopK)
+	expBlock, memories, err := exp.FormatTopGuildExperiencePromptBlock(ctx, node.ProjectID, resolvedGuildID, experienceTopK)
 	if err != nil {
 		return StudioSpecialistContext{}, err
 	}
@@ -179,13 +289,11 @@ func BuildSpecialistExecutionContext(
 	evSeen := make(map[string]struct{})
 	var reqEvKinds []string
 	addEv := func(k string) {
-		trimmed := strings.ToLower(strings.TrimSpace(k))
-		if trimmed == "" {
-			return
-		}
-		if _, dup := evSeen[trimmed]; !dup {
-			evSeen[trimmed] = struct{}{}
-			reqEvKinds = append(reqEvKinds, trimmed)
+		if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
+			if _, dup := evSeen[trimmed]; !dup {
+				evSeen[trimmed] = struct{}{}
+				reqEvKinds = append(reqEvKinds, trimmed)
+			}
 		}
 	}
 	for _, k := range guild.RequiredEvidenceKinds {
@@ -193,7 +301,7 @@ func BuildSpecialistExecutionContext(
 	}
 	if contract != nil {
 		for _, ac := range contract.AcceptanceCriteria {
-			if strings.TrimSpace(ac.GuildID) == "" || strings.EqualFold(strings.TrimSpace(ac.GuildID), canonicalGuildID) {
+			if strings.TrimSpace(ac.GuildID) == "" || strings.EqualFold(strings.TrimSpace(ac.GuildID), resolvedGuildID) {
 				guildACs = append(guildACs, ac)
 				if ac.Mandatory && strings.TrimSpace(ac.RequiredEvidenceKind) != "" {
 					addEv(ac.RequiredEvidenceKind)
@@ -202,45 +310,35 @@ func BuildSpecialistExecutionContext(
 		}
 	}
 
-	var promptBuilder strings.Builder
-	fmt.Fprintf(&promptBuilder, "[STUDIO PHASE 3 SPECIALIST_EXEC — %s (%s)]\n", guild.DisplayName, guild.GuildID)
-	fmt.Fprintf(&promptBuilder, "Node: %s — %s\n", node.ID, node.Title)
-	fmt.Fprintf(&promptBuilder, "AllowedFilesScope: %s\n", node.AllowedFilesScope)
-	fmt.Fprintf(&promptBuilder, "AllowedMCPServers: %s\n", strings.Join(allowedMCP, ", "))
+	var pb strings.Builder
+	fmt.Fprintf(&pb, "[STUDIO PHASE 3 SPECIALIST_EXEC — %s (%s)]\n", guild.DisplayName, guild.GuildID)
+	fmt.Fprintf(&pb, "Node: %s — %s\n", node.ID, node.Title)
+	fmt.Fprintf(&pb, "AllowedFilesScope: %s\n", node.AllowedFilesScope)
+	fmt.Fprintf(&pb, "AllowedMCPServers: %s\n", strings.Join(allowedMCP, ", "))
 	if len(reqEvKinds) > 0 {
-		fmt.Fprintf(&promptBuilder, "RequiredEvidenceKinds (SHA-256 verified): %s\n", strings.Join(reqEvKinds, ", "))
+		fmt.Fprintf(&pb, "RequiredEvidenceKinds (SHA-256 verified): %s\n", strings.Join(reqEvKinds, ", "))
 	}
-	promptBuilder.WriteString("\n### Task Assignment\n")
-	promptBuilder.WriteString(strings.TrimSpace(node.TaskPrompt))
-	promptBuilder.WriteString("\n")
+	pb.WriteString("\n### Task Assignment\n" + strings.TrimSpace(node.TaskPrompt) + "\n")
 	if len(guildACs) > 0 {
-		promptBuilder.WriteString("\n### Shift-Left QualityContract Acceptance Criteria\n")
+		pb.WriteString("\n### Shift-Left QualityContract Acceptance Criteria\n")
 		for _, ac := range guildACs {
 			evTag := ""
 			if ac.RequiredEvidenceKind != "" {
 				evTag = fmt.Sprintf(" [evidence=%s]", ac.RequiredEvidenceKind)
 			}
-			fmt.Fprintf(&promptBuilder, "- %s: %s%s\n", ac.ID, firstNonEmptyStr(ac.Title, ac.Description), evTag)
+			fmt.Fprintf(&pb, "- %s: %s%s\n", ac.ID, firstNonEmptyStr(ac.Title, ac.Description), evTag)
 		}
 	}
 	if expBlock != "" {
-		promptBuilder.WriteString("\n")
-		promptBuilder.WriteString(expBlock)
-		promptBuilder.WriteString("\n")
+		pb.WriteString("\n" + expBlock + "\n")
 	}
 
 	return StudioSpecialistContext{
-		ProjectID:             node.ProjectID,
-		BatchID:               node.BatchID,
-		Node:                  node,
-		Guild:                 guild,
-		AllowedMCPServers:     allowedMCP,
-		BlockedMCPServers:     blockedMCP,
-		TopExperienceMemories: memories,
-		ExperiencePromptBlock: expBlock,
-		AcceptanceCriteria:    guildACs,
-		RequiredEvidenceKinds: reqEvKinds,
-		InjectedPrompt:        strings.TrimSpace(promptBuilder.String()),
+		ProjectID: node.ProjectID, BatchID: node.BatchID, Node: node, Guild: guild,
+		AllowedMCPServers: allowedMCP, BlockedMCPServers: blockedMCP,
+		TopExperienceMemories: memories, ExperiencePromptBlock: expBlock,
+		AcceptanceCriteria: guildACs, RequiredEvidenceKinds: reqEvKinds,
+		InjectedPrompt: strings.TrimSpace(pb.String()),
 	}, nil
 }
 
@@ -272,17 +370,10 @@ func (o *StudioDAGOrchestrator) registerNodeEvidenceArtifact(
 		sha = actualSHA
 	}
 	return o.Store.RegisterHarnessEvidenceArtifact(ctx, store.RegisterHarnessEvidenceArtifactInput{
-		ID:               art.ID,
-		ProjectID:        projectID,
-		SessionID:        sessionID,
-		RunID:            runID,
-		ACID:             art.ACID,
-		GuildID:          firstNonEmptyStr(art.GuildID, defaultGuildID),
-		Kind:             art.Kind,
-		FilePath:         firstNonEmptyStr(art.FilePath, resolvedPath),
-		SHA256:           sha,
-		MimeType:         art.MimeType,
-		MetricsJSON:      art.MetricsJSON,
+		ID: art.ID, ProjectID: projectID, SessionID: sessionID, RunID: runID,
+		ACID: art.ACID, GuildID: firstNonEmptyStr(art.GuildID, defaultGuildID),
+		Kind: art.Kind, Producer: art.Producer, FilePath: firstNonEmptyStr(art.FilePath, resolvedPath),
+		SHA256: sha, MimeType: art.MimeType, MetricsJSON: art.MetricsJSON,
 		VerifiedRevision: firstNonEmptyStr(art.VerifiedRevision, verifiedRev),
 	})
 }
@@ -292,9 +383,17 @@ func (o *StudioDAGOrchestrator) markNodeBlocked(ctx context.Context, nodeID stri
 	r := strings.TrimSpace(reason)
 	rep.BlockReason = r
 	_, _ = o.Store.UpdateHarnessProductionDAGNodeState(context.WithoutCancel(ctx), store.UpdateHarnessProductionDAGNodeStateInput{
-		NodeID:      nodeID,
-		Status:      store.HarnessDAGNodeBlocked,
-		BlockReason: &r,
+		NodeID: nodeID, Status: store.HarnessDAGNodeBlocked, BlockReason: &r,
+	})
+	return rep
+}
+
+func (o *StudioDAGOrchestrator) markNodeBlockedWithEvidence(ctx context.Context, nodeID string, rep StudioNodeExecutionReport, reason string) StudioNodeExecutionReport {
+	rep.Status = ReviewStatusBlockedWithEvidence
+	r := strings.TrimSpace(reason)
+	rep.BlockReason = r
+	_, _ = o.Store.UpdateHarnessProductionDAGNodeState(context.WithoutCancel(ctx), store.UpdateHarnessProductionDAGNodeStateInput{
+		NodeID: nodeID, Status: ReviewStatusBlockedWithEvidence, BlockReason: &r,
 	})
 	return rep
 }
@@ -318,80 +417,19 @@ func isQuarantinableNodeFailure(ctx context.Context, err error) bool {
 	}
 	if errors.Is(err, context.Canceled) ||
 		errors.Is(err, ErrCutoffReached) ||
+		errors.Is(err, ErrProtectedVerificationTampered) ||
 		errors.Is(err, store.ErrHarnessProtectedBranchLease) {
 		return false
 	}
 	return true
 }
 
-func (o *StudioDAGOrchestrator) resolveNodeFallbackCandidates(
-	ctx context.Context,
-	req StudioDAGRunRequest,
-	guild store.HarnessStudioGuild,
-	defaultProvider string,
-) []store.HarnessRoleEndpoint {
-	var out []store.HarnessRoleEndpoint
-	for _, ep := range req.FallbackCandidates {
-		out = appendUniqueRoleEndpoint(out, normalizeRoleEndpoint(ep, defaultProvider))
-	}
-	gProv := firstNonEmptyStr(guild.Provider, defaultProvider)
-	for _, ep := range ParseFallbackRoleEndpoints(guild.Fallbacks, gProv) {
-		out = appendUniqueRoleEndpoint(out, ep)
-	}
-	if roleReader, ok := o.Store.(interface {
-		ResolveRoleConfig(ctx context.Context, projectID, sessionID, role string) (store.HarnessRoleConfig, error)
-	}); ok {
-		if cfg, err := roleReader.ResolveRoleConfig(ctx, string(req.ProjectID), string(req.RootSessionID), "EXECUTOR"); err == nil {
-			cProv := firstNonEmptyStr(cfg.Provider, defaultProvider)
-			for _, ep := range ParseFallbackRoleEndpoints(cfg.Fallbacks, cProv) {
-				out = appendUniqueRoleEndpoint(out, ep)
-			}
-		}
-	}
-	return out
-}
-
-func (o *StudioDAGOrchestrator) resolveNodeExcludedEndpoints(
-	req StudioDAGRunRequest,
-	roles store.HarnessFourPolarRoles,
-	ctoProvider, ctoModel string,
-) []store.HarnessRoleEndpoint {
-	var out []store.HarnessRoleEndpoint
-	addEx := func(ep store.HarnessRoleEndpoint) {
-		p := strings.TrimSpace(ep.Provider)
-		m := strings.TrimSpace(ep.Model)
-		if p == "" && m == "" {
-			return
-		}
-		for _, ex := range out {
-			if strings.EqualFold(ex.Provider, p) && strings.EqualFold(ex.Model, m) {
-				return
-			}
-		}
-		out = append(out, store.HarnessRoleEndpoint{Provider: p, Model: m})
-	}
-	addEx(roles.QAVerifier)
-	addEx(roles.BlackBoxHacker)
-	addEx(roles.CTO)
-	addEx(store.HarnessRoleEndpoint{Provider: ctoProvider, Model: ctoModel})
-	for _, ep := range req.ExcludedProvidersOrModels {
-		addEx(ep)
-	}
-	return out
-}
-
-// quarantineOrBlockNode executes a safe scoped rollback (strictly restricted to node.AllowedFilesScope
-// on a verified non-protected branch while still holding the node's workspace lease), updates the
-// DAG node status to "QUARANTINED" with full root-cause + CTO diagnosis (emitting harness_dag_updated),
-// and returns a non-fatal report so independent sibling nodes continue running overnight.
 func (o *StudioDAGOrchestrator) quarantineOrBlockNode(
 	ctx context.Context,
 	req StudioDAGRunRequest,
 	policy store.HarnessProjectPolicy,
 	node store.HarnessProductionDAGNode,
-	guildID string,
-	wsRoot string,
-	baseTreeSHA string,
+	guildID, wsRoot, baseTreeSHA string,
 	sessionID domain.SessionID,
 	lease *ActiveWorkspaceLease,
 	rep StudioNodeExecutionReport,
@@ -406,24 +444,14 @@ func (o *StudioDAGOrchestrator) quarantineOrBlockNode(
 	if cleanReason == "" {
 		cleanReason = "stuck node quarantined after exhausting automated recovery"
 	}
-
 	if lease != nil && lease.HasJournalBackup() {
 		_ = lease.RestoreJournalBackup()
 	}
-
 	rollbackReq := NodeRollbackRequest{
-		ProjectID:           req.ProjectID,
-		BatchID:             req.BatchID,
-		NodeID:              node.ID,
-		SessionID:           sessionID,
-		GuildID:             guildID,
-		WorkspaceRoot:       wsRoot,
-		AllowedFilesScope:   node.AllowedFilesScope,
-		BaseRevision:        baseTreeSHA,
-		ProtectedBranches:   policy.ProtectedBranches,
-		IgnoreGlobs:         policy.IgnoreGlobs,
-		AutoPairSidecarExts: policy.AutoPairSidecarExts,
-		Reason:              cleanReason,
+		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: node.ID, SessionID: sessionID,
+		GuildID: guildID, WorkspaceRoot: wsRoot, AllowedFilesScope: node.AllowedFilesScope,
+		BaseRevision: baseTreeSHA, ProtectedBranches: policy.ProtectedBranches,
+		IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts, Reason: cleanReason,
 	}
 	if req.RollbackNodeChangesFn != nil {
 		if rbErr := req.RollbackNodeChangesFn(cleanCtx, rollbackReq); rbErr != nil {
@@ -438,28 +466,27 @@ func (o *StudioDAGOrchestrator) quarantineOrBlockNode(
 		}
 		rep.RolledBackFiles = rolledBack
 	}
-
 	if sessionID != "" {
 		if revSt, ok := o.Store.(ReviewStore); ok {
 			markSessionReviewQuarantined(cleanCtx, revSt, sessionID, wsRoot, guildID, cleanReason, policy.IgnoreGlobs)
 		}
 	}
-
 	var sidPtr *domain.SessionID
 	if sessionID != "" {
 		sidPtr = &sessionID
 	}
 	emptyHandoff := ""
 	if _, uErr := o.Store.UpdateHarnessProductionDAGNodeState(cleanCtx, store.UpdateHarnessProductionDAGNodeStateInput{
-		NodeID:          node.ID,
-		SessionID:       sidPtr,
-		Status:          StudioDAGNodeStatusQuarantined,
-		HandoffRevision: &emptyHandoff,
-		BlockReason:     &cleanReason,
+		NodeID: node.ID, SessionID: sidPtr, Status: StudioDAGNodeStatusQuarantined,
+		HandoffRevision: &emptyHandoff, BlockReason: &cleanReason,
 	}); uErr != nil {
 		return o.markNodeBlocked(cleanCtx, node.ID, rep, cleanReason), uErr
 	}
-
+	recordBatchTrace(cleanCtx, o.Store, store.AppendHarnessBatchTraceInput{
+		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: node.ID, SessionID: sessionID,
+		PhaseNo: node.PhaseNo, StepKind: TraceStepNodeQuarantined, Status: TraceStatusQuarantined,
+		ActorRole: "HARNESS_RUNNER", Payload: map[string]any{"reason": cleanReason, "rolledBackFiles": rep.RolledBackFiles},
+	})
 	rep.Status = StudioDAGNodeStatusQuarantined
 	rep.BlockReason = cleanReason
 	rep.HandoffRevision = ""
@@ -470,9 +497,7 @@ func (o *StudioDAGOrchestrator) markPhaseNodesBlocked(ctx context.Context, nodes
 	r := strings.TrimSpace(reason)
 	for _, n := range nodes {
 		_, _ = o.Store.UpdateHarnessProductionDAGNodeState(context.WithoutCancel(ctx), store.UpdateHarnessProductionDAGNodeStateInput{
-			NodeID:      n.ID,
-			Status:      store.HarnessDAGNodeBlocked,
-			BlockReason: &r,
+			NodeID: n.ID, Status: store.HarnessDAGNodeBlocked, BlockReason: &r,
 		})
 	}
 }
@@ -485,7 +510,7 @@ func mergeEvidenceArtifactInputs(primary, extra []EvidenceArtifactInput) []Evide
 	out := make([]EvidenceArtifactInput, 0, len(primary)+len(extra))
 	add := func(a EvidenceArtifactInput) {
 		normPath := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(a.FilePath), "\\", "/"))
-		key := strings.ToLower(strings.TrimSpace(a.Kind)) + "|" + strings.ToLower(strings.TrimSpace(a.ACID)) + "|" + normPath
+		key := strings.ToLower(strings.TrimSpace(a.Kind)) + "|" + strings.ToLower(strings.TrimSpace(a.ACID)) + "|" + normPath + "|" + strings.ToLower(strings.TrimSpace(a.Producer))
 		if _, dup := seen[key]; dup {
 			return
 		}
@@ -498,9 +523,7 @@ func mergeEvidenceArtifactInputs(primary, extra []EvidenceArtifactInput) []Evide
 	for _, a := range extra {
 		add(a)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].Kind < out[j].Kind
-	})
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
 	return out
 }
 

@@ -73,6 +73,8 @@ export const HARNESS_CDC_EVENT_TYPES = [
 	"harness_role_config_updated",
 	"harness_studio_guild_updated",
 	"harness_studio_policy_updated",
+	"harness_unified_run_updated",
+	"harness_trace_appended",
 	"harness.grant_updated",
 	"harness.grant_approved",
 	"harness.grant_rejected",
@@ -129,6 +131,8 @@ function harnessQueryRootsForEventType(eventType: string, payloadKind?: string):
 		return [["harness", "studio-policy"], ["harness", "project-commands"]];
 	}
 	if (kind.includes("role_config")) return [["harness", "role-configs"]];
+	if (eventType.includes("unified_run")) return [["harness", "unified-runs"]];
+	if (eventType.includes("trace")) return [["harness", "batch-trace"]];
 	if (eventType.includes("dag")) return [["harness", "dag"], ["harness", "leases"]];
 	if (eventType.includes("contract")) return [["harness", "contracts"]];
 	if (eventType.includes("evidence")) {

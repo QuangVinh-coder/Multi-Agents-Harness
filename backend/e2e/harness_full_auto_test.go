@@ -115,7 +115,7 @@ func TestE2E_FullAuto_HTTPAPI_ThroughCoordinatorAndStore(t *testing.T) {
 			return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "verified on real app"}, nil
 		},
 	}
-	mgr := &harnessloop.FullAutoManager{
+	mgr := &harnessloop.UnifiedFullAutoCompat{
 		Store:       st,
 		Coordinator: coord,
 	}
@@ -285,7 +285,7 @@ func TestE2E_FullAuto_QAFailAutoFixPassAndOutOfTurnEditBlocksIntegration(t *test
 		},
 	}
 
-	mgr := &harnessloop.FullAutoManager{
+	mgr := &harnessloop.UnifiedFullAutoCompat{
 		Store:       st,
 		Coordinator: coord,
 		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ harnessloop.InitialExecRequest) error {
@@ -362,6 +362,6 @@ func TestE2E_FullAuto_QAFailAutoFixPassAndOutOfTurnEditBlocksIntegration(t *test
 	defer get2.Body.Close()
 	var snap2 controllers.FullAutoSnapshotDTO
 	require.NoError(t, json.NewDecoder(get2.Body).Decode(&snap2))
-	require.Equal(t, 1, snap2.Run.DoneCount)
-	require.Equal(t, 2, snap2.Run.BlockedCount)
+	require.Equal(t, 1, snap2.Run.DoneCount, "items=%+v", snap2.Items)
+	require.Equal(t, 2, snap2.Run.BlockedCount, "items=%+v", snap2.Items)
 }

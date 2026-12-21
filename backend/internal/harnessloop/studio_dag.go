@@ -169,20 +169,32 @@ type StudioNodeExecutionReport struct {
 	RegisteredArts    []store.HarnessEvidenceArtifact `json:"registeredArtifacts,omitempty"`
 }
 
-// StudioDAGRunRequest configures a full 6-Phase Studio Production DAG run across the 12 Guilds (01..12).
+// StudioDAGRunRequest configures a full 6-Phase Studio Production DAG run across the 12 Guilds (01..12)
+// or any V2 Declarative Domain Pack.
 type StudioDAGRunRequest struct {
-	ProjectID           domain.ProjectID
-	BatchID             string
-	RootSessionID       domain.SessionID
-	WorkspaceRoot       string
-	Brief               string
-	RequestedMCPServers []string
-	MaxParallelNodes    int
-	LeaseWaitTimeout    time.Duration
-	LeaseTTL            time.Duration
-	LintCmd             string
-	TestCmd             string
-	LintTimeout         time.Duration
+	ProjectID                    domain.ProjectID
+	BatchID                      string
+	PackID                       string
+	RunMode                      string
+	RootSessionID                domain.SessionID
+	WorkspaceRoot                string
+	Brief                        string
+	RequestedMCPServers          []string
+	MaxParallelNodes             int
+	LeaseWaitTimeout             time.Duration
+	LeaseTTL                     time.Duration
+	LintCmd                      string
+	TestCmd                      string
+	LintTimeout                  time.Duration
+	ProtectedVerificationGlobs   []string
+	HoldoutVerificationDir       string
+	HoldoutVerificationCmd       string
+	MaxFilesPerNode              int
+	MaxDiffLines                 int
+	SliceEnforcement             string
+	EnforceTrustedProducerLayer2 bool
+	TrustedProducerEvidenceKinds map[string]bool
+	ShouldStopFn                 func() bool
 
 	// Overnight Self-Healing CTO & Quarantine policy
 	QuarantineOnStuck         bool

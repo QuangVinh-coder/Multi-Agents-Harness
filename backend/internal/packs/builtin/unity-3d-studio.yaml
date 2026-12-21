@@ -1,0 +1,316 @@
+apiVersion: harness.v2/pack
+id: unity-3d-studio
+displayName: "Unity 3D Studio (Unity 6 + Blender 5.2 + 12 Guilds)"
+description: "12-Guild 3D game studio verification pack with Unity .meta pairing, GPU/Blender mutexes, multimodal visual evidence, and Unity MCP black-box Red-Team."
+legacyVerificationProfile: unity-3d-studio
+
+detect:
+  weight: 100
+  allFiles:
+    - "Assets"
+  anyFiles:
+    - "ProjectSettings/ProjectVersion.txt"
+    - "Packages/manifest.json"
+
+workspace:
+  defaultMode: IN_PLACE_BRANCH_LEASE
+  protectedBranches:
+    - "main"
+    - "master"
+  ignoreGlobs:
+    - "Library/**"
+    - "Temp/**"
+    - "Logs/**"
+    - "Obj/**"
+    - "UserSettings/**"
+    - "*.csproj"
+    - "*.sln"
+    - "*.blend1"
+    - "QA_Artifacts/**"
+  autoPairSidecarExts:
+    - ".meta"
+  activeProcessNames:
+    - "Unity.exe"
+    - "blender.exe"
+    - "dotnet.exe"
+    - "msbuild.exe"
+    - "uv.exe"
+    - "psql.exe"
+
+verification:
+  protectedVerificationGlobs:
+    - "Assets/Tests/Acceptance/**"
+    - "Tools/Verification/**"
+    - "scripts/*uat*"
+    - "scripts/*verify*"
+    - "Contracts/**"
+    - ".agents/packs/**"
+    - ".harness/policy/**"
+  defaultCommands:
+    lintScripts:
+      - "lint"
+      - "check"
+    testScripts:
+      - "test"
+      - "test:editmode"
+    realAppScripts:
+      - "test:uat"
+      - "test:playmode"
+      - "verify"
+  evidenceKinds:
+    - id: contact_sheet_6view
+      visual: true
+      requireTrustedProducerLayer2: false
+      carryForwardInvalidatedByExts: [".fbx", ".glb", ".blend", ".png", ".tga", ".mat", ".prefab"]
+    - id: wireframe
+      visual: true
+      requireTrustedProducerLayer2: false
+      carryForwardInvalidatedByExts: [".fbx", ".glb", ".blend", ".mesh"]
+    - id: uv_checker
+      visual: true
+      requireTrustedProducerLayer2: false
+      carryForwardInvalidatedByExts: [".fbx", ".glb", ".blend", ".png", ".tga", ".mat"]
+    - id: blender_viewport_8view
+      visual: true
+      requireTrustedProducerLayer2: false
+      carryForwardInvalidatedByExts: [".blend", ".fbx", ".glb", ".py"]
+    - id: urp_filmstrip_8frame
+      visual: true
+      requireTrustedProducerLayer2: true
+      carryForwardInvalidatedByExts: [".shader", ".hlsl", ".vfx", ".mat", ".anim", ".controller", ".cs"]
+    - id: playmode_screenshot
+      visual: true
+      requireTrustedProducerLayer2: true
+      carryForwardInvalidatedByExts: [".cs", ".unity", ".prefab", ".uxml", ".uss", ".shader", ".mat"]
+    - id: audio_sync_report
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: acid_race_report
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: vram_fps_profile
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: redteam_poc
+      visual: false
+      requireTrustedProducerLayer2: true
+  sliceLimits:
+    maxFilesPerNode: 12
+    maxDiffLines: 600
+    enforcement: warn
+
+redTeamPolicy:
+  mode: unity_mcp_only
+  allowedMcpServers:
+    - "playtest-probe"
+    - "cua"
+    - "unity-antigravity-v2"
+  allowCodexLoopbackHttpProbe: false
+  promptRules:
+    - "Probe the live Unity PlayMode target strictly via playtest-probe, cua, and read-only unity-antigravity-v2 capture/log tools."
+    - "Inspect live Console logs, UI soft-locks, negative/overflow/NaN inputs, and FPS/VRAM telemetry."
+    - "Never read internal design docs, Quality Contracts, or source code outside the isolated Red-Team directory."
+
+guilds:
+  - id: guild.design_economy
+    departmentNo: 1
+    displayName: "01 - Game Design & Economy"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Data/Design/**"
+      - "Assets/Data/Economy/**"
+      - "Assets/ScriptableObjects/Design/**"
+      - "docs/design/**"
+      - "Contracts/Economy/**"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: []
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_hardcoded_magic_economy_constants"
+      - "deterministic_economy_balance_tables"
+
+  - id: guild.concept_art
+    departmentNo: 2
+    displayName: "02 - Concept Art & Art Direction"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Art/Concept/**"
+      - "Assets/Textures/Concept/**"
+      - "docs/art/**"
+    allowedMcpServers: ["ao", "genai-3d", "3d-qa-inspector"]
+    requiredEvidenceKinds: ["contact_sheet_6view"]
+    defaultMutexKeys: ["gpu:host"]
+    antiMockRules:
+      - "no_placeholder_solid_color_textures"
+      - "require_reference_turnaround_sheet"
+
+  - id: guild.3d_techart
+    departmentNo: 3
+    displayName: "03 - 3D Modeling & Tech-Art"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Art/Models/**"
+      - "Assets/Art/Meshes/**"
+      - "Assets/Art/Materials/**"
+      - "Assets/Art/Textures/**"
+      - "Assets/Prefabs/Environment/**"
+      - "Assets/Prefabs/Props/**"
+      - "SourceArt/Blender/**"
+    allowedMcpServers: ["ao", "blender-antigravity", "blender-lab-live", "genai-3d", "3d-qa-inspector", "unity-antigravity-v2"]
+    requiredEvidenceKinds: ["contact_sheet_6view", "wireframe", "uv_checker", "blender_viewport_8view"]
+    defaultMutexKeys: ["gpu:host", "blender:host"]
+    antiMockRules:
+      - "no_primitive_placeholder_meshes"
+      - "manifold_uv_non_overlapping_verified"
+      - "quarantine_glb_provenance_required"
+
+  - id: guild.rig_anim
+    departmentNo: 4
+    displayName: "04 - Rigging & Combat Animation"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Art/Animations/**"
+      - "Assets/Art/Rigs/**"
+      - "Assets/Animators/**"
+      - "Assets/Data/Combat/**"
+      - "SourceArt/Rigs/**"
+    allowedMcpServers: ["ao", "blender-antigravity", "blender-lab-live", "3d-qa-inspector", "unity-antigravity-v2"]
+    requiredEvidenceKinds: ["blender_viewport_8view", "urp_filmstrip_8frame"]
+    defaultMutexKeys: ["gpu:host", "blender:host"]
+    antiMockRules:
+      - "combat_windows_exact_provenance_match"
+      - "no_static_zero_keyframe_clips"
+
+  - id: guild.vfx_rendering
+    departmentNo: 5
+    displayName: "05 - VFX, Shaders & URP Rendering"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Shaders/**"
+      - "Assets/Art/VFX/**"
+      - "Assets/Art/Shaders/**"
+      - "Assets/Settings/URP/**"
+      - "Assets/Materials/VFX/**"
+    allowedMcpServers: ["ao", "unity-antigravity-v2", "3d-qa-inspector"]
+    requiredEvidenceKinds: ["urp_filmstrip_8frame", "vram_fps_profile"]
+    defaultMutexKeys: ["gpu:host"]
+    antiMockRules:
+      - "offscreen_urp_camera_compile_verified"
+      - "no_pink_error_shader_fallback"
+
+  - id: guild.audio
+    departmentNo: 6
+    displayName: "06 - Audio, SFX & Combat Sync"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Audio/**"
+      - "Assets/Data/Audio/**"
+      - "Assets/Scripts/Audio/**"
+      - "Tools/Verification/audio_*"
+    allowedMcpServers: ["ao", "unity-antigravity-v2"]
+    requiredEvidenceKinds: ["audio_sync_report"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_silent_zero_amplitude_wav"
+      - "combat_hit_sfx_offset_within_tolerance_ms"
+
+  - id: guild.gameplay_ui
+    departmentNo: 7
+    displayName: "07 - Gameplay Systems & UI"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Scripts/Gameplay/**"
+      - "Assets/Scripts/UI/**"
+      - "Assets/UI/**"
+      - "Assets/Scenes/**"
+      - "Assets/Prefabs/UI/**"
+      - "Assets/Prefabs/Gameplay/**"
+      - "Assets/Tests/EditMode/**"
+      - "Assets/Tests/PlayMode/**"
+    allowedMcpServers: ["ao", "unity-antigravity-v2", "cua"]
+    requiredEvidenceKinds: ["playmode_screenshot"]
+    defaultMutexKeys: ["gpu:host"]
+    antiMockRules:
+      - "no_mock_in_playmode_tests"
+      - "no_skipped_or_ignored_tests"
+      - "real_input_system_interaction_required"
+
+  - id: guild.netcode_backend
+    departmentNo: 8
+    displayName: "08 - Netcode, Persistence & Backend"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Scripts/Netcode/**"
+      - "Assets/Scripts/Persistence/**"
+      - "Backend/**"
+      - "Server/**"
+      - "backend/**"
+      - "Assets/Tests/Netcode/**"
+    allowedMcpServers: ["ao", "unity-antigravity-v2"]
+    requiredEvidenceKinds: ["acid_race_report"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_in_memory_fake_db_in_live_uat"
+      - "serializable_16thread_acid_race_required"
+
+  - id: guild.pipeline_tooling
+    departmentNo: 9
+    displayName: "09 - Pipeline, Build & Verification Tooling"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Editor/**"
+      - "Tools/**"
+      - "scripts/**"
+      - ".harness/gates/**"
+      - "Packages/**"
+    allowedMcpServers: ["ao", "unity-antigravity-v2", "blender-antigravity", "3d-qa-inspector"]
+    requiredEvidenceKinds: []
+    defaultMutexKeys: []
+    antiMockRules:
+      - "warnings_as_errors_clean_build"
+      - "no_disabled_ci_gates"
+
+  - id: guild.qa_perf_redteam
+    departmentNo: 10
+    displayName: "10 - Multimodal QA, Perf & Black-Box Red-Team"
+    defaultRoleTier: QA_VERIFIER
+    allowedWriteGlobs: ["READ_ONLY"]
+    allowedMcpServers: ["ao", "3d-qa-inspector", "unity-antigravity-v2", "cua"]
+    requiredEvidenceKinds: ["playmode_screenshot", "vram_fps_profile", "redteam_poc"]
+    defaultMutexKeys: ["gpu:host"]
+    antiMockRules:
+      - "strict_read_only_verifier"
+      - "reproducible_poc_required_for_redteam_fail"
+      - "independent_sha256_evidence_check"
+
+  - id: guild.l10n_liveops
+    departmentNo: 11
+    displayName: "11 - Localization, Telemetry & LiveOps"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "Assets/Localization/**"
+      - "Assets/StreamingAssets/Localization/**"
+      - "Assets/Data/LiveOps/**"
+      - "Localization/**"
+    allowedMcpServers: ["ao", "unity-antigravity-v2"]
+    requiredEvidenceKinds: ["playmode_screenshot"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_missing_locale_keys"
+      - "valid_utf8_no_placeholder_lorem"
+
+  - id: guild.harness_meta
+    departmentNo: 12
+    displayName: "12 - Harness Architecture & Experience Distillation"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - ".harness/**"
+      - ".agents/**"
+      - "docs/owner_review/**"
+      - "Contracts/**"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: []
+    defaultMutexKeys: []
+    antiMockRules:
+      - "preserve_pol02_and_protected_branches"
+      - "evidence_backed_experience_distillation"

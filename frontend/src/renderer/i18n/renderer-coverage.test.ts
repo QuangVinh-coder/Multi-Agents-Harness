@@ -62,9 +62,12 @@ const approvedLiterals: Record<string, readonly string[]> = {
 // localized as a follow-up. Keep the deferral scoped to the new surface so
 // hardcoded chrome elsewhere in the renderer still fails this test.
 const deferredLocalizationFiles = new Set([
-	"components/HarnessFullAutoButton.tsx",
-	"components/HarnessStudioDagRunControls.tsx",
+	"components/HarnessStudioSharedBadges.tsx",
+	"components/HarnessUnifiedRunBar.tsx",
+	"components/HarnessUnifiedRunPopover.tsx",
+	"components/HarnessBatchTracePanel.tsx",
 	"components/HarnessGrantPanel.tsx",
+	"components/HarnessGrantV2Controls.tsx",
 	"components/HarnessReviewSection.tsx",
 	"components/HarnessStudioContractSection.tsx",
 	"components/HarnessStudioEvidenceSection.tsx",
@@ -72,6 +75,7 @@ const deferredLocalizationFiles = new Set([
 	"components/settings/HarnessExperienceMemoryDrawer.tsx",
 	"components/settings/HarnessRoutingEntryRow.tsx",
 	"components/settings/HarnessStudioGuildsSection.tsx",
+	"components/settings/HarnessStudioPolicySection.tsx",
 	"components/SessionInterfaceSwitch.tsx",
 	"components/chat/ActivityRun.tsx",
 	"components/chat/ChatComposer.tsx",

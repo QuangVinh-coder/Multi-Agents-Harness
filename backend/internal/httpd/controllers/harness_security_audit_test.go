@@ -146,8 +146,9 @@ func TestEvidenceRegister_RejectsMissingFilePathTraversalAndReadOnlyToken(t *tes
 	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), "HARNESS_EVIDENCE_PATH_OUTSIDE_WORKSPACE")
 
-	// 5. Real file exists inside workspace, but read-only Harness tokens (QA_VERIFIER, SPEC_QA, RED_TEAM)
-	// MUST be forbidden from registering evidence.
+	// 5. V2 Hinge 3: SPEC_QA tokens remain strictly forbidden from registering evidence;
+	// QA_VERIFIER and RED_TEAM tokens bound to this session stamp producer="independent_qa"
+	// and reject spoofed producer="harness_runner" with 403.
 	validRel := "QA_Artifacts/real_playmode.png"
 	validAbs := filepath.Join(worktree, filepath.FromSlash(validRel))
 	validBytes := []byte("\x89PNG\r\n\x1a\nreal-playmode-bytes-audit")
@@ -155,14 +156,34 @@ func TestEvidenceRegister_RejectsMissingFilePathTraversalAndReadOnlyToken(t *tes
 	sum := sha256.Sum256(validBytes)
 	validSHA := hex.EncodeToString(sum[:])
 
-	for _, role := range []string{access.HarnessRoleQAVerifier, access.HarnessRoleSpecQA, access.HarnessRoleRedTeam} {
-		rec = doReq(http.MethodPost, evEndpoint, map[string]any{
-			"acId":     "AC-1",
-			"guildId":  store.HarnessGuildGameplayUI,
-			"kind":     store.HarnessEvidencePlaymodeScreenshot,
-			"filePath": validRel,
-			"sha256":   validSHA,
-		}, func(req *http.Request) {
+	rec = doReq(http.MethodPost, evEndpoint, map[string]any{
+		"acId":     "AC-1",
+		"guildId":  store.HarnessGuildGameplayUI,
+		"kind":     store.HarnessEvidencePlaymodeScreenshot,
+		"filePath": validRel,
+		"sha256":   validSHA,
+	}, func(req *http.Request) {
+		roCaller := access.Caller{
+			Kind: access.CallerToken,
+			ID:   "tok-ro-SPEC_QA",
+			Grant: &access.Grant{
+				Level:    access.LevelOperate,
+				Projects: []string{string(pid)},
+				Harness: &access.HarnessScope{
+					SessionID: string(worker1.ID),
+					RunID:     "run-ro-1",
+					Revision:  "rev-1",
+					Role:      access.HarnessRoleSpecQA,
+				},
+			},
+		}
+		*req = *req.WithContext(access.WithCaller(req.Context(), roCaller))
+	})
+	require.Equal(t, http.StatusForbidden, rec.Code, "SPEC_QA body=%s", rec.Body.String())
+	require.Contains(t, rec.Body.String(), "HARNESS_EVIDENCE_REVIEWER_FORBIDDEN")
+
+	for _, role := range []string{access.HarnessRoleQAVerifier, access.HarnessRoleRedTeam} {
+		withRole := func(req *http.Request) {
 			roCaller := access.Caller{
 				Kind: access.CallerToken,
 				ID:   "tok-ro-" + role,
@@ -178,9 +199,31 @@ func TestEvidenceRegister_RejectsMissingFilePathTraversalAndReadOnlyToken(t *tes
 				},
 			}
 			*req = *req.WithContext(access.WithCaller(req.Context(), roCaller))
-		})
+		}
+		// Spoofing harness_runner MUST return 403 EVIDENCE_PRODUCER_SPOOF_FORBIDDEN.
+		rec = doReq(http.MethodPost, evEndpoint, map[string]any{
+			"acId":     "AC-1",
+			"guildId":  store.HarnessGuildGameplayUI,
+			"kind":     store.HarnessEvidencePlaymodeScreenshot,
+			"producer": store.HarnessEvidenceProducerHarnessRunner,
+			"filePath": validRel,
+			"sha256":   validSHA,
+		}, withRole)
 		require.Equal(t, http.StatusForbidden, rec.Code, "role=%s body=%s", role, rec.Body.String())
-		require.Contains(t, rec.Body.String(), "HARNESS_EVIDENCE_REVIEWER_FORBIDDEN")
+		require.Contains(t, rec.Body.String(), "EVIDENCE_PRODUCER_SPOOF_FORBIDDEN")
+
+		// Valid registration by QA_VERIFIER / RED_TEAM stamps server-derived independent_qa.
+		rec = doReq(http.MethodPost, evEndpoint, map[string]any{
+			"acId":     "AC-1",
+			"guildId":  store.HarnessGuildGameplayUI,
+			"kind":     store.HarnessEvidencePlaymodeScreenshot,
+			"filePath": validRel,
+			"sha256":   validSHA,
+		}, withRole)
+		require.Equal(t, http.StatusOK, rec.Code, "role=%s body=%s", role, rec.Body.String())
+		var qaEvResp controllers.RegisterHarnessEvidenceResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &qaEvResp))
+		require.Equal(t, store.HarnessEvidenceProducerIndependentQA, qaEvResp.Artifact.Producer)
 	}
 
 	// 6. Another worker session cannot register evidence on worker1's behalf; LAN caller also blocked.
@@ -304,7 +347,7 @@ func TestFullAutoController_BlocksAgentAndLAN(t *testing.T) {
 			return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
 		},
 	}
-	mgr := &harnessloop.FullAutoManager{
+	mgr := &harnessloop.UnifiedFullAutoCompat{
 		Store:       st,
 		Coordinator: coord,
 	}

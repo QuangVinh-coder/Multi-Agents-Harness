@@ -2529,6 +2529,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/harness/packs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List embedded V2 declarative Domain Packs */
+        get: operations["listHarnessPacks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/harness/reviews": {
         parameters: {
             query?: never;
@@ -3307,6 +3324,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectId}/harness-evidence/{evidenceId}/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream a confined project multimodal evidence artifact file (loopback only) */
+        get: operations["getProjectHarnessEvidenceRaw"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{projectId}/harness-experience": {
         parameters: {
             query?: never;
@@ -3462,6 +3496,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectId}/harness-packs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List effective V2 Domain Packs (including project .agents/packs/*.yaml overrides), auto-detected pack, and resolved commands */
+        get: operations["getProjectHarnessPacks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{projectId}/harness-policy": {
         parameters: {
             query?: never;
@@ -3473,6 +3524,109 @@ export interface paths {
         get: operations["getHarnessProjectPolicy"];
         /** Update the Studio autonomy, workspace lease, and verification profile policy for a project (Owner only) */
         put: operations["putHarnessProjectPolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectId}/harness-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List V2 Unified DAG Engine runs for a project */
+        get: operations["listProjectHarnessUnifiedRuns"];
+        put?: never;
+        /** Start a V2 Unified DAG Engine run (preset: quick | standard | full-studio, runMode: step | unattended) */
+        post: operations["startProjectHarnessUnifiedRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectId}/harness-runs/{batchId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get durable and live state for one V2 Unified DAG Engine run */
+        get: operations["getProjectHarnessUnifiedRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectId}/harness-runs/{batchId}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume a step-mode Unified Run paused in AWAITING_STEP_APPROVAL (Owner loopback only) */
+        post: operations["continueProjectHarnessUnifiedRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectId}/harness-runs/{batchId}/replay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Replay a Unified Run from a failed/quarantined node or phase while preserving upstream DONE nodes and locked QualityContract (Owner loopback only) */
+        post: operations["replayProjectHarnessUnifiedRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectId}/harness-runs/{batchId}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Request a clean turn-boundary stop for a V2 Unified Run (Owner loopback only) */
+        post: operations["stopProjectHarnessUnifiedRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{projectId}/harness-runs/{batchId}/trace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Query append-only execution trace entries for a V2 Unified Run */
+        get: operations["getProjectHarnessUnifiedRunTrace"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -5535,6 +5689,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{sessionId}/harness-evidence/{evidenceId}/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream a confined session multimodal evidence artifact file (loopback only) */
+        get: operations["getSessionHarnessEvidenceRaw"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{sessionId}/harness-grant": {
         parameters: {
             query?: never;
@@ -5666,6 +5837,23 @@ export interface paths {
         put?: never;
         /** Submit a Phase 5 Black-Box Red-Team verdict with reproducible PoC findings as RED_TEAM */
         post: operations["submitSessionHarnessRedTeam"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{sessionId}/harness-review/report-blocked": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Submit a Hinge 4 structured escape-hatch blocker report with on-disk evidence (zero fail-counter penalty) */
+        post: operations["reportSessionHarnessBlocked"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10357,6 +10545,32 @@ export interface components {
             title: string;
             verificationMethod?: string;
         };
+        HarnessBatchTrace: {
+            actorRole?: string;
+            batchId: string;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: int64 */
+            durationMs: number;
+            id: string;
+            model?: string;
+            nodeId?: string;
+            payload?: {
+                [key: string]: unknown;
+            };
+            payloadJson?: string;
+            phaseNo: number;
+            projectId: string;
+            provider?: string;
+            revision?: string;
+            roundId?: string;
+            runId?: string;
+            /** Format: int64 */
+            seq: number;
+            sessionId?: string;
+            status: string;
+            stepKind: string;
+        };
         HarnessDAGNodeInputDTO: {
             allowedFilesScope?: string;
             blockReason?: string;
@@ -10393,6 +10607,7 @@ export interface components {
             };
             metricsJson?: string;
             mimeType?: string;
+            producer: string;
             projectId: string;
             roundId?: string;
             runId: string;
@@ -10421,6 +10636,7 @@ export interface components {
             updatedAt: string;
         };
         HarnessGrant: {
+            allowProtectedVerificationWrite?: boolean;
             approvalStatus: string;
             autonomyLeaseId?: string;
             baseRevision: string;
@@ -10450,6 +10666,8 @@ export interface components {
             note?: string;
         };
         HarnessGrantUpsertRequest: {
+            /** @description Owner loopback-only explicit unlock for protected verification files on this single session (default false; system globs remain immutable). */
+            allowProtectedVerificationWrite?: null | boolean;
             autonomyLeaseId?: string;
             dagNodeId?: string;
             guildId?: string;
@@ -10460,6 +10678,77 @@ export interface components {
             role: string;
             scope: string;
             workspaceMode?: string;
+        };
+        HarnessPackDefaultCommandsSpec: {
+            fallbackRealAppCmd?: string;
+            lintCmd?: string;
+            lintScripts?: string[];
+            realAppCmd?: string;
+            realAppScripts?: string[];
+            testCmd?: string;
+            testScripts?: string[];
+        };
+        HarnessPackDetectSpec: {
+            allFiles?: string[];
+            anyFiles?: string[];
+            anyPackageJsonDeps?: string[];
+            weight: number;
+        };
+        HarnessPackEvidenceKindSpec: {
+            carryForwardInvalidatedByExts?: string[];
+            id: string;
+            requireTrustedProducerLayer2: boolean;
+            visual: boolean;
+        };
+        HarnessPackGuildSpec: {
+            aliases?: string[];
+            allowedMcpServers: string[];
+            allowedWriteGlobs: string[];
+            antiMockRules: string[];
+            defaultMutexKeys: string[];
+            defaultRoleTier?: string;
+            departmentNo: number;
+            displayName: string;
+            id: string;
+            requiredEvidenceKinds: string[];
+        };
+        HarnessPackRedTeamPolicySpec: {
+            allowCodexLoopbackHttpProbe: boolean;
+            allowedMcpServers: string[];
+            mode: string;
+            promptRules: string[];
+        };
+        HarnessPackSliceLimitsSpec: {
+            enforcement: string;
+            maxDiffLines: number;
+            maxFilesPerNode: number;
+        };
+        HarnessPackSummaryDTO: {
+            apiVersion: string;
+            description?: string;
+            detect: components["schemas"]["HarnessPackDetectSpec"];
+            displayName: string;
+            guildCount: number;
+            guilds: components["schemas"]["HarnessPackGuildSpec"][];
+            id: string;
+            legacyVerificationProfile: string;
+            redTeamPolicy: components["schemas"]["HarnessPackRedTeamPolicySpec"];
+            source?: string;
+            verification: components["schemas"]["HarnessPackVerificationSpec"];
+            workspace: components["schemas"]["HarnessPackWorkspaceSpec"];
+        };
+        HarnessPackVerificationSpec: {
+            defaultCommands: components["schemas"]["HarnessPackDefaultCommandsSpec"];
+            evidenceKinds: components["schemas"]["HarnessPackEvidenceKindSpec"][];
+            protectedVerificationGlobs: string[];
+            sliceLimits: components["schemas"]["HarnessPackSliceLimitsSpec"];
+        };
+        HarnessPackWorkspaceSpec: {
+            activeProcessNames: string[];
+            autoPairSidecarExts: string[];
+            defaultMode: string;
+            ignoreGlobs: string[];
+            protectedBranches: string[];
         };
         HarnessProductionDAGNode: {
             allowedFilesScope: string;
@@ -10501,11 +10790,18 @@ export interface components {
             activeProcessNames: string[];
             autoPairSidecarExts: string[];
             autonomyMode: string;
+            holdoutVerificationCmd?: string;
+            holdoutVerificationDir?: string;
             ignoreGlobs: string[];
+            maxDiffLines: number;
+            maxFilesPerNode: number;
             maxRedteamRounds: number;
             maxRepairIterations: number;
+            packId?: string;
             projectId: string;
             protectedBranches: string[];
+            protectedVerificationGlobs: string[];
+            sliceEnforcement: string;
             /** Format: date-time */
             updatedAt: string;
             verificationProfile: string;
@@ -10702,6 +10998,41 @@ export interface components {
             requiredEvidenceKinds: string[];
             scopeId: string;
             scopeType: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        HarnessUnifiedRunDTO: {
+            batchId: string;
+            blockedNodes: string[];
+            completedPhase: number;
+            currentPhase: number;
+            /** Format: date-time */
+            deadlineAt?: null | string;
+            doneNodes: string[];
+            errorMessage?: string;
+            finalRevision?: string;
+            /** Format: date-time */
+            finishedAt?: null | string;
+            integrationSessionId?: string;
+            maxRepairIterations: number;
+            maxTokenBudget?: number;
+            packId: string;
+            pausedAtPhase?: number;
+            pendingNodes?: string[];
+            preset: string;
+            projectId: string;
+            quarantineOnStuck?: boolean;
+            quarantinedNodes: string[];
+            runMode: string;
+            runningNodes?: string[];
+            selectedSessionIds?: string[];
+            /** Format: date-time */
+            startedAt: string;
+            status: string;
+            /** Format: date-time */
+            stoppedAt?: null | string;
+            tokensUsed?: number;
+            totalNodes: number;
             /** Format: date-time */
             updatedAt: string;
         };
@@ -10917,6 +11248,11 @@ export interface components {
             /** @description True when the listing hit the entry cap and more subdirectories exist. */
             truncated?: boolean;
         };
+        ListHarnessBatchTraceResponse: {
+            batchId: string;
+            projectId: string;
+            traces: components["schemas"]["HarnessBatchTrace"][];
+        };
         ListHarnessEvidenceResponse: {
             artifacts: components["schemas"]["HarnessEvidenceArtifact"][];
             projectId?: string;
@@ -10929,6 +11265,9 @@ export interface components {
         };
         ListHarnessGrantsResponse: {
             grants: components["schemas"]["HarnessGrant"][];
+        };
+        ListHarnessPacksResponse: {
+            packs: components["schemas"]["HarnessPackSummaryDTO"][];
         };
         ListHarnessQualityContractsResponse: {
             contract?: components["schemas"]["HarnessQualityContract"];
@@ -10948,6 +11287,10 @@ export interface components {
         ListHarnessStudioGuildsResponse: {
             guilds: components["schemas"]["HarnessStudioGuildDTO"][];
             projectId?: string;
+        };
+        ListHarnessUnifiedRunsResponse: {
+            projectId: string;
+            runs: components["schemas"]["HarnessUnifiedRunDTO"][];
         };
         ListNotificationsResponse: {
             nextCursor?: string;
@@ -11396,6 +11739,13 @@ export interface components {
             realAppTestCmd?: null | string;
             testCmd: string;
         };
+        ProjectHarnessPacksResponse: {
+            activePackId: string;
+            detectedPackId: string;
+            packs: components["schemas"]["HarnessPackSummaryDTO"][];
+            projectId: string;
+            resolvedCommands: components["schemas"]["ResolvedHarnessPackCommandsDTO"];
+        };
         ProjectOrDegraded: components["schemas"]["Project"] | components["schemas"]["DegradedProject"];
         ProjectResponse: {
             project: components["schemas"]["Project"];
@@ -11571,6 +11921,8 @@ export interface components {
                 [key: string]: unknown;
             };
             mimeType?: string;
+            /** @description Server-derived only; supplying a privileged producer (e.g. harness_runner or mismatched independent_qa) is rejected with 403. */
+            producer?: string;
             roundId?: string;
             runId?: string;
             sha256?: string;
@@ -11701,6 +12053,14 @@ export interface components {
         ReplaceBotReposRequest: {
             repos: components["schemas"]["BotRepoRequest"][];
         };
+        ReplayHarnessUnifiedRunRequest: {
+            fromNodeId?: string;
+            fromPhase?: number;
+            note?: string;
+            resetDownstream?: boolean;
+            runMode?: string;
+            wait?: boolean;
+        };
         RepoGitStatus: {
             blockingErrors: string[];
             hasCommit: boolean;
@@ -11718,6 +12078,18 @@ export interface components {
             notifications?: components["schemas"]["AttentionNotifications"];
             /** @description How long an attended lease lasts without renewal. Defaults to 75 and is capped at 120. */
             ttlSeconds?: number;
+        };
+        ReportHarnessBlockedRequest: {
+            attemptedSteps?: string[];
+            batchId?: string;
+            /** @description Escape hatch code: ENV_BLOCKED, SPEC_AMBIGUOUS, or NEEDS_CLARIFICATION. */
+            code: string;
+            evidencePaths?: string[];
+            missingPrerequisite?: string;
+            nodeId?: string;
+            phaseNo?: number;
+            runId?: string;
+            summary: string;
         };
         ReportOutputRequest: {
             /** @enum {string} */
@@ -11770,6 +12142,20 @@ export interface components {
             side?: string;
             /** @enum {string} */
             state: "unchanged" | "changed" | "unavailable" | "moved";
+        };
+        ResolvedHarnessPackCommandsDTO: {
+            detectedProfile?: string;
+            detectedSource?: string;
+            holdoutVerificationCmd?: string;
+            lintCmd: string;
+            realAppTestCmd: string;
+            savedLintCmd?: string;
+            savedRealAppTestCmd?: string;
+            savedTestCmd?: string;
+            suggestedLintCmd?: string;
+            suggestedRealAppTestCmd?: string;
+            suggestedTestCmd?: string;
+            testCmd: string;
         };
         RestoreArtifactVersionRequest: {
             /** @description Artifact-directory-relative file path, as listed in the session's artifactFiles. */
@@ -11898,8 +12284,11 @@ export interface components {
             brief?: string;
             lintCmd?: string;
             maxParallel?: number;
+            packId?: string;
+            preset?: string;
             quarantineOnStuck?: null | boolean;
             rootSessionId?: string;
+            runMode?: string;
             testCmd?: string;
             wait?: boolean;
         };
@@ -12980,6 +13369,27 @@ export interface components {
             /** @description Limit this batch to these approved source sessions. Omit to use all eligible sessions in the project. */
             sessionIds?: string[];
         };
+        StartHarnessUnifiedRunRequest: {
+            batchId?: string;
+            brief?: string;
+            /** Format: double */
+            durationHours?: number;
+            integrationSessionId?: string;
+            lintCmd?: string;
+            maxParallel?: number;
+            maxRepairIterations?: number;
+            maxTokenBudget?: number;
+            packId?: string;
+            /** @description Execution preset: quick, standard, or full-studio. */
+            preset?: string;
+            quarantineOnStuck?: null | boolean;
+            rootSessionId?: string;
+            /** @description Run cadence: step or unattended. */
+            runMode?: string;
+            sessionIds?: string[];
+            testCmd?: string;
+            wait?: boolean;
+        };
         StartPreviewServerRequest: {
             /** @description Named preview configuration. Optional when exactly one configuration exists. */
             configuration?: string;
@@ -13284,10 +13694,17 @@ export interface components {
             activeProcessNames?: string[];
             autoPairSidecarExts?: string[];
             autonomyMode?: string;
+            holdoutVerificationCmd?: null | string;
+            holdoutVerificationDir?: null | string;
             ignoreGlobs?: string[];
+            maxDiffLines?: null | number;
+            maxFilesPerNode?: null | number;
             maxRedteamRounds?: null | number;
             maxRepairIterations?: null | number;
+            packId?: string;
             protectedBranches?: string[];
+            protectedVerificationGlobs?: string[];
+            sliceEnforcement?: string;
             verificationProfile?: string;
             workspaceMode?: string;
         };
@@ -23455,6 +23872,44 @@ export interface operations {
             };
         };
     };
+    listHarnessPacks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListHarnessPacksResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     listHarnessReviews: {
         parameters: {
             query?: never;
@@ -26306,6 +26761,75 @@ export interface operations {
             };
         };
     };
+    getProjectHarnessEvidenceRaw: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                /** @description Evidence artifact identifier. */
+                evidenceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     listProjectHarnessExperience: {
         parameters: {
             query?: {
@@ -26915,6 +27439,64 @@ export interface operations {
             };
         };
     };
+    getProjectHarnessPacks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectHarnessPacksResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     getHarnessProjectPolicy: {
         parameters: {
             query?: never;
@@ -27017,6 +27599,529 @@ export interface operations {
             };
             /** @description Conflict */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listProjectHarnessUnifiedRuns: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of runs to return (default 50). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListHarnessUnifiedRunsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    startProjectHarnessUnifiedRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartHarnessUnifiedRunRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Precondition Failed */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getProjectHarnessUnifiedRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    continueProjectHarnessUnifiedRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    replayProjectHarnessUnifiedRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplayHarnessUnifiedRunRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    stopProjectHarnessUnifiedRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessUnifiedRunDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getProjectHarnessUnifiedRunTrace: {
+        parameters: {
+            query?: {
+                /** @description Optional DAG node id filter. */
+                nodeId?: string;
+                /** @description Optional phase number filter (1..6). */
+                phaseNo?: number;
+                /** @description Optional trace stepKind filter. */
+                stepKind?: string;
+                /** @description Return entries strictly after this sequence number. */
+                afterSeq?: number;
+                /** @description Maximum trace entries to return (default 200). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                projectId: string;
+                batchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListHarnessBatchTraceResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -34746,6 +35851,76 @@ export interface operations {
             };
         };
     };
+    getSessionHarnessEvidenceRaw: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session identifier, e.g. project-1. */
+                sessionId: string;
+                /** @description Evidence artifact identifier. */
+                evidenceId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
     getSessionHarnessGrant: {
         parameters: {
             query?: never;
@@ -35386,6 +36561,87 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SubmitHarnessRedTeamRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessReviewSnapshotDTO"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    reportSessionHarnessBlocked: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session identifier, e.g. project-1. */
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportHarnessBlockedRequest"];
             };
         };
         responses: {

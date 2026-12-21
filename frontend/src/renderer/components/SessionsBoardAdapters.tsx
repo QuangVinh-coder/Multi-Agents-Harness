@@ -60,6 +60,7 @@ import { EASE_OUT, MOTION_S } from "@/lib/motion";
 import {
 	applyHarnessGrantToSession,
 	effectiveReviewStage,
+	formatBlockedWithEvidenceDisplayStatus,
 	formatHarnessQaFailStatus,
 	formatHarnessReviewBlocker,
 	formatQuarantinedDisplayStatus,
@@ -69,6 +70,7 @@ import {
 	harnessReviewQueryKey,
 	harnessStudioDagQueryKey,
 	harnessStudioDagSnapshotQueryKey,
+	isBlockedWithEvidenceDisplayStatus,
 	isHarnessBlockerDisplayStatus,
 	qaFailReason,
 	type HarnessDagNode,
@@ -76,7 +78,7 @@ import {
 	type HarnessReviewSnapshot,
 	type HarnessStudioDagSnapshot,
 } from "../lib/harness-grant-api";
-import { StudioQuarantinedBadge } from "./HarnessFullAutoButton";
+import { StudioQuarantinedBadge } from "./HarnessStudioSharedBadges";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
 
 function isWaitingOnTaskDisplayStatus(displayStatus?: string): boolean {
@@ -129,6 +131,14 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 					label: "Working",
 					needsAttention: false,
 					tone: "var(--color-status-working)",
+				};
+			case "BLOCKED_WITH_EVIDENCE":
+				return {
+					className: "text-status-validating",
+					indicatorClassName: "bg-status-validating",
+					label: displayStatus?.trim() || formatBlockedWithEvidenceDisplayStatus(review),
+					needsAttention: true,
+					tone: "var(--color-status-validating)",
 				};
 			case "NEEDS_YOU":
 				return {
@@ -185,6 +195,15 @@ function harnessCardStatusPresentation(grant?: HarnessGrant, review?: HarnessRev
 			label: displayStatus.trim(),
 			needsAttention: true,
 			tone: "var(--color-status-in-review)",
+		};
+	}
+	if (isBlockedWithEvidenceDisplayStatus(displayStatus)) {
+		return {
+			className: "text-status-validating",
+			indicatorClassName: "bg-status-validating",
+			label: displayStatus!.trim(),
+			needsAttention: true,
+			tone: "var(--color-status-validating)",
 		};
 	}
 	const blockerPresentation = isHarnessBlockerDisplayStatus(displayStatus)

@@ -1,4 +1,5 @@
-import type { HarnessRoleFallback, HarnessRoleScopeType } from "./harness-grant-api";
+import type { HarnessEvidenceProducer, HarnessRoleFallback, HarnessRoleScopeType } from "./harness-types";
+import type { HarnessSliceEnforcement } from "./harness-unified-types";
 
 export const HARNESS_STUDIO_POLICY_QUERY_ROOT = ["harness", "studio-policy"] as const;
 export const harnessStudioPolicyQueryKey = (projectId: string) =>
@@ -44,90 +45,18 @@ export const HARNESS_VERIFICATION_PROFILES: ReadonlyArray<{
 ];
 
 export const STUDIO_GUILD_CATALOG = [
-	{
-		id: "guild.design_economy",
-		departmentNo: 1,
-		code: "01",
-		label: "Thiết kế & Kinh tế",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.concept_art",
-		departmentNo: 2,
-		code: "02",
-		label: "Concept Art & Mỹ thuật",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.3d_techart",
-		departmentNo: 3,
-		code: "03",
-		label: "3D Modeling & TechArt",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.rig_anim",
-		departmentNo: 4,
-		code: "04",
-		label: "Rigging & Animation",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.vfx_rendering",
-		departmentNo: 5,
-		code: "05",
-		label: "VFX, Shader & Rendering",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.audio",
-		departmentNo: 6,
-		code: "06",
-		label: "Âm thanh & SFX",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.gameplay_ui",
-		departmentNo: 7,
-		code: "07",
-		label: "Gameplay & Giao diện",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.netcode_backend",
-		departmentNo: 8,
-		code: "08",
-		label: "Netcode & Backend",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.pipeline_tooling",
-		departmentNo: 9,
-		code: "09",
-		label: "Pipeline & Công cụ",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.qa_perf_redteam",
-		departmentNo: 10,
-		code: "10",
-		label: "QA, Hiệu năng & Red-Team",
-		readOnlyOnly: true,
-	},
-	{
-		id: "guild.l10n_liveops",
-		departmentNo: 11,
-		code: "11",
-		label: "Bản địa hóa & LiveOps",
-		readOnlyOnly: false,
-	},
-	{
-		id: "guild.harness_meta",
-		departmentNo: 12,
-		code: "12",
-		label: "Harness Meta & Kiến trúc",
-		readOnlyOnly: false,
-	},
+	{ id: "guild.design_economy", departmentNo: 1, code: "01", label: "Thiết kế & Kinh tế", readOnlyOnly: false },
+	{ id: "guild.concept_art", departmentNo: 2, code: "02", label: "Concept Art & Mỹ thuật", readOnlyOnly: false },
+	{ id: "guild.3d_techart", departmentNo: 3, code: "03", label: "3D Modeling & TechArt", readOnlyOnly: false },
+	{ id: "guild.rig_anim", departmentNo: 4, code: "04", label: "Rigging & Animation", readOnlyOnly: false },
+	{ id: "guild.vfx_rendering", departmentNo: 5, code: "05", label: "VFX, Shader & Rendering", readOnlyOnly: false },
+	{ id: "guild.audio", departmentNo: 6, code: "06", label: "Âm thanh & SFX", readOnlyOnly: false },
+	{ id: "guild.gameplay_ui", departmentNo: 7, code: "07", label: "Gameplay & Giao diện", readOnlyOnly: false },
+	{ id: "guild.netcode_backend", departmentNo: 8, code: "08", label: "Netcode & Backend", readOnlyOnly: false },
+	{ id: "guild.pipeline_tooling", departmentNo: 9, code: "09", label: "Pipeline & Công cụ", readOnlyOnly: false },
+	{ id: "guild.qa_perf_redteam", departmentNo: 10, code: "10", label: "QA, Hiệu năng & Red-Team", readOnlyOnly: true },
+	{ id: "guild.l10n_liveops", departmentNo: 11, code: "11", label: "Bản địa hóa & LiveOps", readOnlyOnly: false },
+	{ id: "guild.harness_meta", departmentNo: 12, code: "12", label: "Harness Meta & Kiến trúc", readOnlyOnly: false },
 ] as const;
 
 export type StudioGuildCatalogItem = (typeof STUDIO_GUILD_CATALOG)[number];
@@ -172,6 +101,13 @@ export interface HarnessProjectPolicy {
 	workspaceMode: HarnessWorkspaceMode;
 	protectedBranches: string[];
 	verificationProfile: HarnessVerificationProfile;
+	packId?: string;
+	protectedVerificationGlobs?: string[];
+	holdoutVerificationDir?: string;
+	holdoutVerificationCmd?: string;
+	maxFilesPerNode?: number;
+	maxDiffLines?: number;
+	sliceEnforcement?: HarnessSliceEnforcement;
 	ignoreGlobs: string[];
 	autoPairSidecarExts: string[];
 	activeProcessNames: string[];
@@ -185,6 +121,13 @@ export interface UpdateHarnessProjectPolicyPayload {
 	workspaceMode: HarnessWorkspaceMode;
 	protectedBranches?: string[];
 	verificationProfile: HarnessVerificationProfile;
+	packId?: string;
+	protectedVerificationGlobs?: string[];
+	holdoutVerificationDir?: string;
+	holdoutVerificationCmd?: string;
+	maxFilesPerNode?: number;
+	maxDiffLines?: number;
+	sliceEnforcement?: HarnessSliceEnforcement;
 	ignoreGlobs?: string[];
 	autoPairSidecarExts?: string[];
 	activeProcessNames?: string[];
@@ -296,6 +239,9 @@ export type HarnessEvidenceKind =
 	| "blender_viewport_8view"
 	| "urp_filmstrip_8frame"
 	| "playmode_screenshot"
+	| "browser_screenshot"
+	| "http_transcript"
+	| "test_report"
 	| "audio_sync_report"
 	| "acid_race_report"
 	| "vram_fps_profile"
@@ -311,6 +257,7 @@ export interface HarnessEvidenceArtifact {
 	acId?: string;
 	guildId?: string;
 	kind: HarnessEvidenceKind;
+	producer?: HarnessEvidenceProducer;
 	filePath: string;
 	sha256: string;
 	mimeType?: string;

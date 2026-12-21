@@ -74,6 +74,13 @@ export function defaultHarnessProjectPolicy(projectId: string): HarnessProjectPo
 		workspaceMode: "WORKTREE",
 		protectedBranches: ["main", "master"],
 		verificationProfile: "generic",
+		packId: "",
+		protectedVerificationGlobs: [],
+		holdoutVerificationDir: "",
+		holdoutVerificationCmd: "",
+		maxFilesPerNode: 0,
+		maxDiffLines: 0,
+		sliceEnforcement: "warn",
 		ignoreGlobs: [],
 		autoPairSidecarExts: [".meta"],
 		activeProcessNames: [],
@@ -109,6 +116,26 @@ function normalizeHarnessProjectPolicy(projectId: string, raw: unknown): Harness
 			typeof source.verificationProfile === "string" && source.verificationProfile
 				? (source.verificationProfile as HarnessVerificationProfile)
 				: base.verificationProfile,
+		packId: typeof source.packId === "string" ? source.packId : base.packId,
+		protectedVerificationGlobs: parseJsonArray<string>(
+			source.protectedVerificationGlobs ?? source.protectedVerificationGlobsJson,
+		),
+		holdoutVerificationDir:
+			typeof source.holdoutVerificationDir === "string"
+				? source.holdoutVerificationDir
+				: base.holdoutVerificationDir,
+		holdoutVerificationCmd:
+			typeof source.holdoutVerificationCmd === "string"
+				? source.holdoutVerificationCmd
+				: base.holdoutVerificationCmd,
+		maxFilesPerNode:
+			typeof source.maxFilesPerNode === "number" ? source.maxFilesPerNode : base.maxFilesPerNode,
+		maxDiffLines:
+			typeof source.maxDiffLines === "number" ? source.maxDiffLines : base.maxDiffLines,
+		sliceEnforcement:
+			typeof source.sliceEnforcement === "string" && source.sliceEnforcement.trim()
+				? source.sliceEnforcement.trim().toLowerCase()
+				: base.sliceEnforcement,
 		ignoreGlobs: parseJsonArray<string>(source.ignoreGlobs ?? source.ignoreGlobsJson),
 		autoPairSidecarExts:
 			parseJsonArray<string>(source.autoPairSidecarExts ?? source.autoPairSidecarExtsJson).length > 0

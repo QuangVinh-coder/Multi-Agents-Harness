@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	stderrors "errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -14,9 +15,31 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
-// IsValidHarnessEvidenceKind reports whether kind is one of the 10 supported multimodal evidence kinds.
+const (
+	HarnessEvidenceProducerExecutor      = "executor"
+	HarnessEvidenceProducerHarnessRunner = "harness_runner"
+	HarnessEvidenceProducerIndependentQA = "independent_qa"
+)
+
+var harnessEvidenceKindSlugPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,63}$`)
+
+// IsValidHarnessEvidenceProducer reports whether producer is a valid server-assigned evidence producer.
+func IsValidHarnessEvidenceProducer(producer string) bool {
+	switch strings.ToLower(strings.TrimSpace(producer)) {
+	case HarnessEvidenceProducerExecutor,
+		HarnessEvidenceProducerHarnessRunner,
+		HarnessEvidenceProducerIndependentQA:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsValidHarnessEvidenceKind reports whether kind is one of the 10 legacy Studio multimodal evidence kinds
+// or a valid normalized Domain Pack evidence slug (^[a-z0-9][a-z0-9_-]{1,63}$).
 func IsValidHarnessEvidenceKind(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
+	norm := strings.ToLower(strings.TrimSpace(kind))
+	switch norm {
 	case HarnessEvidenceContactSheet6View,
 		HarnessEvidenceWireframe,
 		HarnessEvidenceUVChecker,
@@ -29,7 +52,7 @@ func IsValidHarnessEvidenceKind(kind string) bool {
 		HarnessEvidenceRedteamPoC:
 		return true
 	default:
-		return false
+		return harnessEvidenceKindSlugPattern.MatchString(norm)
 	}
 }
 
@@ -43,6 +66,7 @@ type HarnessEvidenceArtifact struct {
 	ACID             string           `json:"acId,omitempty"`
 	GuildID          string           `json:"guildId,omitempty"`
 	Kind             string           `json:"kind"`
+	Producer         string           `json:"producer"`
 	FilePath         string           `json:"filePath"`
 	SHA256           string           `json:"sha256"`
 	MimeType         string           `json:"mimeType,omitempty"`
@@ -62,6 +86,7 @@ type RegisterHarnessEvidenceArtifactInput struct {
 	ACID             string
 	GuildID          string
 	Kind             string
+	Producer         string
 	FilePath         string
 	SHA256           string
 	MimeType         string
@@ -71,7 +96,7 @@ type RegisterHarnessEvidenceArtifactInput struct {
 }
 
 const harnessEvidenceArtifactColumns = `id, project_id, session_id, run_id, round_id, ac_id, guild_id,
-	kind, file_path, sha256, mime_type, metrics_json, verified_revision, created_at`
+	kind, producer, file_path, sha256, mime_type, metrics_json, verified_revision, created_at`
 
 // RegisterHarnessEvidenceArtifact persists a revision-fenced evidence artifact and emits harness_evidence_updated atomically.
 func (s *Store) RegisterHarnessEvidenceArtifact(ctx context.Context, in RegisterHarnessEvidenceArtifactInput) (HarnessEvidenceArtifact, error) {
@@ -87,6 +112,13 @@ func (s *Store) RegisterHarnessEvidenceArtifact(ctx context.Context, in Register
 	}
 	if !IsValidHarnessEvidenceKind(kind) {
 		return HarnessEvidenceArtifact{}, errors.Errorf("invalid evidence kind %q", in.Kind)
+	}
+	producer := strings.ToLower(strings.TrimSpace(in.Producer))
+	if producer == "" {
+		producer = HarnessEvidenceProducerExecutor
+	}
+	if !IsValidHarnessEvidenceProducer(producer) {
+		return HarnessEvidenceArtifact{}, errors.Errorf("invalid evidence producer %q", in.Producer)
 	}
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
@@ -118,20 +150,21 @@ func (s *Store) RegisterHarnessEvidenceArtifact(ctx context.Context, in Register
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_evidence_artifacts (
 			id, project_id, session_id, run_id, round_id, ac_id, guild_id,
-			kind, file_path, sha256, mime_type, metrics_json, verified_revision, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			kind, producer, file_path, sha256, mime_type, metrics_json, verified_revision, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			round_id = CASE WHEN excluded.round_id != '' THEN excluded.round_id ELSE harness_evidence_artifacts.round_id END,
 			ac_id = CASE WHEN excluded.ac_id != '' THEN excluded.ac_id ELSE harness_evidence_artifacts.ac_id END,
 			guild_id = CASE WHEN excluded.guild_id != '' THEN excluded.guild_id ELSE harness_evidence_artifacts.guild_id END,
 			kind = excluded.kind,
+			producer = excluded.producer,
 			file_path = excluded.file_path,
 			sha256 = excluded.sha256,
 			mime_type = excluded.mime_type,
 			metrics_json = excluded.metrics_json,
 			verified_revision = excluded.verified_revision
 	`, id, pid, sid, runID, strings.TrimSpace(in.RoundID), strings.TrimSpace(in.ACID),
-		strings.ToLower(strings.TrimSpace(in.GuildID)), kind, filePath, sha,
+		strings.ToLower(strings.TrimSpace(in.GuildID)), kind, producer, filePath, sha,
 		strings.TrimSpace(in.MimeType), metricsJSON, rev, now)
 	if err != nil {
 		return HarnessEvidenceArtifact{}, errors.Errorf("register evidence artifact %s: %w", id, err)
@@ -267,6 +300,7 @@ func scanEvidenceArtifact(scanner reviewScanner) (HarnessEvidenceArtifact, error
 		&a.ACID,
 		&a.GuildID,
 		&a.Kind,
+		&a.Producer,
 		&a.FilePath,
 		&a.SHA256,
 		&a.MimeType,

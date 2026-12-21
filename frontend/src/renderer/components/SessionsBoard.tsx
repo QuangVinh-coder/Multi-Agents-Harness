@@ -1,6 +1,6 @@
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { OrchestratorStartingChat } from "./chat/OrchestratorStartingChat";
-import { HarnessFullAutoButton, HarnessStudioDagToolbar } from "./HarnessFullAutoButton";
+import { HarnessUnifiedRunBar } from "./HarnessUnifiedRunBar";
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -65,7 +65,6 @@ import {
 import {
 	applyHarnessGrantToSession,
 	computeDagWaitingBySession,
-	useHarnessFullAuto,
 	useHarnessGrants,
 	useHarnessResourceLeases,
 	useHarnessReviews,
@@ -144,13 +143,8 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const harnessGrants = useHarnessGrants(!hostId).data;
 	const activeSessionIds = useMemo(() => activeSessions.map((session) => session.id), [activeSessions]);
 	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
-	const fullAutoQuery = useHarnessFullAuto(projectId ?? "", !hostId && Boolean(projectId));
 	const studioDagQuery = useHarnessStudioDag(projectId ?? "", !hostId && Boolean(projectId));
 	const resourceLeasesQuery = useHarnessResourceLeases(projectId ?? "", !hostId && Boolean(projectId));
-	const fullAutoItemsBySession = useMemo(
-		() => new Map((fullAutoQuery.data?.items ?? []).map((item) => [item.sessionId, item])),
-		[fullAutoQuery.data],
-	);
 	const dagNodesBySession = useMemo(
 		() =>
 			new Map(
@@ -160,38 +154,15 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			),
 		[studioDagQuery.data],
 	);
-	const waitingOnBySession = useMemo(() => {
-		const map = computeDagWaitingBySession(
-			studioDagQuery.data ?? [],
-			resourceLeasesQuery.data ?? [],
-			activeSessions,
-		);
-		const items = fullAutoQuery.data?.items ?? [];
-		if (items.length === 0) return map;
-		const labelFor = (id: string) => activeSessions.find((s) => s.id === id)?.title?.trim() || id;
-		const unfinishedRegular = items.filter((item) => !item.isIntegration && item.status !== "DONE" && item.status !== "SKIPPED");
-		for (const item of items) {
-			if (item.status !== "PENDING" || map.has(item.sessionId)) continue;
-			if (item.isIntegration) {
-				if (unfinishedRegular.length > 0) {
-					map.set(item.sessionId, unfinishedRegular.slice(0, 2).map((dep) => labelFor(dep.sessionId)).join(", "));
-				}
-				continue;
-			}
-			const blocker = items.find(
-				(other) =>
-					!other.isIntegration &&
-					other.worktreePath === item.worktreePath &&
-					other.seqOrder < item.seqOrder &&
-					other.status !== "DONE" &&
-					other.status !== "SKIPPED",
-			);
-			if (blocker) {
-				map.set(item.sessionId, labelFor(blocker.sessionId));
-			}
-		}
-		return map;
-	}, [fullAutoQuery.data, studioDagQuery.data, resourceLeasesQuery.data, activeSessions]);
+	const waitingOnBySession = useMemo(
+		() =>
+			computeDagWaitingBySession(
+				studioDagQuery.data ?? [],
+				resourceLeasesQuery.data ?? [],
+				activeSessions,
+			),
+		[studioDagQuery.data, resourceLeasesQuery.data, activeSessions],
+	);
 	const boardSessions = activeSessions.map((session) => {
 		const baseSession =
 			session.status === "no_signal" || session.displayStatus === "No signal"
@@ -202,7 +173,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			harnessGrants?.get(session.id),
 			harnessReviews.get(session.id),
 			waitingOnBySession.get(session.id),
-			fullAutoItemsBySession.get(session.id),
+			undefined,
 			dagNodesBySession.get(session.id),
 		);
 	});
@@ -335,7 +306,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
-			{!hostId ? <HarnessFullAutoButton projectId={projectId} /> : null}
+			{!hostId ? <HarnessUnifiedRunBar projectId={projectId} /> : null}
 			<ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} />
 		</>
 	) : hostOffline ? (
@@ -370,9 +341,6 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 				)}
 				actions={showWelcome ? undefined : actions}
 			/>
-			{projectId && !hostId && !showWelcome ? (
-				<HarnessStudioDagToolbar projectId={projectId} />
-			) : null}
 			{connected && remoteProjectQuery.isError ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("shell.couldNotLoadProjects")}</p> : null}
 			{hostId && remoteProjectQuery.isSuccess && !workspace ? <p role="alert" className="px-4 py-3 text-sm text-destructive">{t("session.notFound")}</p> : null}
 

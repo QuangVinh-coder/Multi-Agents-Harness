@@ -13,11 +13,12 @@ import (
 )
 
 // HarnessStudioGuild stores scoped write globs, MCP allowlist, required evidence, mutex defaults,
-// anti-mock rules, and model routing for one of the 12 Studio Guilds (01..12).
+// anti-mock rules, and model routing for a Studio Guild (or declarative Domain Pack guild).
 type HarnessStudioGuild struct {
 	ScopeType             string    `json:"scopeType"`
 	ScopeID               string    `json:"scopeId"`
 	GuildID               string    `json:"guildId"`
+	PackID                string    `json:"packId,omitempty"`
 	DepartmentNo          int       `json:"departmentNo"`
 	DisplayName           string    `json:"displayName"`
 	AllowedWriteGlobs     []string  `json:"allowedWriteGlobs"`
@@ -37,6 +38,7 @@ type UpsertHarnessStudioGuildInput struct {
 	ScopeType             string
 	ScopeID               string
 	GuildID               string
+	PackID                string
 	DepartmentNo          int
 	DisplayName           string
 	AllowedWriteGlobs     []string
@@ -271,7 +273,7 @@ func (s *Store) SeedDefaultHarnessStudioGuilds(ctx context.Context) error {
 	return tx.Commit()
 }
 
-const harnessStudioGuildColumns = `scope_type, scope_id, guild_id, department_no, display_name,
+const harnessStudioGuildColumns = `scope_type, scope_id, guild_id, pack_id, department_no, display_name,
 	allowed_write_globs_json, allowed_mcp_servers_json, required_evidence_kinds_json,
 	default_mutex_keys_json, anti_mock_rules_json, provider, model, effort, fallbacks_json, updated_at`
 
@@ -280,6 +282,7 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 	scopeType := normalizeRoleScopeType(in.ScopeType)
 	scopeID := normalizeRoleScopeID(scopeType, in.ScopeID)
 	guildID := strings.ToLower(strings.TrimSpace(in.GuildID))
+	packID := strings.ToLower(strings.TrimSpace(in.PackID))
 	if scopeType == "" || guildID == "" {
 		return HarnessStudioGuild{}, errors.New("scopeType and guildId are required")
 	}
@@ -292,8 +295,8 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 	if deptNo <= 0 && hasCanonical {
 		deptNo = canonical.DepartmentNo
 	}
-	if deptNo < 1 || deptNo > 12 {
-		return HarnessStudioGuild{}, errors.Errorf("departmentNo must be between 1 and 12 (got %d)", deptNo)
+	if deptNo < 1 {
+		return HarnessStudioGuild{}, errors.Errorf("departmentNo must be >= 1 (got %d)", deptNo)
 	}
 	displayName := strings.TrimSpace(in.DisplayName)
 	if displayName == "" && hasCanonical {
@@ -349,12 +352,13 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_studio_guilds (
-			scope_type, scope_id, guild_id, department_no, display_name,
+			scope_type, scope_id, guild_id, pack_id, department_no, display_name,
 			allowed_write_globs_json, allowed_mcp_servers_json, required_evidence_kinds_json,
 			default_mutex_keys_json, anti_mock_rules_json,
 			provider, model, effort, fallbacks_json, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(scope_type, scope_id, guild_id) DO UPDATE SET
+			pack_id = excluded.pack_id,
 			department_no = excluded.department_no,
 			display_name = excluded.display_name,
 			allowed_write_globs_json = excluded.allowed_write_globs_json,
@@ -367,7 +371,7 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 			effort = excluded.effort,
 			fallbacks_json = excluded.fallbacks_json,
 			updated_at = excluded.updated_at
-	`, scopeType, scopeID, guildID, deptNo, displayName,
+	`, scopeType, scopeID, guildID, packID, deptNo, displayName,
 		string(wBytes), string(mBytes), string(eBytes), string(kBytes), string(aBytes),
 		strings.TrimSpace(in.Provider), strings.TrimSpace(in.Model), strings.TrimSpace(in.Effort), string(fBytes), now)
 	if err != nil {
@@ -378,6 +382,7 @@ func (s *Store) UpsertHarnessStudioGuild(ctx context.Context, in UpsertHarnessSt
 		ScopeType:             scopeType,
 		ScopeID:               scopeID,
 		GuildID:               guildID,
+		PackID:                packID,
 		DepartmentNo:          deptNo,
 		DisplayName:           displayName,
 		AllowedWriteGlobs:     writeGlobs,
@@ -537,6 +542,9 @@ func resolveStudioGuildQuery(ctx context.Context, q roleConfigQuerier, projectID
 		}
 		resolved.ScopeType = cfg.ScopeType
 		resolved.ScopeID = cfg.ScopeID
+		if cfg.PackID != "" {
+			resolved.PackID = cfg.PackID
+		}
 		resolved.DepartmentNo = cfg.DepartmentNo
 		if cfg.DisplayName != "" {
 			resolved.DisplayName = cfg.DisplayName
@@ -598,6 +606,7 @@ func scanStudioGuild(scanner reviewScanner) (HarnessStudioGuild, error) {
 		&g.ScopeType,
 		&g.ScopeID,
 		&g.GuildID,
+		&g.PackID,
 		&g.DepartmentNo,
 		&g.DisplayName,
 		&writeJSON,

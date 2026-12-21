@@ -27,6 +27,9 @@ const (
 	HarnessDefaultMaxRedteamRounds    = 2
 	HarnessDefaultMaxRepairIterations = 3
 
+	HarnessSliceEnforcementWarn    = "warn"
+	HarnessSliceEnforcementEnforce = "enforce"
+
 	HarnessGuildDesignEconomy   = "guild.design_economy"
 	HarnessGuildConceptArt      = "guild.concept_art"
 	HarnessGuild3DTechArt       = "guild.3d_techart"
@@ -131,46 +134,62 @@ func Unity3DStudioProfileDefaults() (ignoreGlobs, sidecarExts, activeProcessName
 
 // HarnessProjectPolicy stores project-level autonomy, branch-lease, and verification profile configuration.
 type HarnessProjectPolicy struct {
-	ProjectID           domain.ProjectID `json:"projectId"`
-	AutonomyMode        string           `json:"autonomyMode"`
-	WorkspaceMode       string           `json:"workspaceMode"`
-	ProtectedBranches   []string         `json:"protectedBranches"`
-	VerificationProfile string           `json:"verificationProfile"`
-	IgnoreGlobs         []string         `json:"ignoreGlobs"`
-	AutoPairSidecarExts []string         `json:"autoPairSidecarExts"`
-	ActiveProcessNames  []string         `json:"activeProcessNames"`
-	MaxRedteamRounds    int              `json:"maxRedteamRounds"`
-	MaxRepairIterations int              `json:"maxRepairIterations"`
-	UpdatedAt           time.Time        `json:"updatedAt"`
+	ProjectID                  domain.ProjectID `json:"projectId"`
+	AutonomyMode               string           `json:"autonomyMode"`
+	WorkspaceMode              string           `json:"workspaceMode"`
+	ProtectedBranches          []string         `json:"protectedBranches"`
+	VerificationProfile        string           `json:"verificationProfile"`
+	PackID                     string           `json:"packId,omitempty"`
+	IgnoreGlobs                []string         `json:"ignoreGlobs"`
+	AutoPairSidecarExts        []string         `json:"autoPairSidecarExts"`
+	ActiveProcessNames         []string         `json:"activeProcessNames"`
+	ProtectedVerificationGlobs []string         `json:"protectedVerificationGlobs"`
+	HoldoutVerificationDir     string           `json:"holdoutVerificationDir,omitempty"`
+	HoldoutVerificationCmd     string           `json:"holdoutVerificationCmd,omitempty"`
+	MaxFilesPerNode            int              `json:"maxFilesPerNode"`
+	MaxDiffLines               int              `json:"maxDiffLines"`
+	SliceEnforcement           string           `json:"sliceEnforcement"`
+	MaxRedteamRounds           int              `json:"maxRedteamRounds"`
+	MaxRepairIterations        int              `json:"maxRepairIterations"`
+	UpdatedAt                  time.Time        `json:"updatedAt"`
 }
 
 // UpsertHarnessProjectPolicyInput supplies fields to create or update a project's Studio policy.
 type UpsertHarnessProjectPolicyInput struct {
-	ProjectID           domain.ProjectID
-	AutonomyMode        string
-	WorkspaceMode       string
-	ProtectedBranches   []string
-	VerificationProfile string
-	IgnoreGlobs         []string
-	AutoPairSidecarExts []string
-	ActiveProcessNames  []string
-	MaxRedteamRounds    int
-	MaxRepairIterations int
+	ProjectID                  domain.ProjectID
+	AutonomyMode               string
+	WorkspaceMode              string
+	ProtectedBranches          []string
+	VerificationProfile        string
+	PackID                     string
+	IgnoreGlobs                []string
+	AutoPairSidecarExts        []string
+	ActiveProcessNames         []string
+	ProtectedVerificationGlobs []string
+	HoldoutVerificationDir     string
+	HoldoutVerificationCmd     string
+	MaxFilesPerNode            int
+	MaxDiffLines               int
+	SliceEnforcement           string
+	MaxRedteamRounds           int
+	MaxRepairIterations        int
 }
 
 // DefaultHarnessProjectPolicy returns conservative Manual Grants / Worktree defaults for a project.
 func DefaultHarnessProjectPolicy(projectID domain.ProjectID) HarnessProjectPolicy {
 	return HarnessProjectPolicy{
-		ProjectID:           projectID,
-		AutonomyMode:        HarnessAutonomyManualGrants,
-		WorkspaceMode:       HarnessWorkspaceModeWorktree,
-		ProtectedBranches:   []string{"main", "master"},
-		VerificationProfile: HarnessVerificationProfileGeneric,
-		IgnoreGlobs:         []string{},
-		AutoPairSidecarExts: []string{".meta"},
-		ActiveProcessNames:  []string{},
-		MaxRedteamRounds:    HarnessDefaultMaxRedteamRounds,
-		MaxRepairIterations: HarnessDefaultMaxRepairIterations,
+		ProjectID:                  projectID,
+		AutonomyMode:               HarnessAutonomyManualGrants,
+		WorkspaceMode:              HarnessWorkspaceModeWorktree,
+		ProtectedBranches:          []string{"main", "master"},
+		VerificationProfile:        HarnessVerificationProfileGeneric,
+		IgnoreGlobs:                []string{},
+		AutoPairSidecarExts:        []string{".meta"},
+		ActiveProcessNames:         []string{},
+		ProtectedVerificationGlobs: []string{},
+		SliceEnforcement:           HarnessSliceEnforcementWarn,
+		MaxRedteamRounds:           HarnessDefaultMaxRedteamRounds,
+		MaxRepairIterations:        HarnessDefaultMaxRepairIterations,
 	}
 }
 
@@ -178,16 +197,18 @@ func DefaultHarnessProjectPolicy(projectID domain.ProjectID) HarnessProjectPolic
 func DefaultUnity3DStudioProjectPolicy(projectID domain.ProjectID) HarnessProjectPolicy {
 	ignoreGlobs, sidecars, procs := Unity3DStudioProfileDefaults()
 	return HarnessProjectPolicy{
-		ProjectID:           projectID,
-		AutonomyMode:        HarnessAutonomyManualGrants,
-		WorkspaceMode:       HarnessWorkspaceModeInPlaceBranchLease,
-		ProtectedBranches:   []string{"main", "master"},
-		VerificationProfile: HarnessVerificationProfileUnity3DStudio,
-		IgnoreGlobs:         ignoreGlobs,
-		AutoPairSidecarExts: sidecars,
-		ActiveProcessNames:  procs,
-		MaxRedteamRounds:    HarnessDefaultMaxRedteamRounds,
-		MaxRepairIterations: HarnessDefaultMaxRepairIterations,
+		ProjectID:                  projectID,
+		AutonomyMode:               HarnessAutonomyManualGrants,
+		WorkspaceMode:              HarnessWorkspaceModeInPlaceBranchLease,
+		ProtectedBranches:          []string{"main", "master"},
+		VerificationProfile:        HarnessVerificationProfileUnity3DStudio,
+		IgnoreGlobs:                ignoreGlobs,
+		AutoPairSidecarExts:        sidecars,
+		ActiveProcessNames:         procs,
+		ProtectedVerificationGlobs: []string{},
+		SliceEnforcement:           HarnessSliceEnforcementWarn,
+		MaxRedteamRounds:           HarnessDefaultMaxRedteamRounds,
+		MaxRepairIterations:        HarnessDefaultMaxRepairIterations,
 	}
 }
 
@@ -203,6 +224,17 @@ func ApplyVerificationProfileDefaults(p HarnessProjectPolicy) HarnessProjectPoli
 	}
 	if p.MaxRepairIterations <= 0 {
 		p.MaxRepairIterations = HarnessDefaultMaxRepairIterations
+	}
+	if p.MaxFilesPerNode < 0 {
+		p.MaxFilesPerNode = 0
+	}
+	if p.MaxDiffLines < 0 {
+		p.MaxDiffLines = 0
+	}
+	if se := strings.ToLower(strings.TrimSpace(p.SliceEnforcement)); se == HarnessSliceEnforcementEnforce {
+		p.SliceEnforcement = HarnessSliceEnforcementEnforce
+	} else {
+		p.SliceEnforcement = HarnessSliceEnforcementWarn
 	}
 	if p.VerificationProfile == HarnessVerificationProfileUnity3DStudio {
 		ig, sc, procs := Unity3DStudioProfileDefaults()
@@ -221,6 +253,9 @@ func ApplyVerificationProfileDefaults(p HarnessProjectPolicy) HarnessProjectPoli
 	}
 	if p.ActiveProcessNames == nil {
 		p.ActiveProcessNames = []string{}
+	}
+	if p.ProtectedVerificationGlobs == nil {
+		p.ProtectedVerificationGlobs = []string{}
 	}
 	return p
 }
@@ -271,16 +306,19 @@ func (s *Store) GetHarnessProjectPolicy(ctx context.Context, projectID domain.Pr
 
 func loadProjectPolicyQuery(ctx context.Context, qr reviewQueryRower, pid string) (HarnessProjectPolicy, bool, error) {
 	var (
-		p                     HarnessProjectPolicy
-		rawPID                string
-		protectedBranchesJSON string
-		ignoreGlobsJSON       string
-		sidecarsJSON          string
-		activeProcsJSON       string
+		p                          HarnessProjectPolicy
+		rawPID                     string
+		protectedBranchesJSON      string
+		ignoreGlobsJSON            string
+		sidecarsJSON               string
+		activeProcsJSON            string
+		protectedVerificationJSON  string
 	)
 	err := qr.QueryRowContext(ctx, `
 		SELECT project_id, autonomy_mode, workspace_mode, protected_branches_json, verification_profile,
-		       ignore_globs_json, auto_pair_sidecar_exts_json, active_process_names_json,
+		       pack_id, ignore_globs_json, auto_pair_sidecar_exts_json, active_process_names_json,
+		       protected_verification_globs_json, holdout_verification_dir, holdout_verification_cmd,
+		       max_files_per_node, max_diff_lines, slice_enforcement,
 		       max_redteam_rounds, max_repair_iterations, updated_at
 		FROM harness_project_policies
 		WHERE project_id = ?
@@ -290,9 +328,16 @@ func loadProjectPolicyQuery(ctx context.Context, qr reviewQueryRower, pid string
 		&p.WorkspaceMode,
 		&protectedBranchesJSON,
 		&p.VerificationProfile,
+		&p.PackID,
 		&ignoreGlobsJSON,
 		&sidecarsJSON,
 		&activeProcsJSON,
+		&protectedVerificationJSON,
+		&p.HoldoutVerificationDir,
+		&p.HoldoutVerificationCmd,
+		&p.MaxFilesPerNode,
+		&p.MaxDiffLines,
+		&p.SliceEnforcement,
 		&p.MaxRedteamRounds,
 		&p.MaxRepairIterations,
 		&p.UpdatedAt,
@@ -309,6 +354,12 @@ func loadProjectPolicyQuery(ctx context.Context, qr reviewQueryRower, pid string
 	p.IgnoreGlobs = unmarshalStringSliceOrDefault(ignoreGlobsJSON, []string{})
 	p.AutoPairSidecarExts = unmarshalStringSliceOrDefault(sidecarsJSON, []string{".meta"})
 	p.ActiveProcessNames = unmarshalStringSliceOrDefault(activeProcsJSON, []string{})
+	p.ProtectedVerificationGlobs = unmarshalStringSliceOrDefault(protectedVerificationJSON, []string{})
+	if strings.ToLower(strings.TrimSpace(p.SliceEnforcement)) == HarnessSliceEnforcementEnforce {
+		p.SliceEnforcement = HarnessSliceEnforcementEnforce
+	} else {
+		p.SliceEnforcement = HarnessSliceEnforcementWarn
+	}
 	return p, true, nil
 }
 
@@ -341,26 +392,44 @@ func (s *Store) UpsertHarnessProjectPolicy(ctx context.Context, in UpsertHarness
 	default:
 		return HarnessProjectPolicy{}, errors.Errorf("invalid verificationProfile %q", in.VerificationProfile)
 	}
+	sliceEnforcement := strings.ToLower(strings.TrimSpace(in.SliceEnforcement))
+	if sliceEnforcement == "" {
+		sliceEnforcement = HarnessSliceEnforcementWarn
+	}
+	if sliceEnforcement != HarnessSliceEnforcementWarn && sliceEnforcement != HarnessSliceEnforcementEnforce {
+		return HarnessProjectPolicy{}, errors.Errorf("invalid sliceEnforcement %q", in.SliceEnforcement)
+	}
+	if in.MaxFilesPerNode < 0 || in.MaxDiffLines < 0 {
+		return HarnessProjectPolicy{}, errors.New("maxFilesPerNode and maxDiffLines must be >= 0")
+	}
 
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	pol := ApplyVerificationProfileDefaults(HarnessProjectPolicy{
-		ProjectID:           domain.ProjectID(pid),
-		AutonomyMode:        autonomy,
-		WorkspaceMode:       wsMode,
-		ProtectedBranches:   normalizeStringSlice(in.ProtectedBranches),
-		VerificationProfile: profile,
-		IgnoreGlobs:         normalizeStringSlice(in.IgnoreGlobs),
-		AutoPairSidecarExts: normalizeStringSlice(in.AutoPairSidecarExts),
-		ActiveProcessNames:  normalizeStringSlice(in.ActiveProcessNames),
-		MaxRedteamRounds:    in.MaxRedteamRounds,
-		MaxRepairIterations: in.MaxRepairIterations,
-		UpdatedAt:           now,
+		ProjectID:                  domain.ProjectID(pid),
+		AutonomyMode:               autonomy,
+		WorkspaceMode:              wsMode,
+		ProtectedBranches:          normalizeStringSlice(in.ProtectedBranches),
+		VerificationProfile:        profile,
+		PackID:                     strings.ToLower(strings.TrimSpace(in.PackID)),
+		IgnoreGlobs:                normalizeStringSlice(in.IgnoreGlobs),
+		AutoPairSidecarExts:        normalizeStringSlice(in.AutoPairSidecarExts),
+		ActiveProcessNames:         normalizeStringSlice(in.ActiveProcessNames),
+		ProtectedVerificationGlobs: normalizeStringSlice(in.ProtectedVerificationGlobs),
+		HoldoutVerificationDir:     strings.TrimSpace(in.HoldoutVerificationDir),
+		HoldoutVerificationCmd:     strings.TrimSpace(in.HoldoutVerificationCmd),
+		MaxFilesPerNode:            in.MaxFilesPerNode,
+		MaxDiffLines:               in.MaxDiffLines,
+		SliceEnforcement:           sliceEnforcement,
+		MaxRedteamRounds:           in.MaxRedteamRounds,
+		MaxRepairIterations:        in.MaxRepairIterations,
+		UpdatedAt:                  now,
 	})
 
 	protBytes, _ := json.Marshal(pol.ProtectedBranches)
 	ignoreBytes, _ := json.Marshal(pol.IgnoreGlobs)
 	sidecarBytes, _ := json.Marshal(pol.AutoPairSidecarExts)
 	procBytes, _ := json.Marshal(pol.ActiveProcessNames)
+	protVerifBytes, _ := json.Marshal(pol.ProtectedVerificationGlobs)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -374,22 +443,33 @@ func (s *Store) UpsertHarnessProjectPolicy(ctx context.Context, in UpsertHarness
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO harness_project_policies (
 			project_id, autonomy_mode, workspace_mode, protected_branches_json, verification_profile,
-			ignore_globs_json, auto_pair_sidecar_exts_json, active_process_names_json,
+			pack_id, ignore_globs_json, auto_pair_sidecar_exts_json, active_process_names_json,
+			protected_verification_globs_json, holdout_verification_dir, holdout_verification_cmd,
+			max_files_per_node, max_diff_lines, slice_enforcement,
 			max_redteam_rounds, max_repair_iterations, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(project_id) DO UPDATE SET
 			autonomy_mode = excluded.autonomy_mode,
 			workspace_mode = excluded.workspace_mode,
 			protected_branches_json = excluded.protected_branches_json,
 			verification_profile = excluded.verification_profile,
+			pack_id = excluded.pack_id,
 			ignore_globs_json = excluded.ignore_globs_json,
 			auto_pair_sidecar_exts_json = excluded.auto_pair_sidecar_exts_json,
 			active_process_names_json = excluded.active_process_names_json,
+			protected_verification_globs_json = excluded.protected_verification_globs_json,
+			holdout_verification_dir = excluded.holdout_verification_dir,
+			holdout_verification_cmd = excluded.holdout_verification_cmd,
+			max_files_per_node = excluded.max_files_per_node,
+			max_diff_lines = excluded.max_diff_lines,
+			slice_enforcement = excluded.slice_enforcement,
 			max_redteam_rounds = excluded.max_redteam_rounds,
 			max_repair_iterations = excluded.max_repair_iterations,
 			updated_at = excluded.updated_at
 	`, pid, pol.AutonomyMode, pol.WorkspaceMode, string(protBytes), pol.VerificationProfile,
-		string(ignoreBytes), string(sidecarBytes), string(procBytes),
+		pol.PackID, string(ignoreBytes), string(sidecarBytes), string(procBytes),
+		string(protVerifBytes), pol.HoldoutVerificationDir, pol.HoldoutVerificationCmd,
+		pol.MaxFilesPerNode, pol.MaxDiffLines, pol.SliceEnforcement,
 		pol.MaxRedteamRounds, pol.MaxRepairIterations, now)
 	if err != nil {
 		return HarnessProjectPolicy{}, errors.Errorf("upsert harness project policy %s: %w", pid, err)

@@ -56,6 +56,10 @@ func resolveEffectiveProjectHarnessCommands(
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, projectID)
 		profile = pol.VerificationProfile
+		if pack, ok := harnessloop.ResolveActiveDomainPack(projectPath, pol, pol.PackID); ok {
+			pCopy := pack
+			return harnessloop.ResolveProjectHarnessCommandsWithPack(projectPath, &pCopy, savedLint, savedTest, savedRealApp)
+		}
 	}
 	return harnessloop.ResolveProjectHarnessCommands(projectPath, profile, savedLint, savedTest, savedRealApp)
 }

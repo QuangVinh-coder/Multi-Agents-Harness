@@ -295,12 +295,12 @@ func TestHarnessEvidenceArtifactsAndCDC(t *testing.T) {
 		ProjectID:        domain.ProjectID(pid),
 		SessionID:        sid,
 		RunID:            "run-ev-1",
-		Kind:             "unsupported_kind",
+		Kind:             "invalid kind!",
 		FilePath:         "QA_Artifacts/bad.png",
 		SHA256:           "deadbeef",
 		VerifiedRevision: "rev-ev-1",
 	}); err == nil {
-		t.Fatalf("expected unsupported evidence kind to fail")
+		t.Fatalf("expected invalid evidence kind slug to fail")
 	}
 
 	ev1, err := s.RegisterHarnessEvidenceArtifact(ctx, sqlitestore.RegisterHarnessEvidenceArtifactInput{

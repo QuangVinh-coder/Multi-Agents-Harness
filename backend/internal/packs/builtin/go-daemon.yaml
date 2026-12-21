@@ -1,0 +1,168 @@
+apiVersion: harness.v2/pack
+id: go-daemon
+displayName: "Go Daemon & Backend Services"
+description: "Declarative verification pack for Go daemons, CLI binaries, SQLite storage, and loopback HTTP/SSE APIs."
+legacyVerificationProfile: go-daemon
+
+detect:
+  weight: 85
+  anyFiles:
+    - "go.mod"
+    - "backend/go.mod"
+
+workspace:
+  defaultMode: WORKTREE
+  protectedBranches:
+    - "main"
+    - "master"
+  ignoreGlobs:
+    - "bin/**"
+    - "dist/**"
+    - "coverage/**"
+    - "*.exe"
+    - "QA_Artifacts/**"
+  autoPairSidecarExts: []
+  activeProcessNames:
+    - "go.exe"
+    - "ao.exe"
+    - "ao-spike.exe"
+
+verification:
+  protectedVerificationGlobs:
+    - "**/*_acceptance_test.go"
+    - "test/e2e/**"
+    - "scripts/*uat*"
+    - "scripts/*verify*"
+    - "contracts/**"
+    - ".agents/packs/**"
+    - ".harness/policy/**"
+  defaultCommands:
+    lintCmd: "go vet ./..."
+    testCmd: "go test -count=1 ./..."
+    lintScripts:
+      - "lint"
+      - "vet"
+      - "check"
+    testScripts:
+      - "test"
+      - "test:unit"
+    realAppScripts:
+      - "test:uat"
+      - "test:e2e"
+      - "verify"
+      - "smoke"
+  evidenceKinds:
+    - id: http_transcript
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: test_report
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: acid_race_report
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: browser_screenshot
+      visual: true
+      requireTrustedProducerLayer2: true
+      carryForwardInvalidatedByExts: [".tsx", ".ts", ".jsx", ".js", ".css", ".html"]
+    - id: redteam_poc
+      visual: false
+      requireTrustedProducerLayer2: true
+  sliceLimits:
+    maxFilesPerNode: 12
+    maxDiffLines: 600
+    enforcement: warn
+
+redTeamPolicy:
+  mode: loopback_http
+  allowedMcpServers:
+    - "cua"
+    - "playtest-probe"
+  allowCodexLoopbackHttpProbe: true
+  promptRules:
+    - "Probe only loopback 127.0.0.1 / localhost URLs and ports declared in SurfaceManifest.json."
+    - "Test malformed JSON, invalid HTTP methods, path traversal, auth boundaries, and concurrent request bursts."
+    - "Never read repository source code, Quality Contracts, or files outside the isolated Red-Team directory."
+
+guilds:
+  - id: guild.netcode_backend
+    aliases: ["backend", "daemon", "api", "guild.api_backend"]
+    departmentNo: 1
+    displayName: "01 - Go Daemon, Storage & Loopback API"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "backend/**"
+      - "cmd/**"
+      - "internal/**"
+      - "pkg/**"
+      - "server/**"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: ["http_transcript", "test_report"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_in_memory_fake_db_in_live_uat"
+      - "no_skipped_or_ignored_tests"
+
+  - id: guild.gameplay_ui
+    aliases: ["frontend", "ui", "guild.frontend_ui"]
+    departmentNo: 2
+    displayName: "02 - Supervisor Frontend & Desktop UI"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "frontend/src/**"
+      - "packages/**"
+      - "ui/**"
+    allowedMcpServers: ["ao", "cua"]
+    requiredEvidenceKinds: ["browser_screenshot"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_skipped_or_ignored_tests"
+      - "no_mock_api_in_e2e"
+
+  - id: guild.pipeline_tooling
+    aliases: ["tooling", "ci", "scripts"]
+    departmentNo: 3
+    displayName: "03 - Build, CI & Verification Tooling"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "scripts/**"
+      - ".github/**"
+      - "Makefile"
+      - "package.json"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: []
+    defaultMutexKeys: []
+    antiMockRules:
+      - "warnings_as_errors_clean_build"
+      - "no_disabled_ci_gates"
+
+  - id: guild.qa_perf_redteam
+    aliases: ["qa", "redteam", "guild.qa_redteam"]
+    departmentNo: 4
+    displayName: "04 - Independent QA & Loopback Black-Box Red-Team"
+    defaultRoleTier: QA_VERIFIER
+    allowedWriteGlobs: ["READ_ONLY"]
+    allowedMcpServers: ["ao", "cua", "playtest-probe"]
+    requiredEvidenceKinds: ["http_transcript", "test_report", "redteam_poc"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "strict_read_only_verifier"
+      - "reproducible_poc_required_for_redteam_fail"
+      - "independent_sha256_evidence_check"
+
+  - id: guild.harness_meta
+    aliases: ["meta", "harness", "docs"]
+    departmentNo: 5
+    displayName: "05 - Harness Architecture & Experience Distillation"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - ".harness/**"
+      - ".agents/**"
+      - "docs/**"
+      - "contracts/**"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: []
+    defaultMutexKeys: []
+    antiMockRules:
+      - "preserve_pol02_and_protected_branches"
+      - "evidence_backed_experience_distillation"

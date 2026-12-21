@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	stderrors "errors"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -73,6 +76,9 @@ type RunHarnessStudioDAGInput struct {
 	BatchID           string
 	Brief             string
 	RootSessionID     domain.SessionID
+	PackID            string
+	Preset            string
+	RunMode           string
 	QuarantineOnStuck *bool
 	MaxParallel       int
 	LintCmd           string
@@ -197,19 +203,86 @@ func (c *HarnessStudioController) putProjectPolicy(w http.ResponseWriter, r *htt
 		return
 	}
 	up := store.UpsertHarnessProjectPolicyInput{
-		ProjectID:           pid,
-		AutonomyMode:        firstNonEmptyTrimmed(in.AutonomyMode, current.AutonomyMode),
-		WorkspaceMode:       firstNonEmptyTrimmed(in.WorkspaceMode, current.WorkspaceMode),
-		ProtectedBranches:   current.ProtectedBranches,
-		VerificationProfile: firstNonEmptyTrimmed(in.VerificationProfile, current.VerificationProfile),
-		IgnoreGlobs:         current.IgnoreGlobs,
-		AutoPairSidecarExts: current.AutoPairSidecarExts,
-		ActiveProcessNames:  current.ActiveProcessNames,
-		MaxRedteamRounds:    current.MaxRedteamRounds,
-		MaxRepairIterations: current.MaxRepairIterations,
+		ProjectID:                  pid,
+		AutonomyMode:               firstNonEmptyTrimmed(in.AutonomyMode, current.AutonomyMode),
+		WorkspaceMode:              firstNonEmptyTrimmed(in.WorkspaceMode, current.WorkspaceMode),
+		ProtectedBranches:          current.ProtectedBranches,
+		VerificationProfile:        firstNonEmptyTrimmed(in.VerificationProfile, current.VerificationProfile),
+		PackID:                     firstNonEmptyTrimmed(in.PackID, current.PackID),
+		ProtectedVerificationGlobs: current.ProtectedVerificationGlobs,
+		HoldoutVerificationDir:     current.HoldoutVerificationDir,
+		HoldoutVerificationCmd:     current.HoldoutVerificationCmd,
+		MaxFilesPerNode:            current.MaxFilesPerNode,
+		MaxDiffLines:               current.MaxDiffLines,
+		SliceEnforcement:           current.SliceEnforcement,
+		IgnoreGlobs:                current.IgnoreGlobs,
+		AutoPairSidecarExts:        current.AutoPairSidecarExts,
+		ActiveProcessNames:         current.ActiveProcessNames,
+		MaxRedteamRounds:           current.MaxRedteamRounds,
+		MaxRepairIterations:        current.MaxRepairIterations,
 	}
 	if in.ProtectedBranches != nil {
 		up.ProtectedBranches = in.ProtectedBranches
+	}
+	if in.ProtectedVerificationGlobs != nil {
+		up.ProtectedVerificationGlobs = in.ProtectedVerificationGlobs
+	}
+	if in.HoldoutVerificationDir != nil {
+		holdoutDir := strings.TrimSpace(*in.HoldoutVerificationDir)
+		if holdoutDir != "" {
+			projRoot := c.resolveEvidenceProjectPath(r.Context(), pid)
+			if err := validateHoldoutDirOutsideProject(holdoutDir, projRoot); err != nil {
+				envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_HOLDOUT_DIR_INSIDE_PROJECT", err.Error(), nil)
+				return
+			}
+		}
+		up.HoldoutVerificationDir = holdoutDir
+	}
+	if in.HoldoutVerificationCmd != nil {
+		up.HoldoutVerificationCmd = strings.TrimSpace(*in.HoldoutVerificationCmd)
+	}
+	if in.MaxFilesPerNode != nil {
+		if *in.MaxFilesPerNode < 0 {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_POLICY_INVALID", "maxFilesPerNode must be >= 0", nil)
+			return
+		}
+		up.MaxFilesPerNode = *in.MaxFilesPerNode
+	}
+	if in.MaxDiffLines != nil {
+		if *in.MaxDiffLines < 0 {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_POLICY_INVALID", "maxDiffLines must be >= 0", nil)
+			return
+		}
+		up.MaxDiffLines = *in.MaxDiffLines
+	}
+	if se := strings.ToLower(strings.TrimSpace(in.SliceEnforcement)); se != "" {
+		if se != packs.SliceEnforcementWarn && se != packs.SliceEnforcementEnforce {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_INVALID_SLICE_ENFORCEMENT",
+				"sliceEnforcement must be 'warn' or 'enforce'", nil)
+			return
+		}
+		up.SliceEnforcement = se
+	}
+	if reqPack := strings.ToLower(strings.TrimSpace(in.PackID)); reqPack != "" {
+		projRoot := c.resolveEvidenceProjectPath(r.Context(), pid)
+		effectivePacks, pErr := packs.LoadEffectivePacks(projRoot)
+		if pErr != nil {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_PACK_INVALID", pErr.Error(), nil)
+			return
+		}
+		foundPack := false
+		for _, p := range effectivePacks {
+			if strings.EqualFold(p.ID, reqPack) {
+				foundPack = true
+				break
+			}
+		}
+		if !foundPack {
+			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_UNKNOWN_PACK",
+				fmt.Sprintf("unknown domain pack %q", reqPack), nil)
+			return
+		}
+		up.PackID = reqPack
 	}
 	if in.IgnoreGlobs != nil {
 		up.IgnoreGlobs = in.IgnoreGlobs
@@ -242,6 +315,51 @@ func (c *HarnessStudioController) putProjectPolicy(w http.ResponseWriter, r *htt
 		return
 	}
 	envelope.WriteJSON(w, http.StatusOK, updated)
+}
+
+func validateHoldoutDirOutsideProject(holdoutDir, projectRoot string) error {
+	cleanHoldout := strings.TrimSpace(holdoutDir)
+	if cleanHoldout == "" {
+		return nil
+	}
+	if !filepath.IsAbs(cleanHoldout) {
+		return fmt.Errorf("holdoutVerificationDir %q must be an absolute path outside the project workspace", holdoutDir)
+	}
+	absHoldout, err := filepath.Abs(cleanHoldout)
+	if err != nil {
+		return fmt.Errorf("invalid holdoutVerificationDir %q: %w", holdoutDir, err)
+	}
+	if evalH, eErr := filepath.EvalSymlinks(absHoldout); eErr == nil {
+		absHoldout = evalH
+	} else if evalParent, pErr := filepath.EvalSymlinks(filepath.Dir(absHoldout)); pErr == nil {
+		absHoldout = filepath.Join(evalParent, filepath.Base(absHoldout))
+	}
+	absHoldout = filepath.Clean(absHoldout)
+
+	cleanRoot := strings.TrimSpace(projectRoot)
+	if cleanRoot == "" {
+		return nil
+	}
+	absRoot, err := filepath.Abs(cleanRoot)
+	if err != nil {
+		return nil
+	}
+	if evalR, eErr := filepath.EvalSymlinks(absRoot); eErr == nil {
+		absRoot = evalR
+	}
+	absRoot = filepath.Clean(absRoot)
+
+	if strings.EqualFold(absHoldout, absRoot) {
+		return fmt.Errorf("holdoutVerificationDir %q must be strictly outside projectRoot %q", holdoutDir, absRoot)
+	}
+	rel, relErr := filepath.Rel(absRoot, absHoldout)
+	if relErr == nil {
+		slash := filepath.ToSlash(filepath.Clean(rel))
+		if slash == "." || (slash != ".." && !strings.HasPrefix(slash, "../") && !filepath.IsAbs(slash)) {
+			return fmt.Errorf("holdoutVerificationDir %q must be strictly outside projectRoot %q", holdoutDir, absRoot)
+		}
+	}
+	return nil
 }
 
 type rawUpsertStudioGuildRequest struct {

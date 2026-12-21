@@ -293,6 +293,7 @@ func resolveHarnessEvidenceArtifactSpecs(
 			ACID:             a.ACID,
 			GuildID:          a.GuildID,
 			Kind:             a.Kind,
+			Producer:         a.Producer,
 			FilePath:         a.FilePath,
 			SHA256:           a.SHA256,
 			MIMEType:         a.MimeType,

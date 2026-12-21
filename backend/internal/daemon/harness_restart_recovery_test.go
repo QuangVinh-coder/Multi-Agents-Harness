@@ -679,7 +679,7 @@ func TestHarnessFullAuto_RestartRecovery_ResumesAfterOldRunStopped(t *testing.T)
 		t.Fatalf("ReconcileCapturedRuns: %v", err)
 	}
 
-	mgr := &harnessloop.FullAutoManager{Store: store, Coordinator: coord}
+	mgr := &harnessloop.UnifiedFullAutoCompat{Store: store, Coordinator: coord}
 	if err := mgr.RecoverOnStartup(ctx); err != nil {
 		t.Fatalf("RecoverOnStartup: %v", err)
 	}
@@ -1566,7 +1566,7 @@ func TestHarnessFullAuto_RestartRecovery_InitialExecInFlight_KeepsLockUntilExecu
 		t.Fatalf("expected [%s] reconciled after stop, got %v", sid, reconciledAfterStop)
 	}
 
-	mgr := &harnessloop.FullAutoManager{Store: store, Coordinator: coord}
+	mgr := &harnessloop.UnifiedFullAutoCompat{Store: store, Coordinator: coord}
 	if err := mgr.RecoverOnStartup(ctx); err != nil {
 		t.Fatalf("RecoverOnStartup: %v", err)
 	}

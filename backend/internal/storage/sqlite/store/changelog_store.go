@@ -14,13 +14,15 @@ import (
 )
 
 const (
-	ChangeLogEventHarnessGrantUpdated    = "harness_grant_updated"
-	ChangeLogEventHarnessReviewUpdated   = "harness_review_updated"
-	ChangeLogEventHarnessDAGUpdated      = "harness_dag_updated"
-	ChangeLogEventHarnessContractUpdated = "harness_contract_updated"
-	ChangeLogEventHarnessEvidenceUpdated = "harness_evidence_updated"
-	ChangeLogEventHarnessLeaseUpdated    = "harness_lease_updated"
-	ChangeLogEventHarnessMemoryUpdated   = "harness_memory_updated"
+	ChangeLogEventHarnessGrantUpdated      = "harness_grant_updated"
+	ChangeLogEventHarnessReviewUpdated     = "harness_review_updated"
+	ChangeLogEventHarnessDAGUpdated        = "harness_dag_updated"
+	ChangeLogEventHarnessContractUpdated   = "harness_contract_updated"
+	ChangeLogEventHarnessEvidenceUpdated   = "harness_evidence_updated"
+	ChangeLogEventHarnessLeaseUpdated      = "harness_lease_updated"
+	ChangeLogEventHarnessMemoryUpdated     = "harness_memory_updated"
+	ChangeLogEventHarnessUnifiedRunUpdated = "harness_unified_run_updated"
+	ChangeLogEventHarnessTraceAppended     = "harness_trace_appended"
 )
 
 // EventsAfter implements cdc.Source over the SQLite change_log table.

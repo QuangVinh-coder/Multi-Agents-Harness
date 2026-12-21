@@ -2,12 +2,14 @@ import { useMemo, useState } from "react";
 import { ShieldAlert, TriangleAlert } from "@/components/app-icons";
 import {
 	isHarnessQABlocked,
+	type HarnessBatchTrace,
 	type HarnessGrant,
 	type HarnessReviewFinding,
 	type HarnessReviewRound,
 	type HarnessReviewSnapshot,
 	type HarnessReviewStage,
 } from "../lib/harness-grant-api";
+import { HarnessEscapeHatchCard } from "./HarnessGrantV2Controls";
 import {
 	formatProviderModel,
 	HarnessStudioRedTeamFindings,
@@ -33,9 +35,13 @@ function reviewStageBadgeClasses(stage: HarnessReviewStage): string {
 		case "QA_PASS":
 		case "RELEASE_DISTILL":
 			return "border-emerald-500/40 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200";
+		case "BLOCKED_WITH_EVIDENCE":
+			return "border-indigo-500/45 bg-indigo-500/12 text-indigo-950 dark:border-indigo-400/45 dark:text-indigo-200";
 		case "QA_FAIL":
 		case "REDTEAM_FAIL":
 		case "CTO_ARBITRATION":
+		case "BLOCKED_WITH_EVIDENCE":
+			return "Cần quyết định (Blocked with evidence)";
 		case "NEEDS_YOU":
 			return "border-rose-500/40 bg-rose-500/15 text-rose-900 dark:text-rose-200";
 		case "QUARANTINED":
@@ -82,6 +88,8 @@ function reviewStageLabel(stage: HarnessReviewStage): string {
 			return "Ready";
 		case "STALE":
 			return "Cần kiểm lại";
+		case "BLOCKED_WITH_EVIDENCE":
+			return "Cần quyết định (Blocked with evidence)";
 		case "NEEDS_YOU":
 			return "Needs you";
 		case "QUARANTINED":
@@ -117,6 +125,8 @@ export function HarnessReviewSection({
 	activeStage,
 	qaFindings,
 	redTeamFindings,
+	traces,
+	onOpenTrace,
 }: {
 	grant?: HarnessGrant | null;
 	review?: HarnessReviewSnapshot | null;
@@ -126,6 +136,8 @@ export function HarnessReviewSection({
 	activeStage: HarnessReviewStage;
 	qaFindings: HarnessReviewFinding[];
 	redTeamFindings: HarnessReviewFinding[];
+	traces?: ReadonlyArray<HarnessBatchTrace>;
+	onOpenTrace?: () => void;
 }) {
 	const [showReviewDetails, setShowReviewDetails] = useState(false);
 	const [showHistory, setShowHistory] = useState(false);
@@ -154,14 +166,16 @@ export function HarnessReviewSection({
 
 	const violatingFiles = reviewState?.violatingFiles ?? [];
 	const showMissingCommandsHint = isMissingProjectCommandsReason(reviewState?.needsYouReason);
+	const isBlockedWithEvidence = activeStage === "BLOCKED_WITH_EVIDENCE";
 	const isQuarantined = activeStage === "QUARANTINED";
 	const showNeedsYou =
-		isQuarantined ||
-		activeStage === "NEEDS_YOU" ||
-		activeStage === "CTO_ARBITRATION" ||
-		Boolean(reviewState?.escalationLocked) ||
-		Boolean(reviewState?.needsYouReason?.trim()) ||
-		violatingFiles.length > 0;
+		!isBlockedWithEvidence &&
+		(isQuarantined ||
+			activeStage === "NEEDS_YOU" ||
+			activeStage === "CTO_ARBITRATION" ||
+			Boolean(reviewState?.escalationLocked) ||
+			Boolean(reviewState?.needsYouReason?.trim()) ||
+			violatingFiles.length > 0);
 	const showStale = activeStage === "STALE" || Boolean(reviewState?.staleReason?.trim());
 	const qaBlocked = isHarnessQABlocked(review);
 	const lastCheck = latestRound ? reviewStageLabel(latestRound.stage) : "Chưa ghi nhận lượt kiểm";
@@ -235,6 +249,10 @@ export function HarnessReviewSection({
 					</>
 				) : null}
 			</dl>
+
+			{isBlockedWithEvidence ? (
+				<HarnessEscapeHatchCard review={review} traces={traces} onOpenTrace={onOpenTrace} />
+			) : null}
 
 			{showNeedsYou ? (
 				<div

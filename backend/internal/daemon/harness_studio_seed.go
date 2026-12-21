@@ -228,6 +228,7 @@ func buildHarnessStudioDAGDefaults(
 	roChecker reviewcore.ReadOnlyChecker,
 	agentTokens *access.Registry,
 	baseURLFn func() string,
+	dataDir ...string,
 ) (harnessStudioDAGDefaults, error) {
 	if coord == nil {
 		return harnessStudioDAGDefaults{}, errors.New("coordinator is required")
@@ -243,7 +244,7 @@ func buildHarnessStudioDAGDefaults(
 		batchRunner:     runner,
 		specQAFn:        buildHarnessSpecQAFn(store, launcher, roChecker, agentTokens, baseURLFn),
 		guildQAFn:       buildHarnessGuildQAFn(store, launcher, roChecker, agentTokens, baseURLFn),
-		integratedUATFn: buildHarnessIntegratedUATFnWithReviewer(store, launcher, roChecker, agentTokens, baseURLFn),
+		integratedUATFn: buildHarnessIntegratedUATFnWithReviewer(store, launcher, roChecker, agentTokens, baseURLFn, dataDir...),
 		redTeamFn:       buildHarnessRedTeamHackerFn(store, launcher, roChecker, agentTokens, baseURLFn),
 	}, nil
 }

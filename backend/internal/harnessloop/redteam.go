@@ -714,6 +714,7 @@ func persistRedTeamPoCArtifacts(
 						RunID:            req.RunID,
 						GuildID:          findings[i].GuildID,
 						Kind:             store.HarnessEvidenceRedteamPoC,
+						Producer:         store.HarnessEvidenceProducerHarnessRunner,
 						FilePath:         filepath.ToSlash(dstPath),
 						SHA256:           sha,
 						VerifiedRevision: curRev,

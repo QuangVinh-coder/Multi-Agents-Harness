@@ -568,3 +568,30 @@ Tất cả chạy với `POL-02` giữ nguyên (`HARNESS_ENABLE_AGY_ACCOUNTS=0`,
   - `GET /api/v1/projects/ao-studio-e2e-repo/harness-evidence/9e322f44-1d1d-4c4d-83b7-dcd5e8aed7ea/raw`: **`200 OK`**, `278` bytes, `sha256=9706e684b2765f97da203c90c7b79c92471a3a0cc8ced2b3489afed1f4125176` khớp tuyệt đối.
   - `GIT_BRANCH_AFTER_RUN=dev-e2e-test` (`MATCH=True`).
   - Đã dừng sạch `ao-verify.exe` (`PID=25156`) và target binary (`PID=24700`), xóa sạch `%TEMP%\ao-studio-*`, `AO_VERIFY_PROCS=none`, `ao-spike.exe` giữ nguyên (`78,255,104` bytes). Chờ Owner duyệt trước khi `git commit` / `git push`.
+
+---
+
+## Triển khai & Kiểm định Độc lập Kiến trúc Multi-Agents-Harness V2 (21–22/12/2026, Wave 1–5 — 100% PASS)
+
+- **Phạm vi & Khóa an toàn (`POL-02`, cô lập 100%):**
+  - Thực thi theo 5 đợt cuốn chiếu (`/swarm`: 6 worker `Gemini Neon (XHigh)` + 1 verifier độc lập chỉ đọc `Gemini Carbon (Medium)`), giữ nguyên `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), `GOTOOLCHAIN=auto`, không chạm Electron đang chạy của Owner và không ghi đè `d:\Multi-Agents-Harness\ao-spike.exe` (`78,255,104` bytes).
+  - Toàn bộ **85/85 file mới & file tách nhỏ đều `<= 499` dòng** (trần mục tiêu `<= 500` dòng): tách `coordinator.go` (`2,428` -> 10 file `174–480` dòng), rút ~2,394 dòng Harness khỏi `daemon.go` (`4,675 -> 2,355` + 10 file `harness_wiring_*.go`), xóa `full_auto.go` (`1,432` dòng), tách `harness-grant-api.ts` (`1,900 -> 12` + 5 module), tách `harness_review.go` & `harness_studio_evidence.go`, và thay 2 nút Board cũ (`HarnessFullAutoButton.tsx`, `HarnessStudioDagRunControls.tsx`) bằng `HarnessUnifiedRunBar.tsx` + `HarnessUnifiedRunPopover.tsx` + `HarnessBatchTracePanel.tsx`.
+
+### 1. Lớp A — Kiểm định Độc lập Mã nguồn (`Smart L1..EOF`) & Bộ Test Hồi quy (Verifier `v2-verifier`)
+- **Static & Security Audit (`L1..EOF`, `0` lỗi):** Xác minh Decision #6 (0 guild-level `allowProtectedVerificationWrite` trên SQLite, YAML, OpenAPI/TS, UI; `loader.go` AST-rejects; per-session Grant buộc `0` ở Auto-Approve/Zero-Touch & chặn LAN/agent `403`; system globs `.agents/packs/**`, `.harness/policy/**` bất biến), `POL-02`, cả 5 bản lề chống lách luật, không tạo `web-fullstack.yaml` (Decision #2), và gỡ `full_auto.go` (Decision #3).
+- **Backend (`GOTOOLCHAIN=auto`, `HARNESS_ENABLE_AGY_ACCOUNTS=0`):**
+  - `go build ./...` (`exit 0`), `go vet ./...` (`exit 0`), `npm run api` đồng bộ `openapi.yaml` & `frontend/src/api/schema.ts` (`exit 0`).
+  - `sqlite -run TestMigrationVersionLedger` (`0.345s`), `packs/...` (`1.541s`), `store -run TestHarness` (`12.803s`), `harnessloop -run "TestHinge|TestDomainPackWiring|TestUnifiedRunner|TestFullAuto"` (`33.159s`), `httpd + apispec + specgen + envelope` (`19.262s / 0.500s / 3.694s / 1.788s`), `controllers -run "TestHarness|TestFullAuto"` (`55.503s`), `review -run "TestBuildHarness|TestFormatStructured|TestPackPrompt|TestLauncherSpawnPropagates"` (`0.407s`), `daemon -run "TestHarnessVerifyQARealApp|TestHarnessStudioReal|TestHarnessFullAuto|TestHarnessStudioDAGWiring"` (`104.980s`), `e2e -run TestE2E_FullAuto` (`50.4s`) — **100% PASS**.
+- **Frontend & Shared UI:**
+  - `frontend`: `npm run typecheck` (`tsgo --noEmit`, `0` lỗi), `12/12` Vitest suites Harness/Board/Inspector/Settings/Localization (**`213/213` PASS**), `npx vite build --config vite.renderer.config.ts` (**PASS**), `npm run build` (`electron-forge package`, **PASS**).
+  - `packages/product-ui`: `npm test` (`12/12` files, **`199/199` PASS**).
+
+### 2. Lớp B — `REAL_RUNTIME` Cô lập trên Binary Tạm (`scratch\ao-verify.exe`, port `41937`, `PID=19664`)
+- **Domain Packs & Decision #6 AST Guard:** `GET /api/v1/harness/packs` trả `generic, go-daemon, unity-3d-studio` (`0` `web-fullstack`); tự nhận diện `go-daemon`; nạp override `.agents/packs/custom.yaml` -> `custom-v2-live (source=project)`; chèn `allowProtectedVerificationWrite: true` -> **`HTTP 400 HARNESS_PACK_INVALID`**.
+- **Unified Run (`quick`/`step`) + Live SSE `/api/v1/events` + Trace + `continue`/`stop`:** Chạy live `POST /harness-runs` (`preset="quick", runMode="step"`) -> `GET /trace` đủ `BATCH_START -> PHASE_START -> PHASE_COMPLETE -> BATCH_END`; ca dừng pha `AWAITING_STEP_APPROVAL` (`pausedAtPhase=1`) -> `POST /continue` (`pausedAtPhase=2`) -> `POST /stop` (`STOPPED`). Luồng SSE `/api/v1/events` nhận live **`harness_unified_run_updated=13`** và **`harness_trace_appended=13`**.
+- **Chứng minh chống lách luật trên HTTP live:**
+  - `POST .../harness-evidence` giả mạo `"producer":"harness_runner"` -> **`HTTP 403 EVIDENCE_PRODUCER_SPOOF_FORBIDDEN`**.
+  - `POST .../harness-review/report-blocked` (`"code":"ENV_BLOCKED"`) -> **`HTTP 200`**, `reviewStatus="BLOCKED_WITH_EVIDENCE"`, `qaFailCount=0`, `lintAttempts=0`.
+  - `PUT .../harness-policy` đặt `holdoutVerificationDir` trong repo -> **`HTTP 400 HARNESS_HOLDOUT_DIR_INSIDE_PROJECT`**.
+- **`full-studio`/`unattended` + `Replay` + `/harness-full-auto/*` Alias:** `POST .../replay` (`fromNodeId="fs-node-p3-fail", resetDownstream=true`) -> **`HTTP 202`** (`NODE_REPLAY`: reset đúng `fs-node-p3-fail`, giữ nguyên `fs-node-p3-done`); `/harness-full-auto/start-selected` + `GET /harness-full-auto` ánh xạ trực tiếp sang `GET /harness-runs/{batchId}` (`preset=quick, runMode=unattended`).
+- **Vệ sinh hoàn tất:** Dừng sạch `ao-verify.exe` (`PID=19664`), port `41937` đóng, `0` tiến trình sót, `0` tệp scratch thừa, `ao-spike.exe` nguyên vẹn. Chờ Owner duyệt trước khi `git commit` / `git push`.

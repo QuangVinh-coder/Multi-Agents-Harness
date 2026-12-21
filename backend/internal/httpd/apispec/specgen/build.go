@@ -296,6 +296,28 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersSeedHarnessExperienceRequest":              "SeedHarnessExperienceRequest",
 	"ControllersSeedHarnessExperienceResponse":             "SeedHarnessExperienceResponse",
 	"ControllersSubmitHarnessRedTeamRequest":               "SubmitHarnessRedTeamRequest",
+	"StoreHarnessBatchTrace":                               "HarnessBatchTrace",
+	"PacksDetectSpec":                                      "HarnessPackDetectSpec",
+	"PacksWorkspaceSpec":                                   "HarnessPackWorkspaceSpec",
+	"PacksVerificationSpec":                                "HarnessPackVerificationSpec",
+	"PacksDefaultCommandsSpec":                             "HarnessPackDefaultCommandsSpec",
+	"PacksEvidenceKindSpec":                                "HarnessPackEvidenceKindSpec",
+	"PacksSliceLimitsSpec":                                 "HarnessPackSliceLimitsSpec",
+	"PacksRedTeamPolicySpec":                               "HarnessPackRedTeamPolicySpec",
+	"PacksGuildSpec":                                       "HarnessPackGuildSpec",
+	"ControllersHarnessPackSummaryDTO":                     "HarnessPackSummaryDTO",
+	"ControllersListHarnessPacksResponse":                  "ListHarnessPacksResponse",
+	"ControllersResolvedHarnessPackCommandsDTO":            "ResolvedHarnessPackCommandsDTO",
+	"ControllersProjectHarnessPacksResponse":               "ProjectHarnessPacksResponse",
+	"ControllersStartHarnessUnifiedRunRequest":             "StartHarnessUnifiedRunRequest",
+	"ControllersHarnessUnifiedRunDTO":                      "HarnessUnifiedRunDTO",
+	"ControllersListHarnessUnifiedRunsQuery":               "ListHarnessUnifiedRunsQuery",
+	"ControllersListHarnessUnifiedRunsResponse":            "ListHarnessUnifiedRunsResponse",
+	"ControllersReplayHarnessUnifiedRunRequest":            "ReplayHarnessUnifiedRunRequest",
+	"ControllersListHarnessBatchTraceQuery":                "ListHarnessBatchTraceQuery",
+	"ControllersListHarnessBatchTraceResponse":             "ListHarnessBatchTraceResponse",
+	"ControllersEvidenceIDParam":                           "EvidenceIDParam",
+	"ControllersReportHarnessBlockedRequest":               "ReportHarnessBlockedRequest",
 	"ControllersUpdateDefaultPermissionModeRequest":        "UpdateDefaultPermissionModeRequest",
 	"ControllersSettingsResponse":                          "SettingsResponse",
 	"ControllersDesktopWorkspaceLocationResponse":          "DesktopWorkspaceLocationResponse",
@@ -5826,7 +5848,7 @@ func harnessOperations() []operation {
 		}
 		return out
 	}
-	return []operation{
+	return append([]operation{
 		{
 			method: http.MethodGet, path: "/api/v1/harness/grants", id: "listHarnessGrants", tag: "harness",
 			summary: "List Harness Assignment Grants across sessions",
@@ -6100,5 +6122,5 @@ func harnessOperations() []operation {
 			resps: append([]respUnit{{http.StatusOK, controllers.ListHarnessExperienceResponse{}}},
 				errs(http.StatusBadRequest, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
-	}
+	}, harnessV2Operations()...)
 }

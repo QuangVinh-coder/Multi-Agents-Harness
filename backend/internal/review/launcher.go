@@ -184,6 +184,7 @@ type EvidenceArtifactSpec struct {
 	ACID             string `json:"acId,omitempty"`
 	GuildID          string `json:"guildId,omitempty"`
 	Kind             string `json:"kind"`
+	Producer         string `json:"producer,omitempty"`
 	FilePath         string `json:"filePath"`
 	SHA256           string `json:"sha256"`
 	MIMEType         string `json:"mimeType,omitempty"`
@@ -265,6 +266,9 @@ type LaunchSpec struct {
 	DiffFiles []DiffFileSpec
 	// SurfaceManifest carries the isolated attack surface for RED_TEAM.
 	SurfaceManifest *SurfaceManifestSpec
+	// PackContext carries compact lazy-loaded Domain Pack + single-guild prompt rules.
+	// Nil preserves legacy V1 prompt behavior.
+	PackContext *PackPromptContext
 	// HarnessSpecQA, when non-nil, switches the reviewer prompt to Phase 2 Shift-Left Quality Contract authoring.
 	HarnessSpecQA *HarnessSpecQASpec
 	// HarnessQA, when non-nil, switches the reviewer prompt from GitHub PR review
@@ -324,6 +328,7 @@ type HarnessSpecQASpec struct {
 	TaskPrompt          string
 	AllowedFiles        string
 	ExistingContract    *QualityContractSpec
+	PackContext         *PackPromptContext
 	ExperienceMemories  []string
 	DaemonURL           string
 	AccessToken         string
@@ -339,6 +344,7 @@ type HarnessRedTeamSpec struct {
 	VerificationProfile string
 	ExpectedRevision    string
 	SurfaceManifest     *SurfaceManifestSpec
+	PackContext         *PackPromptContext
 	DaemonURL           string
 	AccessToken         string
 }
@@ -376,6 +382,7 @@ type HarnessQASpec struct {
 	DiffFiles           []DiffFileSpec
 	QualityContract     *QualityContractSpec
 	EvidenceArtifacts   []EvidenceArtifactSpec
+	PackContext         *PackPromptContext
 	ReportSummary       string
 	DaemonURL           string
 	AccessToken         string

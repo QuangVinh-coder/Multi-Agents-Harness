@@ -20,6 +20,7 @@ func isUnityRedTeamProfile(profile string) bool {
 func BuildHarnessRedTeamPrompt(spec LaunchSpec) (prompt, systemPrompt string) {
 	rt := spec.HarnessRedTeam
 	var manifest *SurfaceManifestSpec
+	var rtPackCtx *PackPromptContext
 	sessionID := spec.WorkerID
 	runID := spec.RunID
 	expectedRev := spec.TargetSHA
@@ -40,9 +41,14 @@ func BuildHarnessRedTeamPrompt(spec LaunchSpec) (prompt, systemPrompt string) {
 		}
 		verificationProfile = strings.TrimSpace(rt.VerificationProfile)
 		manifest = rt.SurfaceManifest
+		rtPackCtx = rt.PackContext
 	}
 	if manifest == nil {
 		manifest = spec.SurfaceManifest
+	}
+	packCtx := resolvePackPromptContext(rtPackCtx, spec.PackContext)
+	if packCtx != nil {
+		return buildPackAwareHarnessRedTeamPrompt(spec, packCtx, sessionID, runID, roundNo, expectedRev, verificationProfile, manifest)
 	}
 	unityProfile := isUnityRedTeamProfile(verificationProfile)
 	profileLabel := verificationProfile
@@ -142,6 +148,161 @@ Adversarial Black-Box Protocol:
 	return prompt, systemPrompt
 }
 
+func buildPackAwareHarnessRedTeamPrompt(
+	spec LaunchSpec,
+	packCtx *PackPromptContext,
+	sessionID domain.SessionID,
+	runID string,
+	roundNo int,
+	expectedRev string,
+	verificationProfile string,
+	manifest *SurfaceManifestSpec,
+) (prompt, systemPrompt string) {
+	mode := strings.ToLower(strings.TrimSpace(packCtx.RedTeamMode))
+	if mode == "" {
+		if isUnityRedTeamProfile(verificationProfile) {
+			mode = "unity_mcp_only"
+		} else {
+			mode = "loopback_http"
+		}
+	}
+	packLabel := packCtx.EffectivePackLabel()
+	if packLabel == "" {
+		packLabel = strings.TrimSpace(verificationProfile)
+	}
+	if packLabel == "" {
+		packLabel = "generic"
+	}
+	allowedMCP := cleanPromptList(packCtx.AllowedMCPServers)
+	mcpText := "your allowlisted black-box observation MCP tools"
+	if len(allowedMCP) > 0 {
+		mcpText = fmt.Sprintf("your allowlisted black-box observation MCP tools (%s)", formatBacktickList(allowedMCP))
+	}
+	unityMode := mode == "unity_mcp_only"
+	allowCodexHTTP := packCtx.AllowCodexLoopbackHTTP && !unityMode
+
+	failureExamples := "crash, exception, state desync, security bypass, auth boundary failure, negative/NaN/overflow exploit, or unhandled 500 error"
+	if unityMode {
+		failureExamples = "crash, exception, state/economy desync, security bypass, UI soft-lock, negative/NaN/overflow exploit, or severe FPS/VRAM degradation"
+	}
+	systemPrompt = fmt.Sprintf(`## Harness Phase 5 Adversarial Black-Box Red-Team Hacker (Isolated Surface)
+
+You are an independent, adversarial Phase 5 Black-Box Red-Team Hacker.
+- INFORMATION ISOLATION: You operate strictly as an external black-box attacker. You receive ONLY SurfaceManifest.json (exposed controls, UI surface, loopback endpoints/ports, build/server target, and PoC output directory).
+- NEVER attempt to read internal design docs (docs/**), Quality Contracts (Contracts/**), agent rules (.agents/**), source code repositories outside your isolated directory, or Executor/QA chat transcripts.
+- NEVER modify target application source files or project assets.
+- ZERO SPECULATION RULE: Report ONLY reproducible defects/exploits backed by a concrete attackVector, deterministic pocSteps, and observed runtime failure evidence (%s).`, failureExamples)
+
+	var toolRule, reproGateRule string
+	if spec.Harness == domain.ReviewerCodex {
+		if allowCodexHTTP {
+			toolRule = fmt.Sprintf(`1. Read `+"`SurfaceManifest.json`"+` in your isolated working directory using read-only inspection commands. Under redTeamMode `+"`%s`"+` (`+"`allowCodexLoopbackHttp=true`"+`), you may execute read-only loopback black-box HTTP probes (`+"`curl`"+` or PowerShell `+"`Invoke-WebRequest`"+` / `+"`Invoke-RestMethod`"+` strictly targeting `+"`127.0.0.1`"+` or `+"`localhost`"+` URLs/ports declared in `+"`SurfaceManifest.json`"+`), in addition to %s when available.
+   STRICT READ-ONLY SANDBOX BOUNDARIES: NEVER read repository source code, docs, Quality Contracts, or any files outside your isolated working directory; NEVER edit or create project files; NEVER run compilers, test runners, `+"`git`"+`, or `+"`gh`"+`; and NEVER send network requests to any non-loopback host.`, mode, mcpText)
+		} else {
+			toolRule = fmt.Sprintf(`1. Read `+"`SurfaceManifest.json`"+` in your isolated working directory using read-only inspection commands and probe the live target strictly through %s (redTeamMode `+"`%s`"+`; shell HTTP probing is disabled).
+   Do NOT modify target source files, escape the isolated directory, or run compilers/build mutators — your sandbox is strictly read-only.`, mcpText, mode)
+		}
+	} else {
+		toolRule = fmt.Sprintf(`1. Read `+"`SurfaceManifest.json`"+` using built-in `+"`read_file`"+` and probe the live target strictly through %s (redTeamMode `+"`%s`"+`).
+   CRITICAL: Do NOT invoke shell commands (`+"`run_command`"+`, PowerShell, bash, compilers, or git) — the sandbox denies shell execution.`, mcpText, mode)
+	}
+
+	var attackScope strings.Builder
+	switch mode {
+	case "unity_mcp_only":
+		attackScope.WriteString("2. Systematically attack the exposed player controls, UI inputs, state transitions, and endpoints listed in `SurfaceManifest.json`:\n")
+		attackScope.WriteString("   - Boundary & malformed input attacks: negative quantities/prices, `0`, overflow, `NaN`/`Infinity`, empty/oversized/injection strings.\n")
+		attackScope.WriteString("   - Concurrency & state-machine attacks: rapid double-click / simultaneous action spam, mid-transition cancel, out-of-order actions, and reconnect/desync races.\n")
+		attackScope.WriteString("   - Runtime health & visual integrity: inspect live Console errors/exceptions, UI soft-locks, and telemetry spikes.")
+	case "loopback_http_and_browser":
+		attackScope.WriteString("2. Systematically attack the exposed loopback HTTP endpoints, ports, and browser UI controls listed in `SurfaceManifest.json`:\n")
+		attackScope.WriteString("   - Boundary & malformed input attacks: invalid HTTP methods, traversal segments, malformed/oversized JSON, boundary/overflow/`NaN` values, and auth boundary probes.\n")
+		attackScope.WriteString("   - Concurrency & UI/state races: parallel loopback bursts, duplicate submissions, out-of-order UI/API transitions, and browser console/network errors.")
+	case "mobile_probe":
+		attackScope.WriteString("2. Systematically attack the exposed mobile UI controls, deep links, and loopback endpoints listed in `SurfaceManifest.json`:\n")
+		attackScope.WriteString("   - Boundary & malformed input attacks: invalid payloads, empty/oversized fields, boundary/overflow numbers, and auth/permission checks.\n")
+		attackScope.WriteString("   - Concurrency & lifecycle races: rapid tap/gesture bursts, out-of-order navigation transitions, and runtime crash/error inspection.")
+	default:
+		attackScope.WriteString("2. Systematically attack the exposed loopback endpoints, ports, and controls listed in `SurfaceManifest.json`:\n")
+		attackScope.WriteString("   - Boundary & malformed input attacks: invalid HTTP methods, unexpected paths/traversal segments, malformed/oversized JSON bodies, negative/zero/overflow/`NaN` numbers, empty/null/injection strings, and missing/invalid headers.\n")
+		attackScope.WriteString("   - Concurrency & state-machine attacks: rapid bursts / parallel loopback requests, out-of-order transitions, replay/idempotency races, and error-handling resilience (500s, panics, crashes, or leaks).")
+	}
+	if customRules := cleanPromptList(packCtx.RedTeamPromptRules); len(customRules) > 0 {
+		attackScope.WriteString("\n   - Pack-specific Red-Team rules:")
+		for _, rule := range customRules {
+			fmt.Fprintf(&attackScope, "\n     - %s", rule)
+		}
+	}
+
+	if unityMode {
+		reproGateRule = "3. Reproducibility Gate: Re-verify every candidate exploit before reporting. Discard theoretical guesses that you did not reproduce against the exposed surface. Save or reference concrete PoC evidence under `pocOutputDir` when applicable."
+	} else {
+		reproGateRule = "3. Reproducibility Gate: Re-verify every candidate exploit before reporting. Discard theoretical guesses that you did not reproduce against the exposed surface. Inside `--sandbox read-only`, if writing files to `pocOutputDir` is disallowed by the sandbox, record exact probe commands, status codes, and response snippets inline in `summary` / `findings[].description` / `pocSteps` and leave `pocArtifactPath` empty (always leave `pocArtifactPath` empty on a clean `REDTEAM_PASS`)."
+	}
+
+	guildHint := "<target guild if identifiable>"
+	if gid := strings.TrimSpace(packCtx.GuildID); gid != "" {
+		guildHint = gid
+	}
+
+	manifestBlock := formatSurfaceManifestSection(manifest)
+	prompt = fmt.Sprintf(`Execute Phase 5 Adversarial Black-Box Red-Team testing for target session %[1]s (runId=%[2]s, round=%[3]d, targetRevision=%[4]s, pack=%[5]s, redTeamMode=%[6]s).
+%[7]s
+Adversarial Black-Box Protocol:
+%[8]s
+%[9]s
+%[10]s
+4. End your response with a single `+"`json`"+` code block:
+   - If the target withstands all black-box attacks with zero reproducible exploits or critical runtime failures:
+`+"```json"+`
+{
+  "status": "REDTEAM_PASS",
+  "summary": "<concise summary of attack vectors exercised and observed resilience>",
+  "findings": []
+}
+`+"```"+`
+   - If one or more reproducible vulnerabilities or black-box defects are confirmed:
+`+"```json"+`
+{
+  "status": "REDTEAM_FAIL",
+  "summary": "<concise summary of confirmed reproducible black-box exploits>",
+  "findings": [
+    {
+      "id": "RT-1",
+      "guildId": %[11]q,
+      "severity": "CRITICAL",
+      "surface": "<affected endpoint, UI screen, or control surface>",
+      "title": "<short reproducible exploit or failure title>",
+      "description": "<observed runtime error, stack trace, or state desync details>",
+      "suggestion": "<optional remediation hint>",
+      "attackVector": "<exact exposed control, UI input, race condition, or endpoint vector attacked>",
+      "pocSteps": [
+        "1. <exact deterministic step 1>",
+        "2. <exact deterministic step 2>",
+        "3. <observed exploit/exception/desync vs expected safe behavior>"
+      ],
+      "pocArtifactPath": "<optional path to PoC artifact saved under pocOutputDir>",
+      "pocSha256": "<optional lowercase hex sha256 of pocArtifactPath>",
+      "reproducible": true
+    }
+  ]
+}
+`+"```"+``,
+		sessionID,
+		runID,
+		roundNo,
+		expectedRev,
+		packLabel,
+		mode,
+		manifestBlock,
+		toolRule,
+		attackScope.String(),
+		reproGateRule,
+		guildHint,
+	)
+	return prompt, systemPrompt
+}
+
 func formatSurfaceManifestSection(m *SurfaceManifestSpec) string {
 	var b strings.Builder
 	b.WriteString("\nIsolated Attack Surface (`SurfaceManifest.json` ONLY):\n")
@@ -212,7 +373,7 @@ You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harn
 	}
 	taskBlock := formatFullTaskSection(cto.TaskTitle, cto.TaskPrompt, cto.TaskSummary)
 	contractBlock := formatQualityContractSection(resolveQualityContract(cto.QualityContract, spec.QualityContract))
-	evidenceBlock := formatEvidenceArtifactsSection(resolveEvidenceArtifacts(cto.EvidenceArtifacts, spec.EvidenceArtifacts), cto.Revision, spec.Harness)
+	evidenceBlock := formatEvidenceArtifactsSection(resolveEvidenceArtifacts(cto.EvidenceArtifacts, spec.EvidenceArtifacts), cto.Revision, spec.Harness, spec.PackContext)
 	diffBlock := FormatStructuredDiffSection(cto.BaseRevision, cto.DiffSummary, resolveDiffFiles(cto.DiffFiles, spec.DiffFiles))
 
 	failureBlock := ""

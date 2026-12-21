@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -13,7 +12,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
-	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -81,6 +79,9 @@ func (s *harnessStudioDAGService) GetBatchRunState(ctx context.Context, projectI
 	if s == nil || s.defaults.batchRunner == nil {
 		return harnessloop.StudioDAGBatchRunState{}, false, nil
 	}
+	if uSt, ok, err := s.GetUnifiedRun(ctx, projectID, batchID); err == nil && ok {
+		return unifiedToLegacyBatchRunState(uSt), true, nil
+	}
 	bid := strings.TrimSpace(batchID)
 	if bid == "" || strings.EqualFold(bid, "latest") {
 		if s.store != nil {
@@ -107,188 +108,14 @@ func (s *harnessStudioDAGService) WaitBatchRun(ctx context.Context, batchID stri
 	if s == nil || s.defaults.batchRunner == nil {
 		return harnessloop.StudioDAGBatchRunState{}, harnessloop.ErrStudioDAGBatchNotFound
 	}
+	if uSt, err := s.defaults.batchRunner.WaitUnifiedRun(ctx, batchID); err == nil {
+		return unifiedToLegacyBatchRunState(uSt), nil
+	}
 	return s.defaults.batchRunner.WaitBatchRun(ctx, batchID)
 }
 
 func (s *harnessStudioDAGService) StartBatchRun(ctx context.Context, in controllers.RunHarnessStudioDAGInput) (harnessloop.StudioDAGBatchRunState, error) {
-	if s == nil || s.store == nil || s.defaults.batchRunner == nil {
-		return harnessloop.StudioDAGBatchRunState{}, errors.New("studio DAG runner is unavailable")
-	}
-	pid := domain.ProjectID(strings.TrimSpace(string(in.ProjectID)))
-	if pid == "" {
-		return harnessloop.StudioDAGBatchRunState{}, errors.New("projectId is required")
-	}
-	proj, found, err := s.store.GetProject(ctx, string(pid))
-	if err != nil {
-		return harnessloop.StudioDAGBatchRunState{}, err
-	}
-	if !found {
-		return harnessloop.StudioDAGBatchRunState{}, sqlitestore.ErrFullAutoNotFound
-	}
-	workspaceRoot := strings.TrimSpace(proj.Path)
-	policy := resolveProjectStudioPolicy(ctx, s.store, pid)
-	policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
-
-	batchID := strings.TrimSpace(in.BatchID)
-	if batchID == "" || strings.EqualFold(batchID, "latest") {
-		if latestSnap, sErr := s.store.GetHarnessProductionDAGSnapshot(ctx, pid, ""); sErr == nil && strings.TrimSpace(latestSnap.BatchID) != "" {
-			batchID = latestSnap.BatchID
-		} else if strings.TrimSpace(in.Brief) != "" {
-			batchID = "studio-batch-" + uuid.NewString()[:8]
-		} else {
-			return harnessloop.StudioDAGBatchRunState{}, harnessloop.ErrStudioDAGBatchNotFound
-		}
-	}
-
-	existingSnap, snapErr := s.store.GetHarnessProductionDAGSnapshot(ctx, pid, batchID)
-	if snapErr != nil {
-		return harnessloop.StudioDAGBatchRunState{}, snapErr
-	}
-	if len(existingSnap.Nodes) == 0 && strings.TrimSpace(in.Brief) == "" {
-		return harnessloop.StudioDAGBatchRunState{}, harnessloop.ErrStudioDAGBatchNotFound
-	}
-
-	if activeState, ok := s.defaults.batchRunner.GetBatchRunState(batchID); ok && activeState.Status == harnessloop.StudioDAGBatchStatusRunning {
-		return activeState, harnessloop.ErrStudioDAGBatchBusy
-	}
-
-	rootSID := in.RootSessionID
-	if rootSID == "" {
-		if sessions, lErr := s.store.ListSessions(ctx, pid); lErr == nil {
-			for _, sess := range sessions {
-				if !sess.IsTerminated && sess.Kind == domain.KindOrchestrator {
-					rootSID = sess.ID
-					break
-				}
-			}
-		}
-		if rootSID == "" {
-			for _, n := range existingSnap.Nodes {
-				if n.SessionID != "" {
-					rootSID = n.SessionID
-					break
-				}
-			}
-		}
-	}
-
-	if err := verifyStudioDAGProtectedBranches(ctx, s.store, policy, workspaceRoot, rootSID, existingSnap.Nodes); err != nil {
-		return harnessloop.StudioDAGBatchRunState{}, err
-	}
-
-	roles, rErr := resolveStudioFourPolarRoles(ctx, s.store, s.coord.ReadOnlyChecker, s.agentCatalog, pid, rootSID)
-	if rErr != nil {
-		return harnessloop.StudioDAGBatchRunState{}, rErr
-	}
-
-	var lockedContractPtr *sqlitestore.HarnessQualityContract
-	if qc, qcErr := s.store.GetLatestHarnessQualityContractForBatch(ctx, pid, batchID); qcErr == nil && qc.ID != "" && !qc.LockedAt.IsZero() {
-		qcCopy := qc
-		lockedContractPtr = &qcCopy
-	}
-
-	brief := strings.TrimSpace(in.Brief)
-	if brief == "" && lockedContractPtr != nil {
-		brief = strings.TrimSpace(lockedContractPtr.NormalizedBrief)
-	}
-	if brief == "" && rootSID != "" {
-		if rootSess, ok, _ := s.store.GetSession(ctx, rootSID); ok {
-			brief = strings.TrimSpace(rootSess.Metadata.Prompt)
-		}
-	}
-	if brief == "" {
-		titles := make([]string, 0, len(existingSnap.Nodes))
-		for _, n := range existingSnap.Nodes {
-			if t := strings.TrimSpace(n.Title); t != "" {
-				titles = append(titles, fmt.Sprintf("[%s] %s", n.GuildID, t))
-			}
-		}
-		brief = cmp.Or(strings.Join(titles, "; "), "Studio 6-Phase Production Batch "+batchID)
-	}
-
-	lintCmd, testCmd := strings.TrimSpace(in.LintCmd), strings.TrimSpace(in.TestCmd)
-	if lintCmd == "" && testCmd == "" {
-		resolvedCmds := resolveEffectiveProjectHarnessCommands(ctx, s.store, pid, workspaceRoot)
-		lintCmd, testCmd = strings.TrimSpace(resolvedCmds.LintCmd), strings.TrimSpace(resolvedCmds.TestCmd)
-	}
-
-	persistPoCBase := filepath.Join(os.TempDir(), "ao-studio-redteam-pocs")
-	if strings.TrimSpace(s.dataDir) != "" {
-		persistPoCBase = filepath.Join(strings.TrimSpace(s.dataDir), "studio-redteam-pocs")
-	}
-	persistPoCDir := filepath.Join(persistPoCBase, sanitizeStudioPathSegment(string(pid)), sanitizeStudioPathSegment(batchID))
-
-	quarantineOnStuck := strings.EqualFold(strings.TrimSpace(policy.AutonomyMode), sqlitestore.HarnessAutonomyZeroTouchDevLease)
-	disableQuarantine := false
-	if in.QuarantineOnStuck != nil {
-		quarantineOnStuck = *in.QuarantineOnStuck
-		disableQuarantine = !*in.QuarantineOnStuck
-	}
-
-	hasPhase5Node := false
-	for _, n := range existingSnap.Nodes {
-		if n.PhaseNo == sqlitestore.HarnessDAGPhaseNoBlackboxRedTeam {
-			hasPhase5Node = true
-			break
-		}
-	}
-	var redTeamHackerFn func(ctx context.Context, inv harnessloop.RedTeamTurnInvocation) (harnessloop.RedTeamTurnOutput, error)
-	if s.defaults.redTeamFn != nil && (strings.TrimSpace(roles.BlackBoxHacker.Provider) != "" || hasPhase5Node) {
-		redTeamHackerFn = s.defaults.redTeamFn
-	}
-
-	var checkInteractive func(ctx context.Context) (bool, string)
-	if rootSID != "" && s.coord.CheckInteractiveFn != nil {
-		checkInteractive = func(cCtx context.Context) (bool, string) {
-			return s.coord.CheckInteractiveFn(cCtx, rootSID)
-		}
-	}
-
-	inPlaceMode := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
-
-	runReq := harnessloop.StudioDAGRunRequest{
-		ProjectID:             pid,
-		BatchID:               batchID,
-		RootSessionID:         rootSID,
-		WorkspaceRoot:         workspaceRoot,
-		Brief:                 brief,
-		MaxParallelNodes:      in.MaxParallel,
-		LintCmd:               lintCmd,
-		TestCmd:               testCmd,
-		QuarantineOnStuck:     quarantineOnStuck,
-		DisableQuarantine:     disableQuarantine,
-		RollbackNodeChangesFn: buildHarnessScopedRollbackFn(s.store, s.log),
-		FourPolarRoles:        &roles,
-		QualityContract:       lockedContractPtr,
-		SpecQAFn:              s.defaults.specQAFn,
-		ResolveNodeWorkspaceFn: func(rCtx context.Context, node sqlitestore.HarnessProductionDAGNode) (string, error) {
-			if inPlaceMode && workspaceRoot != "" {
-				return workspaceRoot, nil
-			}
-			if node.SessionID != "" {
-				if sess, ok, sErr := s.store.GetSession(rCtx, node.SessionID); sErr == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
-					return strings.TrimSpace(sess.Metadata.WorkspacePath), nil
-				}
-			}
-			return workspaceRoot, nil
-		},
-		EnsureNodeSessionFn:   s.buildEnsureNodeSessionFn(policy, workspaceRoot, rootSID),
-		InitialExecFn:         s.coord.DefaultInitialExecFn,
-		AutoFixFn:             s.coord.DefaultAutoFixFn,
-		AutoFixFreshSessionFn: s.coord.AutoFixFreshSessionFn,
-		AutoQAFn:              s.coord.DefaultAutoQAFn,
-		AutoCTOFn:             s.coord.DefaultAutoCTOFn,
-		GuildQAFn:             s.defaults.guildQAFn,
-		IntegratedUATFn:       s.defaults.integratedUATFn,
-		BuildManifestFn:       s.buildSurfaceManifestFn(pid, batchID, workspaceRoot),
-		RunRedTeamHackerFn:    redTeamHackerFn,
-		RedTeamRepairFn:       s.buildRedTeamRepairFn(pid, batchID, workspaceRoot),
-		PersistRedTeamPoCDir:  persistPoCDir,
-		ReleaseMergeFn:        buildStudioReleaseMergeFn(s.store, s.dataDir, policy, workspaceRoot, s.log),
-		CheckInteractiveFn:    checkInteractive,
-	}
-
-	return s.defaults.batchRunner.StartAsyncBatch(s.daemonCtx, runReq)
+	return s.startBatchViaUnifiedRun(ctx, in)
 }
 
 func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(

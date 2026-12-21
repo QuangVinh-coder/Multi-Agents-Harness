@@ -58,43 +58,45 @@ type LockedHarnessRoleConfig struct {
 
 // HarnessGrant stores Harness role routing and Assignment Grant approval state for one session.
 type HarnessGrant struct {
-	SessionID         domain.SessionID                   `json:"sessionId"`
-	Scope             string                             `json:"scope"`
-	Role              string                             `json:"role"`
-	Model             string                             `json:"model"`
-	OwnerOLID         string                             `json:"ownerOlId"`
-	Phase             string                             `json:"phase"`
-	ApprovalStatus    HarnessApprovalStatus              `json:"approvalStatus"`
-	DecisionNote      string                             `json:"decisionNote"`
-	BaseRevision      string                             `json:"baseRevision"`
-	GuildID           string                             `json:"guildId,omitempty"`
-	DAGNodeID         string                             `json:"dagNodeId,omitempty"`
-	QualityContractID string                             `json:"qualityContractId,omitempty"`
-	WorkspaceMode     string                             `json:"workspaceMode,omitempty"`
-	AutonomyLeaseID   string                             `json:"autonomyLeaseId,omitempty"`
-	LockedRoleConfigs map[string]LockedHarnessRoleConfig `json:"lockedRoleConfigs,omitempty"`
-	QADispatchStatus  HarnessQADispatchStatus            `json:"qaDispatchStatus,omitempty"`
-	QADispatchToken   string                             `json:"qaDispatchToken,omitempty"`
-	QADispatchOwner   string                             `json:"qaDispatchOwner,omitempty"`
-	DecidedAt         *time.Time                         `json:"decidedAt,omitempty"`
-	UpdatedAt         time.Time                          `json:"updatedAt"`
+	SessionID                       domain.SessionID                   `json:"sessionId"`
+	Scope                           string                             `json:"scope"`
+	Role                            string                             `json:"role"`
+	Model                           string                             `json:"model"`
+	OwnerOLID                       string                             `json:"ownerOlId"`
+	Phase                           string                             `json:"phase"`
+	ApprovalStatus                  HarnessApprovalStatus              `json:"approvalStatus"`
+	DecisionNote                    string                             `json:"decisionNote"`
+	BaseRevision                    string                             `json:"baseRevision"`
+	GuildID                         string                             `json:"guildId,omitempty"`
+	DAGNodeID                       string                             `json:"dagNodeId,omitempty"`
+	QualityContractID               string                             `json:"qualityContractId,omitempty"`
+	WorkspaceMode                   string                             `json:"workspaceMode,omitempty"`
+	AutonomyLeaseID                 string                             `json:"autonomyLeaseId,omitempty"`
+	AllowProtectedVerificationWrite bool                               `json:"allowProtectedVerificationWrite,omitempty"`
+	LockedRoleConfigs               map[string]LockedHarnessRoleConfig `json:"lockedRoleConfigs,omitempty"`
+	QADispatchStatus                HarnessQADispatchStatus            `json:"qaDispatchStatus,omitempty"`
+	QADispatchToken                 string                             `json:"qaDispatchToken,omitempty"`
+	QADispatchOwner                 string                             `json:"qaDispatchOwner,omitempty"`
+	DecidedAt                       *time.Time                         `json:"decidedAt,omitempty"`
+	UpdatedAt                       time.Time                          `json:"updatedAt"`
 }
 
 // UpsertHarnessGrantInput supplies editable Assignment Grant metadata for a session.
 type UpsertHarnessGrantInput struct {
-	SessionID         domain.SessionID
-	Scope             string
-	Role              string
-	Model             string
-	OwnerOLID         string
-	Phase             string
-	BaseRevision      string
-	GuildID           string
-	ClearGuildID      bool
-	DAGNodeID         string
-	QualityContractID string
-	WorkspaceMode     string
-	AutonomyLeaseID   string
+	SessionID                       domain.SessionID
+	Scope                           string
+	Role                            string
+	Model                           string
+	OwnerOLID                       string
+	Phase                           string
+	BaseRevision                    string
+	GuildID                         string
+	ClearGuildID                    bool
+	DAGNodeID                       string
+	QualityContractID               string
+	WorkspaceMode                   string
+	AutonomyLeaseID                 string
+	AllowProtectedVerificationWrite bool
 }
 
 // ValidatePhase2 checks whether grant contains all mandatory Assignment Grant fields for Phase 2 execution.
@@ -164,7 +166,7 @@ func (g HarnessGrant) LockedRoleConfig(role string) (LockedHarnessRoleConfig, bo
 	return LockedHarnessRoleConfig{}, false
 }
 
-const harnessGrantColumns = `session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, guild_id, dag_node_id, quality_contract_id, workspace_mode, autonomy_lease_id, locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at`
+const harnessGrantColumns = `session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision, guild_id, dag_node_id, quality_contract_id, workspace_mode, autonomy_lease_id, allow_protected_verification_write, locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at`
 
 // GetHarnessGrant loads a single session's Harness Assignment Grant.
 func (s *Store) GetHarnessGrant(ctx context.Context, sessionID domain.SessionID) (HarnessGrant, error) {
@@ -249,6 +251,7 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 	contractID := strings.TrimSpace(in.QualityContractID)
 	wsMode := strings.ToUpper(strings.TrimSpace(in.WorkspaceMode))
 	leaseID := strings.TrimSpace(in.AutonomyLeaseID)
+	allowProtectedInt := boolToInt(in.AllowProtectedVerificationWrite)
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -262,9 +265,9 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO harness_session_grants (
 			session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision,
-			guild_id, dag_node_id, quality_contract_id, workspace_mode, autonomy_lease_id,
+			guild_id, dag_node_id, quality_contract_id, workspace_mode, autonomy_lease_id, allow_protected_verification_write,
 			locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, '{}', '', '', '', NULL, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, '{}', '', '', '', NULL, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			scope = excluded.scope,
 			role = excluded.role,
@@ -296,6 +299,7 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 				WHEN excluded.autonomy_lease_id != '' THEN excluded.autonomy_lease_id
 				ELSE harness_session_grants.autonomy_lease_id
 			END,
+			allow_protected_verification_write = excluded.allow_protected_verification_write,
 			approval_status = CASE
 				WHEN harness_session_grants.approval_status = 'REJECTED' THEN 'PENDING_APPROVAL'
 				WHEN harness_session_grants.approval_status = 'APPROVED_WAITING_RUN' THEN 'PENDING_APPROVAL'
@@ -323,7 +327,7 @@ func (s *Store) UpsertHarnessGrant(ctx context.Context, in UpsertHarnessGrantInp
 			END,
 			updated_at = excluded.updated_at
 	`, string(in.SessionID), scope, role, model, olID, phase, string(HarnessGrantPending), baseRev,
-		guildID, dagNodeID, contractID, wsMode, leaseID, now, clearGuildFlag); err != nil {
+		guildID, dagNodeID, contractID, wsMode, leaseID, allowProtectedInt, now, clearGuildFlag); err != nil {
 		return HarnessGrant{}, errors.Errorf("upsert harness grant %s: %w", in.SessionID, err)
 	}
 
@@ -674,16 +678,17 @@ func resolveAndLockGrantRoleConfigsTx(ctx context.Context, tx *sql.Tx, g Harness
 
 func grantChangeLogPayload(g HarnessGrant) map[string]any {
 	return map[string]any{
-		"sessionId":         string(g.SessionID),
-		"approvalStatus":    string(g.ApprovalStatus),
-		"phase":             g.Phase,
-		"baseRevision":      g.BaseRevision,
-		"guildId":           g.GuildID,
-		"dagNodeId":         g.DAGNodeID,
-		"qualityContractId": g.QualityContractID,
-		"workspaceMode":     g.WorkspaceMode,
-		"autonomyLeaseId":   g.AutonomyLeaseID,
-		"updatedAt":         g.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		"sessionId":                       string(g.SessionID),
+		"approvalStatus":                  string(g.ApprovalStatus),
+		"phase":                           g.Phase,
+		"baseRevision":                    g.BaseRevision,
+		"guildId":                         g.GuildID,
+		"dagNodeId":                       g.DAGNodeID,
+		"qualityContractId":               g.QualityContractID,
+		"workspaceMode":                   g.WorkspaceMode,
+		"autonomyLeaseId":                 g.AutonomyLeaseID,
+		"allowProtectedVerificationWrite": g.AllowProtectedVerificationWrite,
+		"updatedAt":                       g.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	}
 }
 
@@ -913,12 +918,13 @@ func (s *Store) HasPostApprovalRoundOnRevision(ctx context.Context, sessionID do
 
 func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 	var (
-		sessionID       string
-		status          string
-		lockedRolesJSON string
-		qaStatus        string
-		decidedAt       sql.NullTime
-		g               HarnessGrant
+		sessionID         string
+		status            string
+		allowProtectedInt int
+		lockedRolesJSON   string
+		qaStatus          string
+		decidedAt         sql.NullTime
+		g                 HarnessGrant
 	)
 	if err := scanner.Scan(
 		&sessionID,
@@ -935,6 +941,7 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 		&g.QualityContractID,
 		&g.WorkspaceMode,
 		&g.AutonomyLeaseID,
+		&allowProtectedInt,
 		&lockedRolesJSON,
 		&qaStatus,
 		&g.QADispatchToken,
@@ -946,6 +953,7 @@ func scanHarnessGrant(scanner harnessGrantScanner) (HarnessGrant, error) {
 	}
 	g.SessionID = domain.SessionID(sessionID)
 	g.ApprovalStatus = HarnessApprovalStatus(status)
+	g.AllowProtectedVerificationWrite = allowProtectedInt != 0
 	g.QADispatchStatus = HarnessQADispatchStatus(qaStatus)
 	if strings.TrimSpace(lockedRolesJSON) != "" && strings.TrimSpace(lockedRolesJSON) != "{}" {
 		if err := json.Unmarshal([]byte(lockedRolesJSON), &g.LockedRoleConfigs); err != nil {
@@ -1394,13 +1402,14 @@ func autoApproveSessionGrantWithOverridesTx(
 	if decisionNote == "" {
 		decisionNote = "Auto-approved by Full Auto"
 	}
+	// Automatic / Zero-Touch approvals NEVER enable allow_protected_verification_write (Owner manual-approve only).
 	if !hasExisting {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO harness_session_grants (
 				session_id, scope, role, model, owner_ol_id, phase, approval_status, decision_note, base_revision,
-				guild_id, dag_node_id, quality_contract_id, workspace_mode, autonomy_lease_id,
+				guild_id, dag_node_id, quality_contract_id, workspace_mode, autonomy_lease_id, allow_protected_verification_write,
 				locked_role_configs_json, qa_dispatch_status, qa_dispatch_token, qa_dispatch_owner, decided_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '', ?, ?)
 		`, string(sid), scope, role, model, olID, HarnessPhase2, string(HarnessGrantApproved), decisionNote, effectiveBaseRev,
 			g.GuildID, g.DAGNodeID, g.QualityContractID, g.WorkspaceMode, g.AutonomyLeaseID,
 			string(lockedBytes), string(HarnessQADispatchPending), dispatchToken, now, now); err != nil {
@@ -1411,6 +1420,7 @@ func autoApproveSessionGrantWithOverridesTx(
 			UPDATE harness_session_grants
 			SET scope = ?, role = ?, model = ?, owner_ol_id = ?, phase = ?, approval_status = ?, decision_note = ?,
 			    base_revision = ?, guild_id = ?, dag_node_id = ?, quality_contract_id = ?, workspace_mode = ?, autonomy_lease_id = ?,
+			    allow_protected_verification_write = 0,
 			    locked_role_configs_json = ?, qa_dispatch_status = ?, qa_dispatch_token = ?,
 			    qa_dispatch_owner = '', decided_at = ?, updated_at = ?
 			WHERE session_id = ?

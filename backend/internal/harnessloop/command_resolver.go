@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -70,6 +71,145 @@ func ResolveProjectHarnessCommands(
 	res.TestCmd, res.AutoFilled.TestCmd = applyEffective(res.SavedTestCmd, res.SuggestedTestCmd)
 	res.RealAppTestCmd, res.AutoFilled.RealAppTestCmd = applyEffective(res.SavedRealAppTestCmd, res.SuggestedRealAppTestCmd)
 	return res
+}
+
+// ResolveProjectHarnessCommandsWithPack resolves project verification commands using an active
+// V2 DomainPack's defaultCommands while strictly preserving real-file-on-disk validation.
+func ResolveProjectHarnessCommandsWithPack(
+	projectPath string,
+	pack *packs.DomainPack,
+	savedLint, savedTest, savedRealApp string,
+) ResolvedProjectHarnessCommands {
+	if pack == nil {
+		return ResolveProjectHarnessCommands(projectPath, "", savedLint, savedTest, savedRealApp)
+	}
+	res := ResolveProjectHarnessCommands(projectPath, pack.LegacyVerificationProfile, savedLint, savedTest, savedRealApp)
+	root := strings.TrimSpace(projectPath)
+	if root == "" || !dirExists(root) {
+		return res
+	}
+	dc := pack.Verification.DefaultCommands
+	appliedPack := false
+	pkgDoc, pkgPrefix, hasPkg := loadPackageJSONDoc(root)
+	pickPkgScript := func(scripts []string) string {
+		if !hasPkg || len(scripts) == 0 {
+			return ""
+		}
+		for _, name := range scripts {
+			val := strings.TrimSpace(pkgDoc.Scripts[name])
+			if val == "" || strings.Contains(strings.ToLower(val), "no test specified") {
+				continue
+			}
+			if pkgPrefix != "" {
+				return fmt.Sprintf("npm --prefix %s run %s", pkgPrefix, name)
+			}
+			return "npm run " + name
+		}
+		return ""
+	}
+	packMatchesDisk := packDetectSignalsExistOnDisk(root, pack.Detect)
+	if res.SuggestedLintCmd == "" {
+		if cmd := pickPkgScript(dc.LintScripts); cmd != "" {
+			res.SuggestedLintCmd, appliedPack = cmd, true
+		} else if dc.LintCmd != "" && packMatchesDisk && isPackCmdRunnableOnDisk(root, dc.LintCmd) {
+			res.SuggestedLintCmd, appliedPack = dc.LintCmd, true
+		}
+	}
+	if res.SuggestedTestCmd == "" {
+		if cmd := pickPkgScript(dc.TestScripts); cmd != "" {
+			res.SuggestedTestCmd, appliedPack = cmd, true
+		} else if dc.TestCmd != "" && packMatchesDisk && isPackCmdRunnableOnDisk(root, dc.TestCmd) {
+			res.SuggestedTestCmd, appliedPack = dc.TestCmd, true
+		}
+	}
+	if res.SuggestedRealAppTestCmd == "" {
+		if cmd := pickPkgScript(dc.RealAppScripts); cmd != "" {
+			res.SuggestedRealAppTestCmd, appliedPack = cmd, true
+		} else if dc.RealAppCmd != "" && packMatchesDisk && isPackCmdRunnableOnDisk(root, dc.RealAppCmd) {
+			res.SuggestedRealAppTestCmd, appliedPack = dc.RealAppCmd, true
+		} else if dc.FallbackRealAppCmd != "" && packMatchesDisk && isPackCmdRunnableOnDisk(root, dc.FallbackRealAppCmd) {
+			res.SuggestedRealAppTestCmd, appliedPack = dc.FallbackRealAppCmd, true
+		}
+	}
+	if appliedPack {
+		if res.DetectedSource == "" {
+			res.DetectedSource = "pack:" + pack.ID
+		} else if !strings.Contains(res.DetectedSource, "pack:"+pack.ID) {
+			res.DetectedSource += ", pack:" + pack.ID
+		}
+	}
+	applyEffective := func(saved, suggested string) (string, bool) {
+		if saved != "" {
+			return saved, false
+		}
+		if suggested != "" {
+			return suggested, true
+		}
+		return "", false
+	}
+	res.LintCmd, res.AutoFilled.LintCmd = applyEffective(res.SavedLintCmd, res.SuggestedLintCmd)
+	res.TestCmd, res.AutoFilled.TestCmd = applyEffective(res.SavedTestCmd, res.SuggestedTestCmd)
+	res.RealAppTestCmd, res.AutoFilled.RealAppTestCmd = applyEffective(res.SavedRealAppTestCmd, res.SuggestedRealAppTestCmd)
+	return res
+}
+
+func loadPackageJSONDoc(root string) (packageJSONDoc, string, bool) {
+	pkgPath, prefix := filepath.Join(root, "package.json"), ""
+	if !fileExists(pkgPath) {
+		alt := filepath.Join(root, "frontend", "package.json")
+		if !fileExists(alt) {
+			return packageJSONDoc{}, "", false
+		}
+		pkgPath, prefix = alt, "frontend"
+	}
+	raw, err := os.ReadFile(pkgPath)
+	if err != nil {
+		return packageJSONDoc{}, "", false
+	}
+	var doc packageJSONDoc
+	if json.Unmarshal(raw, &doc) != nil {
+		return packageJSONDoc{}, "", false
+	}
+	return doc, prefix, true
+}
+
+func packDetectSignalsExistOnDisk(root string, spec packs.DetectSpec) bool {
+	if len(spec.AllFiles) == 0 && len(spec.AnyFiles) == 0 {
+		return false
+	}
+	for _, rel := range spec.AllFiles {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			return false
+		}
+	}
+	if len(spec.AnyFiles) > 0 {
+		matched := false
+		for _, rel := range spec.AnyFiles {
+			if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err == nil {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func isPackCmdRunnableOnDisk(root, cmd string) bool {
+	lower := strings.ToLower(strings.TrimSpace(cmd))
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "playwright") {
+		return hasAnyFile(root, "playwright.config.ts", "playwright.config.js", "playwright.config.mjs", "playwright.config.cjs") ||
+			hasAnyFile(filepath.Join(root, "frontend"), "playwright.config.ts", "playwright.config.js", "playwright.config.mjs", "playwright.config.cjs")
+	}
+	if strings.HasPrefix(lower, "go ") {
+		return fileExists(filepath.Join(root, "go.mod")) || fileExists(filepath.Join(root, "backend", "go.mod"))
+	}
+	return true
 }
 
 type detectedStack struct {

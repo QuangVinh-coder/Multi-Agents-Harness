@@ -8,10 +8,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -79,17 +81,18 @@ func (c *HarnessGrantsController) get(w http.ResponseWriter, r *http.Request) {
 }
 
 type harnessGrantUpsertWire struct {
-	Scope             string  `json:"scope"`
-	Role              string  `json:"role"`
-	Model             string  `json:"model"`
-	OwnerOLID         string  `json:"ownerOlId"`
-	Phase             string  `json:"phase"`
-	GuildID           *string `json:"guildId"`
-	ClearGuildID      bool    `json:"clearGuildId"`
-	DAGNodeID         string  `json:"dagNodeId"`
-	QualityContractID string  `json:"qualityContractId"`
-	WorkspaceMode     string  `json:"workspaceMode"`
-	AutonomyLeaseID   string  `json:"autonomyLeaseId"`
+	Scope                           string  `json:"scope"`
+	Role                            string  `json:"role"`
+	Model                           string  `json:"model"`
+	OwnerOLID                       string  `json:"ownerOlId"`
+	Phase                           string  `json:"phase"`
+	GuildID                         *string `json:"guildId"`
+	ClearGuildID                    bool    `json:"clearGuildId"`
+	DAGNodeID                       string  `json:"dagNodeId"`
+	QualityContractID               string  `json:"qualityContractId"`
+	WorkspaceMode                   string  `json:"workspaceMode"`
+	AutonomyLeaseID                 string  `json:"autonomyLeaseId"`
+	AllowProtectedVerificationWrite *bool   `json:"allowProtectedVerificationWrite"`
 }
 
 func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +109,19 @@ func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request)
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
 	}
+	allowProtectedWrite := false
+	if in.AllowProtectedVerificationWrite != nil {
+		// Locked Owner Security Decision #6: unlocking protected verification writes on a session
+		// grant is strictly Owner loopback-only (403 on LAN or any agent/token caller).
+		if *in.AllowProtectedVerificationWrite {
+			if requestscope.IsLAN(r.Context()) || access.CallerFrom(r.Context()).Kind != access.CallerUser {
+				envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_PROTECTED_WRITE_OWNER_LOOPBACK_ONLY",
+					"allowProtectedVerificationWrite can only be enabled by the Owner over loopback", nil)
+				return
+			}
+			allowProtectedWrite = true
+		}
+	}
 	guildID := ""
 	clearGuildID := in.ClearGuildID
 	if in.GuildID != nil {
@@ -115,18 +131,19 @@ func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	g, err := c.Svc.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
-		SessionID:         sessionID(r),
-		Scope:             in.Scope,
-		Role:              in.Role,
-		Model:             in.Model,
-		OwnerOLID:         in.OwnerOLID,
-		Phase:             in.Phase,
-		GuildID:           guildID,
-		ClearGuildID:      clearGuildID,
-		DAGNodeID:         in.DAGNodeID,
-		QualityContractID: in.QualityContractID,
-		WorkspaceMode:     in.WorkspaceMode,
-		AutonomyLeaseID:   in.AutonomyLeaseID,
+		SessionID:                       sessionID(r),
+		Scope:                           in.Scope,
+		Role:                            in.Role,
+		Model:                           in.Model,
+		OwnerOLID:                       in.OwnerOLID,
+		Phase:                           in.Phase,
+		GuildID:                         guildID,
+		ClearGuildID:                    clearGuildID,
+		DAGNodeID:                       in.DAGNodeID,
+		QualityContractID:               in.QualityContractID,
+		WorkspaceMode:                   in.WorkspaceMode,
+		AutonomyLeaseID:                 in.AutonomyLeaseID,
+		AllowProtectedVerificationWrite: allowProtectedWrite,
 	})
 	if err != nil {
 		writeHarnessGrantError(w, r, err)

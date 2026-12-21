@@ -5966,16 +5966,17 @@ type ListHarnessGrantsResponse struct {
 
 // HarnessGrantUpsertRequest is the body of PUT /api/v1/sessions/{sessionId}/harness-grant.
 type HarnessGrantUpsertRequest struct {
-	Scope             string `json:"scope"`
-	Role              string `json:"role"`
-	Model             string `json:"model"`
-	OwnerOLID         string `json:"ownerOlId"`
-	Phase             string `json:"phase"`
-	GuildID           string `json:"guildId,omitempty"`
-	DAGNodeID         string `json:"dagNodeId,omitempty"`
-	QualityContractID string `json:"qualityContractId,omitempty"`
-	WorkspaceMode     string `json:"workspaceMode,omitempty"`
-	AutonomyLeaseID   string `json:"autonomyLeaseId,omitempty"`
+	Scope                           string `json:"scope"`
+	Role                            string `json:"role"`
+	Model                           string `json:"model"`
+	OwnerOLID                       string `json:"ownerOlId"`
+	Phase                           string `json:"phase"`
+	GuildID                         string `json:"guildId,omitempty"`
+	DAGNodeID                       string `json:"dagNodeId,omitempty"`
+	QualityContractID               string `json:"qualityContractId,omitempty"`
+	WorkspaceMode                   string `json:"workspaceMode,omitempty"`
+	AutonomyLeaseID                 string `json:"autonomyLeaseId,omitempty"`
+	AllowProtectedVerificationWrite *bool  `json:"allowProtectedVerificationWrite,omitempty" description:"Owner loopback-only explicit unlock for protected verification files on this single session (default false; system globs remain immutable)."`
 }
 
 // HarnessGrantDecisionRequest is the optional body of POST
@@ -6140,15 +6141,22 @@ type ListHarnessReviewsResponse struct {
 
 // UpdateHarnessProjectPolicyRequest is the body of PUT /api/v1/projects/{projectId}/harness-policy.
 type UpdateHarnessProjectPolicyRequest struct {
-	AutonomyMode        string   `json:"autonomyMode,omitempty"`
-	WorkspaceMode       string   `json:"workspaceMode,omitempty"`
-	ProtectedBranches   []string `json:"protectedBranches,omitempty"`
-	VerificationProfile string   `json:"verificationProfile,omitempty"`
-	IgnoreGlobs         []string `json:"ignoreGlobs,omitempty"`
-	AutoPairSidecarExts []string `json:"autoPairSidecarExts,omitempty"`
-	ActiveProcessNames  []string `json:"activeProcessNames,omitempty"`
-	MaxRedteamRounds    *int     `json:"maxRedteamRounds,omitempty"`
-	MaxRepairIterations *int     `json:"maxRepairIterations,omitempty"`
+	AutonomyMode               string   `json:"autonomyMode,omitempty"`
+	WorkspaceMode              string   `json:"workspaceMode,omitempty"`
+	ProtectedBranches          []string `json:"protectedBranches,omitempty"`
+	VerificationProfile        string   `json:"verificationProfile,omitempty"`
+	PackID                     string   `json:"packId,omitempty"`
+	ProtectedVerificationGlobs []string `json:"protectedVerificationGlobs,omitempty"`
+	HoldoutVerificationDir     *string  `json:"holdoutVerificationDir,omitempty"`
+	HoldoutVerificationCmd     *string  `json:"holdoutVerificationCmd,omitempty"`
+	MaxFilesPerNode            *int     `json:"maxFilesPerNode,omitempty"`
+	MaxDiffLines               *int     `json:"maxDiffLines,omitempty"`
+	SliceEnforcement           string   `json:"sliceEnforcement,omitempty"`
+	IgnoreGlobs                []string `json:"ignoreGlobs,omitempty"`
+	AutoPairSidecarExts        []string `json:"autoPairSidecarExts,omitempty"`
+	ActiveProcessNames         []string `json:"activeProcessNames,omitempty"`
+	MaxRedteamRounds           *int     `json:"maxRedteamRounds,omitempty"`
+	MaxRepairIterations        *int     `json:"maxRepairIterations,omitempty"`
 }
 
 // ListHarnessStudioGuildsQuery filters GET /api/v1/harness/guilds.
@@ -6314,6 +6322,9 @@ type HarnessProductionDAGSnapshotDTO struct {
 type RunHarnessStudioDAGRequest struct {
 	Brief             string           `json:"brief,omitempty"`
 	RootSessionID     domain.SessionID `json:"rootSessionId,omitempty"`
+	PackID            string           `json:"packId,omitempty"`
+	Preset            string           `json:"preset,omitempty"`
+	RunMode           string           `json:"runMode,omitempty"`
 	QuarantineOnStuck *bool            `json:"quarantineOnStuck,omitempty"`
 	MaxParallel       int              `json:"maxParallel,omitempty"`
 	LintCmd           string           `json:"lintCmd,omitempty"`
@@ -6360,6 +6371,7 @@ type RegisterHarnessEvidenceRequest struct {
 	ACID             string         `json:"acId,omitempty"`
 	GuildID          string         `json:"guildId,omitempty"`
 	Kind             string         `json:"kind"`
+	Producer         string         `json:"producer,omitempty" description:"Server-derived only; supplying a privileged producer (e.g. harness_runner or mismatched independent_qa) is rejected with 403."`
 	FilePath         string         `json:"filePath"`
 	SHA256           string         `json:"sha256,omitempty"`
 	MimeType         string         `json:"mimeType,omitempty"`

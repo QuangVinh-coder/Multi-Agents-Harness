@@ -10,6 +10,7 @@ import {
 	type HarnessEvidenceArtifact,
 	type HarnessReviewRound,
 } from "../lib/harness-grant-api";
+import { EvidenceProducerBadge } from "./HarnessStudioSharedBadges";
 import { Button } from "./ui/button";
 
 export function formatRevision(revision?: string): string {
@@ -112,6 +113,9 @@ function EvidenceArtifactCard({
 		Boolean(artifact.verifiedRevision?.trim()) &&
 		currentRevision!.trim() !== artifact.verifiedRevision.trim();
 
+	const isExecutorOnlyProducer =
+		!artifact.producer || artifact.producer.trim().toLowerCase() === "executor";
+
 	return (
 		<li
 			className="space-y-1.5 rounded border border-border bg-background/70 p-2 text-[11px]"
@@ -124,7 +128,11 @@ function EvidenceArtifactCard({
 						{evidenceKindLabel(artifact.kind)}
 					</span>
 				</span>
-				<div className="flex items-center gap-1">
+				<div className="flex flex-wrap items-center gap-1">
+					<EvidenceProducerBadge
+						producer={artifact.producer}
+						testId={`evidence-producer-${artifact.id}`}
+					/>
 					{phaseBadge ? (
 						<span
 							className="rounded border border-amber-500/35 bg-amber-500/10 px-1 py-0.5 font-mono text-[10px] font-medium text-amber-900 dark:text-amber-200"
@@ -215,6 +223,16 @@ function EvidenceArtifactCard({
 					rev:{formatRevision(artifact.verifiedRevision)}
 				</span>
 			</div>
+
+			{isExecutorOnlyProducer ? (
+				<p
+					className="text-[10px] text-amber-950 dark:text-amber-200"
+					data-testid={`evidence-trust-hint-${artifact.id}`}
+				>
+					Tự khai báo bởi Executor (chỉ chấp nhận ở Lớp 1). Cổng Lớp 2 yêu cầu bằng chứng do Runner
+					Verified hoặc Independent QA tạo.
+				</p>
+			) : null}
 
 			{metricPills.length > 0 ? (
 				<div

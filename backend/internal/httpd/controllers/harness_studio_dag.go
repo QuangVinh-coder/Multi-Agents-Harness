@@ -16,6 +16,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -78,9 +79,20 @@ func (c *HarnessStudioController) upsertProjectDAG(w http.ResponseWriter, r *htt
 			batchID = "studio-batch-" + uuid.NewString()[:8]
 		}
 	}
+	var activePack *packs.DomainPack
+	if pol, pErr := c.Store.GetHarnessProjectPolicy(r.Context(), pid); pErr == nil {
+		projRoot := c.resolveEvidenceProjectPath(r.Context(), pid)
+		if p, ok := harnessloop.ResolveActiveDomainPack(projRoot, pol, pol.PackID); ok {
+			pCopy := p
+			activePack = &pCopy
+		}
+	}
 	inputs := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(in.Nodes))
 	for idx, n := range in.Nodes {
-		canonicalGuild, _, ok := harnessloop.ResolveCanonicalStudioGuildID(n.GuildID)
+		canonicalGuild, _, ok := harnessloop.ResolveGuildIDForPack(activePack, n.GuildID)
+		if !ok {
+			canonicalGuild, _, ok = harnessloop.ResolveCanonicalStudioGuildID(n.GuildID)
+		}
 		if !ok {
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_UNKNOWN_STUDIO_GUILD",
 				fmt.Sprintf("%s: %q", harnessloop.ErrUnknownStudioGuild.Error(), n.GuildID), nil)
@@ -212,6 +224,9 @@ func (c *HarnessStudioController) runProjectDAG(w http.ResponseWriter, r *http.R
 		BatchID:           batchParam,
 		Brief:             strings.TrimSpace(in.Brief),
 		RootSessionID:     in.RootSessionID,
+		PackID:            strings.TrimSpace(in.PackID),
+		Preset:            strings.ToLower(strings.TrimSpace(in.Preset)),
+		RunMode:           strings.ToLower(strings.TrimSpace(in.RunMode)),
 		QuarantineOnStuck: in.QuarantineOnStuck,
 		MaxParallel:       in.MaxParallel,
 		LintCmd:           strings.TrimSpace(in.LintCmd),

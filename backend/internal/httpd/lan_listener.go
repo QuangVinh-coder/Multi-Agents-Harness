@@ -134,6 +134,9 @@ func isLANControlBlockedRequest(method, path string) bool {
 				"/harness-policy",
 				"/harness-guilds",
 				"/harness-dag",
+				"/harness-runs",
+				"/harness-packs",
+				"/harness-full-auto",
 				"/harness-contracts",
 				"/harness-evidence",
 				"/harness-leases",
@@ -146,6 +149,7 @@ func isLANControlBlockedRequest(method, path string) bool {
 		}
 		if rest, ok := strings.CutPrefix(trimmed, "/api/v1/sessions/"); ok {
 			if strings.HasSuffix(rest, "/harness-review/run") ||
+				strings.HasSuffix(rest, "/harness-review/report-blocked") ||
 				strings.HasSuffix(rest, "/harness-evidence") || strings.Contains(rest, "/harness-evidence/") {
 				return true
 			}

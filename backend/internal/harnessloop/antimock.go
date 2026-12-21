@@ -24,6 +24,7 @@ const (
 	AntimockCodeZeroTestsExecuted        = "ANTIMOCK_ZERO_TESTS_EXECUTED"
 	AntimockCodeMissingMandatoryEvidence = "ANTIMOCK_MISSING_EVIDENCE"
 	AntimockCodeCorruptEvidence          = "ANTIMOCK_EVIDENCE_HASH_MISMATCH"
+	AntimockCodeUntrustedProducer        = "ANTIMOCK_UNTRUSTED_EVIDENCE_PRODUCER"
 )
 
 // QualityContractAC describes one Acceptance Criterion from a locked Phase 2 QualityContract.
@@ -44,6 +45,7 @@ type EvidenceArtifactInput struct {
 	ACID             string `json:"acId,omitempty"`
 	GuildID          string `json:"guildId,omitempty"`
 	Kind             string `json:"kind"`
+	Producer         string `json:"producer,omitempty"`
 	FilePath         string `json:"filePath"`
 	SHA256           string `json:"sha256"`
 	MimeType         string `json:"mimeType,omitempty"`
@@ -64,21 +66,23 @@ type AntimockViolation struct {
 
 // AntimockInput configures RunAntimockGate for a single worktree revision.
 type AntimockInput struct {
-	WorktreePath            string
-	BaseRevision            string
-	TargetTreeSHA           string
-	CurrentRevision         string
-	AllowedScope            string
-	IgnoreGlobs             []string
-	AutoPairSidecarExts     []string
-	GuildID                 string
-	AcceptanceCriteria      []QualityContractAC
-	RequiredEvidenceKinds   []string
-	EvidenceArtifacts       []EvidenceArtifactInput
-	TestReportPaths         []string
-	CustomForbiddenPatterns []string
-	AllowTestDeletion       bool
-	EnforceArtifactRevision bool
+	WorktreePath                 string
+	BaseRevision                 string
+	TargetTreeSHA                string
+	CurrentRevision              string
+	AllowedScope                 string
+	IgnoreGlobs                  []string
+	AutoPairSidecarExts          []string
+	GuildID                      string
+	AcceptanceCriteria           []QualityContractAC
+	RequiredEvidenceKinds        []string
+	EvidenceArtifacts            []EvidenceArtifactInput
+	TestReportPaths              []string
+	CustomForbiddenPatterns      []string
+	AllowTestDeletion            bool
+	EnforceArtifactRevision      bool
+	EnforceTrustedProducerLayer2 bool
+	TrustedProducerEvidenceKinds map[string]bool
 }
 
 // AntimockResult reports whether the revision passed all machine gates before entering QA_VERIFIER.
@@ -122,6 +126,7 @@ func EvidenceArtifactInputsFromStore(artifacts []store.HarnessEvidenceArtifact) 
 			ACID:             a.ACID,
 			GuildID:          a.GuildID,
 			Kind:             a.Kind,
+			Producer:         a.Producer,
 			FilePath:         a.FilePath,
 			SHA256:           a.SHA256,
 			MimeType:         a.MimeType,

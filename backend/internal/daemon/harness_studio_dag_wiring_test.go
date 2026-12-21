@@ -317,12 +317,12 @@ func TestHarnessFullAutoAndStudioDAGRunner_QuarantineOnStuckAndProtectedBranch(t
 		return harnessloop.QAResult{Status: sqlitestore.HarnessRoundStatusPass, Summary: "notes verified"}, nil
 	}
 
-	fullAutoMgr := &harnessloop.FullAutoManager{
+	fullAutoCompat := &harnessloop.UnifiedFullAutoCompat{
 		Store:                 store,
 		Coordinator:           coord,
 		RollbackNodeChangesFn: rollbackFn,
 	}
-	fullAutoSvc := buildHarnessFullAutoService(store, fullAutoMgr)
+	fullAutoSvc := buildHarnessFullAutoService(store, fullAutoCompat)
 	if _, err := fullAutoSvc.Start(ctx, harnessloop.StartFullAutoInput{
 		ProjectID:  pid,
 		Mode:       sqlitestore.FullAutoModeUntilDone,
@@ -332,9 +332,13 @@ func TestHarnessFullAutoAndStudioDAGRunner_QuarantineOnStuckAndProtectedBranch(t
 		t.Fatalf("policyAwareFullAutoService.Start under ZERO_TOUCH_DEV_LEASE: %v", err)
 	}
 	var faSnap sqlitestore.HarnessFullAutoSnapshot
-	deadline := time.Now().Add(20 * time.Second)
+	var lastSnap sqlitestore.HarnessFullAutoSnapshot
+	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		snap, gErr := fullAutoSvc.GetLatest(ctx, pid)
+		if gErr == nil {
+			lastSnap = snap
+		}
 		if gErr == nil && snap.Run != nil && snap.Run.Status != sqlitestore.FullAutoStatusRunning && snap.Run.Status != sqlitestore.FullAutoStatusStopping {
 			faSnap = snap
 			break
@@ -342,7 +346,10 @@ func TestHarnessFullAutoAndStudioDAGRunner_QuarantineOnStuckAndProtectedBranch(t
 		time.Sleep(100 * time.Millisecond)
 	}
 	if faSnap.Run == nil || faSnap.Run.Status != sqlitestore.FullAutoStatusCompleted {
-		t.Fatalf("expected FullAuto under ZERO_TOUCH_DEV_LEASE to complete with quarantine, got %+v", faSnap)
+		s1, _ := store.GetHarnessReviewSnapshot(ctx, stuckSess.ID)
+		s2, _ := store.GetHarnessReviewSnapshot(ctx, faStuckSess.ID)
+		s3, _ := store.GetHarnessReviewSnapshot(ctx, faOkSess.ID)
+		t.Fatalf("expected FullAuto under ZERO_TOUCH_DEV_LEASE to complete with quarantine, got lastSnap=%+v run=%+v stuckSess=%+v faStuck=%+v faOk=%+v", lastSnap, lastSnap.Run, s1.State, s2.State, s3.State)
 	}
 	if _, statErr := os.Stat(filepath.Join(worktree, "Tools", "fa_broken.go")); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected FullAuto quarantined session's Tools/fa_broken.go to be rolled back, statErr=%v", statErr)

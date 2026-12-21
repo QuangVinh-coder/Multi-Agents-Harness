@@ -76,9 +76,10 @@ type StudioDAGBatchRunner struct {
 	Orchestrator *StudioDAGOrchestrator
 	NowFn        func() time.Time
 
-	mu   sync.Mutex
-	runs map[string]*activeStudioBatchRun
-	wg   sync.WaitGroup
+	mu          sync.Mutex
+	runs        map[string]*activeStudioBatchRun
+	unifiedRuns map[string]*activeUnifiedBatchRun
+	wg          sync.WaitGroup
 }
 
 // NewStudioDAGBatchRunner constructs a thread-safe StudioDAGBatchRunner backed by orch.
@@ -86,6 +87,7 @@ func NewStudioDAGBatchRunner(orch *StudioDAGOrchestrator) *StudioDAGBatchRunner 
 	return &StudioDAGBatchRunner{
 		Orchestrator: orch,
 		runs:         make(map[string]*activeStudioBatchRun),
+		unifiedRuns:  make(map[string]*activeUnifiedBatchRun),
 	}
 }
 

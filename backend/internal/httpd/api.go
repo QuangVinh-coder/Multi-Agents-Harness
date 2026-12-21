@@ -169,6 +169,10 @@ type APIDeps struct {
 	HarnessStudio controllers.HarnessStudioStore
 	// HarnessStudioDAG orchestrates asynchronous 6-Phase Studio Production DAG batch runs.
 	HarnessStudioDAG controllers.HarnessStudioDAGRunner
+	// HarnessUnifiedRuns orchestrates V2 Unified DAG Engine runs (quick | standard | full-studio).
+	HarnessUnifiedRuns controllers.HarnessUnifiedRunService
+	// HarnessPacks provides project metadata and commands for V2 Domain Packs resolution.
+	HarnessPacks controllers.HarnessPacksStore
 	// HarnessReviewerCleanup tears down an active reviewer runtime handle after external submit endpoints complete.
 	HarnessReviewerCleanup func(ctx context.Context, req harnessloop.QARequest) error
 	// HarnessEvents publishes live Harness CDC events over SSE.
@@ -250,11 +254,13 @@ type API struct {
 	sessionSearch   *controllers.SessionSearchController
 	github          *controllers.GitHubController
 	access          *controllers.AccessController
-	harnessGrants   *controllers.HarnessGrantsController
-	harnessReview   *controllers.HarnessReviewController
-	harnessFullAuto *controllers.HarnessFullAutoController
-	harnessStudio   *controllers.HarnessStudioController
-	events          *EventsController
+	harnessGrants      *controllers.HarnessGrantsController
+	harnessReview      *controllers.HarnessReviewController
+	harnessFullAuto    *controllers.HarnessFullAutoController
+	harnessStudio      *controllers.HarnessStudioController
+	harnessPacks       *controllers.HarnessPacksController
+	harnessUnifiedRuns *controllers.HarnessUnifiedRunsController
+	events             *EventsController
 }
 
 // NewAPI constructs the API surface from its dependencies. cfg carries the
@@ -281,6 +287,20 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 	if harnessStudioStore == nil {
 		if studioStore, ok := deps.HarnessReviewStore.(controllers.HarnessStudioStore); ok {
 			harnessStudioStore = studioStore
+		}
+	}
+	harnessPacksStore := deps.HarnessPacks
+	if harnessPacksStore == nil {
+		if ps, ok := deps.HarnessStudio.(controllers.HarnessPacksStore); ok {
+			harnessPacksStore = ps
+		} else if ps, ok := deps.HarnessReviewStore.(controllers.HarnessPacksStore); ok {
+			harnessPacksStore = ps
+		}
+	}
+	harnessUnifiedSvc := deps.HarnessUnifiedRuns
+	if harnessUnifiedSvc == nil {
+		if us, ok := deps.HarnessStudioDAG.(controllers.HarnessUnifiedRunService); ok {
+			harnessUnifiedSvc = us
 		}
 	}
 	return &API{
@@ -354,11 +374,13 @@ func newAPIWithLogger(cfg config.Config, deps APIDeps, log *slog.Logger) *API {
 		prPreview:       &controllers.PRPreviewController{Svc: deps.PRPreview},
 		sessionSearch:   &controllers.SessionSearchController{Svc: deps.SessionSearch},
 		github:          &controllers.GitHubController{Svc: deps.GitHub, Repos: deps.GitHubRepos},
-		harnessGrants:   &controllers.HarnessGrantsController{Svc: deps.HarnessGrants, Events: harnessEvents, CDCSource: deps.CDC, OnApproved: deps.OnHarnessGrantApproved},
-		harnessReview:   &controllers.HarnessReviewController{Store: deps.HarnessReviewStore, Coordinator: deps.HarnessReview, Events: harnessEvents, CDCSource: deps.CDC},
-		harnessFullAuto: &controllers.HarnessFullAutoController{Service: deps.HarnessFullAuto},
-		harnessStudio:   &controllers.HarnessStudioController{Store: harnessStudioStore, Projects: deps.Projects, DAGRunner: deps.HarnessStudioDAG, CleanupReviewerFn: deps.HarnessReviewerCleanup},
-		events:          &EventsController{Source: deps.CDC, Live: deps.Events},
+		harnessGrants:      &controllers.HarnessGrantsController{Svc: deps.HarnessGrants, Events: harnessEvents, CDCSource: deps.CDC, OnApproved: deps.OnHarnessGrantApproved},
+		harnessReview:      &controllers.HarnessReviewController{Store: deps.HarnessReviewStore, Coordinator: deps.HarnessReview, Events: harnessEvents, CDCSource: deps.CDC},
+		harnessFullAuto:    &controllers.HarnessFullAutoController{Service: deps.HarnessFullAuto},
+		harnessStudio:      &controllers.HarnessStudioController{Store: harnessStudioStore, Projects: deps.Projects, DAGRunner: deps.HarnessStudioDAG, CleanupReviewerFn: deps.HarnessReviewerCleanup, DataDir: cfg.DataDir},
+		harnessPacks:       &controllers.HarnessPacksController{Store: harnessPacksStore, Projects: deps.Projects},
+		harnessUnifiedRuns: &controllers.HarnessUnifiedRunsController{Service: harnessUnifiedSvc, Store: harnessStudioStore},
+		events:             &EventsController{Source: deps.CDC, Live: deps.Events},
 	}
 }
 
@@ -548,6 +570,8 @@ func (a *API) Register(root chi.Router) {
 			a.harnessReview.Register(r)
 			a.harnessFullAuto.Register(r)
 			a.harnessStudio.Register(r)
+			a.harnessPacks.Register(r)
+			a.harnessUnifiedRuns.Register(r)
 			// Sibling REST controllers plug in here.
 		})
 		// Long-lived streams intentionally bypass the REST timeout middleware.

@@ -115,6 +115,7 @@ func buildHarnessSpecQAFn(
 			return harnessloop.SpecQAOutput{}, fmt.Errorf("persist SPEC_QA review record: %w", recErr)
 		}
 
+		packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, workspacePath, "", "")
 		spec := reviewcore.LaunchSpec{
 			RunID:           runID,
 			BatchID:         cmp.Or(inv.BatchID, runID),
@@ -127,6 +128,7 @@ func buildHarnessSpecQAFn(
 			WorkspacePath:   workspacePath,
 			TargetSHA:       baseRev,
 			ReviewerRole:    reviewcore.ReviewerRoleSpecQA,
+			PackContext:     packCtx,
 			ProjectEnv:      buildReviewerGitAndTokenEnv(tokSecret),
 			HarnessSpecQA: &reviewcore.HarnessSpecQASpec{
 				SessionID:           inv.RootSessionID,
@@ -137,6 +139,7 @@ func buildHarnessSpecQAFn(
 				TaskTitle:           "Phase 2 Shift-Left Quality Contract",
 				TaskPrompt:          inv.Brief,
 				ExperienceMemories:  expMems,
+				PackContext:         packCtx,
 				DaemonURL:           daemonURL,
 				AccessToken:         tokSecret,
 			},
@@ -424,6 +427,7 @@ func buildHarnessRedTeamHackerFn(
 			return harnessloop.RedTeamTurnOutput{}, fmt.Errorf("persist RED_TEAM review record: %w", recErr)
 		}
 
+		packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, projectWorkspaceRoot, sqlitestore.HarnessGuildQAPerfRedTeam, "")
 		// Strictly isolated LaunchSpec: WorkingDir is inv.SandboxDir (SurfaceManifest.json ONLY);
 		// QualityContract, DiffFiles, and EvidenceArtifacts are explicitly nil!
 		spec := reviewcore.LaunchSpec{
@@ -439,6 +443,7 @@ func buildHarnessRedTeamHackerFn(
 			TargetSHA:       inv.TargetRevision,
 			ReviewerRole:    reviewcore.ReviewerRoleRedTeam,
 			SurfaceManifest: surfaceSpec,
+			PackContext:     packCtx,
 			ProjectEnv:      buildReviewerGitAndTokenEnv(tokSecret),
 			HarnessRedTeam: &reviewcore.HarnessRedTeamSpec{
 				SessionID:           inv.SessionID,
@@ -449,6 +454,7 @@ func buildHarnessRedTeamHackerFn(
 				VerificationProfile: pol.VerificationProfile,
 				ExpectedRevision:    inv.TargetRevision,
 				SurfaceManifest:     surfaceSpec,
+				PackContext:         packCtx,
 				DaemonURL:           daemonURL,
 				AccessToken:         tokSecret,
 			},
