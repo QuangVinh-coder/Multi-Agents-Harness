@@ -5,11 +5,15 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/mcpserver"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/connectors"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
@@ -91,5 +95,47 @@ func TestASessionReadThatFailsDoesNotCloseTheSessionForItsConnectors(t *testing.
 	wireConnectors(gone, fakeConnectorStore{}, &fakeConnectorSessions{})
 	if _, err := gone.Propose(ctx, ask); err == nil {
 		t.Fatal("a session that does not exist was accepted")
+	}
+}
+
+func TestWrapConnectorMCPServersForReviewerWrapsStdioLaunchURL(t *testing.T) {
+	dir := t.TempDir()
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	aoPath := filepath.Join(dir, "ao"+ext)
+	mcpPath := filepath.Join(dir, "ao-mcp"+ext)
+	if err := os.WriteFile(aoPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mcpPath, []byte("bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got := wrapConnectorMCPServersForReviewer(aoPath, []ports.ChatMCPServerConfig{
+		{
+			Name:    "unity-antigravity-v2",
+			Type:    "stdio",
+			URL:     "http://127.0.0.1:3001/mcp/s/rev-1/connectors/unity-antigravity-v2/launch",
+			Headers: map[string]string{"Authorization": "Bearer secret-tok"},
+		},
+		{
+			Name:    "linear",
+			Type:    "http",
+			URL:     "http://127.0.0.1:3001/mcp/s/rev-1/connectors/linear",
+			Headers: map[string]string{"Authorization": "Bearer secret-tok"},
+		},
+	})
+	if len(got) != 2 {
+		t.Fatalf("len(got) = %d, want 2", len(got))
+	}
+	if got[0].Command != mcpPath || got[0].URL != "" ||
+		got[0].Env[mcpserver.EnvLaunchURL] != "http://127.0.0.1:3001/mcp/s/rev-1/connectors/unity-antigravity-v2/launch" ||
+		got[0].Env[mcpserver.EnvRelayAuthorization] != "Bearer secret-tok" {
+		t.Fatalf("wrapped stdio connector = %+v", got[0])
+	}
+	if got[1].Relay == nil || got[1].Relay.Command != mcpPath ||
+		got[1].Relay.Env[mcpserver.EnvRelayURL] != "http://127.0.0.1:3001/mcp/s/rev-1/connectors/linear" {
+		t.Fatalf("wrapped http connector = %+v", got[1])
 	}
 }

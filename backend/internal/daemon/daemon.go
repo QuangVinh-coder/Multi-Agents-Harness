@@ -1325,7 +1325,8 @@ func Run(buildVersion string) (retErr error) {
 				return connectors.NativeNames(ctx, cfg.Harness, cfg.WorkspacePath, cfg.Env)
 			},
 		})
-		return claudecodeagent.FilterReviewerMCPServersForRole(string(cfg.ReviewerRole), raw)
+		filtered := claudecodeagent.FilterReviewerMCPServersForRole(string(cfg.ReviewerRole), raw)
+		return wrapConnectorMCPServersForReviewer("", filtered)
 	}
 	harnessReviewerLauncher := reviewcore.NewLauncher(reviewers, runtimeAdapter, cfg.DataDir,
 		reviewcore.WithRunFilePath(cfg.RunFilePath),

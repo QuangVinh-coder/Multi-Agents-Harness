@@ -184,9 +184,11 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		});
 	};
 
+	const doneNodes = Array.isArray(latestRun?.doneNodes) ? latestRun.doneNodes : [];
+	const quarantinedNodes = Array.isArray(latestRun?.quarantinedNodes) ? latestRun.quarantinedNodes : [];
 	const progressText = latestRun
 		? latestRun.totalNodes > 0
-			? `${latestRun.doneNodes.length}/${latestRun.totalNodes}`
+			? `${doneNodes.length}/${latestRun.totalNodes}`
 			: `Pha ${latestRun.currentPhase}`
 		: null;
 
@@ -223,8 +225,8 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 									{progressText}
 								</span>
 							) : null}
-							{latestRun.quarantinedNodes.length > 0 ? (
-								<StudioQuarantinedBadge count={latestRun.quarantinedNodes.length} testId="harness-unified-quarantined-badge" />
+							{quarantinedNodes.length > 0 ? (
+								<StudioQuarantinedBadge count={quarantinedNodes.length} testId="harness-unified-quarantined-badge" />
 							) : null}
 							{remainingText ? (
 								<span

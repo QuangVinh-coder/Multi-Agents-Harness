@@ -318,10 +318,18 @@ export function RoutingEntryRow({
 						aria-label={`${label} Provider`}
 						placeholder="Chọn provider"
 						value={nonReadOnlySaved ? "" : provider}
-						options={providerOptions}
+						options={
+							provider
+								? [{ value: "", label: "Mặc định (kế thừa)" }, ...providerOptions]
+								: providerOptions
+						}
 						disabled={disabled}
 						onChange={(nextProvider) =>
-							onSave(preserveFallbacks({ provider: nextProvider, model: "", effort: "" }))
+							onSave(
+								nextProvider
+									? preserveFallbacks({ provider: nextProvider, model: "", effort: "" })
+									: { provider: "", model: "", effort: "", fallbacks: [] },
+							)
 						}
 					/>
 					<SettingsOptionMenu

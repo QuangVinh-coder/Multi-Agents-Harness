@@ -253,20 +253,38 @@ function patchMapEntry<T>(qc: QueryClient, key: readonly unknown[], sid: string,
 	});
 }
 
+function mergeUnifiedRunPatch(
+	prev: HarnessUnifiedRun | null | undefined,
+	patch: Partial<HarnessUnifiedRun> & { batchId: string; projectId?: string },
+): HarnessUnifiedRun {
+	const merged = prev ? { ...prev, ...patch } : (patch as HarnessUnifiedRun);
+	return {
+		...merged,
+		doneNodes: Array.isArray(patch.doneNodes) ? patch.doneNodes : (prev?.doneNodes ?? []),
+		quarantinedNodes: Array.isArray(patch.quarantinedNodes)
+			? patch.quarantinedNodes
+			: (prev?.quarantinedNodes ?? []),
+		blockedNodes: Array.isArray(patch.blockedNodes)
+			? patch.blockedNodes
+			: (prev?.blockedNodes ?? []),
+		totalNodes: typeof patch.totalNodes === "number" ? patch.totalNodes : (prev?.totalNodes ?? 0),
+	};
+}
+
 function applyUnifiedRunAndTracePatch(qc: QueryClient, info: HarnessEventInfo) {
 	if (info.unifiedRunPayload) {
 		const patch = info.unifiedRunPayload;
 		const runPid = patch.projectId || info.projectId;
 		if (runPid) {
 			qc.setQueryData<HarnessUnifiedRun | null>(harnessUnifiedRunQueryKey(runPid, patch.batchId), (prev) =>
-				prev ? { ...prev, ...patch } : (patch as HarnessUnifiedRun),
+				mergeUnifiedRunPatch(prev, patch),
 			);
 			qc.setQueryData<HarnessUnifiedRun[]>(harnessUnifiedRunsQueryKey(runPid), (prev) => {
 				if (!prev) return prev;
 				const idx = prev.findIndex((item) => item.batchId === patch.batchId);
-				if (idx === -1) return [patch as HarnessUnifiedRun, ...prev];
+				if (idx === -1) return [mergeUnifiedRunPatch(null, patch), ...prev];
 				const next = prev.slice();
-				next[idx] = { ...next[idx]!, ...patch };
+				next[idx] = mergeUnifiedRunPatch(next[idx], patch);
 				return next;
 			});
 		}

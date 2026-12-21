@@ -2,11 +2,15 @@ package daemon
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/mcpserver"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/connectors"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
@@ -147,4 +151,71 @@ func guildAllowsConnectorKey(allowedServers []string, connectorKey string) bool 
 func normalizeConnectorAlias(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	return strings.ReplaceAll(s, "_", "-")
+}
+
+// wrapConnectorMCPServersForReviewer converts connectorSvc.ForSession descriptors
+// (where stdio connectors carry a daemon launch URL and empty Command) into
+// runnable ao-mcp / `ao mcp` stdio commands or HTTP relays, matching
+// session_manager/session_connectors.go so ACP drivers never fail with
+// "ACP MCP server <name> requires a command".
+func wrapConnectorMCPServersForReviewer(executable string, raw []ports.ChatMCPServerConfig) []ports.ChatMCPServerConfig {
+	if len(raw) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(executable) == "" {
+		if exe, err := os.Executable(); err == nil {
+			executable = exe
+		}
+	}
+	if !filepath.IsAbs(executable) {
+		// Drop stdio connectors with empty Command rather than failing ACP startup.
+		out := make([]ports.ChatMCPServerConfig, 0, len(raw))
+		for _, c := range raw {
+			if strings.EqualFold(strings.TrimSpace(c.Type), "stdio") && strings.TrimSpace(c.Command) == "" {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	command, args := reviewerMCPServerCommand(executable)
+	out := make([]ports.ChatMCPServerConfig, 0, len(raw))
+	for _, connector := range raw {
+		if strings.EqualFold(strings.TrimSpace(connector.Type), "stdio") && strings.TrimSpace(connector.Command) != "" {
+			out = append(out, connector)
+			continue
+		}
+		via := ports.ChatMCPServerConfig{
+			Name:    connector.Name,
+			Type:    "stdio",
+			Command: command,
+			Args:    args,
+			Env: map[string]string{
+				mcpserver.EnvRelayURL:           connector.URL,
+				mcpserver.EnvRelayAuthorization: connector.Headers["Authorization"],
+			},
+		}
+		if strings.EqualFold(strings.TrimSpace(connector.Type), "stdio") {
+			via.Env = map[string]string{
+				mcpserver.EnvLaunchURL:          connector.URL,
+				mcpserver.EnvRelayAuthorization: connector.Headers["Authorization"],
+			}
+			out = append(out, via)
+		} else {
+			connector.Relay = &via
+			out = append(out, connector)
+		}
+	}
+	return out
+}
+
+func reviewerMCPServerCommand(executable string) (string, []string) {
+	name := filepath.Base(executable)
+	if name == "ao" || name == "ao.exe" {
+		helper := filepath.Join(filepath.Dir(executable), "ao-mcp"+filepath.Ext(name))
+		if info, err := os.Stat(helper); err == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0o111 != 0) {
+			return helper, nil
+		}
+	}
+	return executable, []string{"mcp"}
 }
