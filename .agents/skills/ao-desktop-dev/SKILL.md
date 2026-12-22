@@ -108,7 +108,7 @@ If several AO windows exist, identify the newest Electron main process belonging
 osascript -e 'tell application "System Events" to set frontmost of first process whose unix id is <verified-pid> to true'
 ```
 
-Do not claim real data from appearance alone. Verify the selected data directory and successful API responses. Do not claim visual success from compilation alone; interact with the requested flow in Electron and capture screenshots + live daemon/SSE logs. If screen capture or live visual verification is unavailable, return **`BLOCKED_WITH_EVIDENCE`** (never report `PASS`) and ask the user only for the missing screenshot.
+Do not claim real data from appearance alone. Verify the selected data directory and successful API responses. Do not claim visual success from compilation alone; interact with the requested flow in Electron, capture BOTH GREEN valid flows and RED Negative Proof rejections (screenshots + live daemon/SSE logs), and require BOTH Verifier and Coordinator to visually inspect every screenshot (`read_file`) and live log before concluding `PASS` (file existence/`sha256` alone = `BLOCKED`). If screen capture or live visual verification is unavailable, return **`BLOCKED_WITH_EVIDENCE`** (never report `PASS`) and ask the user only for the missing screenshot.
 
 ## Reload changes correctly
 
@@ -174,5 +174,5 @@ Report:
 - isolated or real-data mode and the non-sensitive data/run-file paths;
 - renderer and daemon addresses actually reported;
 - whether Electron was restarted for main/preload changes;
-- user flows exercised in the native window;
+- user flows exercised in the native window (with an Owner visual report embedding GREEN valid flows and RED Negative Proof screenshots, scenario table, and live HTTP/daemon log excerpts);
 - any remaining stale process, port, or visual-verification limitation.

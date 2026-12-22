@@ -24,7 +24,8 @@ description: Step-by-step Orchestrator playbook for V2 Unified DAG, Domain Packs
    - Spawn workers via `ao spawn` / `session_spawn` with explicit `guildId` and `scope` (and `readOnly` for `SPEC_QA`/`QA_VERIFIER`/`RED_TEAM`/`CTO`/Audit); omit `--agent`/`--model` by default so Role Routing + `fallbacks[]` apply.
    - Immediately `kill` each worker after `[done]` is verified on disk/board; always `add` a fresh subagent for each new task or audit pass.
    - Run verification via `harness_review_run` and track `harness_batch_traces`; recover failed nodes using **Replay** from the exact failing node/phase.
-5. **Phases 4–6 — Integrated UAT, Red-Team & Handoff:**
-   - Run Phase 4 `INTEGRATED_UAT` (mandatory Gate G10 on the exact required runtime surface) and Phase 5 `BLACKBOX_REDTEAM` (isolated `SurfaceManifest.json`-only temp dir; route only reproducible PoCs to the owning `guild_id`).
-   - Execute Phase 6 merge in an isolated integration worktree (`0` edits to Owner's primary repo) and distill defects into `ExperienceMemory`.
-   - Run [agent-review-scorecard](../agent-review-scorecard/SKILL.md) (`G1–G10`), update `progress.md`, close all temporary processes, and stop before `git commit`/`git push` awaiting Owner approval.
+5. **Phases 4–6 — Integration Tree, Visual UAT, Red-Team & Handoff:**
+   - Assemble completed Phase 3 changes into the isolated integration tree (`0` edits to Owner's primary repo; daemon alignment at `2A.4`) **BEFORE** Phase 4 `INTEGRATED_UAT` (mandatory Gate G10 on the exact required runtime surface) and Phase 5 `BLACKBOX_REDTEAM` (isolated `SurfaceManifest.json`-only temp dir; route only reproducible PoCs to the owning `guild_id`).
+   - Phase 6 preserves the verified integrated build for Owner preview/approval and distills defects into `ExperienceMemory`.
+   - Visually inspect every Verifier screenshot (`read_file`) and live log before accepting `PASS` (existence/`sha256` alone = `BLOCKED`), ensure BOTH GREEN valid flows and RED Negative Proofs were captured, and deliver an Owner visual report embedding screenshots, scenario table, and live HTTP/log excerpts.
+   - Run [agent-review-scorecard](../agent-review-scorecard/SKILL.md) (`G1–G10`), update `progress.md`, terminate **only run-owned child processes** (matching PID + start time, leaving Owner-opened apps untouched), never apply artificial mid-turn token/% cutoffs to a progressing green node, and stop before `git commit`/`git push` awaiting Owner approval (zero AI `git commit`/`git push`/global `git reset`).
