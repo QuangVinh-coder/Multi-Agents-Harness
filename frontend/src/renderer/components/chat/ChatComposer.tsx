@@ -277,6 +277,10 @@ export interface ChatComposerSubmitOverride {
 	error?: string | null;
 	attachmentsIgnoredNotice?: string;
 	onSubmit: (text: string) => Promise<{ clearDraft?: boolean } | void>;
+	onStop?: () => void;
+	stopping?: boolean;
+	stopLabel?: string;
+	stoppingLabel?: string;
 }
 
 /** A retained server-owned attachment; image bytes stay in durable storage. */
@@ -971,6 +975,8 @@ export const ChatComposer = memo(function ChatComposer({
 	}, [attachmentScopeKey, onUpdateAttachmentLeases]);
 	const overrideActive = Boolean(submitOverride && !editingQueuedTurnId);
 	const overridePending = Boolean(overrideActive && (submitting || submitOverride?.pending));
+	const overrideCanStop = Boolean(overrideActive && submitOverride?.onStop);
+	const overrideStopLabel = submitOverride?.stopping ? (submitOverride.stoppingLabel ?? "Đang dừng…") : (submitOverride?.stopLabel ?? "Dừng");
 	const canAttach = (Boolean(onStageAttachments) || Boolean(holdAttachments)) && !queuedEditRecovery && !overrideActive;
 	useEffect(() => {
 		if (!holdAttachments || !onHeldAttachmentsChange) return;
@@ -3393,19 +3399,21 @@ export const ChatComposer = memo(function ChatComposer({
 							<TooltipTrigger asChild>
 								<span className="inline-flex">
 									<Button
-										type={canStopTurn || canContinueTurn ? "button" : "submit"}
+										type={overrideCanStop || canStopTurn || canContinueTurn ? "button" : "submit"}
 										variant="primary"
 										size="icon-sm"
 										shape="pill"
 										aria-busy={overrideActive ? (overridePending ? "true" : undefined) : (!starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? "true" : undefined)}
-										disabled={canStopTurn ? Boolean(stopping) : canContinueTurn ? continuing : !sendActionEnabled}
-										onClick={canStopTurn ? onInterrupt : canContinueTurn ? continueTurn : undefined}
-										aria-label={canStopTurn ? (stopping ? "Stopping turn" : "Stop turn") : canContinueTurn ? "Continue turn" : sendActionLabel}
+										disabled={overrideCanStop ? Boolean(submitOverride?.stopping) : canStopTurn ? Boolean(stopping) : canContinueTurn ? continuing : !sendActionEnabled}
+										onClick={overrideCanStop ? submitOverride?.onStop : canStopTurn ? onInterrupt : canContinueTurn ? continueTurn : undefined}
+										aria-label={overrideCanStop ? overrideStopLabel : canStopTurn ? (stopping ? "Stopping turn" : "Stop turn") : canContinueTurn ? "Continue turn" : sendActionLabel}
 										data-testid={overrideActive ? "orchestrator-unified-submit-btn" : undefined}
 										data-telemetry-id={canStopTurn ? "composer.stop" : "composer.send"}
 									>
 										{overrideActive ? (
-											overridePending ? (
+											overrideCanStop ? (
+												submitOverride?.stopping ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <Square aria-hidden="true" className="size-2.5 fill-current" />
+											) : overridePending ? (
 												<Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
 											) : (
 												<Play aria-hidden="true" className="size-3 translate-x-px fill-current" />
@@ -3426,7 +3434,7 @@ export const ChatComposer = memo(function ChatComposer({
 									</Button>
 								</span>
 							</TooltipTrigger>
-							<TooltipContent side="bottom">{overrideActive ? (submitOverride?.disabled ? "Đang có lượt Unified Run hoạt động" : sendHint) : canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
+							<TooltipContent side="bottom">{overrideActive ? (overrideCanStop ? overrideStopLabel : submitOverride?.disabled ? "Đang có lượt Unified Run hoạt động" : sendHint) : canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
 						</Tooltip>
 					</div>
 				</div>

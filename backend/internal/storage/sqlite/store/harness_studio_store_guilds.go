@@ -62,7 +62,7 @@ func CanonicalHarnessStudioGuilds() []HarnessStudioGuild {
 			GuildID:               HarnessGuildDesignEconomy,
 			DepartmentNo:          1,
 			DisplayName:           "01 - Game Design & Economy",
-			AllowedWriteGlobs:     []string{"Assets/Data/Design/**", "Assets/Data/Economy/**", "Assets/ScriptableObjects/Design/**", "docs/design/**", "Contracts/Economy/**"},
+			AllowedWriteGlobs:     []string{"Assets/Data/Design/**", "Assets/Data/Economy/**", "Assets/ScriptableObjects/Design/**", "docs/design/**"},
 			AllowedMCPServers:     []string{"ao"},
 			RequiredEvidenceKinds: []string{},
 			DefaultMutexKeys:      []string{},
@@ -132,7 +132,7 @@ func CanonicalHarnessStudioGuilds() []HarnessStudioGuild {
 			GuildID:               HarnessGuildAudio,
 			DepartmentNo:          6,
 			DisplayName:           "06 - Audio, SFX & Combat Sync",
-			AllowedWriteGlobs:     []string{"Assets/Audio/**", "Assets/Data/Audio/**", "Assets/Scripts/Audio/**", "Tools/Verification/audio_*"},
+			AllowedWriteGlobs:     []string{"Assets/Audio/**", "Assets/Data/Audio/**", "Assets/Scripts/Audio/**"},
 			AllowedMCPServers:     []string{"ao", "unity-antigravity-v2"},
 			RequiredEvidenceKinds: []string{HarnessEvidenceAudioSyncReport},
 			DefaultMutexKeys:      []string{},
@@ -160,7 +160,7 @@ func CanonicalHarnessStudioGuilds() []HarnessStudioGuild {
 			GuildID:               HarnessGuildNetcodeBackend,
 			DepartmentNo:          8,
 			DisplayName:           "08 - Netcode, Persistence & Backend",
-			AllowedWriteGlobs:     []string{"Assets/Scripts/Netcode/**", "Assets/Scripts/Persistence/**", "Backend/**", "Server/**", "backend/**", "Assets/Tests/Netcode/**"},
+			AllowedWriteGlobs:     []string{"Assets/Scripts/Networking/**", "Assets/Scripts/Persistence/**", "Backend/**", "Server/**", "backend/**", "Assets/Tests/Netcode/**"},
 			AllowedMCPServers:     []string{"ao", "unity-antigravity-v2"},
 			RequiredEvidenceKinds: []string{HarnessEvidenceACIDRaceReport},
 			DefaultMutexKeys:      []string{},
@@ -216,7 +216,7 @@ func CanonicalHarnessStudioGuilds() []HarnessStudioGuild {
 			GuildID:               HarnessGuildHarnessMeta,
 			DepartmentNo:          12,
 			DisplayName:           "12 - Harness Architecture & Experience Distillation",
-			AllowedWriteGlobs:     []string{".harness/**", ".agents/**", "docs/owner_review/**", "Contracts/**"},
+			AllowedWriteGlobs:     []string{".harness/**", ".agents/**", "docs/owner_review/**"},
 			AllowedMCPServers:     []string{"ao"},
 			RequiredEvidenceKinds: []string{},
 			DefaultMutexKeys:      []string{},
@@ -240,6 +240,13 @@ func CanonicalHarnessStudioGuildByID(guildID string) (HarnessStudioGuild, bool) 
 
 // SeedDefaultHarnessStudioGuilds ensures all 12 canonical APP-scope guilds exist in harness_studio_guilds without overwriting user overrides.
 func (s *Store) SeedDefaultHarnessStudioGuilds(ctx context.Context) error {
+	// Match the exact JSON seeded by migration 20261218140217516, including order and case.
+	legacyGlobs := map[string]string{
+		HarnessGuildDesignEconomy:  `["Assets/Data/Design/**","Assets/Data/Economy/**","Assets/ScriptableObjects/Design/**","docs/design/**","Contracts/Economy/**"]`,
+		HarnessGuildAudio:          `["Assets/Audio/**","Assets/Data/Audio/**","Assets/Scripts/Audio/**","Tools/Verification/audio_*"]`,
+		HarnessGuildNetcodeBackend: `["Assets/Scripts/Netcode/**","Assets/Scripts/Persistence/**","Backend/**","Server/**","backend/**","Assets/Tests/Netcode/**"]`,
+		HarnessGuildHarnessMeta:    `[".harness/**",".agents/**","docs/owner_review/**","Contracts/**"]`,
+	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -268,6 +275,27 @@ func (s *Store) SeedDefaultHarnessStudioGuilds(ctx context.Context) error {
 			string(wBytes), string(mBytes), string(eBytes), string(kBytes), string(aBytes),
 			g.Provider, g.Model, g.Effort, string(fBytes), now); err != nil {
 			return errors.Errorf("seed studio guild %s: %w", g.GuildID, err)
+		}
+		legacy, ok := legacyGlobs[g.GuildID]
+		if !ok {
+			continue
+		}
+		updated, err := scanStudioGuild(tx.QueryRowContext(ctx, `
+			UPDATE harness_studio_guilds SET allowed_write_globs_json = ?
+			WHERE scope_type = 'APP' AND scope_id = ? AND guild_id = ? AND allowed_write_globs_json = ?
+			RETURNING `+harnessStudioGuildColumns, string(wBytes), HarnessAppScopeDefaultID, g.GuildID, legacy))
+		if stderrors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return errors.Errorf("upgrade legacy studio guild %s: %w", g.GuildID, err)
+		}
+		payload := map[string]any{
+			"kind": "harness_studio_guild_updated", "scopeType": updated.ScopeType,
+			"scopeId": updated.ScopeID, "guildId": updated.GuildID, "guild": updated,
+		}
+		if _, err := insertProjectHarnessChangeLogTx(ctx, tx, updated.ScopeID, ChangeLogEventHarnessDAGUpdated, payload, now); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()

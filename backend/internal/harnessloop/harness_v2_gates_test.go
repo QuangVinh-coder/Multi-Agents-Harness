@@ -494,3 +494,102 @@ guilds:
 	require.Equal(t, store.HarnessGuildGameplayUI, uGID)
 	require.Equal(t, 7, uDept)
 }
+
+func TestWriteGuard_CoordinatorWiresPackAntiPriorLintersBeforeQA(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Coordinator with unity-3d-studio pack blocks Assets/Scripts/Netcode/ and PowerShell '&&' before QA runs!
+	dir := initV2TestRepo(t, "dev", map[string]string{
+		"Assets/Scripts/Networking/Existing.cs": "public class Existing {}\n",
+		"ProjectSettings/ProjectVersion.txt":    "6000.0\n",
+	})
+	pid := domain.ProjectID("proj-writeguard-coord")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{ID: string(pid), Path: dir, RegisteredAt: now}))
+	require.NoError(t, st.SetProjectHarnessCommands(ctx, pid, "echo lint", "echo test"))
+	pol, err := st.UpsertHarnessProjectPolicy(ctx, store.UpsertHarnessProjectPolicyInput{
+		ProjectID: pid, PackID: packs.PackIDUnity3DStudio, VerificationProfile: store.HarnessVerificationProfileUnity3DStudio,
+	})
+	require.NoError(t, err)
+
+	baseRev, _, err := ComputeWorktreeRevisionWithOptions(ctx, dir, pol.IgnoreGlobs)
+	require.NoError(t, err)
+	sess := createV2SessionWithGrant(t, st, pid, "WriteGuard Unity", "dev", dir, "Assets/Scripts/**, scripts/**", baseRev, false)
+
+	var qaCalled atomic.Bool
+	coord := &Coordinator{
+		Store: st,
+		RunLintFn: func(_ context.Context, _, _, _ string, _ time.Duration, _ func(int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(_ context.Context, _ QARequest) (QAResult, error) {
+			qaCalled.Store(true)
+			return QAResult{Status: store.HarnessRoundStatusPass}, nil
+		},
+	}
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID: sess.ID, PackID: packs.PackIDUnity3DStudio, WorktreePath: dir, RequireInitialExec: true,
+		ExecutorProvider: "codex", ExecutorModel: "gpt-6.2-sol",
+		ReviewerProvider: "agy", ReviewerModel: "gemini-4-carbon-high",
+		InitialExecFn: func(_ context.Context, req InitialExecRequest) error {
+			badNet := filepath.Join(req.WorktreePath, "Assets", "Scripts", "Netcode", "Hallucinated.cs")
+			require.NoError(t, os.MkdirAll(filepath.Dir(badNet), 0o755))
+			return os.WriteFile(badNet, []byte("public class Hallucinated {}\n"), 0o644)
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, qaCalled.Load(), "pack anti-prior linter MUST block before QA")
+	require.NotEqual(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
+	require.NotEmpty(t, snap.Rounds)
+	require.Contains(t, snap.Rounds[len(snap.Rounds)-1].Summary, HardBlockCodeAntiPriorLinter)
+
+	// StudioDAGOrchestrator Path B with go-daemon pack blocks PowerShell '&&' via activePack.Verification.AntiPriorLinters.
+	goDir := initV2TestRepo(t, "dev", map[string]string{
+		"go.mod": "module example.com/wg\ngo 1.24\n",
+	})
+	goPID := domain.ProjectID("proj-writeguard-dag")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{ID: string(goPID), Path: goDir, RegisteredAt: now}))
+	goPol, err := st.UpsertHarnessProjectPolicy(ctx, store.UpsertHarnessProjectPolicyInput{
+		ProjectID: goPID, PackID: packs.PackIDGoDaemon, MaxRepairIterations: 1,
+	})
+	require.NoError(t, err)
+	qc, err := st.UpsertHarnessQualityContract(ctx, store.UpsertHarnessQualityContractInput{
+		ID: "qc-wg-dag", ProjectID: goPID, BatchID: "batch-wg-dag",
+		NormalizedBrief: "Verify go-daemon anti-prior linter",
+		ArchitectProvider: "claude-code", ArchitectModel: "claude-opus-4-6",
+	})
+	require.NoError(t, err)
+	dagSnap, err := st.UpsertHarnessProductionDAGNodes(ctx, goPID, "batch-wg-dag", []store.UpsertHarnessProductionDAGNodeInput{{
+		ID: "node-wg-ps1", PhaseNo: 3, GuildID: store.HarnessGuildPipelineTooling,
+		Title: "Add build script", TaskPrompt: "Write scripts/run.ps1", AllowedFilesScope: "scripts/**",
+	}})
+	require.NoError(t, err)
+
+	orch := &StudioDAGOrchestrator{Store: st}
+	roles := store.HarnessFourPolarRoles{
+		Executor:       store.HarnessRoleEndpoint{Provider: "codex", Model: "gpt-6.2-sol"},
+		QAVerifier:     store.HarnessRoleEndpoint{Provider: "agy", Model: "gemini-4-carbon-high"},
+		BlackBoxHacker: store.HarnessRoleEndpoint{Provider: "claude-code", Model: "claude-opus-4-6"},
+		CTO:            store.HarnessRoleEndpoint{Provider: "codex", Model: "gpt-6-luna"},
+	}
+	var dagQACalled atomic.Bool
+	_, dagErr := orch.executeSingleSpecialistNode(ctx, StudioDAGRunRequest{
+		ProjectID: goPID, BatchID: "batch-wg-dag", PackID: packs.PackIDGoDaemon, WorkspaceRoot: goDir,
+		SpecialistExecFn: func(_ context.Context, inv SpecialistTurnInvocation) (SpecialistTurnOutput, error) {
+			psPath := filepath.Join(inv.WorkspaceRoot, "scripts", "run.ps1")
+			require.NoError(t, os.MkdirAll(filepath.Dir(psPath), 0o755))
+			require.NoError(t, os.WriteFile(psPath, []byte("go build ./... && go test ./...\n"), 0o644))
+			return SpecialistTurnOutput{}, nil
+		},
+		GuildQAFn: func(_ context.Context, _ GuildQAInvocation) (QAResult, error) {
+			dagQACalled.Store(true)
+			return QAResult{Status: store.HarnessRoundStatusPass}, nil
+		},
+	}, goPol, roles, qc, dagSnap.Nodes[0])
+	require.ErrorIs(t, dagErr, ErrAntimockRejected)
+	require.Contains(t, dagErr.Error(), HardBlockCodeAntiPriorLinter)
+	require.False(t, dagQACalled.Load(), "StudioDAG Path B MUST block anti-prior violation before GuildQA")
+}

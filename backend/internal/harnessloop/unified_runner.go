@@ -273,9 +273,9 @@ func (r *StudioDAGBatchRunner) StartUnifiedRun(ctx context.Context, req UnifiedR
 		runRec = saved
 	}
 	recordBatchTrace(ctx, r.Orchestrator.Store, store.AppendHarnessBatchTraceInput{
-		ProjectID: pid, BatchID: batchID, PhaseNo: phases[0],
+		ProjectID: pid, BatchID: batchID, PhaseNo: phases[0], SessionID: req.RootSessionID,
 		StepKind: TraceStepBatchStart, Status: TraceStatusStarted, ActorRole: "ORCHESTRATOR",
-		Payload: map[string]any{"preset": preset, "runMode": runMode, "packId": packID},
+		Payload: map[string]any{"preset": preset, "runMode": runMode, "packId": packID, "brief": req.Brief},
 	})
 
 	return r.launchUnifiedFromPhase(ctx, req, runRec, phases[0])
@@ -364,7 +364,14 @@ func (r *StudioDAGBatchRunner) resolveUnifiedRequest(runRec store.HarnessUnified
 		entry.mu.Unlock()
 	}
 	if override != nil {
+		brief, root := req.Brief, req.RootSessionID
 		req = *override
+		if strings.TrimSpace(req.Brief) == "" {
+			req.Brief = brief
+		}
+		if req.RootSessionID == "" {
+			req.RootSessionID = root
+		}
 	}
 	req.ProjectID = runRec.ProjectID
 	req.BatchID = runRec.BatchID

@@ -865,6 +865,9 @@ func (c chatLauncher) startReviewChat(ctx context.Context, cfg reviewcore.Review
 	} else if cfg.ReadOnly && len(mcpServers) > 0 {
 		mcpServers = reviewcore.FilterReviewerMCPServersForRole(string(reviewcore.ReviewerRoleQAVerifier), mcpServers)
 	}
+	if len(mcpServers) > 0 {
+		mcpServers = wrapConnectorMCPServersForReviewer("", mcpServers)
+	}
 	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{
 		Owner:                  owner,
 		SessionID:              cfg.WorkerID,

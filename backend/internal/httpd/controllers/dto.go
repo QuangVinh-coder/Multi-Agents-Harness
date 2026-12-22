@@ -3210,6 +3210,9 @@ type ConnectorResponse struct {
 	Status       string                 `json:"status" enum:"unchecked,connected,needs_signin,unavailable"`
 	StatusDetail *ConnectorStatusDetail `json:"statusDetail,omitempty"`
 	Tools        []string               `json:"tools"`
+	SourcePath   string                 `json:"sourcePath,omitempty" description:"Project MCP config file this connector was discovered from (for example <project>/.agents/mcp_config.json)."`
+	TrustStatus  string                 `json:"trustStatus" enum:"trusted,pending_approval,changed_reapproval_required" description:"Owner trust approval state for executing this connector."`
+	Trusted      bool                   `json:"trusted" description:"Whether the connector's current configuration matches an Owner-approved fingerprint."`
 	CheckedAt    *time.Time             `json:"checkedAt,omitempty"`
 	CreatedAt    time.Time              `json:"createdAt"`
 	UpdatedAt    time.Time              `json:"updatedAt"`

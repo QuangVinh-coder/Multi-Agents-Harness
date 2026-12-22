@@ -339,11 +339,16 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 		// 3. AntimockGate (Layer 1 before GuildQA).
 		storedArts, _ := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, leaseSessionID, verifiedRev)
 		mergedEvidence := mergeEvidenceArtifactInputs(EvidenceArtifactInputsFromStore(storedArts), turnArtifacts)
+		var antiPriorLinters []packs.AntiPriorLinterSpec
+		if activePack != nil {
+			antiPriorLinters = activePack.Verification.AntiPriorLinters
+		}
 		antimockRes, amErr := runAntimock(ctx, AntimockInput{
 			WorktreePath: wsRoot, BaseRevision: baseTreeSHA, TargetTreeSHA: postTreeSHA, CurrentRevision: verifiedRev,
 			AllowedScope: specCtx.Node.AllowedFilesScope, IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts,
 			GuildID: specCtx.Guild.GuildID, AcceptanceCriteria: QualityContractACsFromStore(specCtx.AcceptanceCriteria),
-			RequiredEvidenceKinds: specCtx.RequiredEvidenceKinds, EvidenceArtifacts: mergedEvidence, EnforceArtifactRevision: true,
+			RequiredEvidenceKinds: specCtx.RequiredEvidenceKinds, EvidenceArtifacts: mergedEvidence,
+			AntiPriorLinters: antiPriorLinters, EnforceArtifactRevision: true,
 		})
 		if amErr != nil {
 			return failOrQuarantine(amErr.Error(), amErr)

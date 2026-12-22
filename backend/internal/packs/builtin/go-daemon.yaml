@@ -72,6 +72,13 @@ verification:
     maxFilesPerNode: 12
     maxDiffLines: 600
     enforcement: warn
+  antiPriorLinters:
+    - id: powershell51_no_and_and
+      description: "Windows PowerShell 5.1 does not support '&&' command chaining."
+      suggestion: "Use ';' and check '$LASTEXITCODE' (or '$?') in PowerShell 5.1 scripts instead of '&&'."
+      pathGlobs:
+        - "**/*.ps1"
+      forbiddenRegex: '&&'
 
 redTeamPolicy:
   mode: loopback_http
@@ -159,7 +166,6 @@ guilds:
       - ".harness/**"
       - ".agents/**"
       - "docs/**"
-      - "contracts/**"
     allowedMcpServers: ["ao"]
     requiredEvidenceKinds: []
     defaultMutexKeys: []

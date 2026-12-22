@@ -67,6 +67,7 @@ func MergePackOverride(base, override DomainPack) (DomainPack, error) {
 	)
 	mergeDefaultCommands(&merged.Verification.DefaultCommands, override.Verification.DefaultCommands)
 	merged.Verification.EvidenceKinds = mergeEvidenceKinds(merged.Verification.EvidenceKinds, override.Verification.EvidenceKinds)
+	merged.Verification.AntiPriorLinters = mergeAntiPriorLinters(merged.Verification.AntiPriorLinters, override.Verification.AntiPriorLinters)
 	if override.Verification.SliceLimits.MaxFilesPerNode > 0 {
 		merged.Verification.SliceLimits.MaxFilesPerNode = override.Verification.SliceLimits.MaxFilesPerNode
 	}
@@ -140,6 +141,18 @@ func normalizePack(in DomainPack) DomainPack {
 		evs = append(evs, ev)
 	}
 	p.Verification.EvidenceKinds = evs
+
+	linters := make([]AntiPriorLinterSpec, 0, len(p.Verification.AntiPriorLinters))
+	for _, l := range p.Verification.AntiPriorLinters {
+		l.ID = strings.ToLower(strings.TrimSpace(l.ID))
+		l.Description = strings.TrimSpace(l.Description)
+		l.Suggestion = strings.TrimSpace(l.Suggestion)
+		l.PathGlobs = cleanStringSlice(l.PathGlobs)
+		l.ForbiddenPathGlobs = cleanStringSlice(l.ForbiddenPathGlobs)
+		l.ForbiddenRegex = strings.TrimSpace(l.ForbiddenRegex)
+		linters = append(linters, l)
+	}
+	p.Verification.AntiPriorLinters = linters
 
 	if strings.TrimSpace(p.Verification.SliceLimits.Enforcement) == "" {
 		p.Verification.SliceLimits.Enforcement = SliceEnforcementWarn
@@ -215,6 +228,55 @@ func mergeEvidenceKinds(base, override []EvidenceKindSpec) []EvidenceKindSpec {
 		} else {
 			ov.ID = id
 			ov.CarryForwardInvalidatedByExts = cleanStringSlice(ov.CarryForwardInvalidatedByExts)
+			indexByID[id] = len(out)
+			out = append(out, ov)
+		}
+	}
+	return out
+}
+
+// mergeAntiPriorLinters merges project override linters fail-closed:
+// project overrides may ADD new linters or append extra globs to an existing linter,
+// but can NEVER delete, disable, narrow, or weaken any builtin linter.
+func mergeAntiPriorLinters(base, override []AntiPriorLinterSpec) []AntiPriorLinterSpec {
+	out := make([]AntiPriorLinterSpec, len(base))
+	copy(out, base)
+	indexByID := make(map[string]int, len(out))
+	for i, l := range out {
+		indexByID[strings.ToLower(strings.TrimSpace(l.ID))] = i
+	}
+	for _, ov := range override {
+		id := strings.ToLower(strings.TrimSpace(ov.ID))
+		if id == "" {
+			continue
+		}
+		if idx, exists := indexByID[id]; exists {
+			cur := out[idx]
+			if cur.Description == "" && strings.TrimSpace(ov.Description) != "" {
+				cur.Description = strings.TrimSpace(ov.Description)
+			}
+			if cur.Suggestion == "" && strings.TrimSpace(ov.Suggestion) != "" {
+				cur.Suggestion = strings.TrimSpace(ov.Suggestion)
+			}
+			// If base matches all files (empty PathGlobs), keep it empty so overrides cannot narrow scope.
+			if len(cur.PathGlobs) > 0 && len(ov.PathGlobs) > 0 {
+				cur.PathGlobs = unionStringsExact(cur.PathGlobs, ov.PathGlobs)
+			}
+			if len(ov.ForbiddenPathGlobs) > 0 {
+				cur.ForbiddenPathGlobs = unionStringsExact(cur.ForbiddenPathGlobs, ov.ForbiddenPathGlobs)
+			}
+			// Never weaken or replace an existing builtin ForbiddenRegex; only fill if base had none.
+			if strings.TrimSpace(cur.ForbiddenRegex) == "" && strings.TrimSpace(ov.ForbiddenRegex) != "" {
+				cur.ForbiddenRegex = strings.TrimSpace(ov.ForbiddenRegex)
+			}
+			out[idx] = cur
+		} else {
+			ov.ID = id
+			ov.Description = strings.TrimSpace(ov.Description)
+			ov.Suggestion = strings.TrimSpace(ov.Suggestion)
+			ov.PathGlobs = cleanStringSlice(ov.PathGlobs)
+			ov.ForbiddenPathGlobs = cleanStringSlice(ov.ForbiddenPathGlobs)
+			ov.ForbiddenRegex = strings.TrimSpace(ov.ForbiddenRegex)
 			indexByID[id] = len(out)
 			out = append(out, ov)
 		}

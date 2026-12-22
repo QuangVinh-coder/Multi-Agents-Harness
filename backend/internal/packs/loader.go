@@ -200,6 +200,9 @@ func ValidatePack(pack DomainPack) error {
 		}
 		seenEvidence[evID] = struct{}{}
 	}
+	if err := validateAntiPriorLinters(id, pack.Verification.AntiPriorLinters); err != nil {
+		return err
+	}
 	switch strings.ToLower(strings.TrimSpace(pack.RedTeamPolicy.Mode)) {
 	case "", RedTeamModeUnityMCPOnly, RedTeamModeLoopbackHTTP, RedTeamModeLoopbackHTTPAndBrowser, RedTeamModeMobileProbe:
 	default:
@@ -208,7 +211,42 @@ func ValidatePack(pack DomainPack) error {
 	if len(pack.Guilds) == 0 {
 		return fmt.Errorf("%w: pack %s must define at least one guild", ErrPackInvalid, id)
 	}
-	return validatePackGuilds(id, pack.Guilds)
+	if err := validatePackGuilds(id, pack.Guilds); err != nil {
+		return err
+	}
+	if shadowed, _ := DetectPackScopeConflicts(pack); len(shadowed) > 0 {
+		parts := make([]string, 0, len(shadowed))
+		for _, c := range shadowed {
+			parts = append(parts, fmt.Sprintf("guild %s allowedWriteGlob %q shadowed by protectedVerificationGlob %q", c.GuildID, c.AllowedGlob, c.ProtectedGlob))
+		}
+		return fmt.Errorf("%w: pack %s has %d shadowed write scope(s): %s", ErrPackScopeConflict, id, len(shadowed), strings.Join(parts, "; "))
+	}
+	return nil
+}
+
+func validateAntiPriorLinters(packID string, linters []AntiPriorLinterSpec) error {
+	seen := make(map[string]struct{}, len(linters))
+	for _, l := range linters {
+		lid := strings.ToLower(strings.TrimSpace(l.ID))
+		if lid == "" || !packSlugPattern.MatchString(lid) {
+			return fmt.Errorf("%w: pack %s invalid antiPriorLinter id %q", ErrPackInvalid, packID, l.ID)
+		}
+		if _, dup := seen[lid]; dup {
+			return fmt.Errorf("%w: pack %s duplicate antiPriorLinter id %q", ErrPackInvalid, packID, lid)
+		}
+		seen[lid] = struct{}{}
+		hasPathGlobs := len(cleanStringSlice(l.ForbiddenPathGlobs)) > 0
+		regexStr := strings.TrimSpace(l.ForbiddenRegex)
+		if !hasPathGlobs && regexStr == "" {
+			return fmt.Errorf("%w: pack %s antiPriorLinter %q must define forbiddenPathGlobs or forbiddenRegex", ErrPackInvalid, packID, lid)
+		}
+		if regexStr != "" {
+			if _, err := regexp.Compile(regexStr); err != nil {
+				return fmt.Errorf("%w: pack %s antiPriorLinter %q invalid forbiddenRegex %q: %v", ErrPackInvalid, packID, lid, regexStr, err)
+			}
+		}
+	}
+	return nil
 }
 
 func validatePackGuilds(packID string, guilds []GuildSpec) error {

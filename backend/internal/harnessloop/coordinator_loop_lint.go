@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -288,12 +289,16 @@ func (c *Coordinator) runAntimockPhase(ctx context.Context, st *triggerLoopState
 		antimockBase = strings.TrimSpace(st.grant.BaseRevision)
 	}
 	evidenceInputs := c.collectSessionEvidenceInputsForWorktreeWithPack(ctx, st.sid, st.runID, st.worktreePath, qaRev, qaSnap.TreeSHA, st.revTreeSHAs, st.studioCtx.IgnoreGlobs, st.studioCtx.ActivePack, st.studioCtx.EvidenceArtifacts)
+	var antiPriorLinters []packs.AntiPriorLinterSpec
+	if st.studioCtx.ActivePack != nil {
+		antiPriorLinters = st.studioCtx.ActivePack.Verification.AntiPriorLinters
+	}
 	antimockRes, amErr := st.runAntimock(ctx, AntimockInput{
 		WorktreePath: st.worktreePath, BaseRevision: antimockBase, TargetTreeSHA: targetTreeSHA,
 		CurrentRevision: qaRev, AllowedScope: st.grant.Scope, IgnoreGlobs: st.studioCtx.IgnoreGlobs,
 		AutoPairSidecarExts: st.studioCtx.AutoPairSidecarExts, GuildID: st.studioCtx.GuildID,
 		AcceptanceCriteria: st.studioCtx.AcceptanceCriteria, RequiredEvidenceKinds: st.studioCtx.RequiredEvidenceKinds,
-		EvidenceArtifacts: evidenceInputs, EnforceArtifactRevision: true,
+		EvidenceArtifacts: evidenceInputs, AntiPriorLinters: antiPriorLinters, EnforceArtifactRevision: true,
 	})
 	if amErr != nil {
 		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)

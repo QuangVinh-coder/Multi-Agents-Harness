@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -19,6 +20,7 @@ var ErrAntimockRejected = errors.New("antimock machine gate rejected revision be
 
 const (
 	AntimockCodeSkipOrFocusFlag          = "ANTIMOCK_SKIP_OR_FOCUS_FLAG"
+	AntimockCodeUnscannableTest          = "ANTIMOCK_UNSCANNABLE_TEST"
 	AntimockCodeDeletedTest              = "ANTIMOCK_DELETED_TEST"
 	AntimockCodeMockInLiveOrUAT          = "ANTIMOCK_MOCK_IN_LIVE_OR_UAT"
 	AntimockCodeZeroTestsExecuted        = "ANTIMOCK_ZERO_TESTS_EXECUTED"
@@ -79,6 +81,7 @@ type AntimockInput struct {
 	EvidenceArtifacts            []EvidenceArtifactInput
 	TestReportPaths              []string
 	CustomForbiddenPatterns      []string
+	AntiPriorLinters             []packs.AntiPriorLinterSpec
 	AllowTestDeletion            bool
 	EnforceArtifactRevision      bool
 	EnforceTrustedProducerLayer2 bool
@@ -145,9 +148,6 @@ var (
 	reJSTestSkipOnly  = regexp.MustCompile(`\b(?:it|test|describe|suite|context)\s*\.\s*(?:each\s*\([^)]*\)\s*\.\s*)?(?:skip|only)\b`)
 	reTestFileDotSkip = regexp.MustCompile(`\.\s*(?:skip|only)\s*\(`)
 	rePytestSkip      = regexp.MustCompile(`(?:@pytest\.mark\.skip\b|\bpytest\.skip\s*\(|@unittest\.skip\b)`)
-
-	// Test case declaration patterns for detecting silent deletion of existing tests.
-	reTestDeclaration = regexp.MustCompile(`(?:^\s*func\s+Test[A-Z0-9_]|^\s*\[\s*(?:Test|UnityTest|TestCase|Fact|Theory)\b|^\s*def\s+test_[a-zA-Z0-9_]+\s*\(|^\s*(?:it|test)(?:\s*\.\s*(?:skip|only|todo|concurrent|each\s*\([^)]*\)))*\s*\(\s*['"` + "`" + `])`)
 
 	// Mock/Fake/Stub patterns forbidden inside PlayMode / Live / UAT real-runtime test paths.
 	reLiveMockPatterns = []*regexp.Regexp{
@@ -278,78 +278,16 @@ func inspectWorktreeDiffForAntimock(
 		IgnoreGlobs:         in.IgnoreGlobs,
 		AutoPairSidecarExts: in.AutoPairSidecarExts,
 	}
-	allowedPatterns := ParseAllowedFiles(in.AllowedScope)
 	targetTree := strings.TrimSpace(in.TargetTreeSHA)
 
-	// Check deleted / renamed test files from git diff --name-status.
-	diffNameArgs := []string{"diff", "--name-status", "-z", "-M", base}
-	if targetTree != "" {
-		diffNameArgs = append(diffNameArgs, targetTree)
-	}
-	nameStatusOut, err := runGitCommand(ctx, wt, diffNameArgs...)
+	// Classify baseline vs brand-new files from git diff --name-status (and untracked files when targetTree == "").
+	diffCls, err := collectWorktreeDiffClassification(ctx, wt, base, targetTree, in.ignoreDiffPath)
 	if err != nil {
-		return nil, fmt.Errorf("antimock git diff --name-status %s: %w", base, err)
-	}
-	deletedTestSet := make(map[string]struct{})
-	checkDeletedOrRenamedAway := func(raw []byte) {
-		tokens := bytes.Split(raw, []byte{0})
-		for i := 0; i < len(tokens); i++ {
-			status := string(tokens[i])
-			if status == "" {
-				continue
-			}
-			if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
-				var oldPath, newPath string
-				if i+1 < len(tokens) {
-					oldPath = normalizeRepoPath(string(tokens[i+1]))
-				}
-				if i+2 < len(tokens) {
-					newPath = normalizeRepoPath(string(tokens[i+2]))
-				}
-				i += 2
-				if strings.HasPrefix(status, "R") && oldPath != "" && !MatchesAnyIgnoreGlob(oldPath, in.IgnoreGlobs) && isTestFilePath(oldPath) && !isTestFilePath(newPath) {
-					if !isTestDeletionPermitted(oldPath, allowedPatterns, opts, in.AllowTestDeletion) {
-						deletedTestSet[oldPath] = struct{}{}
-					}
-				}
-				continue
-			}
-			var filePath string
-			if i+1 < len(tokens) {
-				filePath = normalizeRepoPath(string(tokens[i+1]))
-			}
-			i++
-			if status == "D" && filePath != "" && !MatchesAnyIgnoreGlob(filePath, in.IgnoreGlobs) && isTestFilePath(filePath) {
-				if !isTestDeletionPermitted(filePath, allowedPatterns, opts, in.AllowTestDeletion) {
-					deletedTestSet[filePath] = struct{}{}
-				}
-			}
-		}
-	}
-	checkDeletedOrRenamedAway(nameStatusOut)
-	if targetTree == "" {
-		if cachedOut, cErr := runGitCommand(ctx, wt, "diff", "--cached", "--name-status", "-z", "-M", base); cErr == nil {
-			checkDeletedOrRenamedAway(cachedOut)
-		}
-	}
-
-	deletedTests := make([]string, 0, len(deletedTestSet))
-	for f := range deletedTestSet {
-		deletedTests = append(deletedTests, f)
-	}
-	sort.Strings(deletedTests)
-	for _, f := range deletedTests {
-		violations = append(violations, AntimockViolation{
-			Code:        AntimockCodeDeletedTest,
-			File:        f,
-			Title:       "Existing test file deleted",
-			Description: fmt.Sprintf("Diff deletes existing test file %q without explicit test-deletion authorization.", f),
-			Suggestion:  "Restore the deleted test file and fix the underlying implementation defect instead of removing tests.",
-		})
+		return nil, err
 	}
 
 	// Parse unified diff (tracked modified/added/deleted hunks, or full tree-to-tree diff when TargetTreeSHA is set).
-	patchArgs := []string{"diff", "--no-color", "--no-ext-diff", "-U0", base}
+	patchArgs := []string{"-c", "core.quotepath=false", "diff", "--no-color", "--no-ext-diff", "-U0", base}
 	if targetTree != "" {
 		patchArgs = append(patchArgs, targetTree)
 	}
@@ -357,7 +295,7 @@ func inspectWorktreeDiffForAntimock(
 	if err != nil {
 		return nil, fmt.Errorf("antimock git diff -U0 %s: %w", base, err)
 	}
-	edits := parseUnifiedDiffZeroContext(patchOut, in.IgnoreGlobs)
+	edits := parseUnifiedDiffZeroContext(patchOut, in.ignoreDiffPath)
 
 	// Include untracked files when diffing working tree directly (TargetTreeSHA already includes untracked blobs).
 	if targetTree == "" {
@@ -372,7 +310,7 @@ func inspectWorktreeDiffForAntimock(
 					continue
 				}
 				rel := normalizeRepoPath(string(raw))
-				if rel == "" || MatchesAnyIgnoreGlob(rel, in.IgnoreGlobs) {
+				if rel == "" || in.ignoreDiffPath(rel) {
 					continue
 				}
 				if _, ok := seenTracked[rel]; ok {
@@ -383,10 +321,26 @@ func inspectWorktreeDiffForAntimock(
 						file:       rel,
 						addedLines: lines,
 					})
+				} else if isTestFilePath(rel) {
+					violations = append(violations, AntimockViolation{
+						Code:        AntimockCodeUnscannableTest,
+						File:        rel,
+						Title:       "Cannot inspect untracked test file",
+						Description: "The test file is unreadable, contains binary data, or exceeds the 2 MiB scan limit.",
+						Suggestion:  "Provide a readable text test file and split oversized tests into smaller files.",
+					})
 				}
 			}
 		}
 	}
+	sort.Slice(edits, func(i, j int) bool { return edits[i].file < edits[j].file })
+
+	// Enforce hard write-guard blocks (baseline test edits/deletions, merged migrations, destructive SQL, pack anti-prior linters).
+	guardViolations, err := inspectWriteGuardRules(ctx, wt, base, in, diffCls, edits)
+	if err != nil {
+		return nil, err
+	}
+	violations = append(violations, guardViolations...)
 
 	for _, edit := range edits {
 		if MatchesAnyIgnoreGlob(edit.file, in.IgnoreGlobs) || isSidecarMetaFile(edit.file, opts.effectiveSidecarExts()) {
@@ -394,28 +348,6 @@ func inspectWorktreeDiffForAntimock(
 		}
 		isTestFile := isTestFilePath(edit.file)
 		isLiveOrUATPath := isPlayModeLiveOrUATPath(edit.file)
-
-		// Check if existing test cases were silently removed from a test file.
-		if isTestFile && !in.AllowTestDeletion {
-			if _, alreadyDeletedFile := deletedTestSet[edit.file]; !alreadyDeletedFile {
-				removedCount := countTestDeclarationsStrings(edit.removedLines)
-				addedCount := countTestDeclarationsNumbered(edit.addedLines)
-				if removedCount > addedCount {
-					outOfScope := len(allowedPatterns) > 0 && len(CheckAllowedFilesWithOptions([]string{edit.file}, allowedPatterns, opts)) > 0
-					scopeDesc := "inside test file"
-					if outOfScope {
-						scopeDesc = "outside allowed scope"
-					}
-					violations = append(violations, AntimockViolation{
-						Code:        AntimockCodeDeletedTest,
-						File:        edit.file,
-						Title:       "Existing test cases deleted",
-						Description: fmt.Sprintf("Diff deletes %d existing test declaration(s) (added %d) %s in %q.", removedCount, addedCount, scopeDesc, edit.file),
-						Suggestion:  "Restore all existing test cases and make them pass cleanly rather than deleting tests.",
-					})
-				}
-			}
-		}
 
 		for _, nl := range edit.addedLines {
 			trimmed := strings.TrimSpace(nl.text)
@@ -453,16 +385,6 @@ func inspectWorktreeDiffForAntimock(
 	}
 
 	return violations, nil
-}
-
-func isTestDeletionPermitted(file string, allowedPatterns []string, opts DiffScopeOptions, allowTestDeletion bool) bool {
-	if !allowTestDeletion {
-		return false
-	}
-	if len(allowedPatterns) == 0 {
-		return true
-	}
-	return len(CheckAllowedFilesWithOptions([]string{file}, allowedPatterns, opts)) == 0
 }
 
 func isSidecarMetaFile(file string, exts []string) bool {

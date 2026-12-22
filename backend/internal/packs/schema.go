@@ -70,12 +70,24 @@ type WorkspaceSpec struct {
 	ActiveProcessNames  []string `yaml:"activeProcessNames" json:"activeProcessNames"`
 }
 
-// VerificationSpec declares protected verification paths, default commands, evidence kinds, and slice limits.
+// VerificationSpec declares protected verification paths, default commands, evidence kinds, slice limits, and anti-prior linters.
 type VerificationSpec struct {
-	ProtectedVerificationGlobs []string            `yaml:"protectedVerificationGlobs" json:"protectedVerificationGlobs"`
-	DefaultCommands            DefaultCommandsSpec `yaml:"defaultCommands" json:"defaultCommands"`
-	EvidenceKinds              []EvidenceKindSpec  `yaml:"evidenceKinds" json:"evidenceKinds"`
-	SliceLimits                SliceLimitsSpec     `yaml:"sliceLimits" json:"sliceLimits"`
+	ProtectedVerificationGlobs []string              `yaml:"protectedVerificationGlobs" json:"protectedVerificationGlobs"`
+	DefaultCommands            DefaultCommandsSpec   `yaml:"defaultCommands" json:"defaultCommands"`
+	EvidenceKinds              []EvidenceKindSpec    `yaml:"evidenceKinds" json:"evidenceKinds"`
+	SliceLimits                SliceLimitsSpec       `yaml:"sliceLimits" json:"sliceLimits"`
+	AntiPriorLinters           []AntiPriorLinterSpec `yaml:"antiPriorLinters,omitempty" json:"antiPriorLinters,omitempty"`
+}
+
+// AntiPriorLinterSpec declares a pack-scoped deterministic lint rule catching known LLM priors
+// (e.g., legacy hallucinated paths or shell-incompatible operators) before QA.
+type AntiPriorLinterSpec struct {
+	ID                 string   `yaml:"id" json:"id"`
+	Description        string   `yaml:"description" json:"description"`
+	Suggestion         string   `yaml:"suggestion,omitempty" json:"suggestion,omitempty"`
+	PathGlobs          []string `yaml:"pathGlobs,omitempty" json:"pathGlobs,omitempty"`
+	ForbiddenPathGlobs []string `yaml:"forbiddenPathGlobs,omitempty" json:"forbiddenPathGlobs,omitempty"`
+	ForbiddenRegex     string   `yaml:"forbiddenRegex,omitempty" json:"forbiddenRegex,omitempty"`
 }
 
 // DefaultCommandsSpec supplies suggested lint/test/real-app commands or package script names.

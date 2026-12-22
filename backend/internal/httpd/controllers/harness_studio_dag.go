@@ -20,6 +20,10 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// ErrHarnessBriefRequired is returned when starting a fresh standard or full-studio
+// run that has neither existing DAG nodes nor a brief/Orchestrator prompt.
+var ErrHarnessBriefRequired = stderrors.New("brief or existing DAG is required to start standard/full-studio run")
+
 func (c *HarnessStudioController) getProjectDAGQuery(w http.ResponseWriter, r *http.Request) {
 	if c == nil || c.Store == nil {
 		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/projects/{projectId}/harness-dag")
@@ -263,15 +267,26 @@ func (c *HarnessStudioController) getProjectDAGRun(w http.ResponseWriter, r *htt
 	if strings.EqualFold(lookupBatch, "latest") {
 		lookupBatch = ""
 	}
+	if c.DAGRunner != nil {
+		// Query DAGRunner with the requested batchId ("latest" or explicit batchId) first so
+		// Unified Runs with 0 DAG nodes (e.g. Quick runs or Phase 1/2 pauses/failures) are
+		// returned cleanly instead of falling through to 404 or stale DAG snapshots.
+		if state, ok, err := c.DAGRunner.GetBatchRunState(r.Context(), pid, rawBatch); err != nil {
+			writeHarnessStudioError(w, r, err)
+			return
+		} else if ok {
+			envelope.WriteJSON(w, http.StatusOK, toStudioDAGBatchRunDTO(state))
+			return
+		}
+	}
 	resolvedBatch := lookupBatch
 	if c.Store != nil && resolvedBatch == "" {
 		if snap, sErr := c.Store.GetHarnessProductionDAGSnapshot(r.Context(), pid, ""); sErr == nil && strings.TrimSpace(snap.BatchID) != "" {
 			resolvedBatch = snap.BatchID
 		}
 	}
-	if c.DAGRunner != nil {
-		target := firstNonEmptyTrimmed(resolvedBatch, rawBatch)
-		if state, ok, err := c.DAGRunner.GetBatchRunState(r.Context(), pid, target); err != nil {
+	if c.DAGRunner != nil && resolvedBatch != "" && !strings.EqualFold(resolvedBatch, rawBatch) {
+		if state, ok, err := c.DAGRunner.GetBatchRunState(r.Context(), pid, resolvedBatch); err != nil {
 			writeHarnessStudioError(w, r, err)
 			return
 		} else if ok {
@@ -282,6 +297,56 @@ func (c *HarnessStudioController) getProjectDAGRun(w http.ResponseWriter, r *htt
 	if c.Store == nil {
 		writeHarnessStudioError(w, r, harnessloop.ErrStudioDAGBatchNotFound)
 		return
+	}
+	if unifiedStore, ok := c.Store.(interface {
+		GetHarnessUnifiedRun(ctx context.Context, batchID string) (store.HarnessUnifiedRun, error)
+		ListHarnessUnifiedRuns(ctx context.Context, projectID domain.ProjectID, limit int) ([]store.HarnessUnifiedRun, error)
+	}); ok {
+		var uRun *store.HarnessUnifiedRun
+		if lookupBatch == "" {
+			if runs, rErr := unifiedStore.ListHarnessUnifiedRuns(r.Context(), pid, 1); rErr == nil && len(runs) > 0 {
+				rCopy := runs[0]
+				uRun = &rCopy
+			}
+		} else if foundRun, rErr := unifiedStore.GetHarnessUnifiedRun(r.Context(), lookupBatch); rErr == nil && (foundRun.ProjectID == "" || foundRun.ProjectID == pid) {
+			rCopy := foundRun
+			uRun = &rCopy
+		}
+		if uRun != nil {
+			snap, _ := c.Store.GetHarnessProductionDAGSnapshot(r.Context(), pid, uRun.BatchID)
+			doneIDs, quarantinedIDs, blockedIDs, runningIDs, pendingIDs, _ := summarizeStudioDAGNodesDTO(snap.Nodes)
+			startedAt := uRun.StartedAt.UTC()
+			var startedPtr *time.Time
+			if !startedAt.IsZero() {
+				startedPtr = &startedAt
+			}
+			updatedAt := uRun.UpdatedAt.UTC()
+			if updatedAt.IsZero() {
+				updatedAt = time.Now().UTC().Truncate(time.Millisecond)
+			}
+			envelope.WriteJSON(w, http.StatusOK, HarnessStudioDAGBatchRunDTO{
+				BatchID:            uRun.BatchID,
+				ProjectID:          uRun.ProjectID,
+				Status:             uRun.Status,
+				CurrentPhase:       uRun.CurrentPhase,
+				CompletedPhase:     uRun.CompletedPhase,
+				TotalNodes:         len(snap.Nodes),
+				DoneNodes:          len(doneIDs),
+				QuarantinedNodes:   len(quarantinedIDs),
+				BlockedNodes:       len(blockedIDs),
+				DoneNodeIDs:        doneIDs,
+				QuarantinedNodeIDs: quarantinedIDs,
+				BlockedNodeIDs:     blockedIDs,
+				RunningNodeIDs:     runningIDs,
+				PendingNodeIDs:     pendingIDs,
+				FinalRevision:      uRun.FinalRevision,
+				Error:              uRun.ErrorMessage,
+				StartedAt:          startedPtr,
+				FinishedAt:         uRun.FinishedAt,
+				UpdatedAt:          updatedAt,
+			})
+			return
+		}
 	}
 	snap, err := c.Store.GetHarnessProductionDAGSnapshot(r.Context(), pid, lookupBatch)
 	if err != nil {

@@ -6146,6 +6146,58 @@ paths:
         transport the whole definition'
       tags:
       - connectors
+  /api/v1/connectors/{connectorId}/approve-trust:
+    post:
+      operationId: approveConnectorTrust
+      parameters:
+      - description: Connector ID or key.
+        in: path
+        name: connectorId
+        required: true
+        schema:
+          description: Connector ID or key.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorEnvelope'
+          description: OK
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Approve a connector's current configuration fingerprint and enable
+        it (Owner loopback-only)
+      tags:
+      - connectors
   /api/v1/connectors/{connectorId}/connect:
     post:
       operationId: startConnectorSignIn
@@ -28104,6 +28156,10 @@ components:
         signedIn:
           description: Whether a sign-in token is stored.
           type: boolean
+        sourcePath:
+          description: Project MCP config file this connector was discovered from
+            (for example <project>/.agents/mcp_config.json).
+          type: string
         status:
           enum:
           - unchecked
@@ -28122,6 +28178,17 @@ components:
           - http
           - stdio
           type: string
+        trustStatus:
+          description: Owner trust approval state for executing this connector.
+          enum:
+          - trusted
+          - pending_approval
+          - changed_reapproval_required
+          type: string
+        trusted:
+          description: Whether the connector's current configuration matches an Owner-approved
+            fingerprint.
+          type: boolean
         updatedAt:
           format: date-time
           type: string
@@ -28141,6 +28208,8 @@ components:
       - enabled
       - status
       - tools
+      - trustStatus
+      - trusted
       - createdAt
       - updatedAt
       type: object
@@ -31578,6 +31647,10 @@ components:
       type: object
     HarnessPackVerificationSpec:
       properties:
+        antiPriorLinters:
+          items:
+            $ref: '#/components/schemas/PacksAntiPriorLinterSpec'
+          type: array
         defaultCommands:
           $ref: '#/components/schemas/HarnessPackDefaultCommandsSpec'
         evidenceKinds:
@@ -34012,6 +34085,28 @@ components:
       - baseBranch
       - open
       - layers
+      type: object
+    PacksAntiPriorLinterSpec:
+      properties:
+        description:
+          type: string
+        forbiddenPathGlobs:
+          items:
+            type: string
+          type: array
+        forbiddenRegex:
+          type: string
+        id:
+          type: string
+        pathGlobs:
+          items:
+            type: string
+          type: array
+        suggestion:
+          type: string
+      required:
+      - id
+      - description
       type: object
     PostPRCommentRequest:
       properties:

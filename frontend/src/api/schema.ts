@@ -2118,6 +2118,23 @@ export interface paths {
         patch: operations["updateConnector"];
         trace?: never;
     };
+    "/api/v1/connectors/{connectorId}/approve-trust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a connector's current configuration fingerprint and enable it (Owner loopback-only) */
+        post: operations["approveConnectorTrust"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connectors/{connectorId}/connect": {
         parameters: {
             query?: never;
@@ -9380,12 +9397,21 @@ export interface components {
             projectId?: null | string;
             /** @description Whether a sign-in token is stored. */
             signedIn: boolean;
+            /** @description Project MCP config file this connector was discovered from (for example <project>/.agents/mcp_config.json). */
+            sourcePath?: string;
             /** @enum {string} */
             status: "unchecked" | "connected" | "needs_signin" | "unavailable";
             statusDetail?: components["schemas"]["ConnectorStatusDetail"];
             tools: string[];
             /** @enum {string} */
             transport: "http" | "stdio";
+            /**
+             * @description Owner trust approval state for executing this connector.
+             * @enum {string}
+             */
+            trustStatus: "trusted" | "pending_approval" | "changed_reapproval_required";
+            /** @description Whether the connector's current configuration matches an Owner-approved fingerprint. */
+            trusted: boolean;
             /** Format: date-time */
             updatedAt: string;
             /** @description Server URL. Each value of its query string reads ***. */
@@ -10738,6 +10764,7 @@ export interface components {
             workspace: components["schemas"]["HarnessPackWorkspaceSpec"];
         };
         HarnessPackVerificationSpec: {
+            antiPriorLinters?: components["schemas"]["PacksAntiPriorLinterSpec"][];
             defaultCommands: components["schemas"]["HarnessPackDefaultCommandsSpec"];
             evidenceKinds: components["schemas"]["HarnessPackEvidenceKindSpec"][];
             protectedVerificationGlobs: string[];
@@ -11645,6 +11672,14 @@ export interface components {
             number: number;
             open: boolean;
             url: string;
+        };
+        PacksAntiPriorLinterSpec: {
+            description: string;
+            forbiddenPathGlobs?: string[];
+            forbiddenRegex?: string;
+            id: string;
+            pathGlobs?: string[];
+            suggestion?: string;
         };
         PostPRCommentRequest: {
             attachments?: components["schemas"]["PRCommentAttachment"][];
@@ -22327,6 +22362,74 @@ export interface operations {
             };
             /** @description Request Entity Too Large */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    approveConnectorTrust: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Connector ID or key. */
+                connectorId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

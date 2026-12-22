@@ -10,6 +10,8 @@ import {
 
 const ATTACHMENTS_IGNORED_NOTICE =
 	"Tệp đính kèm / trích dẫn / /btw chỉ gửi trong chế độ Chat (giữ nguyên draft khi chuyển lại Chat).";
+const ACTIVE_RUN_PLACEHOLDER =
+	"Đang có lượt Unified Run hoạt động — bấm nút Dừng ngay tại đây để dừng, hoặc theo dõi ở thanh trạng thái phía trên";
 
 export interface OrchestratorUnifiedRunComposerResult {
 	modeBar?: ReactNode;
@@ -70,18 +72,31 @@ export function useOrchestratorUnifiedRunComposer({
 	const isActive = controller.isActive;
 	const isPending = controller.start.isPending;
 	const effectiveError = submitError ?? controller.startError;
+	const stopMutate = controller.stop.mutate;
+	const activeBatchId = isActive ? controller.latestRun?.batchId : undefined;
+	const isStopping = controller.isStopping;
 
 	const submitOverride = useMemo<ChatComposerSubmitOverride | undefined>(() => {
 		if (!enabled || mode === "chat") return undefined;
+		// While a Unified Run is active, the composer's own Play button morphs into Stop.
+		const stopOverride: Partial<ChatComposerSubmitOverride> = activeBatchId
+			? {
+					onStop: () => stopMutate(activeBatchId),
+					stopping: isStopping,
+					stopLabel: "Dừng Unified Run",
+					stoppingLabel: "Đang dừng Unified Run…",
+				}
+			: {};
 
 		if (mode === "quick") {
 			return {
+				...stopOverride,
 				mode: "quick",
 				allowEmpty: true,
 				disabled: isActive,
 				pending: isPending,
 				placeholder: isActive
-					? "Đang có lượt Unified Run hoạt động — theo dõi hoặc dừng ở thanh trạng thái phía trên"
+					? ACTIVE_RUN_PLACEHOLDER
 					: "Nhấn Enter hoặc bấm chạy để khởi chạy Quick (Pha 3) cho các task đã Grant…",
 				submitLabel: "Chạy Quick (Pha 3)",
 				pendingLabel: "Đang khởi chạy Quick…",
@@ -107,12 +122,13 @@ export function useOrchestratorUnifiedRunComposer({
 
 		if (mode === "standard") {
 			return {
+				...stopOverride,
 				mode: "standard",
 				allowEmpty: true,
 				disabled: isActive,
 				pending: isPending,
 				placeholder: isActive
-					? "Đang có lượt Unified Run hoạt động — theo dõi hoặc dừng ở thanh trạng thái phía trên"
+					? ACTIVE_RUN_PLACEHOLDER
 					: "Nhập mục tiêu (Brief) để chạy Standard (Pha 1–4), hoặc để trống nếu dự án đã có batch/DAG sẵn…",
 				submitLabel: "Chạy Standard (Pha 1–4)",
 				pendingLabel: "Đang khởi chạy Standard…",
@@ -139,12 +155,13 @@ export function useOrchestratorUnifiedRunComposer({
 
 		const isOvernight = fullStudioRunMode === "unattended";
 		return {
+			...stopOverride,
 			mode: "full-studio",
 			allowEmpty: true,
 			disabled: isActive,
 			pending: isPending,
 			placeholder: isActive
-				? "Đang có lượt Unified Run hoạt động — theo dõi hoặc dừng ở thanh trạng thái phía trên"
+				? ACTIVE_RUN_PLACEHOLDER
 				: isOvernight
 					? "Nhập mục tiêu (Brief) để chạy Full Studio Overnight (Pha 1–6 tự chạy kèm trần an toàn)…"
 					: "Nhập mục tiêu (Brief) để chạy Full Studio Step (Pha 1–6 dừng duyệt từng pha)…",
@@ -171,7 +188,7 @@ export function useOrchestratorUnifiedRunComposer({
 				}
 			},
 		};
-	}, [effectiveError, enabled, fullStudioRunMode, isActive, isPending, mode, startRun]);
+	}, [activeBatchId, effectiveError, enabled, fullStudioRunMode, isActive, isPending, isStopping, mode, startRun, stopMutate]);
 
 	if (!enabled) {
 		return {};

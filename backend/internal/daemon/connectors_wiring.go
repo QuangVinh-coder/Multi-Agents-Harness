@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
+	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mcpserver"
@@ -153,6 +154,11 @@ func normalizeConnectorAlias(raw string) string {
 	return strings.ReplaceAll(s, "_", "-")
 }
 
+func isStdioMCPServerType(raw string) bool {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	return t == "" || t == "stdio"
+}
+
 // wrapConnectorMCPServersForReviewer converts connectorSvc.ForSession descriptors
 // (where stdio connectors carry a daemon launch URL and empty Command) into
 // runnable ao-mcp / `ao mcp` stdio commands or HTTP relays, matching
@@ -163,7 +169,9 @@ func wrapConnectorMCPServersForReviewer(executable string, raw []ports.ChatMCPSe
 		return nil
 	}
 	if strings.TrimSpace(executable) == "" {
-		if exe, err := os.Executable(); err == nil {
+		if exe, err := agentlaunch.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+			executable = exe
+		} else if exe, err := os.Executable(); err == nil {
 			executable = exe
 		}
 	}
@@ -171,7 +179,7 @@ func wrapConnectorMCPServersForReviewer(executable string, raw []ports.ChatMCPSe
 		// Drop stdio connectors with empty Command rather than failing ACP startup.
 		out := make([]ports.ChatMCPServerConfig, 0, len(raw))
 		for _, c := range raw {
-			if strings.EqualFold(strings.TrimSpace(c.Type), "stdio") && strings.TrimSpace(c.Command) == "" {
+			if isStdioMCPServerType(c.Type) && strings.TrimSpace(c.Command) == "" {
 				continue
 			}
 			out = append(out, c)
@@ -181,30 +189,41 @@ func wrapConnectorMCPServersForReviewer(executable string, raw []ports.ChatMCPSe
 	command, args := reviewerMCPServerCommand(executable)
 	out := make([]ports.ChatMCPServerConfig, 0, len(raw))
 	for _, connector := range raw {
-		if strings.EqualFold(strings.TrimSpace(connector.Type), "stdio") && strings.TrimSpace(connector.Command) != "" {
-			out = append(out, connector)
+		if isStdioMCPServerType(connector.Type) {
+			if strings.TrimSpace(connector.Command) != "" {
+				out = append(out, connector)
+				continue
+			}
+			if strings.TrimSpace(connector.URL) == "" {
+				// Drop broken stdio descriptor lacking both Command and launch URL.
+				continue
+			}
+			out = append(out, ports.ChatMCPServerConfig{
+				Name:    connector.Name,
+				Type:    "stdio",
+				Command: command,
+				Args:    args,
+				Env: map[string]string{
+					mcpserver.EnvLaunchURL:          connector.URL,
+					mcpserver.EnvRelayAuthorization: connector.Headers["Authorization"],
+				},
+			})
 			continue
 		}
-		via := ports.ChatMCPServerConfig{
-			Name:    connector.Name,
-			Type:    "stdio",
-			Command: command,
-			Args:    args,
-			Env: map[string]string{
-				mcpserver.EnvRelayURL:           connector.URL,
-				mcpserver.EnvRelayAuthorization: connector.Headers["Authorization"],
-			},
-		}
-		if strings.EqualFold(strings.TrimSpace(connector.Type), "stdio") {
-			via.Env = map[string]string{
-				mcpserver.EnvLaunchURL:          connector.URL,
-				mcpserver.EnvRelayAuthorization: connector.Headers["Authorization"],
+		if connector.Relay == nil && strings.TrimSpace(connector.URL) != "" {
+			via := ports.ChatMCPServerConfig{
+				Name:    connector.Name,
+				Type:    "stdio",
+				Command: command,
+				Args:    args,
+				Env: map[string]string{
+					mcpserver.EnvRelayURL:           connector.URL,
+					mcpserver.EnvRelayAuthorization: connector.Headers["Authorization"],
+				},
 			}
-			out = append(out, via)
-		} else {
 			connector.Relay = &via
-			out = append(out, connector)
 		}
+		out = append(out, connector)
 	}
 	return out
 }

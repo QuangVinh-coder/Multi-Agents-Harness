@@ -195,8 +195,6 @@ export function OrchestratorUnifiedRunBar({
 							onBatchIdInputChange={controller.setBatchIdInput}
 							maxParallelInput={controller.maxParallelInput}
 							onMaxParallelInputChange={controller.setMaxParallelInput}
-							hoursInput={controller.hoursInput}
-							onHoursInputChange={controller.setHoursInput}
 							maxRepairInput={controller.maxRepairInput}
 							onMaxRepairInputChange={controller.setMaxRepairInput}
 							maxTokenBudgetInput={controller.maxTokenBudgetInput}

@@ -96,7 +96,8 @@ func (c *HarnessPacksController) getProjectPacks(w http.ResponseWriter, r *http.
 		status := http.StatusInternalServerError
 		code := "HARNESS_PACKS_LOAD_FAILED"
 		if stderrors.Is(err, packs.ErrPackInvalid) || stderrors.Is(err, packs.ErrPackPathEscape) ||
-			stderrors.Is(err, packs.ErrPackWildcardWriteGlob) || stderrors.Is(err, packs.ErrPackProtectedWriteNotAllowed) {
+			stderrors.Is(err, packs.ErrPackWildcardWriteGlob) || stderrors.Is(err, packs.ErrPackProtectedWriteNotAllowed) ||
+			stderrors.Is(err, packs.ErrPackScopeConflict) {
 			status = http.StatusBadRequest
 			code = "HARNESS_PACK_INVALID"
 		}

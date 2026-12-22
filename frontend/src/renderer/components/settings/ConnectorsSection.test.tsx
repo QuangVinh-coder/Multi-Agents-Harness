@@ -6,7 +6,7 @@ import { connectorKeyFrom, joinCommandLine, splitCommandLine, type Connector } f
 import { apiClient } from "../../lib/api-client";
 import { aoBridge } from "../../lib/bridge";
 import { parseEnvLines } from "./ConnectorDialog";
-import { ConnectorsSection, connectorTarget, needsSignIn } from "./ConnectorsSection";
+import { ConnectorsSection, connectorTarget, needsSignIn, needsTrustApproval } from "./ConnectorsSection";
 
 vi.mock("../../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ data: [{ id: "p1", name: "api" }, { id: "remote", name: "remote", hostId: "vm" }] }),
@@ -15,7 +15,7 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 const stamp = new Date(0).toISOString();
 const base: Connector = {
 	id: "c1", key: "linear", name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp", args: [], envKeys: [], headerKeys: [],
-	auth: "oauth", signedIn: true, enabled: true, status: "connected", tools: ["list_issues", "create_issue"], createdAt: stamp, updatedAt: stamp,
+	auth: "oauth", signedIn: true, enabled: true, status: "connected", tools: ["list_issues", "create_issue"], trustStatus: "trusted", trusted: true, createdAt: stamp, updatedAt: stamp,
 };
 const list: Connector[] = [
 	base,
@@ -230,6 +230,119 @@ describe("ConnectorsSection", () => {
 		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/connectors", {
 			body: { key: "files", name: "files", projectId: "", transport: "stdio", command: "npx", args: ["-y", "files-mcp", "/my notes"], env: { TOKEN: "a=b" } },
 		}));
+	});
+});
+
+describe("ConnectorsSection MCP trust lock", () => {
+	const projectConnector: Connector = {
+		...base, id: "c10", key: "proj-mcp", name: "Project MCP", transport: "stdio", url: undefined, command: "node", args: ["server.js"],
+		auth: "none", signedIn: false, enabled: false, status: "unchecked", tools: [],
+		trustStatus: "pending_approval", trusted: false, sourcePath: "D:/proj/.agents/mcp_config.json",
+	};
+	const row = () => document.querySelector('[data-connector="proj-mcp"]') as HTMLElement;
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	async function addLocalCommand(created: Connector) {
+		mockList([]);
+		const post = vi.spyOn(apiClient, "POST").mockResolvedValue({ data: { connector: created } } as never);
+		const user = userEvent.setup();
+		renderSection();
+		fireEvent.click(await screen.findByRole("button", { name: "Add connector" }));
+		const dialog = await screen.findByRole("dialog");
+		await user.click(screen.getByRole("tab", { name: "Local command" }));
+		fireEvent.change(screen.getByLabelText("Command"), { target: { value: "node server.js" } });
+		fireEvent.change(screen.getByLabelText("Name"), { target: { value: "proj-mcp" } });
+		fireEvent.click(dialog.querySelector('button[type="submit"]') as HTMLButtonElement);
+		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/connectors", expect.anything()));
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		return post;
+	}
+
+	it("shows a pending-approval project connector with a warning, its source, a locked switch and an Approve button that calls approve-trust", async () => {
+		mockList([projectConnector]);
+		const post = vi.spyOn(apiClient, "POST").mockResolvedValue({ data: { connector: { ...projectConnector, trustStatus: "trusted", trusted: true, enabled: true } } } as never);
+		const patch = vi.spyOn(apiClient, "PATCH");
+		renderSection();
+		expect(await screen.findByText("Project MCP")).toBeInTheDocument();
+		expect(row()).toHaveTextContent("node server.js · Waiting for your trust approval");
+		expect(row()).toHaveTextContent("Source: D:/proj/.agents/mcp_config.json");
+		expect(row().querySelector("[data-trust-status]")).toHaveAttribute("data-trust-status", "pending_approval");
+		expect(row().querySelector("[data-trust-status]")).toHaveClass("text-warning");
+		const toggle = screen.getByRole("switch", { name: "Give Project MCP to new sessions" });
+		expect(toggle).toBeDisabled();
+		fireEvent.click(toggle);
+		expect(patch).not.toHaveBeenCalled();
+
+		const approve = screen.getByTestId("connector-approve-trust-proj-mcp");
+		expect(approve).toHaveTextContent("Approve & Enable");
+		expect(approve).toHaveAccessibleName("Approve and enable Project MCP");
+		expect(row()).toContainElement(approve);
+		fireEvent.click(approve);
+		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/connectors/{connectorId}/approve-trust", { params: { path: { connectorId: "c10" } } }));
+		expect(post).not.toHaveBeenCalledWith("/api/v1/connectors/{connectorId}/test", expect.anything());
+	});
+
+	it("shows a distinct re-approval warning for a connector whose project config changed on disk", async () => {
+		mockList([{ ...projectConnector, enabled: true, status: "connected", tools: ["t1"], trustStatus: "changed_reapproval_required", trusted: false }]);
+		const post = vi.spyOn(apiClient, "POST").mockResolvedValue({ data: { connector: { ...projectConnector, trustStatus: "trusted", trusted: true } } } as never);
+		renderSection();
+		expect(await screen.findByText("Project MCP")).toBeInTheDocument();
+		expect(row()).toHaveTextContent("Project MCP config changed on disk. Re-approval required");
+		expect(row()).not.toHaveTextContent("Waiting for your trust approval");
+		expect(row()).not.toHaveTextContent("Connected");
+		expect(row().querySelector("[data-trust-status]")).toHaveAttribute("data-trust-status", "changed_reapproval_required");
+		expect(screen.getByRole("switch", { name: "Give Project MCP to new sessions" })).toBeDisabled();
+		fireEvent.click(screen.getByTestId("connector-approve-trust-proj-mcp"));
+		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/connectors/{connectorId}/approve-trust", { params: { path: { connectorId: "c10" } } }));
+	});
+
+	it("keeps trusted connectors unlocked with no Approve button", async () => {
+		mockList([{ ...projectConnector, trustStatus: "trusted", trusted: true }]);
+		renderSection();
+		expect(await screen.findByText("Project MCP")).toBeInTheDocument();
+		expect(row()).toHaveTextContent("Off");
+		expect(row().querySelector("[data-trust-status]")).toBeNull();
+		expect(screen.queryByTestId("connector-approve-trust-proj-mcp")).not.toBeInTheDocument();
+		expect(screen.getByRole("switch", { name: "Give Project MCP to new sessions" })).not.toBeDisabled();
+	});
+
+	it("surfaces the backend CONNECTOR_TRUST_REQUIRED refusal when Test is clicked on an untrusted connector", async () => {
+		mockList([projectConnector]);
+		const post = vi.spyOn(apiClient, "POST").mockResolvedValue({
+			error: { error: { code: "CONNECTOR_TRUST_REQUIRED", message: "Connector trust approval required before it can run" } },
+		} as never);
+		const user = userEvent.setup();
+		renderSection();
+		await screen.findByText("Project MCP");
+		await user.click(screen.getByRole("button", { name: "Actions for Project MCP" }));
+		await user.click(await screen.findByRole("menuitem", { name: "Test connection" }));
+		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/connectors/{connectorId}/test", { params: { path: { connectorId: "c10" } } }));
+		expect(await screen.findByRole("alert")).toHaveTextContent("Connector trust approval required before it can run");
+	});
+
+	it("never auto-tests an untrusted connector returned from the dialog", async () => {
+		const post = await addLocalCommand(projectConnector);
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(post).not.toHaveBeenCalledWith("/api/v1/connectors/{connectorId}/test", expect.anything());
+		expect(post).toHaveBeenCalledTimes(1);
+	});
+
+	it("still auto-tests a trusted connector returned from the dialog", async () => {
+		const post = await addLocalCommand({ ...projectConnector, trustStatus: "trusted", trusted: true, sourcePath: undefined });
+		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/connectors/{connectorId}/test", { params: { path: { connectorId: "c10" } } }));
+	});
+});
+
+describe("connector trust helper", () => {
+	it("needs approval only when the daemon says the connector is untrusted", () => {
+		expect(needsTrustApproval(base)).toBe(false);
+		expect(needsTrustApproval({ trusted: false, trustStatus: "trusted" })).toBe(true);
+		expect(needsTrustApproval({ trusted: true, trustStatus: "pending_approval" })).toBe(true);
+		expect(needsTrustApproval({ trusted: true, trustStatus: "changed_reapproval_required" })).toBe(true);
+		expect(needsTrustApproval({ trusted: true, trustStatus: "trusted" })).toBe(false);
 	});
 });
 

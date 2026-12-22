@@ -1296,3 +1296,100 @@ func TestHarnessStudioController_ProjectPolicyAutoDefaultBranchAndOrchestratorMi
 	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, afterSwitchBack.OrchestratorWorkspaceMode)
 	require.True(t, afterSwitchBack.OrchestratorWorkspaceMismatch)
 }
+
+type briefErrUnifiedSvc struct {
+	controllers.HarnessUnifiedRunService
+}
+
+func (briefErrUnifiedSvc) StartUnifiedRun(context.Context, controllers.StartUnifiedRunInput) (harnessloop.UnifiedRunState, error) {
+	return harnessloop.UnifiedRunState{}, controllers.ErrHarnessBriefRequired
+}
+
+func TestHarnessStudioController_BriefRequiredAndZeroNodeUnifiedRun(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	worktree := initReviewControllerRepo(t)
+	const pid = domain.ProjectID("proj-zero-node-run")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID: string(pid), Path: worktree, RegisteredAt: now,
+	}))
+
+	// Seed an older DAG snapshot batch AND a newer 0-node failed Unified Run to ensure
+	// GET /harness-dag/latest/run and /{batchId}/run prefer the live Unified Run (200 OK, not 404 or stale DAG).
+	_, err := st.UpsertHarnessProductionDAGNodes(ctx, pid, "batch-older-dag", []store.UpsertHarnessProductionDAGNodeInput{{
+		ID: "old-n1", BatchID: "batch-older-dag", ProjectID: pid, PhaseNo: 3, GuildID: store.HarnessGuildPipelineTooling,
+		Title: "Old Node", TaskPrompt: "old", AllowedFilesScope: "Tools/**", SeqOrder: 1,
+	}})
+	require.NoError(t, err)
+
+	_, err = st.UpsertHarnessUnifiedRun(ctx, store.UpsertHarnessUnifiedRunInput{
+		BatchID:      "batch-zero-node-p2",
+		ProjectID:    pid,
+		Preset:       store.HarnessUnifiedPresetStandard,
+		RunMode:      store.HarnessUnifiedRunModeStep,
+		Status:       store.HarnessUnifiedStatusFailed,
+		CurrentPhase: 2,
+		ErrorMessage: "phase 2 failed before node creation",
+		StartedAt:    &now,
+	})
+	require.NoError(t, err)
+
+	runner := &fakeStudioDAGRunner{
+		startErr: controllers.ErrHarnessBriefRequired,
+		getOK:    false,
+	}
+
+	r := chi.NewRouter()
+	r.Use(caller.Middleware)
+	(&controllers.HarnessStudioController{Store: st, DAGRunner: runner}).Register(r)
+	(&controllers.HarnessUnifiedRunsController{Service: briefErrUnifiedSvc{}, Store: st}).Register(r)
+
+	// 1. Both /harness-dag/latest/run and /harness-runs map ErrHarnessBriefRequired to HTTP 400 HARNESS_BRIEF_REQUIRED.
+	for _, path := range []string{
+		"/projects/" + string(pid) + "/harness-dag/latest/run",
+		"/projects/" + string(pid) + "/harness-runs",
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(`{"preset":"standard","runMode":"step"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "POST %s: %s", path, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "HARNESS_BRIEF_REQUIRED", "POST %s: %s", path, rec.Body.String())
+	}
+
+	// 2. GET /harness-dag/latest/run and /harness-dag/batch-zero-node-p2/run return 200 OK (never 404) for 0-node Unified Run.
+	for _, batchParam := range []string{"latest", "batch-zero-node-p2"} {
+		req := httptest.NewRequest(http.MethodGet, "/projects/"+string(pid)+"/harness-dag/"+batchParam+"/run", nil)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, "GET %s: %s", batchParam, rec.Body.String())
+		var dto controllers.HarnessStudioDAGBatchRunDTO
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &dto))
+		require.Equal(t, "batch-zero-node-p2", dto.BatchID)
+		require.Equal(t, store.HarnessUnifiedStatusFailed, dto.Status)
+		require.Equal(t, 2, dto.CurrentPhase)
+		require.Equal(t, 0, dto.TotalNodes)
+		require.Equal(t, "phase 2 failed before node creation", dto.Error)
+	}
+
+	// 3. When DAGRunner.GetBatchRunState returns ok for "latest" with 0 nodes, it wins immediately before snapshot fallback.
+	runner.getOK = true
+	runner.getState = harnessloop.StudioDAGBatchRunState{
+		BatchID:      "batch-quick-live",
+		ProjectID:    pid,
+		Status:       harnessloop.StudioDAGBatchStatusRunning,
+		CurrentPhase: 3,
+		TotalNodes:   0,
+		StartedAt:    now,
+		UpdatedAt:    now,
+	}
+	req := httptest.NewRequest(http.MethodGet, "/projects/"+string(pid)+"/harness-dag/latest/run", nil)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var liveDTO controllers.HarnessStudioDAGBatchRunDTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &liveDTO))
+	require.Equal(t, "batch-quick-live", liveDTO.BatchID)
+	require.Equal(t, harnessloop.StudioDAGBatchStatusRunning, liveDTO.Status)
+}

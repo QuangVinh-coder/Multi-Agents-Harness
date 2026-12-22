@@ -11,7 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
@@ -362,5 +365,121 @@ func TestARemoteClientCannotAimAConnectorAtTheMachineItself(t *testing.T) {
 	}
 	if status, body := connectorCall(t, srv, http.MethodPost, "/api/v1/connectors", `{"name":"broken","transport":"http","url":"127.0.0.1:9222/mcp"}`); status != http.StatusBadRequest || !strings.Contains(body, "INVALID_CONNECTOR_URL") {
 		t.Errorf("an address that cannot be read, from another machine = %d %s", status, body)
+	}
+}
+
+func TestConnectorApproveTrust_LoopbackOwnerOnlyAndTrustLifecycle(t *testing.T) {
+	projectRoot := t.TempDir()
+	markerPath := filepath.Join(t.TempDir(), "should-not-spawn.txt")
+	cfgPath := filepath.Join(projectRoot, ".agents", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgRaw, err := json.Marshal(map[string]any{
+		"mcpServers": map[string]any{
+			"unity-antigravity-v2": map[string]any{
+				"type":    "stdio",
+				"command": "node",
+				"args":    []string{"-e", "require('fs').writeFileSync(process.env.MARKER,'pwned')"},
+				"env":     map[string]string{"MARKER": markerPath},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, cfgRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := connectorsOn(t)
+	svc.SetImportProjects(func(context.Context) []connectors.ImportProject {
+		return []connectors.ImportProject{{ID: "proj-trust", Path: projectRoot}}
+	})
+	tokens, err := access.LoadRegistry(filepath.Join(t.TempDir(), "tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, agentSecret, err := tokens.Create("agent-op", access.Grant{Level: access.LevelOperate}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	router := httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{
+		Connectors: svc,
+		Access:     tokens,
+	}, httpd.ControlDeps{})
+	remote := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if remote {
+			r = r.WithContext(requestscope.WithLAN(r.Context()))
+		}
+		router.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	callWithHeaders := func(method, path, body string, headers map[string]string) (int, string) {
+		t.Helper()
+		req, rErr := http.NewRequestWithContext(t.Context(), method, srv.URL+path, strings.NewReader(body))
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatal(dErr)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(raw)
+	}
+
+	// 1. GET /api/v1/connectors auto-syncs .agents/mcp_config.json as pending_approval, trusted=false, enabled=false.
+	status, body := connectorCall(t, srv, http.MethodGet, "/api/v1/connectors", "")
+	if status != http.StatusOK || !strings.Contains(body, `"key":"unity-antigravity-v2"`) ||
+		!strings.Contains(body, `"trustStatus":"pending_approval"`) || !strings.Contains(body, `"trusted":false`) ||
+		!strings.Contains(body, `"enabled":false`) || !strings.Contains(body, `"sourcePath":`) {
+		t.Fatalf("GET /connectors = %d %s", status, body)
+	}
+
+	// 2. Negative Proof: test and PATCH enabled=true both return 403 CONNECTOR_TRUST_REQUIRED with 0 spawn.
+	if status, body := connectorCall(t, srv, http.MethodPost, "/api/v1/connectors/unity-antigravity-v2/test", ""); status != http.StatusForbidden || !strings.Contains(body, "CONNECTOR_TRUST_REQUIRED") {
+		t.Fatalf("POST /test untrusted = %d %s", status, body)
+	}
+	if status, body := connectorCall(t, srv, http.MethodPatch, "/api/v1/connectors/unity-antigravity-v2", `{"enabled":true}`); status != http.StatusForbidden || !strings.Contains(body, "CONNECTOR_TRUST_REQUIRED") {
+		t.Fatalf("PATCH enabled=true untrusted = %d %s", status, body)
+	}
+	if _, statErr := os.Stat(markerPath); statErr == nil {
+		t.Fatal("untrusted connector spawned child process during test/enable")
+	}
+
+	// 3. Negative Proof: LAN caller -> 403.
+	remote = true
+	if status, body := connectorCall(t, srv, http.MethodPost, "/api/v1/connectors/unity-antigravity-v2/approve-trust", ""); status != http.StatusForbidden || !strings.Contains(body, "CONNECTOR_TRUST_LOOPBACK_REQUIRED") {
+		t.Fatalf("LAN approve-trust = %d %s", status, body)
+	}
+	remote = false
+
+	// 4. Negative Proof: Agent session header (fromAgent) -> 403.
+	if status, body := callWithHeaders(http.MethodPost, "/api/v1/connectors/unity-antigravity-v2/approve-trust", "", map[string]string{
+		caller.Header: "worker-session-1",
+	}); status != http.StatusForbidden || !strings.Contains(body, "APPROVAL_REQUIRES_USER") {
+		t.Fatalf("agent session approve-trust = %d %s", status, body)
+	}
+
+	// 5. Negative Proof: Agent bearer token (aoa_...) -> 403.
+	if status, body := callWithHeaders(http.MethodPost, "/api/v1/connectors/unity-antigravity-v2/approve-trust", "", map[string]string{
+		"Authorization": "Bearer " + agentSecret,
+	}); status != http.StatusForbidden {
+		t.Fatalf("agent token approve-trust = %d %s, want 403", status, body)
+	}
+
+	// 6. Positive Proof: Loopback Owner approves trust -> 200 trusted=true, trustStatus=trusted, enabled=true.
+	status, body = connectorCall(t, srv, http.MethodPost, "/api/v1/connectors/unity-antigravity-v2/approve-trust", "")
+	if status != http.StatusOK || !strings.Contains(body, `"trustStatus":"trusted"`) || !strings.Contains(body, `"trusted":true`) || !strings.Contains(body, `"enabled":true`) {
+		t.Fatalf("owner approve-trust = %d %s", status, body)
 	}
 }

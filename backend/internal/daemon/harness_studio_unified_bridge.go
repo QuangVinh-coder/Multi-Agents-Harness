@@ -14,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -101,21 +102,11 @@ func (s *harnessStudioDAGService) ContinueUnifiedRun(ctx context.Context, projec
 	if !ok {
 		return harnessloop.UnifiedRunState{}, sqlitestore.ErrHarnessUnifiedRunNotFound
 	}
-	var override *harnessloop.UnifiedRunRequest
-	if built, bErr := s.buildUnifiedRunRequest(ctx, controllers.StartUnifiedRunInput{
-		ProjectID:            cur.ProjectID,
-		BatchID:              cur.BatchID,
-		PackID:               cur.PackID,
-		Preset:               cur.Preset,
-		RunMode:              cur.RunMode,
-		SessionIDs:           cur.SelectedSessionIDs,
-		IntegrationSessionID: cur.IntegrationSessionID,
-		MaxRepairIterations:  cur.MaxRepairIterations,
-		MaxTokenBudget:       cur.MaxTokenBudget,
-	}); bErr == nil {
-		override = &built
+	override, err := s.rebuildUnifiedRunRequest(ctx, cur, cur.RunMode)
+	if err != nil {
+		return harnessloop.UnifiedRunState{}, err
 	}
-	return s.defaults.batchRunner.ContinueBatchRunWithRequest(s.daemonCtx, cur.ProjectID, cur.BatchID, override)
+	return s.defaults.batchRunner.ContinueBatchRunWithRequest(s.daemonCtx, cur.ProjectID, cur.BatchID, &override)
 }
 
 // StopUnifiedRun requests a clean turn-boundary stop (STOPPING -> STOPPED).
@@ -138,19 +129,9 @@ func (s *harnessStudioDAGService) ReplayUnifiedRun(ctx context.Context, in contr
 	if !ok {
 		return harnessloop.UnifiedRunState{}, sqlitestore.ErrHarnessUnifiedRunNotFound
 	}
-	var baseReq *harnessloop.UnifiedRunRequest
-	if built, bErr := s.buildUnifiedRunRequest(ctx, controllers.StartUnifiedRunInput{
-		ProjectID:            cur.ProjectID,
-		BatchID:              cur.BatchID,
-		PackID:               cur.PackID,
-		Preset:               cur.Preset,
-		RunMode:              cmp.Or(in.RunMode, cur.RunMode),
-		SessionIDs:           cur.SelectedSessionIDs,
-		IntegrationSessionID: cur.IntegrationSessionID,
-		MaxRepairIterations:  cur.MaxRepairIterations,
-		MaxTokenBudget:       cur.MaxTokenBudget,
-	}); bErr == nil {
-		baseReq = &built
+	baseReq, err := s.rebuildUnifiedRunRequest(ctx, cur, cmp.Or(in.RunMode, cur.RunMode))
+	if err != nil {
+		return harnessloop.UnifiedRunState{}, err
 	}
 	return s.defaults.batchRunner.ReplayBatchRun(s.daemonCtx, harnessloop.ReplayUnifiedRunRequest{
 		ProjectID:       cur.ProjectID,
@@ -160,7 +141,7 @@ func (s *harnessStudioDAGService) ReplayUnifiedRun(ctx context.Context, in contr
 		ResetDownstream: in.ResetDownstream,
 		RunMode:         in.RunMode,
 		Note:            in.Note,
-		BaseRequest:     baseReq,
+		BaseRequest:     &baseReq,
 	})
 }
 
@@ -200,7 +181,133 @@ func (s *harnessStudioDAGService) startBatchViaUnifiedRun(ctx context.Context, i
 	return unifiedToLegacyBatchRunState(st), nil
 }
 
+func (s *harnessStudioDAGService) rebuildUnifiedRunRequest(ctx context.Context, cur harnessloop.UnifiedRunState, runMode string) (harnessloop.UnifiedRunRequest, error) {
+	in := controllers.StartUnifiedRunInput{
+		ProjectID:            cur.ProjectID,
+		BatchID:              cur.BatchID,
+		PackID:               cur.PackID,
+		Preset:               cur.Preset,
+		RunMode:              runMode,
+		Brief:                s.resolveExistingRunBrief(ctx, cur),
+		SessionIDs:           cur.SelectedSessionIDs,
+		IntegrationSessionID: cur.IntegrationSessionID,
+		MaxRepairIterations:  cur.MaxRepairIterations,
+		MaxTokenBudget:       cur.MaxTokenBudget,
+		QuarantineOnStuck:    &cur.QuarantineOnStuck,
+	}
+	// A restart before SPEC_QA leaves no contract. Use this batch's latest start,
+	// never an unrelated Orchestrator prompt or a generated batch title.
+	filter := sqlitestore.ListHarnessBatchTracesFilter{
+		ProjectID: cur.ProjectID, BatchID: cur.BatchID, StepKind: harnessloop.TraceStepBatchStart,
+		Limit: 100,
+	}
+	var start sqlitestore.HarnessBatchTrace
+	for {
+		starts, err := s.ListBatchTraces(ctx, filter)
+		if err != nil {
+			return harnessloop.UnifiedRunRequest{}, err
+		}
+		if len(starts) > 0 {
+			start = starts[len(starts)-1]
+			filter.AfterSeq = start.Seq
+		}
+		if len(starts) < filter.Limit {
+			break
+		}
+	}
+	in.RootSessionID = start.SessionID
+	if in.Brief == "" {
+		in.Brief, _ = start.Payload["brief"].(string)
+	}
+	return s.prepareUnifiedRunRequest(ctx, in, true)
+}
+
+func (s *harnessStudioDAGService) resolveExistingRunBrief(ctx context.Context, cur harnessloop.UnifiedRunState) string {
+	if cur.Result != nil {
+		if b := strings.TrimSpace(cur.Result.QualityContract.NormalizedBrief); b != "" {
+			return b
+		}
+	}
+	if s != nil && s.store != nil {
+		if qc, err := s.store.GetLatestHarnessQualityContractForBatch(ctx, cur.ProjectID, cur.BatchID); err == nil {
+			if b := strings.TrimSpace(qc.NormalizedBrief); b != "" {
+				return b
+			}
+		}
+	}
+	return ""
+}
+
+func (s *harnessStudioDAGService) resolveRootSessionAndPrompt(
+	ctx context.Context,
+	pid domain.ProjectID,
+	explicitRoot domain.SessionID,
+	nodes []sqlitestore.HarnessProductionDAGNode,
+) (domain.SessionID, string, error) {
+	rootSID := domain.SessionID(strings.TrimSpace(string(explicitRoot)))
+	if rootSID == "" && s != nil && s.store != nil {
+		if sessions, lErr := s.store.ListSessions(ctx, pid); lErr == nil {
+			var best, bestWithPrompt domain.SessionRecord
+			var foundBest, foundPrompt bool
+			newer := func(a, b domain.SessionRecord) bool {
+				if !a.CreatedAt.Equal(b.CreatedAt) {
+					return a.CreatedAt.After(b.CreatedAt)
+				}
+				if !a.UpdatedAt.Equal(b.UpdatedAt) {
+					return a.UpdatedAt.After(b.UpdatedAt)
+				}
+				return string(a.ID) > string(b.ID)
+			}
+			for _, sess := range sessions {
+				if sess.IsTerminated || sess.IsTaskPreparation || sess.Kind != domain.KindOrchestrator {
+					continue
+				}
+				if !foundBest || newer(sess, best) {
+					best = sess
+					foundBest = true
+				}
+				if strings.TrimSpace(sess.Metadata.Prompt) != "" && (!foundPrompt || newer(sess, bestWithPrompt)) {
+					bestWithPrompt = sess
+					foundPrompt = true
+				}
+			}
+			if foundPrompt {
+				rootSID = bestWithPrompt.ID
+			} else if foundBest {
+				rootSID = best.ID
+			}
+		}
+	}
+	if rootSID == "" {
+		for _, n := range nodes {
+			if n.SessionID != "" {
+				rootSID = n.SessionID
+				break
+			}
+		}
+	}
+	var rootPrompt string
+	if rootSID != "" && s != nil && s.store != nil {
+		rootSess, ok, err := s.store.GetSession(ctx, rootSID)
+		if err != nil {
+			return "", "", err
+		}
+		if !ok || rootSess.ProjectID != pid {
+			if explicitRoot == "" {
+				return "", "", nil
+			}
+			return "", "", errors.New("rootSessionId must identify an existing session in this project")
+		}
+		rootPrompt = strings.TrimSpace(rootSess.Metadata.Prompt)
+	}
+	return rootSID, rootPrompt, nil
+}
+
 func (s *harnessStudioDAGService) buildUnifiedRunRequest(ctx context.Context, in controllers.StartUnifiedRunInput) (harnessloop.UnifiedRunRequest, error) {
+	return s.prepareUnifiedRunRequest(ctx, in, false)
+}
+
+func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, in controllers.StartUnifiedRunInput, resuming bool) (harnessloop.UnifiedRunRequest, error) {
 	pid := domain.ProjectID(strings.TrimSpace(string(in.ProjectID)))
 	if pid == "" {
 		return harnessloop.UnifiedRunRequest{}, errors.New("projectId is required")
@@ -213,6 +320,11 @@ func (s *harnessStudioDAGService) buildUnifiedRunRequest(ctx context.Context, in
 		return harnessloop.UnifiedRunRequest{}, sqlitestore.ErrFullAutoNotFound
 	}
 	workspaceRoot := strings.TrimSpace(proj.Path)
+	// The legacy resolver falls back to builtins on errors. Reject invalid local
+	// policy before resolving either project commands or the active pack.
+	if _, err := packs.LoadEffectivePacks(workspaceRoot); err != nil {
+		return harnessloop.UnifiedRunRequest{}, err
+	}
 	policy := resolveProjectStudioPolicy(ctx, s.store, pid)
 	policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
 
@@ -225,16 +337,38 @@ func (s *harnessStudioDAGService) buildUnifiedRunRequest(ctx context.Context, in
 		runMode = sqlitestore.HarnessUnifiedRunModeStep
 	}
 
+	// Resolve root Orchestrator session and prompt BEFORE validating fresh standard/full-studio runs.
+	var rootSID domain.SessionID
+	var rootPrompt string
+	if !resuming || in.RootSessionID != "" {
+		rootSID, rootPrompt, err = s.resolveRootSessionAndPrompt(ctx, pid, in.RootSessionID, nil)
+		if err != nil {
+			return harnessloop.UnifiedRunRequest{}, err
+		}
+	}
+
 	batchID := strings.TrimSpace(in.BatchID)
+	var existingRun *sqlitestore.HarnessUnifiedRun
+	if batchID != "" && !strings.EqualFold(batchID, "latest") {
+		if r, rErr := s.store.GetHarnessUnifiedRun(ctx, batchID); rErr == nil && (r.ProjectID == "" || r.ProjectID == pid) {
+			rCopy := r
+			existingRun = &rCopy
+		}
+	}
+
 	if batchID == "" || strings.EqualFold(batchID, "latest") {
 		if preset == sqlitestore.HarnessUnifiedPresetQuick {
 			batchID = "unified-quick-" + uuid.NewString()[:8]
 		} else if latestSnap, sErr := s.store.GetHarnessProductionDAGSnapshot(ctx, pid, ""); sErr == nil && strings.TrimSpace(latestSnap.BatchID) != "" {
 			batchID = latestSnap.BatchID
-		} else if strings.TrimSpace(in.Brief) != "" {
+			if r, rErr := s.store.GetHarnessUnifiedRun(ctx, batchID); rErr == nil && (r.ProjectID == "" || r.ProjectID == pid) {
+				rCopy := r
+				existingRun = &rCopy
+			}
+		} else if strings.TrimSpace(in.Brief) != "" || rootPrompt != "" {
 			batchID = "studio-batch-" + uuid.NewString()[:8]
 		} else {
-			return harnessloop.UnifiedRunRequest{}, harnessloop.ErrStudioDAGBatchNotFound
+			return harnessloop.UnifiedRunRequest{}, controllers.ErrHarnessBriefRequired
 		}
 	}
 
@@ -242,33 +376,35 @@ func (s *harnessStudioDAGService) buildUnifiedRunRequest(ctx context.Context, in
 	if snapErr != nil {
 		return harnessloop.UnifiedRunRequest{}, snapErr
 	}
-	if preset != sqlitestore.HarnessUnifiedPresetQuick && len(existingSnap.Nodes) == 0 && strings.TrimSpace(in.Brief) == "" {
-		return harnessloop.UnifiedRunRequest{}, harnessloop.ErrStudioDAGBatchNotFound
+
+	if !resuming && rootSID == "" {
+		rootSID, rootPrompt, err = s.resolveRootSessionAndPrompt(ctx, pid, rootSID, existingSnap.Nodes)
+		if err != nil {
+			return harnessloop.UnifiedRunRequest{}, err
+		}
+	}
+
+	var lockedContractPtr *sqlitestore.HarnessQualityContract
+	if qc, qcErr := s.store.GetLatestHarnessQualityContractForBatch(ctx, pid, batchID); qcErr == nil && qc.ID != "" && !qc.LockedAt.IsZero() {
+		qcCopy := qc
+		lockedContractPtr = &qcCopy
+	}
+
+	brief := strings.TrimSpace(in.Brief)
+	if brief == "" && lockedContractPtr != nil {
+		brief = strings.TrimSpace(lockedContractPtr.NormalizedBrief)
+	}
+	if !resuming && brief == "" {
+		brief = rootPrompt
+	}
+
+	if preset != sqlitestore.HarnessUnifiedPresetQuick && len(existingSnap.Nodes) == 0 && existingRun == nil && brief == "" {
+		return harnessloop.UnifiedRunRequest{}, controllers.ErrHarnessBriefRequired
 	}
 
 	if activeSt, ok, _ := s.defaults.batchRunner.GetUnifiedRunState(ctx, pid, batchID); ok &&
 		(activeSt.Status == sqlitestore.HarnessUnifiedStatusRunning || activeSt.Status == sqlitestore.HarnessUnifiedStatusStopping) {
 		return harnessloop.UnifiedRunRequest{}, harnessloop.ErrStudioDAGBatchBusy
-	}
-
-	rootSID := in.RootSessionID
-	if rootSID == "" {
-		if sessions, lErr := s.store.ListSessions(ctx, pid); lErr == nil {
-			for _, sess := range sessions {
-				if !sess.IsTerminated && sess.Kind == domain.KindOrchestrator {
-					rootSID = sess.ID
-					break
-				}
-			}
-		}
-		if rootSID == "" {
-			for _, n := range existingSnap.Nodes {
-				if n.SessionID != "" {
-					rootSID = n.SessionID
-					break
-				}
-			}
-		}
 	}
 
 	if preset != sqlitestore.HarnessUnifiedPresetQuick || strings.EqualFold(policy.WorkspaceMode, sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) {
@@ -286,22 +422,7 @@ func (s *harnessStudioDAGService) buildUnifiedRunRequest(ctx context.Context, in
 		rolesPtr = &roles
 	}
 
-	var lockedContractPtr *sqlitestore.HarnessQualityContract
-	if qc, qcErr := s.store.GetLatestHarnessQualityContractForBatch(ctx, pid, batchID); qcErr == nil && qc.ID != "" && !qc.LockedAt.IsZero() {
-		qcCopy := qc
-		lockedContractPtr = &qcCopy
-	}
-
-	brief := strings.TrimSpace(in.Brief)
-	if brief == "" && lockedContractPtr != nil {
-		brief = strings.TrimSpace(lockedContractPtr.NormalizedBrief)
-	}
-	if brief == "" && rootSID != "" {
-		if rootSess, ok, _ := s.store.GetSession(ctx, rootSID); ok {
-			brief = strings.TrimSpace(rootSess.Metadata.Prompt)
-		}
-	}
-	if brief == "" {
+	if !resuming && brief == "" {
 		titles := make([]string, 0, len(existingSnap.Nodes))
 		for _, n := range existingSnap.Nodes {
 			if t := strings.TrimSpace(n.Title); t != "" {

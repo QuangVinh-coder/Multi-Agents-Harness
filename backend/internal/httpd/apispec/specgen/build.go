@@ -3002,6 +3002,11 @@ func connectorOperations() []operation {
 			resps: append([]respUnit{{http.StatusOK, controllers.ConnectorEnvelope{}}}, failures(http.StatusForbidden, http.StatusNotFound)...),
 		},
 		{
+			method: http.MethodPost, path: "/api/v1/connectors/{connectorId}/approve-trust", id: "approveConnectorTrust", tag: "connectors",
+			summary: "Approve a connector's current configuration fingerprint and enable it (Owner loopback-only)", pathParams: one,
+			resps: append([]respUnit{{http.StatusOK, controllers.ConnectorEnvelope{}}}, failures(http.StatusForbidden, http.StatusNotFound)...),
+		},
+		{
 			method: http.MethodPost, path: "/api/v1/connectors/{connectorId}/connect", id: "startConnectorSignIn", tag: "connectors",
 			summary: "Start a sign-in and return the page to open", pathParams: one,
 			resps: append([]respUnit{{http.StatusOK, controllers.ConnectorSignInResponse{}}},

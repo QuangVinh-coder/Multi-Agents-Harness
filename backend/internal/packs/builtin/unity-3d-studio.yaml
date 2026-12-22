@@ -98,6 +98,31 @@ verification:
     maxFilesPerNode: 12
     maxDiffLines: 600
     enforcement: warn
+  antiPriorLinters:
+    - id: unity_no_legacy_netcode_dir
+      description: "Unity networking scripts live under Assets/Scripts/Networking/, not legacy Assets/Scripts/Netcode/."
+      suggestion: "Use Assets/Scripts/Networking/ instead of legacy Assets/Scripts/Netcode/ paths."
+      pathGlobs:
+        - "**/*.cs"
+        - "**/*.asmdef"
+        - "**/*.json"
+        - "**/*.asset"
+        - "**/*.prefab"
+        - "**/*.unity"
+        - "**/*.yaml"
+        - "**/*.yml"
+        - "**/*.ps1"
+        - "**/*.py"
+        - "**/*.md"
+      forbiddenPathGlobs:
+        - "Assets/Scripts/Netcode/**"
+      forbiddenRegex: '(?i)Assets[/\\]Scripts[/\\]Netcode(?:/|\\|\b)'
+    - id: powershell51_no_and_and
+      description: "Windows PowerShell 5.1 does not support '&&' command chaining."
+      suggestion: "Use ';' and check '$LASTEXITCODE' (or '$?') in PowerShell 5.1 scripts instead of '&&'."
+      pathGlobs:
+        - "**/*.ps1"
+      forbiddenRegex: '&&'
 
 redTeamPolicy:
   mode: unity_mcp_only
@@ -121,7 +146,6 @@ guilds:
       - "Assets/Data/Economy/**"
       - "Assets/ScriptableObjects/Design/**"
       - "docs/design/**"
-      - "Contracts/Economy/**"
     allowedMcpServers: ["ao"]
     requiredEvidenceKinds: []
     defaultMutexKeys: []
@@ -206,7 +230,6 @@ guilds:
       - "Assets/Audio/**"
       - "Assets/Data/Audio/**"
       - "Assets/Scripts/Audio/**"
-      - "Tools/Verification/audio_*"
     allowedMcpServers: ["ao", "unity-antigravity-v2"]
     requiredEvidenceKinds: ["audio_sync_report"]
     defaultMutexKeys: []
@@ -240,7 +263,7 @@ guilds:
     displayName: "08 - Netcode, Persistence & Backend"
     defaultRoleTier: EXECUTOR
     allowedWriteGlobs:
-      - "Assets/Scripts/Netcode/**"
+      - "Assets/Scripts/Networking/**"
       - "Assets/Scripts/Persistence/**"
       - "Backend/**"
       - "Server/**"
@@ -307,7 +330,6 @@ guilds:
       - ".harness/**"
       - ".agents/**"
       - "docs/owner_review/**"
-      - "Contracts/**"
     allowedMcpServers: ["ao"]
     requiredEvidenceKinds: []
     defaultMutexKeys: []

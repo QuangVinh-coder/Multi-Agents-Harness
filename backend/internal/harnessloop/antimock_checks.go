@@ -62,27 +62,7 @@ func detectMockInLiveTestLine(trimmed string, custom []*regexp.Regexp) string {
 	return ""
 }
 
-func countTestDeclarationsStrings(lines []string) int {
-	n := 0
-	for _, l := range lines {
-		if reTestDeclaration.MatchString(l) {
-			n++
-		}
-	}
-	return n
-}
-
-func countTestDeclarationsNumbered(lines []numberedLine) int {
-	n := 0
-	for _, l := range lines {
-		if reTestDeclaration.MatchString(l.text) {
-			n++
-		}
-	}
-	return n
-}
-
-func parseUnifiedDiffZeroContext(raw []byte, ignoreGlobs []string) []fileDiffEdit {
+func parseUnifiedDiffZeroContext(raw []byte, ignorePath func(string) bool) []fileDiffEdit {
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
 	lines := strings.Split(text, "\n")
 	var edits []fileDiffEdit
@@ -91,7 +71,7 @@ func parseUnifiedDiffZeroContext(raw []byte, ignoreGlobs []string) []fileDiffEdi
 	inHunk := false
 
 	flush := func() {
-		if cur != nil && cur.file != "" && !MatchesAnyIgnoreGlob(cur.file, ignoreGlobs) {
+		if cur != nil && cur.file != "" && !ignorePath(cur.file) {
 			edits = append(edits, *cur)
 		}
 		cur = nil

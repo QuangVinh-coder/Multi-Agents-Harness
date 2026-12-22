@@ -308,3 +308,55 @@ func TestOptionalDirectoriesFollowAgentSupport(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeMCPServers_StdioRelayFallbackAndFailClosed(t *testing.T) {
+	caps := acpsdk.McpCapabilities{}
+
+	// 1. Positive proof: empty Type and explicit "stdio" both unwrap Relay when Command is empty.
+	for _, serverType := range []string{"", "stdio", "STDIO"} {
+		t.Run("relay-fallback/"+serverType, func(t *testing.T) {
+			got, err := normalizeMCPServers([]ports.ChatMCPServerConfig{
+				{
+					Name: "unity-antigravity-v2",
+					Type: serverType,
+					Relay: &ports.ChatMCPServerConfig{
+						Name:    "unity-antigravity-v2",
+						Type:    "stdio",
+						Command: "/usr/local/bin/ao-mcp",
+						Args:    []string{"--stdio"},
+						Env:     map[string]string{"AO_MCP_LAUNCH_URL": "http://127.0.0.1:3001/mcp/s/rev-1/connectors/unity-antigravity-v2/launch"},
+					},
+				},
+			}, caps)
+			if err != nil {
+				t.Fatalf("normalizeMCPServers(%q) error = %v", serverType, err)
+			}
+			if len(got) != 1 || got[0].Stdio == nil {
+				t.Fatalf("got = %+v, want 1 stdio server", got)
+			}
+			if got[0].Stdio.Name != "unity-antigravity-v2" || got[0].Stdio.Command != "/usr/local/bin/ao-mcp" || !slices.Equal(got[0].Stdio.Args, []string{"--stdio"}) {
+				t.Fatalf("stdio server = %+v", got[0].Stdio)
+			}
+			if len(got[0].Stdio.Env) != 1 || got[0].Stdio.Env[0].Name != "AO_MCP_LAUNCH_URL" {
+				t.Fatalf("stdio env = %+v", got[0].Stdio.Env)
+			}
+		})
+	}
+
+	// 2. Negative proof: empty Command with nil or empty-Command Relay still fails closed.
+	for _, tc := range []struct {
+		name string
+		cfg  ports.ChatMCPServerConfig
+	}{
+		{name: "empty type nil relay", cfg: ports.ChatMCPServerConfig{Name: "unity-antigravity-v2", Type: ""}},
+		{name: "stdio nil relay", cfg: ports.ChatMCPServerConfig{Name: "unity-antigravity-v2", Type: "stdio"}},
+		{name: "stdio empty relay command", cfg: ports.ChatMCPServerConfig{Name: "unity-antigravity-v2", Type: "stdio", Relay: &ports.ChatMCPServerConfig{Command: "   "}}},
+	} {
+		t.Run("fail-closed/"+tc.name, func(t *testing.T) {
+			_, err := normalizeMCPServers([]ports.ChatMCPServerConfig{tc.cfg}, caps)
+			if err == nil || !strings.Contains(err.Error(), `ACP MCP server "unity-antigravity-v2" requires a command`) {
+				t.Fatalf("err = %v, want fail-closed requires a command error", err)
+			}
+		})
+	}
+}

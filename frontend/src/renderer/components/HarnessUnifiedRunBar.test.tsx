@@ -342,9 +342,7 @@ describe("HarnessUnifiedRunBar", () => {
 		fireEvent.change(screen.getByTestId("harness-unified-max-parallel-input"), {
 			target: { value: "3" },
 		});
-		fireEvent.change(screen.getByTestId("harness-unified-hours-input"), {
-			target: { value: "6" },
-		});
+		expect(screen.queryByTestId("harness-unified-hours-input")).not.toBeInTheDocument();
 		fireEvent.change(screen.getByTestId("harness-unified-repair-input"), {
 			target: { value: "4" },
 		});
@@ -359,12 +357,13 @@ describe("HarnessUnifiedRunBar", () => {
 				runMode: "unattended",
 				brief: "Overnight full studio batch",
 				maxParallel: 3,
-				durationHours: 6,
 				maxRepairIterations: 4,
 				maxTokenBudget: 250000,
 				quarantineOnStuck: true,
 			});
 		});
+		expect(startPayloads).toHaveLength(1);
+		expect(startPayloads[0]).not.toHaveProperty("durationHours");
 		expect(await screen.findByTestId("harness-unified-mode-badge")).toHaveTextContent("Overnight");
 	});
 

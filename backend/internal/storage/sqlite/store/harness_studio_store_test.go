@@ -117,6 +117,26 @@ func TestHarnessStudioGuildsTwelveDefaultsAndThreeTierInheritance(t *testing.T) 
 		}
 	}
 
+	// Canonical defaults must not include shadowed dead-grant globs or legacy Unity Netcode directory.
+	canonicalByID := make(map[string]sqlitestore.HarnessStudioGuild, 12)
+	for _, g := range sqlitestore.CanonicalHarnessStudioGuilds() {
+		canonicalByID[g.GuildID] = g
+	}
+	if slices.Contains(canonicalByID[sqlitestore.HarnessGuildDesignEconomy].AllowedWriteGlobs, "Contracts/Economy/**") {
+		t.Fatalf("canonical guild.design_economy must not include shadowed Contracts/Economy/**")
+	}
+	if slices.Contains(canonicalByID[sqlitestore.HarnessGuildAudio].AllowedWriteGlobs, "Tools/Verification/audio_*") {
+		t.Fatalf("canonical guild.audio must not include shadowed Tools/Verification/audio_*")
+	}
+	if slices.Contains(canonicalByID[sqlitestore.HarnessGuildHarnessMeta].AllowedWriteGlobs, "Contracts/**") {
+		t.Fatalf("canonical guild.harness_meta must not include shadowed Contracts/**")
+	}
+	if !slices.Contains(canonicalByID[sqlitestore.HarnessGuildNetcodeBackend].AllowedWriteGlobs, "Assets/Scripts/Networking/**") ||
+		slices.Contains(canonicalByID[sqlitestore.HarnessGuildNetcodeBackend].AllowedWriteGlobs, "Assets/Scripts/Netcode/**") {
+		t.Fatalf("canonical guild.netcode_backend must use Assets/Scripts/Networking/**, got %v",
+			canonicalByID[sqlitestore.HarnessGuildNetcodeBackend].AllowedWriteGlobs)
+	}
+
 	// Wildcard root "." write glob on a guild must be rejected fail-closed.
 	if _, err := s.UpsertHarnessStudioGuild(ctx, sqlitestore.UpsertHarnessStudioGuildInput{
 		ScopeType:         sqlitestore.HarnessRoleScopeProject,
@@ -156,6 +176,63 @@ func TestHarnessStudioGuildsTwelveDefaultsAndThreeTierInheritance(t *testing.T) 
 	}
 	if !slices.Contains(resolved.RequiredEvidenceKinds, sqlitestore.HarnessEvidenceBlenderViewport8View) {
 		t.Fatalf("expected canonical 3d_techart evidence kinds preserved, got %v", resolved.RequiredEvidenceKinds)
+	}
+}
+
+func TestHarnessStudioGuildsUpgradeOnlyLegacyAppGlobs(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	const audio = sqlitestore.HarnessGuildAudio
+	legacy, err := s.GetHarnessStudioGuild(ctx, sqlitestore.HarnessRoleScopeApp, "", audio)
+	if err != nil || !slices.Contains(legacy.AllowedWriteGlobs, "Tools/Verification/audio_*") {
+		t.Fatalf("expected migration's legacy audio defaults, got %v, err=%v", legacy.AllowedWriteGlobs, err)
+	}
+	if _, err := s.UpsertHarnessStudioGuild(ctx, sqlitestore.UpsertHarnessStudioGuildInput{
+		ScopeType: sqlitestore.HarnessRoleScopeProject, ScopeID: "project", GuildID: audio,
+		AllowedWriteGlobs: legacy.AllowedWriteGlobs,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(wantEvents int) {
+		t.Helper()
+		before, err := s.LatestSeq(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SeedDefaultHarnessStudioGuilds(ctx); err != nil {
+			t.Fatal(err)
+		}
+		events, err := s.EventsAfter(ctx, before, 12)
+		if err != nil || len(events) != wantEvents {
+			t.Fatalf("guild upgrade emitted %d events, want %d, err=%v", len(events), wantEvents, err)
+		}
+		for _, event := range events {
+			if event.Type != cdc.EventType(sqlitestore.ChangeLogEventHarnessDAGUpdated) {
+				t.Fatalf("unexpected guild upgrade event %s", event.Type)
+			}
+		}
+	}
+	seed(4)
+	for _, id := range []string{sqlitestore.HarnessGuildDesignEconomy, audio, sqlitestore.HarnessGuildNetcodeBackend, sqlitestore.HarnessGuildHarnessMeta} {
+		want, ok := sqlitestore.CanonicalHarnessStudioGuildByID(id)
+		got, err := s.ResolveHarnessStudioGuild(ctx, "other", "", id)
+		if !ok || err != nil || !slices.Equal(got.AllowedWriteGlobs, want.AllowedWriteGlobs) {
+			t.Errorf("%s after upgrade: got %v, want %v, err=%v", id, got.AllowedWriteGlobs, want.AllowedWriteGlobs, err)
+		}
+	}
+
+	custom := append(slices.Clone(legacy.AllowedWriteGlobs), "Owner/Audio/**")
+	if _, err := s.UpsertHarnessStudioGuild(ctx, sqlitestore.UpsertHarnessStudioGuildInput{
+		ScopeType: sqlitestore.HarnessRoleScopeApp, GuildID: audio, AllowedWriteGlobs: custom,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seed(0)
+	for project, want := range map[string][]string{"other": custom, "project": legacy.AllowedWriteGlobs} {
+		got, err := s.ResolveHarnessStudioGuild(ctx, project, "", audio)
+		if err != nil || !slices.Equal(got.AllowedWriteGlobs, want) {
+			t.Errorf("overrode %q audio scope: got %v, want %v, err=%v", project, got.AllowedWriteGlobs, want, err)
+		}
 	}
 }
 

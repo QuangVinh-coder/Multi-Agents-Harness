@@ -481,3 +481,318 @@ func TestDetectPackForProjectAndLazyPromptContext(t *testing.T) {
 		t.Fatalf("expected ErrPackNotFound, got %v", err)
 	}
 }
+
+func TestDetectPackScopeConflicts_BuiltinCleanGameProject3DCarveOutAndShadowedRed(t *testing.T) {
+	// 1. Positive Regression Proof: all 3 builtin packs load with 0 shadowed conflicts
+	//    and preserve expected partial carve-outs (DENY > ALLOW at runtime).
+	builtins, err := LoadBuiltinPacks()
+	if err != nil {
+		t.Fatalf("LoadBuiltinPacks: %v", err)
+	}
+	byID := make(map[string]DomainPack, len(builtins))
+	for _, p := range builtins {
+		byID[p.ID] = p
+		shadowed, carveOuts := DetectPackScopeConflicts(p)
+		if len(shadowed) != 0 {
+			t.Fatalf("builtin pack %s has shadowed conflicts: %+v", p.ID, shadowed)
+		}
+		if len(carveOuts) == 0 {
+			t.Fatalf("expected builtin pack %s to record runtime DENY > ALLOW carve_outs", p.ID)
+		}
+	}
+
+	unity := byID[PackIDUnity3DStudio]
+	if g, ok := ResolveGuildInPack(unity, "guild.design_economy"); !ok || slices.Contains(g.AllowedWriteGlobs, "Contracts/Economy/**") {
+		t.Fatalf("unity guild.design_economy must not retain shadowed Contracts/Economy/**: %+v", g.AllowedWriteGlobs)
+	}
+	if g, ok := ResolveGuildInPack(unity, "guild.audio"); !ok || slices.Contains(g.AllowedWriteGlobs, "Tools/Verification/audio_*") {
+		t.Fatalf("unity guild.audio must not retain shadowed Tools/Verification/audio_*: %+v", g.AllowedWriteGlobs)
+	}
+	if g, ok := ResolveGuildInPack(unity, "guild.harness_meta"); !ok || slices.Contains(g.AllowedWriteGlobs, "Contracts/**") {
+		t.Fatalf("unity guild.harness_meta must not retain shadowed Contracts/**: %+v", g.AllowedWriteGlobs)
+	}
+	if g, ok := ResolveGuildInPack(unity, "guild.netcode_backend"); !ok ||
+		!slices.Contains(g.AllowedWriteGlobs, "Assets/Scripts/Networking/**") ||
+		slices.Contains(g.AllowedWriteGlobs, "Assets/Scripts/Netcode/**") {
+		t.Fatalf("unity guild.netcode_backend must use Assets/Scripts/Networking/**, got %+v", g.AllowedWriteGlobs)
+	}
+	goPack := byID[PackIDGoDaemon]
+	if g, ok := ResolveGuildInPack(goPack, "guild.harness_meta"); !ok || slices.Contains(g.AllowedWriteGlobs, "contracts/**") {
+		t.Fatalf("go-daemon guild.harness_meta must not retain shadowed contracts/**: %+v", g.AllowedWriteGlobs)
+	}
+
+	// 2. Positive Regression Proof: GameProject3D gameproject3d-unity.yaml fixture loads GREEN!
+	gp3dRoot := t.TempDir()
+	gp3dPacksDir := filepath.Join(gp3dRoot, ".agents", "packs")
+	if err := os.MkdirAll(gp3dPacksDir, 0o750); err != nil {
+		t.Fatalf("mkdir gp3d packs dir: %v", err)
+	}
+	gp3dYAML := `apiVersion: harness.v2/pack
+id: gameproject3d-unity
+displayName: "GameProject3D Unity 6 Studio"
+legacyVerificationProfile: unity-3d-studio
+detect:
+  weight: 120
+  allFiles: ["Assets"]
+workspace:
+  defaultMode: IN_PLACE_BRANCH_LEASE
+  protectedBranches: ["main", "master"]
+verification:
+  protectedVerificationGlobs:
+    - "Assets/Tests/Acceptance/**"
+    - "Tools/Verification/**"
+    - "scripts/*uat*"
+    - "scripts/*verify*"
+    - "Contracts/asset_contract.json"
+    - ".agents/packs/**"
+    - ".harness/policy/**"
+guilds:
+  - id: guild.design_economy
+    departmentNo: 1
+    displayName: "01 - Game Design & Economy"
+    allowedWriteGlobs:
+      - "Assets/Data/Economy/**"
+      - "Contracts/Economy/**"
+  - id: guild.pipeline_tooling
+    departmentNo: 9
+    displayName: "09 - Pipeline & Tooling"
+    allowedWriteGlobs:
+      - "Tools/**"
+      - "scripts/**"
+  - id: guild.qa_perf_redteam
+    departmentNo: 10
+    displayName: "10 - QA"
+    allowedWriteGlobs: ["READ_ONLY"]
+  - id: guild.harness_meta
+    departmentNo: 12
+    displayName: "12 - Harness Meta"
+    allowedWriteGlobs:
+      - ".agents/**"
+      - ".harness/**"
+      - "Contracts/**"
+`
+	if err := os.WriteFile(filepath.Join(gp3dPacksDir, "gameproject3d-unity.yaml"), []byte(gp3dYAML), 0o640); err != nil {
+		t.Fatalf("write gp3d yaml: %v", err)
+	}
+	effectiveGP3D, err := LoadEffectivePacks(gp3dRoot)
+	if err != nil {
+		t.Fatalf("expected GameProject3D fixture to load GREEN, got: %v", err)
+	}
+	var gp3dPack DomainPack
+	for _, p := range effectiveGP3D {
+		if p.ID == "gameproject3d-unity" {
+			gp3dPack = p
+		}
+	}
+	if gp3dPack.ID == "" {
+		t.Fatalf("gameproject3d-unity pack not found in effective packs")
+	}
+	shadowedGP3D, carveOutsGP3D := DetectPackScopeConflicts(gp3dPack)
+	if len(shadowedGP3D) != 0 {
+		t.Fatalf("expected 0 shadowed conflicts in gameproject3d-unity, got %+v", shadowedGP3D)
+	}
+	wantCarveOuts := []ScopeConflict{
+		{GuildID: "guild.harness_meta", AllowedGlob: ".agents/**", ProtectedGlob: ".agents/packs/**", Kind: ScopeConflictKindCarveOut},
+		{GuildID: "guild.harness_meta", AllowedGlob: ".harness/**", ProtectedGlob: ".harness/policy/**", Kind: ScopeConflictKindCarveOut},
+		{GuildID: "guild.harness_meta", AllowedGlob: "Contracts/**", ProtectedGlob: "Contracts/asset_contract.json", Kind: ScopeConflictKindCarveOut},
+		{GuildID: "guild.pipeline_tooling", AllowedGlob: "Tools/**", ProtectedGlob: "Tools/Verification/**", Kind: ScopeConflictKindCarveOut},
+		{GuildID: "guild.pipeline_tooling", AllowedGlob: "scripts/**", ProtectedGlob: "scripts/*verify*", Kind: ScopeConflictKindCarveOut},
+	}
+	for _, want := range wantCarveOuts {
+		if !slices.Contains(carveOutsGP3D, want) {
+			t.Errorf("expected carve_out %+v in %+v", want, carveOutsGP3D)
+		}
+	}
+
+	// 3. Negative Proof: shadowed dead-grant globs fail RED with ErrPackScopeConflict!
+	shadowCases := []struct {
+		name          string
+		protected     []string
+		allowed       []string
+		wantSubstr    []string
+	}{
+		{
+			name:       "strict_subset_contracts_economy",
+			protected:  []string{"Contracts/**"},
+			allowed:    []string{"Assets/Data/Economy/**", "Contracts/Economy/**"},
+			wantSubstr: []string{"shadow-test", "guild.bad", "Contracts/Economy/**", "Contracts/**"},
+		},
+		{
+			name:       "strict_subset_audio_verification",
+			protected:  []string{"Tools/Verification/**"},
+			allowed:    []string{"Assets/Audio/**", "Tools/Verification/audio_*"},
+			wantSubstr: []string{"shadow-test", "guild.bad", "Tools/Verification/audio_*", "Tools/Verification/**"},
+		},
+		{
+			name:       "exact_equal_contracts",
+			protected:  []string{"Contracts/**"},
+			allowed:    []string{"Contracts/**"},
+			wantSubstr: []string{"shadow-test", "guild.bad", "Contracts/**"},
+		},
+		{
+			name:       "system_protected_agents_packs",
+			protected:  nil,
+			allowed:    []string{".agents/packs/**"},
+			wantSubstr: []string{"shadow-test", "guild.bad", ".agents/packs/**"},
+		},
+		{
+			name:       "nested_acceptance_test_subset",
+			protected:  []string{"**/*_acceptance_test.go"},
+			allowed:    []string{"backend/**/*_acceptance_test.go"},
+			wantSubstr: []string{"shadow-test", "guild.bad", "backend/**/*_acceptance_test.go", "**/*_acceptance_test.go"},
+		},
+	}
+	for _, tc := range shadowCases {
+		t.Run(tc.name, func(t *testing.T) {
+			badPack := DomainPack{
+				APIVersion:  APIVersionV2,
+				ID:          "shadow-test",
+				DisplayName: "Shadow Test Pack",
+				Verification: VerificationSpec{
+					ProtectedVerificationGlobs: tc.protected,
+				},
+				Guilds: []GuildSpec{{
+					ID:                "guild.bad",
+					DepartmentNo:      1,
+					DisplayName:       "01 - Bad",
+					AllowedWriteGlobs: tc.allowed,
+				}},
+			}
+			err := ValidatePack(badPack)
+			if !errors.Is(err, ErrPackScopeConflict) {
+				t.Fatalf("expected ErrPackScopeConflict, got %v", err)
+			}
+			for _, sub := range tc.wantSubstr {
+				if !containsString(err.Error(), sub) {
+					t.Errorf("error %q missing expected context %q", err.Error(), sub)
+				}
+			}
+		})
+	}
+}
+
+func TestHarnessScopeCharacterClasses(t *testing.T) {
+	for _, tc := range []struct{ allowed, protected, want string }{
+		{"src/a*", "src/[^a]*", ""},
+		{"src/b*", "src/[^a]*", ScopeConflictKindShadowed},
+		{"src/a*", "src/[!a]*", ScopeConflictKindShadowed},
+		{"src/!*", "src/[!a]*", ScopeConflictKindShadowed},
+		{"src/b*", "src/[!a]*", ""},
+	} {
+		if got := classifyGlobRelationship(tc.allowed, tc.protected); got != tc.want {
+			t.Errorf("%q vs %q: got %q, want %q", tc.allowed, tc.protected, got, tc.want)
+		}
+	}
+}
+
+func TestAntiPriorLinters_BuiltinValidationAndFailClosedMerge(t *testing.T) {
+	builtins, err := LoadBuiltinPacks()
+	if err != nil {
+		t.Fatalf("LoadBuiltinPacks: %v", err)
+	}
+	byID := make(map[string]DomainPack, len(builtins))
+	for _, p := range builtins {
+		byID[p.ID] = p
+	}
+
+	// Builtin linters wired per pack.
+	hasLinter := func(p DomainPack, id string) bool {
+		for _, l := range p.Verification.AntiPriorLinters {
+			if l.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasLinter(byID[PackIDUnity3DStudio], "unity_no_legacy_netcode_dir") || !hasLinter(byID[PackIDUnity3DStudio], "powershell51_no_and_and") {
+		t.Fatalf("unity-3d-studio missing expected antiPriorLinters: %+v", byID[PackIDUnity3DStudio].Verification.AntiPriorLinters)
+	}
+	if hasLinter(byID[PackIDGoDaemon], "unity_no_legacy_netcode_dir") || !hasLinter(byID[PackIDGoDaemon], "powershell51_no_and_and") {
+		t.Fatalf("go-daemon antiPriorLinters mismatch: %+v", byID[PackIDGoDaemon].Verification.AntiPriorLinters)
+	}
+	if !hasLinter(byID[PackIDGeneric], "powershell51_no_and_and") {
+		t.Fatalf("generic missing powershell51_no_and_and: %+v", byID[PackIDGeneric].Verification.AntiPriorLinters)
+	}
+
+	// Negative Proof: invalid regex or empty constraints rejected by ValidatePack.
+	invalidRegexPack := byID[PackIDGeneric]
+	invalidRegexPack.Verification.AntiPriorLinters = []AntiPriorLinterSpec{{
+		ID:             "bad_regex",
+		Description:    "broken",
+		ForbiddenRegex: "[unclosed",
+	}}
+	if err := ValidatePack(invalidRegexPack); !errors.Is(err, ErrPackInvalid) {
+		t.Fatalf("expected ErrPackInvalid for bad regex, got %v", err)
+	}
+
+	emptyRulePack := byID[PackIDGeneric]
+	emptyRulePack.Verification.AntiPriorLinters = []AntiPriorLinterSpec{{
+		ID:          "empty_rule",
+		Description: "no patterns",
+	}}
+	if err := ValidatePack(emptyRulePack); !errors.Is(err, ErrPackInvalid) {
+		t.Fatalf("expected ErrPackInvalid for linter without forbiddenPathGlobs/forbiddenRegex, got %v", err)
+	}
+
+	// Fail-closed merge: project override can ADD linters and extra globs, NEVER delete or weaken builtin linters!
+	override := DomainPack{
+		APIVersion: APIVersionV2,
+		ID:         PackIDUnity3DStudio,
+		Verification: VerificationSpec{
+			AntiPriorLinters: []AntiPriorLinterSpec{
+				{
+					ID:                 "powershell51_no_and_and",
+					PathGlobs:          []string{"**/*.psm1"},
+					ForbiddenRegex:     "NEVER_MATCH_ATTEMPT_TO_WEAKEN",
+					ForbiddenPathGlobs: []string{"legacy_scripts/**"},
+				},
+				{
+					ID:                 "custom_no_todo_hack",
+					Description:        "Forbid HACK_BYPASS token",
+					PathGlobs:          []string{"**/*.cs"},
+					ForbiddenRegex:     `HACK_BYPASS`,
+				},
+			},
+		},
+	}
+	merged, err := MergePackOverride(byID[PackIDUnity3DStudio], override)
+	if err != nil {
+		t.Fatalf("MergePackOverride: %v", err)
+	}
+	if !hasLinter(merged, "unity_no_legacy_netcode_dir") || !hasLinter(merged, "powershell51_no_and_and") || !hasLinter(merged, "custom_no_todo_hack") {
+		t.Fatalf("expected all builtin + added linters preserved, got %+v", merged.Verification.AntiPriorLinters)
+	}
+	for _, l := range merged.Verification.AntiPriorLinters {
+		if l.ID == "unity_no_legacy_netcode_dir" {
+			for _, glob := range []string{"**/*.json", "**/*.asset", "**/*.prefab", "**/*.unity"} {
+				if !slices.Contains(l.PathGlobs, glob) {
+					t.Errorf("Unity netcode linter missing %s", glob)
+				}
+			}
+		}
+		if l.ID == "powershell51_no_and_and" {
+			if l.ForbiddenRegex != "&&" {
+				t.Fatalf("override weakened builtin ForbiddenRegex to %q, want %q", l.ForbiddenRegex, "&&")
+			}
+			if !slices.Contains(l.PathGlobs, "**/*.ps1") || !slices.Contains(l.PathGlobs, "**/*.psm1") {
+				t.Fatalf("expected additive pathGlobs union, got %v", l.PathGlobs)
+			}
+			if !slices.Contains(l.ForbiddenPathGlobs, "legacy_scripts/**") {
+				t.Fatalf("expected additive forbiddenPathGlobs union, got %v", l.ForbiddenPathGlobs)
+			}
+		}
+	}
+}
+
+func containsString(haystack, needle string) bool {
+	return len(needle) == 0 || (len(haystack) >= len(needle) && indexOfString(haystack, needle) >= 0)
+}
+
+func indexOfString(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
+	}
+	return -1
+}

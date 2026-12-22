@@ -30,8 +30,6 @@ export interface OrchestratorUnifiedRunConfigPopoverProps {
 	onBatchIdInputChange: (value: string) => void;
 	maxParallelInput: string;
 	onMaxParallelInputChange: (value: string) => void;
-	hoursInput: string;
-	onHoursInputChange: (value: string) => void;
 	maxRepairInput: string;
 	onMaxRepairInputChange: (value: string) => void;
 	maxTokenBudgetInput: string;
@@ -71,8 +69,6 @@ export function OrchestratorUnifiedRunConfigPopover({
 	onBatchIdInputChange,
 	maxParallelInput,
 	onMaxParallelInputChange,
-	hoursInput,
-	onHoursInputChange,
 	maxRepairInput,
 	onMaxRepairInputChange,
 	maxTokenBudgetInput,
@@ -297,20 +293,7 @@ export function OrchestratorUnifiedRunConfigPopover({
 							<Clock className="size-3 shrink-0" aria-hidden="true" />
 							<span>Trần an toàn Overnight</span>
 						</div>
-						<div className="grid grid-cols-3 gap-1.5">
-							<label className="space-y-0.5 text-[10px] text-muted-foreground">
-								<span>Giờ (0 = hết)</span>
-								<Input
-									type="number"
-									min={0}
-									step="any"
-									data-testid="orchestrator-unified-hours-input"
-									className="h-7 px-1.5 text-xs tabular-nums"
-									disabled={isSubmitting}
-									value={hoursInput}
-									onChange={(event) => onHoursInputChange(event.target.value)}
-								/>
-							</label>
+						<div className="grid grid-cols-2 gap-1.5">
 							<label className="space-y-0.5 text-[10px] text-muted-foreground">
 								<span>Max repair</span>
 								<Input

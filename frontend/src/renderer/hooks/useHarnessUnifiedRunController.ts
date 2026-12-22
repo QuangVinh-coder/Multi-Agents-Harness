@@ -47,7 +47,6 @@ export function useHarnessUnifiedRunController({
 	const [packId, setPackId] = useState("");
 	const [batchIdInput, setBatchIdInput] = useState("");
 	const [maxParallelInput, setMaxParallelInput] = useState("2");
-	const [hoursInput, setHoursInput] = useState("8");
 	const [maxRepairInput, setMaxRepairInput] = useState("3");
 	const [maxTokenBudgetInput, setMaxTokenBudgetInput] = useState("0");
 	const [quarantineOnStuck, setQuarantineOnStuck] = useState(true);
@@ -193,8 +192,6 @@ export function useHarnessUnifiedRunController({
 				if (Number.isFinite(maxP) && maxP > 0) payload.maxParallel = Math.floor(maxP);
 			}
 			if (includeOvernightGuardrails) {
-				const hrs = Number(hoursInput);
-				if (Number.isFinite(hrs) && hrs > 0) payload.durationHours = hrs;
 				const maxRep = Number(maxRepairInput);
 				if (Number.isFinite(maxRep) && maxRep > 0) payload.maxRepairIterations = Math.floor(maxRep);
 				const budget = Number(maxTokenBudgetInput);
@@ -210,7 +207,6 @@ export function useHarnessUnifiedRunController({
 		[
 			batchIdInput,
 			effectiveSelectedSessionIds,
-			hoursInput,
 			maxParallelInput,
 			maxRepairInput,
 			maxTokenBudgetInput,
@@ -250,8 +246,6 @@ export function useHarnessUnifiedRunController({
 		setBatchIdInput,
 		maxParallelInput,
 		setMaxParallelInput,
-		hoursInput,
-		setHoursInput,
 		maxRepairInput,
 		setMaxRepairInput,
 		maxTokenBudgetInput,

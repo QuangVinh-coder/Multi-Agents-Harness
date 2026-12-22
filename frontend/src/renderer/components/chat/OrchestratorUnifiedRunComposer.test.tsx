@@ -357,7 +357,7 @@ describe("OrchestratorUnifiedRunComposer", () => {
 		expect(await screen.findByTestId("orchestrator-unified-overnight-options")).toBeInTheDocument();
 		await screen.findByRole("option", { name: /Generic \(generic\)/ });
 		fireEvent.change(screen.getByTestId("orchestrator-unified-pack-select"), { target: { value: "generic" } });
-		fireEvent.change(screen.getByTestId("orchestrator-unified-hours-input"), { target: { value: "6" } });
+		expect(screen.queryByTestId("orchestrator-unified-hours-input")).not.toBeInTheDocument();
 		fireEvent.change(screen.getByTestId("orchestrator-unified-repair-input"), { target: { value: "4" } });
 		fireEvent.change(screen.getByTestId("orchestrator-unified-budget-input"), { target: { value: "150000" } });
 
@@ -373,13 +373,60 @@ describe("OrchestratorUnifiedRunComposer", () => {
 				rootSessionId: "orch-1",
 				brief: "Overnight release polish",
 				maxParallel: 2,
-				durationHours: 6,
 				maxRepairIterations: 4,
 				maxTokenBudget: 150000,
 				quarantineOnStuck: true,
 			});
 		});
+		expect(startPayloads).toHaveLength(1);
+		expect(startPayloads[0]).not.toHaveProperty("durationHours");
 		expect(await screen.findByTestId("orchestrator-unified-mode-badge")).toHaveTextContent("Overnight");
+	});
+
+	it("morphs the composer Play button into Stop while a Unified Run is active and stops the active batch", async () => {
+		const nowIso = "2026-12-21T12:00:00Z";
+		mockRuns = [
+			{
+				batchId: "batch-active-1",
+				projectId: "proj-1",
+				packId: "go-daemon",
+				preset: "standard",
+				runMode: "unattended",
+				status: "RUNNING",
+				currentPhase: 3,
+				completedPhase: 2,
+				maxRepairIterations: 3,
+				totalNodes: 2,
+				doneNodes: [],
+				quarantinedNodes: [],
+				blockedNodes: [],
+				startedAt: nowIso,
+				updatedAt: nowIso,
+			},
+		];
+		renderHarness();
+		fireEvent.click(screen.getByTestId("orchestrator-mode-standard"));
+		await screen.findByTestId("orchestrator-unified-run-active");
+
+		const stopBtn = await screen.findByRole("button", { name: "Dừng Unified Run" });
+		expect(stopBtn).toHaveAttribute("data-testid", "orchestrator-unified-submit-btn");
+		expect(stopBtn).toHaveAttribute("type", "button");
+		expect(stopBtn).not.toBeDisabled();
+		expect(stopBtn.querySelector("svg")).not.toBeNull();
+		const sendGroup = screen.getByRole("group", { name: "Send message controls" });
+		expect(sendGroup.querySelectorAll("button")).toHaveLength(1);
+
+		fireEvent.click(stopBtn);
+		await waitFor(() => {
+			expect(fetchSpy).toHaveBeenCalledWith(
+				"http://127.0.0.1:3001/api/v1/projects/proj-1/harness-runs/batch-active-1/stop",
+				expect.objectContaining({ method: "POST" }),
+			);
+		});
+		expect(startPayloads).toEqual([]);
+		expect(onSendSpy).not.toHaveBeenCalled();
+		await waitFor(() => expect(screen.getByTestId("orchestrator-unified-submit-btn")).toBeDisabled());
+		expect(screen.getByTestId("orchestrator-unified-submit-btn")).toHaveAttribute("aria-label", "Đang dừng Unified Run…");
 	});
 
 	it("preserves draft inline and does not trigger UnsentMessageStrip when Unified Run API fails", async () => {

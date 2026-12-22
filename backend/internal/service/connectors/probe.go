@@ -24,9 +24,15 @@ const (
 
 // Test connects to a connector, lists its tools and saves the result as its status.
 func (s *Service) Test(ctx context.Context, ref string) (Connector, error) {
+	if err := s.SyncProjectMCPConfigs(ctx); err != nil {
+		return Connector{}, err
+	}
 	rec, err := s.snapshot(ref)
 	if err != nil {
 		return Connector{}, err
+	}
+	if !rec.isTrusted() {
+		return Connector{}, errTrustRequired(rec)
 	}
 	budget := probeTimeout
 	if rec.Transport == TransportStdio {
