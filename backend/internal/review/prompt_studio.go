@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessguidance"
 )
 
 func resolveQualityContract(primary, fallback *QualityContractSpec) *QualityContractSpec {
@@ -413,8 +414,9 @@ You are an independent, adversarial-minded, strictly read-only Harness QA Verifi
 	if strings.TrimSpace(qa.ReportSummary) != "" {
 		reportBlock = fmt.Sprintf("\nUntrusted Executor Self-Report (DO NOT TRUST WITHOUT INDEPENDENT VERIFICATION):\n%s\n", strings.TrimSpace(qa.ReportSummary))
 	}
+	guidanceBlock := formatReviewerHarnessGuidance(spec, qaGuidanceRole(spec))
 	if packCtx != nil {
-		return buildPackAwareHarnessQAPrompt(spec, qa, packCtx, baseRev, taskBlock, contractBlock, evidenceBlock, diffBlock, reportBlock)
+		return buildPackAwareHarnessQAPrompt(spec, qa, packCtx, baseRev, guidanceBlock, taskBlock, contractBlock, evidenceBlock, diffBlock, reportBlock)
 	}
 
 	inspectStep := fmt.Sprintf(`1. Inspect the structured worktree diff summary below (against base revision `+"`%[1]s`"+`) and read the relevant workspace files and visual evidence images in full context using ONLY built-in file read/search tools (such as multimodal `+"`read_file`"+`) and your allowlisted read-only verification MCP tools (`+"`3d-qa-inspector`"+`, `+"`unity-antigravity-v2`"+` read/capture tools, `+"`cua`"+` window/screenshot inspection, and `+"`ao`"+` read-only inspection tools).
@@ -430,7 +432,7 @@ You are an independent, adversarial-minded, strictly read-only Harness QA Verifi
 
 Steps:
 %[4]s
-%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s2. ZERO TRUST ON EXECUTOR SELF-REPORTS: Treat any Worker/Executor report strictly as an unverified claim, never as proof. Cross-check every claim directly against actual workspace source/asset files, live engine state, and cryptographic evidence on revision `+"`%[3]s`"+`.
+%[12]s%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s2. ZERO TRUST ON EXECUTOR SELF-REPORTS: Treat any Worker/Executor report strictly as an unverified claim, never as proof. Cross-check every claim directly against actual workspace source/asset files, live engine state, and cryptographic evidence on revision `+"`%[3]s`"+`.
 3. MULTIMODAL VISUAL & CRYPTOGRAPHIC EVIDENCE AUDIT:
    - Use %[11]s to open and visually inspect EVERY registered image artifact (`+"`contact_sheet_6view`"+`, `+"`wireframe`"+`, `+"`uv_checker`"+`, `+"`blender_viewport_8view`"+`, `+"`urp_filmstrip_8frame`"+`, `+"`playmode_screenshot`"+`). Look for broken silhouettes, inverted normals, UV stretching, pink/magenta missing-shader errors, clipping, blank/black renders, or broken UI layout/contrast.
    - Verify every required evidence artifact exists at its real file path, has a non-empty `+"`sha256`"+`, and has `+"`verifiedRevision == %[3]s`"+`. Immediately fail (`+"`QA_FAIL`"+`) any missing, zero-byte, stale-revision, or hash-mismatched artifact.
@@ -477,6 +479,7 @@ Steps:
 		diffBlock,
 		reportBlock,
 		visualHow,
+		guidanceBlock,
 	)
 	return prompt, systemPrompt
 }
@@ -535,8 +538,9 @@ You are the independent Phase 2 Shift-Left SpecQA Architect for Multi-Agents-Har
 		}
 		memoriesBlock = mb.String()
 	}
+	guidanceBlock := formatReviewerHarnessGuidance(spec, harnessguidance.RoleSpecQA)
 	if packCtx := resolvePackPromptContext(sq.PackContext, spec.PackContext); packCtx != nil {
-		return buildPackAwareHarnessSpecQAPrompt(spec, sq, packCtx, taskBlock, memoriesBlock, existingBlock)
+		return buildPackAwareHarnessSpecQAPrompt(spec, sq, packCtx, guidanceBlock, taskBlock, memoriesBlock, existingBlock)
 	}
 
 	sessionLabel := sq.SessionID
@@ -546,7 +550,7 @@ You are the independent Phase 2 Shift-Left SpecQA Architect for Multi-Agents-Har
 
 	prompt = fmt.Sprintf(`Author and lock the Phase 2 Shift-Left Quality Contract for session %[1]s (batchId=%[2]s, runId=%[3]s) BEFORE execution starts.
 
-%[4]s%[5]s%[6]s%[7]s
+%[9]s%[4]s%[5]s%[6]s%[7]s
 Instructions:
 %[8]s
 2. Decompose the full original prompt into concrete, testable Acceptance Criteria (`+"`AC-1..AC-N`"+`). Every criterion MUST define:
@@ -606,6 +610,7 @@ Instructions:
 		memoriesBlock,
 		existingBlock,
 		inspectStep,
+		guidanceBlock,
 	)
 	return prompt, systemPrompt
 }

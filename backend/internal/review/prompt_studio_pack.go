@@ -11,7 +11,7 @@ func buildPackAwareHarnessQAPrompt(
 	spec LaunchSpec,
 	qa *HarnessQASpec,
 	packCtx *PackPromptContext,
-	baseRev, taskBlock, contractBlock, evidenceBlock, diffBlock, reportBlock string,
+	baseRev, guidanceBlock, taskBlock, contractBlock, evidenceBlock, diffBlock, reportBlock string,
 ) (prompt, systemPrompt string) {
 	visualKinds := cleanPromptList(packCtx.VisualEvidenceKinds)
 	requiredKinds := cleanPromptList(packCtx.RequiredEvidenceKinds)
@@ -104,7 +104,7 @@ func buildPackAwareHarnessQAPrompt(
 
 Steps:
 %[4]s
-%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s2. ZERO TRUST ON EXECUTOR SELF-REPORTS: Treat any Worker/Executor report strictly as an unverified claim, never as proof. Cross-check every claim directly against actual workspace files and cryptographic evidence on revision `+"`%[3]s`"+`.
+%[13]s%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s2. ZERO TRUST ON EXECUTOR SELF-REPORTS: Treat any Worker/Executor report strictly as an unverified claim, never as proof. Cross-check every claim directly against actual workspace files and cryptographic evidence on revision `+"`%[3]s`"+`.
 %[11]s
 %[12]s
 5. If a prerequisite outside the task's approved scope prevents a verdict for a required check, and no defect was evidenced, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}. An evidenced defect or missing mandatory evidence inside scope still requires `+"`QA_FAIL`"+`.
@@ -147,6 +147,7 @@ Steps:
 		reportBlock,
 		evidenceStep.String(),
 		antiMockStep.String(),
+		guidanceBlock,
 	)
 	return prompt, systemPrompt
 }
@@ -155,7 +156,7 @@ func buildPackAwareHarnessSpecQAPrompt(
 	spec LaunchSpec,
 	sq *HarnessSpecQASpec,
 	packCtx *PackPromptContext,
-	taskBlock, memoriesBlock, existingBlock string,
+	guidanceBlock, taskBlock, memoriesBlock, existingBlock string,
 ) (prompt, systemPrompt string) {
 	allowedMCP := cleanPromptList(packCtx.AllowedMCPServers)
 	requiredKinds := cleanPromptList(append(append([]string(nil), packCtx.RequiredEvidenceKinds...), packCtx.VisualEvidenceKinds...))
@@ -210,7 +211,7 @@ You are the independent Phase 2 Shift-Left SpecQA Architect for Multi-Agents-Har
 
 	prompt = fmt.Sprintf(`Author and lock the Phase 2 Shift-Left Quality Contract for session %[1]s (batchId=%[2]s, runId=%[3]s) BEFORE execution starts.
 
-%[4]s%[5]s%[6]s%[7]s
+%[13]s%[4]s%[5]s%[6]s%[7]s
 Instructions:
 %[8]s
 2. Decompose the full original prompt into concrete, testable Acceptance Criteria (`+"`AC-1..AC-N`"+`). Every criterion MUST define:
@@ -274,6 +275,7 @@ Instructions:
 		antiMockGuide,
 		evKindGuide,
 		evKindExample,
+		guidanceBlock,
 	)
 	return prompt, systemPrompt
 }

@@ -61,7 +61,7 @@ cd frontend
 env -u AO_DATA_DIR -u AO_RUN_FILE -u AO_PORT npm run dev
 ```
 
-On PowerShell (always enforce `POL-02` with `$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"`, or use `.\scripts\dev-harness.ps1` / `.\scripts\dev-harness.ps1 -Web` from the repo root):
+On PowerShell (always enforce `POL-02` with `$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"`, or launch the real Electron desktop app via `.\scripts\dev-harness.ps1` from the repo root — never downgrade desktop/preload/IPC verification to `-Web`):
 
 ```powershell
 $env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"

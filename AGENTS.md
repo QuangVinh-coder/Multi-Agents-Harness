@@ -2,20 +2,17 @@
 
 Operational guidance for coding agents working in **Multi-Agents-Harness** (a custom multi-agent harness derived from Agent Orchestrator commit `3bb5062fc20b`; see [NOTICE](NOTICE) and [LICENSE](LICENSE)). Keep changes surgical, match the Go daemon / SQLite CDC / React supervisor architecture, and respect every boundary below.
 
-## Owner communication style
+## Owner communication & documentation language
 
-When explaining plans, options, or decision points to the Owner in chat, keep replies concise and plain-language (Vietnamese when the Owner writes in Vietnamese), grounded in what the Owner actually sees and experiences when using the app:
-
-- Avoid dumping raw function names, internal routes, or jargon without explaining what they mean in practice.
-- For each proposed item or change, structure it briefly as: **Hiện tại đang bị sao** (real symptom/gap) → **Sửa xong thì được gì** (visible outcome) → **Chỗ cần chọn** (clear trade-off + recommended default).
-- End decision prompts with a short 1-line summary so the Owner can approve or adjust quickly.
+- **Chat with Owner:** Reply concisely in plain language — in **Vietnamese** whenever the Owner writes in Vietnamese — grounded in what the Owner actually sees and experiences in the app. Avoid dumping raw function names, internal routes, or jargon without explaining their practical impact. For each proposed item or change, structure it briefly as: **Current problem** (real symptom/gap) → **Expected outcome** (visible result after the fix) → **Decision needed** (clear trade-off + recommended default), and end decision prompts with a short 1-line summary.
+- **Markdown files (`.md`):** Write and maintain all active Markdown documentation, roadmaps, rules, skills, and progress/findings logs in **English** (keeping historical files under `docs/archive/`, `docs/plans/`, `docs/research/`, and `docs/owner_review/` as-is unless explicitly updated).
 
 ## Repo layout
 
 - `backend/`: Go daemon, Cobra `ao` CLI, loopback HTTP/SSE/WS API, SQLite storage (`goose` migrations + `sqlc`), `harnessloop` Unified DAG orchestration (`Coordinator`, `unified_runner`, `studio_dag`, `runner`, `worktree_diff`, `watchdog`), `packs/` (Declarative Domain Packs), `review` launcher, `session_manager`, GitHub SCM/Tracker, Cua, and 3 supported agent/reviewer/chatdriver adapters (`claude-code`, `codex`, `agy`).
 - `frontend/`: Electron + React supervisor wired to the daemon through the generated typed client (`frontend/src/api/schema.ts`) and Harness Board/Inspector/Settings UI (`HarnessGrantPanel`, `HarnessUnifiedRunBar`, `HarnessUnifiedRunPopover`, `HarnessBatchTracePanel`, `HarnessRoleRoutingSection`, `harness-grant-api.ts`). Treat it as a thin supervisor/UI surface; do not move daemon logic into it.
 - `scripts/`: Dev launcher (`scripts/dev-harness.ps1`), migration helper, and boundary/CI scripts.
-- `docs/`: Core architecture & backend/CLI references, ADRs (`docs/adr/`), and Harness plans/research/UAT records (`docs/plans/`, `docs/research/`, `docs/owner_review/`).
+- `docs/`: Core architecture & backend/CLI references, ADRs (`docs/adr/`), Harness plans/research/UAT records (`docs/plans/`, `docs/research/`, `docs/owner_review/`), and archived V1–V2 planning/progress logs (`docs/archive/`).
 - `.agents/`: Repository-local Harness rules (`.agents/rules/`) and agent skills (`.agents/skills/`).
 - `packages/`, `contracts/`, `test/`: Workspace packages (`product-ui`, `shared`), `contracts/session-start-interface.json`, and external smoke/e2e assets. *(AO Cloud, `packages/mobile`, `packages/cloud-client`, `packages/ao*`, GitLab, phone simulators, PostHog, Sentry, and 41 unused AI adapters have been pruned.)*
 
@@ -64,9 +61,9 @@ When showing or demoing frontend changes from an AO-managed session, `ao preview
 ## Where to look first
 
 - [README.md](README.md): Project overview, features, and local quickstart.
-- [task_plan.md](task_plan.md): Current Harness execution plan, milestones, and active backlog.
-- [findings.md](findings.md): Verified P1 gaps and resolved/preserved invariants.
-- [progress.md](progress.md): Detailed engineering, test, and `REAL_RUNTIME` handoff log.
+- [todo.md](todo.md): Single source of truth for the Harness master roadmap, milestones (Milestones 1–4), and active checklist.
+- [findings.md](findings.md): Verified P1 gaps and resolved/preserved invariants (regression guard list).
+- [progress.md](progress.md): Active engineering, test, and `REAL_RUNTIME` handoff log (from Milestone 1/2 onward; V1–V2 history archived in `docs/archive/`).
 - [docs/architecture.md](docs/architecture.md): Backend mental model, lifecycle, persistence/CDC, and status derivation.
 - [docs/backend-code-structure.md](docs/backend-code-structure.md): Go backend package ownership rules.
 - [docs/cli/README.md](docs/cli/README.md): Thin Cobra CLI design over daemon HTTP.
@@ -102,15 +99,10 @@ Key code entry points:
 
 Every bug fix or behavior change requires **2-layer verification** (never substitute Layer 1 for Layer 2):
 - **Layer 1 (Isolated):** Compile/build + targeted unit/integration tests + Anti-Mock (`total > 0`, `0` skip/only/UAT-mock).
-- **Layer 2 (`REAL_RUNTIME` UAT E2E):** Mandatory for any UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change — verify against real `ao-spike.exe` + real Electron/browser on an isolated `AO_DATA_DIR` (`POL-02`), with screenshots + live daemon/SSE logs (no F5). Missing Layer 2 = **`BLOCKED`** (never report `PASS`).
+- **Layer 2 (`REAL_RUNTIME` UAT E2E — Surface-Locked):** Mandatory for any UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change — verify Electron/preload/IPC/desktop UI changes on real `ao-spike.exe` + **real Electron desktop app** (never downgrade to `-Web`/browser or `ao preview`), and verify pure daemon/HTTP/CLI/Pack changes live against real `ao-spike.exe` on an isolated `AO_DATA_DIR` (`POL-02`), with screenshots + live daemon/SSE logs (no F5). Missing Layer 2 = **`BLOCKED`** (never report `PASS`).
 - **Negative Proof & Zero-Scan Fail:** Every guard/verifier must prove both failure on an injected violation and pass after removal; any check scanning `0` files or running `0` tests is **FAIL**.
 
-Author/add a new permanent test (or add cases to an existing suite) only when **both** hold:
-
-1. **Catches a real gap:** Protects against a realistic regression not already caught by the Go compiler, `tsgo`, linter, or existing tests.
-2. **Clears the consequence bar:** Covers security/auth/sandbox boundaries, data loss or corruption (worktrees, SQLite migrations/pragmas, merge safety), concurrency/races (`-race`), core Harness orchestration/state machines (`QARoundID`, revision fencing, restart recovery, Unified DAG / unattended locks), or a primary user journey.
-
-Extend an existing test file instead of creating one-test file sprawl. Add `// @vitest-environment node` at the top of pure-logic `.test.ts` files that do not touch the DOM.
+Add or extend a permanent regression test (failing RED before the fix and passing GREEN after) for every bug fix or behavior change covering security/auth/sandbox boundaries, data/worktree/SQLite/merge safety, concurrency/races (`-race`), core Harness orchestration/state machines (`QARoundID`, revision fencing, restart recovery, Unified DAG / unattended locks), or primary user journeys. Omit a new test only when the Go compiler, `tsgo`, linter, or an existing test already reproduces and catches the exact failure. Extend an existing test file instead of creating one-test file sprawl. Add `// @vitest-environment node` at the top of pure-logic `.test.ts` files that do not touch the DOM.
 
 ## Hard rules and boundaries
 
@@ -135,18 +127,16 @@ The daemon API is code-first. Edit the Go sources, then regenerate OpenAPI and f
 
 Commit regenerated `openapi.yaml` and `frontend/src/api/schema.ts` together with Go API changes.
 
-## Harness skills & rules
+## Harness skills & rules (Mandatory Role Routing)
 
-Repository-local skills and rules live under `.agents/` (relative paths, self-contained inside this repo):
+Repository-local rules (`.agents/rules/`) are the **single source of truth** for Harness policies and gates; skills (`.agents/skills/<skill-name>/SKILL.md`) are concise step-by-step operational playbooks. Because `codex` and `claude-code` do **not** automatically load `.agents/rules/` or repository `.agents/skills/`, every agent session MUST explicitly read its role's files (`L1..EOF`) before taking action (and the Go daemon injects these exact paths into Harness prompts):
 
-- **Skill discovery:** Scan `.agents/skills/<skill-name>/SKILL.md` (Harness skills below, plus retained upstream skills [ao-desktop-dev](.agents/skills/ao-desktop-dev/SKILL.md) and [bug-triage](.agents/skills/bug-triage/SKILL.md)).
-- **Orchestrator / Lead:** [.agents/skills/agent-orchestrate/SKILL.md](.agents/skills/agent-orchestrate/SKILL.md)
-- **Executor:** [.agents/skills/agent-plan-executor/SKILL.md](.agents/skills/agent-plan-executor/SKILL.md)
-- **Independent QA:** [.agents/skills/agent-qa-tester/SKILL.md](.agents/skills/agent-qa-tester/SKILL.md)
-- **Reviewer / Scorecard:** [.agents/skills/agent-review-scorecard/SKILL.md](.agents/skills/agent-review-scorecard/SKILL.md)
-- **Referenced Harness rules:**
-  - [.agents/rules/harness-company-workflow.md](.agents/rules/harness-company-workflow.md)
-  - [.agents/rules/harness-execution-contract.md](.agents/rules/harness-execution-contract.md)
-  - [.agents/rules/harness-review-scorecard.md](.agents/rules/harness-review-scorecard.md)
+| Role / Task | Mandatory Rules (`L1..EOF`) | Mandatory Skills (`L1..EOF`) |
+| --- | --- | --- |
+| **Orchestrator / Lead** | [.agents/rules/harness-company-workflow.md](.agents/rules/harness-company-workflow.md), [.agents/rules/harness-review-scorecard.md](.agents/rules/harness-review-scorecard.md) | [.agents/skills/agent-orchestrate/SKILL.md](.agents/skills/agent-orchestrate/SKILL.md) |
+| **Executor / Specialist** | [.agents/rules/harness-execution-contract.md](.agents/rules/harness-execution-contract.md) | [.agents/skills/agent-plan-executor/SKILL.md](.agents/skills/agent-plan-executor/SKILL.md) *(plus [.agents/skills/ao-desktop-dev/SKILL.md](.agents/skills/ao-desktop-dev/SKILL.md) for Electron/UI work, or [.agents/skills/bug-triage/SKILL.md](.agents/skills/bug-triage/SKILL.md) for bug reports)* |
+| **Independent QA (`SPEC_QA` / `QA_VERIFIER` / `INTEGRATED_UAT`)** | [.agents/rules/harness-review-scorecard.md](.agents/rules/harness-review-scorecard.md), [.agents/rules/harness-execution-contract.md](.agents/rules/harness-execution-contract.md) | [.agents/skills/agent-qa-tester/SKILL.md](.agents/skills/agent-qa-tester/SKILL.md) |
+| **CTO / Scorecard Reviewer** | [.agents/rules/harness-review-scorecard.md](.agents/rules/harness-review-scorecard.md), [.agents/rules/harness-company-workflow.md](.agents/rules/harness-company-workflow.md) | [.agents/skills/agent-review-scorecard/SKILL.md](.agents/skills/agent-review-scorecard/SKILL.md) |
+| **Phase 5 `RED_TEAM`** | **FORBIDDEN** (never read `.agents/**`) | **FORBIDDEN** (`SurfaceManifest.json` only) |
 
-Always keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), read [task_plan.md](task_plan.md), [findings.md](findings.md), and [progress.md](progress.md) before modifying code, and use conventional commit messages (`feat:`, `fix:`, `docs:`, `test:`, `chore:`) only after explicit Owner approval.
+Always keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), read [todo.md](todo.md), [findings.md](findings.md), and [progress.md](progress.md) before modifying code, and use conventional commit messages (`feat:`, `fix:`, `docs:`, `test:`, `chore:`) only after explicit Owner approval.

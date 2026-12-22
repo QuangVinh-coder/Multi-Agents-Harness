@@ -2,6 +2,8 @@ package harnessloop
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -152,4 +154,87 @@ func TestBuildSpecialistExecutionContextWithPack_InjectsImpactAuditAndPrecedence
 		require.NotContains(t, sctx.InjectedPrompt, "### Pre-Execution Impact & Hazard Audit (MANDATORY GUARDRAILS)")
 		require.NotContains(t, sctx.InjectedPrompt, "### Locked Interface Contracts")
 	})
+}
+
+func TestStudioSpecialistInjectsExecutorRoleGuidanceInPhase3(t *testing.T) {
+	ctx := context.Background()
+	st := sqlitetest.MustOpen(t)
+	require.NoError(t, st.SeedDefaultHarnessStudioGuilds(ctx))
+
+	repo := initV2TestRepo(t, "dev-guidance", map[string]string{
+		"main.go":                                    "package main\n",
+		".agents/rules/harness-execution-contract.md": "# Execution Contract\n",
+		".agents/rules/project-domain.md":             "# Project Domain Rule\n",
+		".agents/skills/agent-plan-executor/SKILL.md": "---\nname: agent-plan-executor\ndescription: Exec\n---\n",
+		".agents/skills/ao-desktop-dev/SKILL.md":      "---\nname: ao-desktop-dev\ndescription: Desktop\n---\n",
+		".agents/skills/agent-orchestrate/SKILL.md":   "---\nname: agent-orchestrate\ndescription: Orch\n---\n",
+	})
+	pid := domain.ProjectID("proj-p3-guidance")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pid),
+		Path:         repo,
+		RegisteredAt: time.Now().UTC().Truncate(time.Second),
+	}))
+	batchID := "batch-p3-guidance"
+	node := store.HarnessProductionDAGNode{
+		ID:                "node-p3-guidance",
+		ProjectID:         pid,
+		BatchID:           batchID,
+		PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
+		PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
+		GuildID:           store.HarnessGuildPipelineTooling,
+		Title:             "Verify executor guidance injection",
+		TaskPrompt:        "Check Phase 3 injected prompt contains role-specific rules and skills.",
+		AllowedFilesScope: "main.go",
+	}
+	_, err := st.UpsertHarnessProductionDAGNodes(ctx, pid, batchID, []store.UpsertHarnessProductionDAGNodeInput{{
+		ID:                node.ID,
+		PhaseNo:           node.PhaseNo,
+		PhaseKind:         node.PhaseKind,
+		GuildID:           node.GuildID,
+		Title:             node.Title,
+		TaskPrompt:        node.TaskPrompt,
+		AllowedFilesScope: node.AllowedFilesScope,
+	}})
+	require.NoError(t, err)
+
+	orch := &StudioDAGOrchestrator{Store: st}
+	var capturedPrompt string
+	rep, execErr := orch.executeSingleSpecialistNode(
+		ctx,
+		StudioDAGRunRequest{
+			ProjectID:     pid,
+			BatchID:       batchID,
+			WorkspaceRoot: repo,
+			RunLintFn: func(context.Context, string, string, string, []string, time.Duration) (LintTestResult, error) {
+				return LintTestResult{Passed: true, Output: "ok"}, nil
+			},
+			SpecialistExecFn: func(_ context.Context, inv SpecialistTurnInvocation) (SpecialistTurnOutput, error) {
+				capturedPrompt = inv.Context.InjectedPrompt
+				require.NoError(t, os.WriteFile(filepath.Join(repo, "main.go"), []byte("package main\n// ok\n"), 0o600))
+				return SpecialistTurnOutput{}, nil
+			},
+		},
+		store.HarnessProjectPolicy{
+			ProjectID:         pid,
+			WorkspaceMode:     store.HarnessWorkspaceModeWorktree,
+			AutonomyMode:      store.HarnessAutonomyManualGrants,
+			ProtectedBranches: []string{"main", "master"},
+		},
+		store.HarnessFourPolarRoles{},
+		store.HarnessQualityContract{ID: "qc-guidance"},
+		node,
+	)
+	require.NoError(t, execErr)
+	require.Equal(t, store.HarnessDAGNodeDone, rep.Status)
+	for _, want := range []string{
+		"## Mandatory Role Rules & Skills (EXECUTOR)",
+		".agents/rules/harness-execution-contract.md",
+		".agents/rules/project-domain.md",
+		".agents/skills/agent-plan-executor/SKILL.md",
+		".agents/skills/ao-desktop-dev/SKILL.md",
+	} {
+		require.Contains(t, capturedPrompt, want)
+	}
+	require.NotContains(t, capturedPrompt, "agent-orchestrate")
 }

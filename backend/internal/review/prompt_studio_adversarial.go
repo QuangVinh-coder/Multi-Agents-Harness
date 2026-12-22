@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessguidance"
 )
 
 func isUnityRedTeamProfile(profile string) bool {
@@ -386,9 +387,10 @@ You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harn
 		ctoInspectStep = "1. Inspect the relevant files and evidence artifacts if needed using read-only inspection commands and allowlisted read-only verification MCP tools (do not modify any files or run compilers/test runners)."
 	}
 
+	ctoGuidanceBlock := formatReviewerHarnessGuidance(spec, harnessguidance.RoleCTO)
 	prompt = fmt.Sprintf(`Arbitrate escalation for worker session %[1]s on revision %[2]s.
 
-%[3]s%[4]s%[5]s%[6]s%[7]s%[8]sInstructions:
+%[10]s%[3]s%[4]s%[5]s%[6]s%[7]s%[8]sInstructions:
 %[9]s
 2. Decide one of:
    - "RETRY_FIX": The QA/Red-Team findings are clear, fixable technical/asset/test defects within AllowedFiles scope with no Owner product/tradeoff conflict. Provide concrete, actionable fix instructions in "guidance" so the Executor can fix them in one targeted pass.
@@ -411,6 +413,7 @@ You are the independent, strictly read-only CTO arbitrator for Multi-Agents-Harn
 		diffBlock,
 		failureBlock,
 		ctoInspectStep,
+		ctoGuidanceBlock,
 	)
 	return prompt, systemPrompt
 }

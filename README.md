@@ -1,43 +1,43 @@
 # Multi-Agents-Harness
 
-**Multi-Agents-Harness** là hệ thống điều phối nhiều coding agent chạy cục bộ (mỗi task một Git worktree và nhánh riêng), xây dựng trên kiến trúc **Go daemon (`ao`) + SQLite CDC/SSE + Electron/React Kanban Board**, kế thừa và mở rộng từ `OrchestratorInc/agent-orchestrator` (commit base `3bb5062fc20b`, giấy phép [Apache-2.0](LICENSE) — xem [NOTICE](NOTICE)).
+**Multi-Agents-Harness** is a local multi-agent coding orchestration system (each task runs in an isolated Git worktree/branch or a controlled in-place branch lease), built on a **Go daemon (`ao`) + SQLite CDC/SSE + Electron/React Kanban Board** architecture, derived from and extending `OrchestratorInc/agent-orchestrator` (base commit `3bb5062fc20b`, licensed under [Apache-2.0](LICENSE) — see [NOTICE](NOTICE)).
 
-## Tính năng cốt lõi của Harness
+## Core Harness Capabilities
 
-- **Gọn nhẹ, tập trung đúng lõi:** Hỗ trợ đúng **3 AI coding agent** (`Claude Code`, `Codex`, `Antigravity (agy)`), **GitHub**, **Connect Mobile** và **Cua**; đã gỡ bỏ hoàn toàn AO Cloud, GitLab, giả lập điện thoại iOS/Android, PostHog, Sentry, auto-update về repo gốc và 41 adapter AI không dùng.
-- **Phân vai 4 vai trò 3 tầng (`Settings → Phân vai`):** Cấu hình `Provider → Model → Effort` và chuỗi fallback cho `ORCHESTRATOR`, `EXECUTOR`, `QA` (lọc adapter đảm bảo chỉ đọc) và `CTO`, kế thừa theo thứ tự `App → Project → Session/Grant`, kèm 3 công cụ MCP chỉ đọc (`harness_role_configs_list`, `harness_grant_get`, `harness_review_get`).
-- **Assignment Grant 2 pha (`PHASE_1 → PHASE_2`):** Khóa chặt phạm vi tệp (`AllowedFiles`), `base_revision`, mã phê duyệt (`ownerOlId`) và cấu hình 4 vai khi duyệt. Hỗ trợ cả phiên kiểm tra chỉ đọc (`READ_ONLY` audit grant — tự động kẹp quyền về `default` thay vì kế thừa `Full Access` và hiện nhãn không cho sửa **`Read-only`** trên thanh chat).
-- **Vòng tự kiểm & QA độc lập (`LINT_TEST → QA_REVIEW → EXECUTOR_FIX`):**
-  - Kiểm tra diff vượt phạm vi `AllowedFiles` (staged, unstaged, untracked, deleted và cả 2 đường dẫn rename) trước `lint/test` và trước `QA`.
-  - Chạy `lintCmd` / `testCmd` / `realAppTestCmd` do Owner cấu hình ở cấp dự án (khóa tuần tự `realAppTestCmd` theo `projectID` để tránh đụng port/dữ liệu khi chạy song song).
-  - Mở phiên QA sạch **chỉ đọc** (ép sandbox read-only fail-closed trên 3 adapter được hỗ trợ: `codex --sandbox read-only`, `agy acp --sandbox --mode plan`, `claude-code`; prompt phân nhánh theo adapter — `agy`/`claude-code` chỉ dùng công cụ đọc tích hợp và không gọi shell, `codex` chỉ dùng lệnh đọc trong `--sandbox read-only`), trả verdict JSON để daemon xác minh revision thật và chốt trạng thái.
-  - Theo dõi worktree real-time sau `QA_PASS`: tự hạ thẻ `Ready → Needs you (Cần kiểm lại / STALE)` qua SSE `/api/v1/events` khi tệp đổi ngoài lượt; đẩy finding cũ vào `History`.
-- **Phân xử CTO tự động (`Escalation Cap = 2`):** Sau 2 lần `QA_FAIL` liên tiếp, mở phiên CTO chỉ đọc (`CTO_RUNNING`) có theo dõi lặp lỗi (`CTOStagnationStats`, `HarnessMaxCTORetries = 3`) để quyết định `RETRY_FIX`, `CTO_APPROVE` hoặc `ESCALATE_OWNER`.
-- **Chế độ Full Auto (`M2-Full-Auto`):** Công tắc `Full Auto` ON/OFF trên thanh Board (hỗ trợ chế độ chạy đến khi xong, hẹn giờ, hoặc chọn lọc task), chạy song song nhiều worktree, khóa hàng tuần tự theo `worktree_path`, tự gom nhánh + tự gỡ xung đột merge trong integration worktree (không bao giờ sửa repo chính của Owner), kèm Liveness Watchdog và phục hồi an toàn sau restart daemon.
-- **Bảo vệ `POL-02`:** Quản lý/poll tài khoản Antigravity (`ProviderAgy`) tắt mặc định (`HARNESS_ENABLE_AGY_ACCOUNTS=0`), không đọc tệp OAuth token trên đĩa.
+- **Focused, lean core:** Supports exactly **3 AI coding agents** (`Claude Code`, `Codex`, `Antigravity (agy)`), **GitHub**, **Connect Mobile**, and **Cua**; AO Cloud, GitLab, iOS/Android phone simulators, PostHog, Sentry, upstream auto-update fallback, and 41 unused AI adapters have been removed.
+- **4-Role, 3-Tier Role Routing (`Settings -> Role Routing`):** Configures `Provider -> Model -> Effort` and fallback chains for `ORCHESTRATOR`, `EXECUTOR`, `QA` (filtered to adapters guaranteeing read-only enforcement), and `CTO`, inheriting along `App -> Project -> Session/Grant`, backed by 3 read-only MCP tools (`harness_role_configs_list`, `harness_grant_get`, `harness_review_get`).
+- **2-Phase Assignment Grant (`PHASE_1 -> PHASE_2`):** Locks write scope (`AllowedFiles`), `base_revision`, approval code (`ownerOlId`), and the 4-role configuration upon approval. Also supports read-only audit sessions (`READ_ONLY` audit grant — automatically clamps permissions to `default` instead of inheriting `Full Access`, and renders a non-editable **`Read-only`** composer badge).
+- **Automated Verification & Independent QA Loop (`LINT_TEST -> QA_REVIEW -> EXECUTOR_FIX`):**
+  - Enforces `AllowedFiles` diff boundaries (staged, unstaged, untracked, deleted, and both rename paths) before `lint/test` and before `QA`.
+  - Runs Owner-configured project-level `lintCmd` / `testCmd` / `realAppTestCmd` (serializing `realAppTestCmd` per `projectID` to prevent port/data collisions during parallel runs).
+  - Launches a clean, **read-only** QA session (fail-closed adapter sandbox across all 3 supported adapters: `codex --sandbox read-only`, `agy acp --sandbox --mode plan`, `claude-code`; adapter-aware prompts — `agy`/`claude-code` use built-in read tools only with no shell commands, `codex` uses read-only inspection commands inside `--sandbox read-only`), returning a structured JSON verdict verified against the live Git revision.
+  - Real-time worktree watcher after `QA_PASS`: automatically demotes cards from `Ready -> Needs you (STALE / re-verify required)` over SSE `/api/v1/events` on out-of-band edits; archives previous findings into `History`.
+- **Automatic CTO Arbitration (`Escalation Cap = 2`):** After 2 consecutive `QA_FAIL` rounds, launches a read-only CTO session (`CTO_RUNNING`) with stagnation tracking (`CTOStagnationStats`, `HarnessMaxCTORetries = 3`) to decide `RETRY_FIX`, `CTO_APPROVE`, or `ESCALATE_OWNER`.
+- **4-Mode Unified DAG & Declarative Domain Packs (`V2` + Milestone 1):** 4-mode Orchestrator chat (`Chat` / `Quick` / `Standard` / `Full Studio`, with `Step` / `Overnight` exclusively in `Full Studio`) synced with the unified Board run bar (`HarnessUnifiedRunBar` / `HarnessUnifiedRunPopover`, preserving `/harness-full-auto/*` compatibility aliases); YAML-based domain packs (`backend/internal/packs/`: `generic`, `go-daemon`, `unity-3d-studio` + `.agents/packs/*.yaml` overrides); `Worktree <-> In-Place` switching (`InPlaceBranchLease` + Hardware Mutexes); Phase 2 `SPEC_QA` Pre-Execution Impact Audit; 5 V2 Anti-Bypass Hinges + Security Decision #6 (`ProtectedVerificationGlobs`, external Holdout suite, server-derived evidence `producer`, `BLOCKED_WITH_EVIDENCE`, `SliceLimits`); append-only `Batch Trace` & `Replay`; and safe daemon restart recovery.
+- **`POL-02` Protection:** Antigravity account polling/management (`ProviderAgy`) stays disabled by default (`HARNESS_ENABLE_AGY_ACCOUNTS=0`), never reading local Antigravity OAuth token files on disk.
 
-## Khởi chạy cục bộ (Windows PowerShell)
+## Local Quickstart (Windows PowerShell)
 
-### Yêu cầu môi trường
-- Go toolchain (`GOTOOLCHAIN=auto` tự tải phiên bản theo `backend/go.mod`)
-- Node.js 24+ và npm
-- Git và ít nhất một trong 3 coding agent CLI được hỗ trợ đã đăng nhập (`claude-code`, `codex`, `agy`)
+### Prerequisites
+- Go toolchain (`GOTOOLCHAIN=auto` fetches the version pinned in `backend/go.mod`)
+- Node.js 24+ and npm
+- Git and at least one authenticated supported coding agent CLI (`claude-code`, `codex`, `agy`)
 
-### Chạy bằng 1 lệnh (`scripts/dev-harness.ps1`)
+### One-Command Launch (`scripts/dev-harness.ps1`)
 
-Script tự đặt `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), `GOTOOLCHAIN=auto` và dùng thư mục dữ liệu cô lập `%LOCALAPPDATA%\Multi-Agents-Harness-Dev` (có thể ghi đè bằng `-DataDir`):
+The launcher sets `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), `GOTOOLCHAIN=auto`, and an isolated data directory `%LOCALAPPDATA%\Multi-Agents-Harness-Dev` (overridable via `-DataDir`):
 
 ```powershell
-# Chạy ứng dụng Desktop Electron
+# Launch the Electron desktop app
 .\scripts\dev-harness.ps1
 
-# Chạy chế độ Web (Go daemon ao-spike.exe serve + Vite UI tại http://127.0.0.1:5173; đặt VITE_AO_API_BASE_URL để nối daemon thật thay vì dữ liệu mock)
+# Launch Web mode (Go daemon ao-spike.exe serve + Vite UI at http://127.0.0.1:5173; sets VITE_AO_API_BASE_URL to connect to the real daemon instead of mock preview data)
 .\scripts\dev-harness.ps1 -Web
 ```
 
-## Build & Kiểm chứng
+## Build & Verification
 
-### Backend Go (từ `backend/`, với `$env:GOTOOLCHAIN = "auto"`)
+### Go Backend (from `backend/`, with `$env:GOTOOLCHAIN = "auto"`)
 
 ```powershell
 go build ./...
@@ -50,7 +50,7 @@ go test -count=1 ./internal/httpd -run TestEvents
 go test -count=1 ./internal/skillassets/...
 ```
 
-### Frontend React / Electron (từ `frontend/`)
+### React / Electron Frontend (from `frontend/`)
 
 ```powershell
 npm run typecheck
@@ -58,45 +58,46 @@ npm test
 npx vite build --config vite.renderer.config.ts
 ```
 
-### Đồng bộ hợp đồng API & SQLite (từ thư mục gốc)
+### API & SQLite Codegen Sync (from repo root)
 
 ```powershell
-npm run sqlc    # sinh lại backend/internal/storage/sqlite/gen từ migrations/queries
-npm run api     # sinh lại backend/internal/httpd/apispec/openapi.yaml và frontend/src/api/schema.ts
+npm run sqlc    # regenerate backend/internal/storage/sqlite/gen from migrations/queries
+npm run api     # regenerate backend/internal/httpd/apispec/openapi.yaml and frontend/src/api/schema.ts
 ```
 
-## Cấu trúc thư mục chính
+## Key Directory Structure
 
-| Thư mục / Tệp | Vai trò |
+| Directory / File | Responsibility |
 | --- | --- |
-| `backend/internal/harnessloop/` | Bộ điều phối lõi (`Coordinator`, `FullAutoManager`, `runner`, `worktree_diff`, `watchdog`) |
-| `backend/internal/daemon/` | Khởi chạy daemon, nối Harness/QA/CTO/merge/restart recovery và rào `POL-02` |
-| `backend/internal/review/` | Launcher & prompt chỉ đọc cho QA (`HarnessQASpec`) và CTO (`HarnessCTOSpec`) |
-| `backend/internal/session_manager/` | Prompt hệ thống Orchestrator/Worker, vòng đời phiên & `skill_bridge` |
-| `backend/internal/storage/sqlite/` | Migrations (`goose`), queries (`sqlc`), stores (`harness_*_store.go`) và CDC `change_log` |
-| `backend/internal/httpd/` | REST API `/api/v1`, SSE `/api/v1/events`, `access_gate` và OpenAPI spec |
-| `backend/internal/cli/` | Cobra CLI mỏng `ao` (gồm `ao harness-review`, `ao spawn --read-only`, `ao report`) |
-| `backend/internal/skillassets/` | Bộ hướng dẫn CLI `using-ao` & `bug-triage` nhúng sẵn vào binary daemon |
-| `frontend/src/renderer/` | UI Kanban Board, `HarnessGrantPanel`, `HarnessFullAutoButton`, `HarnessRoleRoutingSection` |
-| `.agents/` | Bộ rules (`.agents/rules/`) và skills (`.agents/skills/`) cho coding agent phát triển repo |
+| `backend/internal/harnessloop/` | Core orchestration engine (`Coordinator`, `unified_runner`, `studio_dag`, `studio_impact_audit`, `runner`, `worktree_diff`, `watchdog`, `workspace_lease`) |
+| `backend/internal/packs/` | Built-in Declarative Domain Packs YAML (`generic`, `go-daemon`, `unity-3d-studio`) & `.agents/packs/*.yaml` loader |
+| `backend/internal/daemon/` | Daemon bootstrap, Harness/QA/CTO/merge/restart-recovery wiring, and `POL-02` guard |
+| `backend/internal/review/` | Read-only launcher & adapter-aware prompts for QA (`HarnessQASpec`), CTO (`HarnessCTOSpec`), and Red-Team |
+| `backend/internal/session_manager/` | Orchestrator/Worker system prompts, session lifecycle, and `skill_bridge` |
+| `backend/internal/storage/sqlite/` | Migrations (`goose`), queries (`sqlc`), stores (`harness_*_store.go`), and CDC `change_log` |
+| `backend/internal/httpd/` | REST API `/api/v1`, SSE `/api/v1/events`, `access_gate`, and OpenAPI spec |
+| `backend/internal/cli/` | Thin Cobra `ao` CLI (including `ao harness-review`, `ao spawn --read-only`, `ao report`) |
+| `backend/internal/skillassets/` | Embedded `using-ao` & `bug-triage` CLI instructions bundled into the daemon binary |
+| `frontend/src/renderer/` | Kanban Board UI, `HarnessGrantPanel`, `HarnessUnifiedRunBar`, `HarnessUnifiedRunPopover`, `HarnessBatchTracePanel`, `HarnessRoleRoutingSection` |
+| `.agents/` | Repository-local rules (`.agents/rules/`) and skills (`.agents/skills/`) for coding agents |
 
-## Tài liệu tham khảo
+## Reference Documentation
 
-| Tài liệu | Nội dung |
+| Document | Contents |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | Quy ước phát triển, lệnh build/test, hard rules và danh mục Harness rules/skills |
-| [task_plan.md](task_plan.md) | Kế hoạch hiện hành và danh sách hạng mục tiếp theo |
-| [findings.md](findings.md) | Tổng hợp các khoảng trống/lỗi P1 đã xác minh & xử lý |
-| [progress.md](progress.md) | Nhật ký tiến độ, kiểm thử cô lập và bằng chứng `REAL_RUNTIME` |
-| [docs/architecture.md](docs/architecture.md) | Kiến trúc nền Go daemon, lifecycle, SQLite CDC và suy diễn trạng thái |
-| [docs/backend-code-structure.md](docs/backend-code-structure.md) | Quy tắc phân chia package trong `backend/` |
-| [docs/cli/README.md](docs/cli/README.md) | Thiết kế CLI `ao` và ánh xạ route daemon |
-| [docs/development.md](docs/development.md) | Hướng dẫn thiết lập môi trường và phát triển cục bộ |
-| [docs/daemon-environment.md](docs/daemon-environment.md) | Biến môi trường cấu hình daemon |
-| [docs/stack.md](docs/stack.md) | Tổng quan công nghệ nền |
-| [DESIGN.md](DESIGN.md) & [ICONS.md](ICONS.md) | Quy chuẩn giao diện và bộ icon editorial |
-| [docs/telemetry.md](docs/telemetry.md) | Danh mục sự kiện UI nội bộ (PostHog đã gỡ bỏ; file giữ cho test registry) |
+| [AGENTS.md](AGENTS.md) | Development conventions, build/test commands, hard rules, and Harness rules/skills catalog |
+| [todo.md](todo.md) | Master roadmap (Milestones 1–4) and active checklist |
+| [findings.md](findings.md) | Architectural invariants & regression guard list (detailed 36-item V1–V2 archive in `docs/archive/`) |
+| [progress.md](progress.md) | Active progress & `REAL_RUNTIME` verification log (V1–V2 history archived in `docs/archive/`) |
+| [docs/architecture.md](docs/architecture.md) | Core Go daemon architecture, lifecycle, SQLite CDC, and derived status |
+| [docs/backend-code-structure.md](docs/backend-code-structure.md) | Go backend package ownership boundaries |
+| [docs/cli/README.md](docs/cli/README.md) | Thin `ao` CLI design and daemon route mapping |
+| [docs/development.md](docs/development.md) | Local development environment setup |
+| [docs/daemon-environment.md](docs/daemon-environment.md) | Daemon configuration environment variables |
+| [docs/stack.md](docs/stack.md) | Underlying technology stack overview |
+| [DESIGN.md](DESIGN.md) & [ICONS.md](ICONS.md) | UI design system and editorial icon guidelines |
+| [docs/telemetry.md](docs/telemetry.md) | Internal UI event catalog (PostHog removed; retained for registry tests) |
 
-## Giấy phép & Ghi nhận nguồn gốc
+## License & Attribution
 
-Dự án phát hành theo giấy phép [Apache License 2.0](LICENSE). Xem [NOTICE](NOTICE) để biết chi tiết nguồn gốc kế thừa từ `OrchestratorInc/agent-orchestrator` và các thay đổi của `Multi-Agents-Harness`.
+Released under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for upstream attribution to `OrchestratorInc/agent-orchestrator` and modifications introduced by `Multi-Agents-Harness`.

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessguidance"
 )
 
 type sessionPromptRole string
@@ -103,6 +104,9 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	switch cfg.Role {
 	case sessionPromptRoleOrchestrator:
 		sections = append(sections, orchestratorSystemPrompt(cfg.Project))
+		if guidance := harnessguidance.FormatPromptSection(cfg.Project.Path, harnessguidance.RoleOrchestrator, harnessguidance.ReadModeStandard); guidance != "" {
+			sections = append(sections, guidance)
+		}
 		if rules := strings.TrimSpace(cfg.OrchestratorRules); rules != "" {
 			sections = append(sections, "## Project-Specific Orchestrator Rules\n"+rules)
 		}
@@ -117,6 +121,9 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		}
 		orchestratorID := strings.TrimSpace(cfg.OrchestratorSessionID)
 		sections = append(sections, workerSystemPrompt(cfg.Project, orchestratorID != ""))
+		if guidance := harnessguidance.FormatPromptSection(cfg.Project.Path, harnessguidance.RoleExecutor, harnessguidance.ReadModeStandard); guidance != "" {
+			sections = append(sections, guidance)
+		}
 		if orchestratorID != "" {
 			sections = append(sections, workerOrchestratorPrompt(orchestratorID))
 		}

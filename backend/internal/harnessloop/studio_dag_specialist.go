@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessguidance"
 	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -109,6 +110,9 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	resolvedCmds := ResolveProjectHarnessCommandsWithPack(wsRoot, activePack, req.LintCmd, req.TestCmd, savedRealAppCmd)
 	if uatSection := FormatExecutorUATPromptSection(resolvedCmds, policy.VerificationProfile, specCtx.RequiredEvidenceKinds, specCtx.AllowedMCPServers, lease.EnvVars()); uatSection != "" {
 		specCtx.InjectedPrompt = strings.TrimSpace(specCtx.InjectedPrompt + "\n\n" + uatSection)
+	}
+	if guidanceSection := harnessguidance.FormatPromptSection(wsRoot, harnessguidance.RoleExecutor, harnessguidance.ReadModeStandard); guidanceSection != "" {
+		specCtx.InjectedPrompt = strings.TrimSpace(specCtx.InjectedPrompt + "\n\n" + guidanceSection)
 	}
 
 	var sidPtr *domain.SessionID
