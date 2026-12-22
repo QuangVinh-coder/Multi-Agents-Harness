@@ -411,7 +411,7 @@ function ensureHarnessEventSource() {
 		harnessSseLastEventBaseUrl = apiBase;
 		harnessSseLastEventId = "";
 	}
-	const streamBase = eventStreamBaseUrl(apiBase);
+	const streamBase = typeof eventStreamBaseUrl === "function" ? eventStreamBaseUrl(apiBase) : apiBase;
 	if (harnessSseStreamBaseUrl !== streamBase) {
 		closeStandaloneEventSource();
 		harnessSseStreamBaseUrl = streamBase;

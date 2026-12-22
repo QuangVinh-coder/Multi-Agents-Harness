@@ -79,6 +79,7 @@ import type { BackgroundTask } from "../../hooks/useBackgroundTasks";
 import { useUiStore } from "../../stores/ui-store";
 import { useTranscriptTiming } from "../../lib/performance-telemetry";
 import { CONTINUE_STOPPED_TURN_PROMPT, ChatWorkspace, SENT_OUTSIDE_TRANSCRIPT, continuableTurnId, type ChatFindRequest } from "./ChatWorkspace";
+import { useOrchestratorUnifiedRunComposer } from "./useOrchestratorUnifiedRunComposer";
 import { startingConversationSnapshot } from "./OrchestratorStartingChat";
 import { hasProviderPermissionMode, withUltracode } from "./TurnSettingsBar";
 
@@ -155,6 +156,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	timelineStartWithOlder,
 	openDocked,
 	hideComposer,
+	unifiedRunProjectId,
+	onOrchestratorRestarted,
 }: {
 	/**
 	 * Keeps only the timeline items this returns true for, such as a bot's chat
@@ -177,6 +180,10 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	openDocked?: boolean;
 	/** Leaves the composer out, such as while a bot's setup questions are open. */
 	hideComposer?: boolean;
+	/** Opt-in local project ID enabling the Orchestrator 4-mode Unified Run composer controls. */
+	unifiedRunProjectId?: string;
+	/** Called when the Orchestrator session is restarted from the workspace quick-actions popover. */
+	onOrchestratorRestarted?: (newSessionId: string) => void;
 	/** The switch to the terminal view, for states without the tab strip and its menu, and its error. */
 	interfaceSwitch?: { control: ReactNode; errorNotice?: ReactNode };
 	sideChatContainer?: HTMLDivElement | null;
@@ -964,9 +971,15 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// fade): they played when it was on screen.
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	useQuietReveal(surfaceRef);
+	const orchestratorUnifiedRun = useOrchestratorUnifiedRunComposer({
+		projectId: unifiedRunProjectId,
+		sessionId: session.id,
+		onOrchestratorRestarted,
+	});
 	const composerNotice = useMemo(
 		() => (
 			<>
+				{orchestratorUnifiedRun.statusStrip}
 				<SessionBackgroundTasks session={session} hostId={hostId} onOpenTask={openBackgroundTask} />
 				<SessionRestoreComposerRow key={`restore-row-${session.id}`} session={session} hostId={hostId} readOnly={newWorkDisabled || savedCopy} />
 				{interfaceSwitch?.errorNotice ?? (switchError ? (
@@ -985,6 +998,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			</>
 		),
 		[
+			orchestratorUnifiedRun.statusStrip,
 			session,
 			hostId,
 			openBackgroundTask,
@@ -1167,6 +1181,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				commandError={commands.error}
 				agentSwitch={agentSwitch}
 				composerNotice={composerNotice}
+				composerModeBar={orchestratorUnifiedRun.modeBar}
+				composerSubmitOverride={orchestratorUnifiedRun.submitOverride}
 				onDecide={commands.resolve}
 				onResolveInput={commands.resolveInput}
 				onInterrupt={commands.interrupt}
@@ -1292,6 +1308,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				editQueuedTurnPendingTurnId={commands.editQueuedTurnPendingTurnId}
 			/>
 			</ForkSessionContext.Provider>
+			{orchestratorUnifiedRun.traceSheet}
 		</div>
 		</>
 	);

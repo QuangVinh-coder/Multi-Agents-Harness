@@ -10133,7 +10133,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HarnessProjectPolicy'
+                $ref: '#/components/schemas/HarnessProjectPolicyResponse'
           description: OK
         "400":
           content:
@@ -10182,7 +10182,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HarnessProjectPolicy'
+                $ref: '#/components/schemas/HarnessProjectPolicyResponse'
           description: OK
         "400":
           content:
@@ -31722,7 +31722,7 @@ components:
       - nodes
       - leases
       type: object
-    HarnessProjectPolicy:
+    HarnessProjectPolicyResponse:
       properties:
         activeProcessNames:
           items:
@@ -31734,6 +31734,14 @@ components:
           type: array
         autonomyMode:
           type: string
+        currentBranch:
+          type: string
+        currentBranchProtected:
+          type: boolean
+        defaultBranch:
+          type: string
+        detachedHead:
+          type: boolean
         holdoutVerificationCmd:
           type: string
         holdoutVerificationDir:
@@ -31750,6 +31758,10 @@ components:
           type: integer
         maxRepairIterations:
           type: integer
+        orchestratorWorkspaceMismatch:
+          type: boolean
+        orchestratorWorkspaceMode:
+          type: string
         packId:
           type: string
         projectId:
@@ -31770,6 +31782,8 @@ components:
         verificationProfile:
           type: string
         workspaceMode:
+          type: string
+        workspacePath:
           type: string
       required:
       - projectId

@@ -261,12 +261,15 @@ describe("HarnessUnifiedRunBar", () => {
 		globalThis.fetch = origFetch;
 	});
 
-	it("submits preset=quick x runMode=step with selected sessionIds and integrationSessionId", async () => {
+	it("submits preset=quick x runMode=step with selected sessionIds and integrationSessionId and hides Run Mode / mode badge", async () => {
 		renderBar();
 		expect(await screen.findByTestId("harness-unified-pack-badge")).toHaveTextContent("web-fullstack");
 
 		fireEvent.click(screen.getByTestId("harness-unified-trigger"));
 		expect(await screen.findByTestId("harness-unified-resolved-commands")).toHaveTextContent("npm run typecheck");
+		expect(screen.queryByTestId("harness-unified-mode-step")).not.toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-mode-unattended")).not.toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-overnight-options")).not.toBeInTheDocument();
 
 		fireEvent.click(await screen.findByRole("checkbox", { name: "Feature A" }));
 		fireEvent.change(screen.getByTestId("harness-unified-integration-select"), {
@@ -283,16 +286,58 @@ describe("HarnessUnifiedRunBar", () => {
 			});
 		});
 		expect(await screen.findByTestId("harness-unified-run-active")).toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-mode-badge")).not.toBeInTheDocument();
 	});
 
-	it("submits preset=standard x runMode=unattended with Overnight guardrails and brief", async () => {
+	it("hides Step/Overnight in standard and forces runMode=step without Overnight guardrails even after selecting full-studio unattended", async () => {
 		renderBar();
 		fireEvent.click(await screen.findByTestId("harness-unified-trigger"));
 
-		fireEvent.click(await screen.findByTestId("harness-unified-preset-standard"));
+		fireEvent.click(await screen.findByTestId("harness-unified-preset-full-studio"));
+		expect(screen.getByTestId("harness-unified-mode-step")).toBeInTheDocument();
+		expect(screen.getByTestId("harness-unified-mode-unattended")).toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("harness-unified-mode-unattended"));
+		expect(screen.getByTestId("harness-unified-overnight-options")).toBeInTheDocument();
+
+		fireEvent.click(screen.getByTestId("harness-unified-preset-standard"));
+		expect(screen.queryByTestId("harness-unified-mode-step")).not.toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-mode-unattended")).not.toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-overnight-options")).not.toBeInTheDocument();
+
 		fireEvent.change(screen.getByTestId("harness-unified-brief-input"), {
 			target: { value: "Build V2 dashboard filters" },
+		});
+		fireEvent.change(screen.getByTestId("harness-unified-max-parallel-input"), {
+			target: { value: "3" },
+		});
+		fireEvent.click(screen.getByTestId("harness-unified-start-btn"));
+
+		await waitFor(() => {
+			expect(startPayloads).toContainEqual({
+				preset: "standard",
+				runMode: "step",
+				brief: "Build V2 dashboard filters",
+				maxParallel: 3,
+			});
+		});
+		expect(await screen.findByTestId("harness-unified-run-active")).toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-mode-badge")).not.toBeInTheDocument();
+	});
+
+	it("shows Step/Overnight in full-studio, submits Overnight guardrails with brief and maxParallel, and renders mode badge", async () => {
+		renderBar();
+		fireEvent.click(await screen.findByTestId("harness-unified-trigger"));
+
+		fireEvent.click(await screen.findByTestId("harness-unified-preset-full-studio"));
+		expect(screen.getByTestId("harness-unified-mode-step")).toBeInTheDocument();
+		expect(screen.getByTestId("harness-unified-mode-unattended")).toBeInTheDocument();
+		expect(screen.queryByTestId("harness-unified-overnight-options")).not.toBeInTheDocument();
+
+		fireEvent.click(screen.getByTestId("harness-unified-mode-unattended"));
+		expect(screen.getByTestId("harness-unified-overnight-options")).toBeInTheDocument();
+
+		fireEvent.change(screen.getByTestId("harness-unified-brief-input"), {
+			target: { value: "Overnight full studio batch" },
 		});
 		fireEvent.change(screen.getByTestId("harness-unified-max-parallel-input"), {
 			target: { value: "3" },
@@ -310,9 +355,9 @@ describe("HarnessUnifiedRunBar", () => {
 
 		await waitFor(() => {
 			expect(startPayloads).toContainEqual({
-				preset: "standard",
+				preset: "full-studio",
 				runMode: "unattended",
-				brief: "Build V2 dashboard filters",
+				brief: "Overnight full studio batch",
 				maxParallel: 3,
 				durationHours: 6,
 				maxRepairIterations: 4,
@@ -320,9 +365,10 @@ describe("HarnessUnifiedRunBar", () => {
 				quarantineOnStuck: true,
 			});
 		});
+		expect(await screen.findByTestId("harness-unified-mode-badge")).toHaveTextContent("Overnight");
 	});
 
-	it("submits preset=full-studio x runMode=step with explicit packId and batchId", async () => {
+	it("submits preset=full-studio x runMode=step with explicit packId and batchId and displays Step mode badge", async () => {
 		renderBar();
 		fireEvent.click(await screen.findByTestId("harness-unified-trigger"));
 
@@ -344,6 +390,7 @@ describe("HarnessUnifiedRunBar", () => {
 				maxParallel: 2,
 			});
 		});
+		expect(await screen.findByTestId("harness-unified-mode-badge")).toHaveTextContent("Step");
 	});
 
 	it("renders Continue on AWAITING_STEP_APPROVAL, triggers /continue and /stop, updates live via harness_unified_run_updated SSE, and opens Trace drawer", async () => {

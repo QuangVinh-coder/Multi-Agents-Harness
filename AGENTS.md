@@ -12,8 +12,8 @@ When explaining plans, options, or decision points to the Owner in chat, keep re
 
 ## Repo layout
 
-- `backend/`: Go daemon, Cobra `ao` CLI, loopback HTTP/SSE/WS API, SQLite storage (`goose` migrations + `sqlc`), `harnessloop` orchestration (`Coordinator`, `FullAutoManager`, `runner`, `worktree_diff`, `watchdog`), `review` launcher, `session_manager`, GitHub SCM/Tracker, Cua, and 3 supported agent/reviewer/chatdriver adapters (`claude-code`, `codex`, `agy`).
-- `frontend/`: Electron + React supervisor wired to the daemon through the generated typed client (`frontend/src/api/schema.ts`) and Harness Board/Inspector/Settings UI (`HarnessGrantPanel`, `HarnessFullAutoButton`, `HarnessRoleRoutingSection`, `harness-grant-api.ts`). Treat it as a thin supervisor/UI surface; do not move daemon logic into it.
+- `backend/`: Go daemon, Cobra `ao` CLI, loopback HTTP/SSE/WS API, SQLite storage (`goose` migrations + `sqlc`), `harnessloop` Unified DAG orchestration (`Coordinator`, `unified_runner`, `studio_dag`, `runner`, `worktree_diff`, `watchdog`), `packs/` (Declarative Domain Packs), `review` launcher, `session_manager`, GitHub SCM/Tracker, Cua, and 3 supported agent/reviewer/chatdriver adapters (`claude-code`, `codex`, `agy`).
+- `frontend/`: Electron + React supervisor wired to the daemon through the generated typed client (`frontend/src/api/schema.ts`) and Harness Board/Inspector/Settings UI (`HarnessGrantPanel`, `HarnessUnifiedRunBar`, `HarnessUnifiedRunPopover`, `HarnessBatchTracePanel`, `HarnessRoleRoutingSection`, `harness-grant-api.ts`). Treat it as a thin supervisor/UI surface; do not move daemon logic into it.
 - `scripts/`: Dev launcher (`scripts/dev-harness.ps1`), migration helper, and boundary/CI scripts.
 - `docs/`: Core architecture & backend/CLI references, ADRs (`docs/adr/`), and Harness plans/research/UAT records (`docs/plans/`, `docs/research/`, `docs/owner_review/`).
 - `.agents/`: Repository-local Harness rules (`.agents/rules/`) and agent skills (`.agents/skills/`).
@@ -59,7 +59,7 @@ npx vite build --config vite.renderer.config.ts
 npm run build
 ```
 
-When showing or demoing frontend changes from an AO-managed session, run `ao preview [url]` so the change renders in the desktop browser panel. For launching or troubleshooting the real Electron app in an isolated worktree, follow [.agents/skills/ao-desktop-dev/SKILL.md](.agents/skills/ao-desktop-dev/SKILL.md) and always isolate data with `AO_DATA_DIR` (never touch the user's real `~/.ao` data).
+When showing or demoing frontend changes from an AO-managed session, `ao preview [url]` is strictly for quick in-session demos — it **never** replaces Gate G10 `REAL_RUNTIME` verification against real `ao-spike.exe` + Electron/browser. For launching or troubleshooting the real Electron app in an isolated worktree, follow [.agents/skills/ao-desktop-dev/SKILL.md](.agents/skills/ao-desktop-dev/SKILL.md) and always isolate data with `AO_DATA_DIR` (never touch the user's real `~/.ao` data).
 
 ## Where to look first
 
@@ -76,12 +76,12 @@ When showing or demoing frontend changes from an AO-managed session, run `ao pre
 
 Key code entry points:
 
-- Harness orchestration loop: `backend/internal/harnessloop/` (`coordinator.go`, `full_auto.go`, `runner.go`, `worktree_diff.go`, `watchdog.go`).
-- Harness daemon wiring: `backend/internal/daemon/daemon.go`, `harness_merge_resolution.go`.
-- QA / CTO reviewer launcher & prompts: `backend/internal/review/` (`launcher.go`, `prompt.go`).
+- Harness orchestration loop & packs: `backend/internal/harnessloop/` (`coordinator_*.go`, `unified_runner.go`, `studio_dag.go`, `studio_impact_audit.go`, `runner.go`, `worktree_diff.go`, `watchdog.go`) and `backend/internal/packs/`.
+- Harness daemon wiring: `backend/internal/daemon/daemon.go`, `harness_wiring_*.go`, `harness_merge_resolution.go`.
+- QA / CTO reviewer launcher & prompts: `backend/internal/review/` (`launcher.go`, `prompt.go`, `prompt_studio*.go`).
 - Session prompts & lifecycle: `backend/internal/session_manager/` (`manager.go`, `prompt.go`, `skill_bridge.go`).
 - CLI commands: `backend/internal/cli/*.go` (including `harness_review.go`, `spawn.go`).
-- HTTP controllers & DTOs: `backend/internal/httpd/controllers/` (including `harness_grants.go`, `harness_review.go`, `harness_full_auto.go`, `dto.go`).
+- HTTP controllers & DTOs: `backend/internal/httpd/controllers/` (including `harness_grants.go`, `harness_review.go`, `harness_unified_runs.go`, `harness_packs.go`, `harness_studio*.go`, `dto.go`).
 - Services, domain, ports: `backend/internal/service/`, `backend/internal/domain/`, `backend/internal/ports/`.
 - SQLite migrations, queries, stores, generated code: `backend/internal/storage/sqlite/` (`migrations/`, `queries/`, `store/harness_*.go`, `gen/`).
 - Embedded runtime CLI skills: `backend/internal/skillassets/` (`using-ao/`, `bug-triage/`).
@@ -90,21 +90,25 @@ Key code entry points:
 
 - Keep every change surgical and directly tied to the task. Avoid drive-by cleanup, broad renames, formatting churn, speculative abstractions, and unrelated refactors.
 - Follow existing Go package boundaries. CLI code calls daemon HTTP routes through shared CLI client helpers; it must not open SQLite, spawn runtimes, or call adapters directly.
-- Mirror response/request DTOs in the CLI instead of importing HTTP controller packages into CLI code unless already established.
+- **Pre-Execution 1-Hop Impact Check:** Before editing any file, read `L1..EOF` + 1-hop callers/callees and check cross-cutting impact (DTO/OpenAPI/TS, SQLite tx/CDC, mutex/cleanup, Git branch `!= main/master`, `ProtectedVerificationGlobs`).
+- Mirror response/request DTOs in the CLI instead of importing HTTP controller packages into CLI code.
 - Return CLI usage errors as `usageError` (exit 2); runtime/daemon failures exit 1 (`3`: unknown catalog action, `4`: grant/token refused, `5`: waited session asks for input, `124`: wait timed out).
 - Preserve API error envelopes and request IDs when surfacing daemon errors.
 - Pass `context.Context` as the first argument for I/O or blocking functions.
 - Never hold SQLite `writeMu` or open transactions while waiting on external processes, reviewer cleanup, or agent turns; verify state transitions inside short atomic transactions.
-- **Smart `L1..EOF`, File-Size Ceilings & No Keyhole Auditing:** Read investigated, answered (`Side Question`), edited, or audited source, test, contract, and plan files continuously from `L1..EOF` (+ 1-hop callers/callees/partials) — **do not pass arbitrary sub-800-line `StartLine`/`EndLine` slices** (e.g. `#L1-120`, `#L70-130`); omit `StartLine`/`EndLine` on the first `read_file` call so files `<= 800` lines are read whole in one call, and paginate sequentially in 800-line chunks to `EOF` only when larger. Never certify `PASS` from partial line slices (`Keyhole Auditing` = `BLOCKED`). Keep new source/doc files targeting **`<= 500` lines** with a hard **`<= 800`-line ceiling** (`.agents/**/*.md` `<= 600` lines). Exempt auto-generated files (`frontend/src/api/schema.ts`, `backend/internal/httpd/apispec/openapi.yaml`, `backend/internal/storage/sqlite/gen/*`, lockfiles). When adding substantial functionality to a pre-existing `> 800`-line upstream file, extract the new code into a focused sibling file (`Step 0 Split`, `0` behavior change, preserving public signatures/re-exports) instead of bloating the legacy file further.
+- **Smart `L1..EOF`, File-Size Ceilings & No Keyhole Auditing:** Read investigated, answered (`Side Question`), edited, or audited source, test, contract, and plan files continuously from `L1..EOF` (+ 1-hop callers/callees/partials) — **do not pass arbitrary sub-800-line `StartLine`/`EndLine` slices** (e.g. `#L1-120`, `#L70-130`); omit `StartLine`/`EndLine` on the first `read_file` call so files `<= 800` lines are read whole in one call, and paginate sequentially in 800-line chunks to `EOF` only when larger. Never certify `PASS` from partial line slices (`Keyhole Auditing` = `BLOCKED`). Keep new source/doc files targeting **`<= 500` lines** with a hard **`<= 800`-line ceiling** (`.agents/**/*.md` `<= 600` lines). Exempt auto-generated files (`frontend/src/api/schema.ts`, `backend/internal/httpd/apispec/openapi.yaml`, `backend/internal/storage/sqlite/gen/*`, lockfiles). When adding **`> 30` lines** or a new feature/handler to a file **`>= 700` lines**, you **MUST** extract the extension into a focused sibling file (`Step 0 Split`, `0` behavior change, preserving public signatures/re-exports) instead of bloating the legacy file.
 
-## Testing policy (fix proof vs. permanent CI tests)
+## Testing policy (mandatory 2-layer verification & permanent CI tests)
 
-Every bug fix or behavior change needs concrete verification proof (repro command, targeted test run, API/daemon output, or `REAL_RUNTIME` evidence), separating isolated unit/integration tests from `REAL_RUNTIME` Board checks.
+Every bug fix or behavior change requires **2-layer verification** (never substitute Layer 1 for Layer 2):
+- **Layer 1 (Isolated):** Compile/build + targeted unit/integration tests + Anti-Mock (`total > 0`, `0` skip/only/UAT-mock).
+- **Layer 2 (`REAL_RUNTIME` UAT E2E):** Mandatory for any UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change — verify against real `ao-spike.exe` + real Electron/browser on an isolated `AO_DATA_DIR` (`POL-02`), with screenshots + live daemon/SSE logs (no F5). Missing Layer 2 = **`BLOCKED`** (never report `PASS`).
+- **Negative Proof & Zero-Scan Fail:** Every guard/verifier must prove both failure on an injected violation and pass after removal; any check scanning `0` files or running `0` tests is **FAIL**.
 
-Commit a new permanent test (or add cases to an existing suite) only when **both** hold:
+Author/add a new permanent test (or add cases to an existing suite) only when **both** hold:
 
 1. **Catches a real gap:** Protects against a realistic regression not already caught by the Go compiler, `tsgo`, linter, or existing tests.
-2. **Clears the consequence bar:** Covers security/auth/sandbox boundaries, data loss or corruption (worktrees, SQLite migrations/pragmas, merge safety), concurrency/races (`-race`), core Harness orchestration/state machines (`QARoundID`, revision fencing, restart recovery, Full Auto locks), or a primary user journey.
+2. **Clears the consequence bar:** Covers security/auth/sandbox boundaries, data loss or corruption (worktrees, SQLite migrations/pragmas, merge safety), concurrency/races (`-race`), core Harness orchestration/state machines (`QARoundID`, revision fencing, restart recovery, Unified DAG / unattended locks), or a primary user journey.
 
 Extend an existing test file instead of creating one-test file sprawl. Add `// @vitest-environment node` at the top of pure-logic `.test.ts` files that do not touch the DOM.
 
@@ -112,13 +116,13 @@ Extend an existing test file instead of creating one-test file sprawl. Add `// @
 
 - **`POL-02` (Antigravity account boundary):** Keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` by default (`backend/internal/daemon/daemon.go`). Never read local Antigravity OAuth token files directly (`os.read == 0`).
 - **Read-only QA, CTO & `READ_ONLY` audit boundaries:** QA and CTO sessions must run in adapter-enforced read-only mode on the 3 supported reviewer adapters (`codex --sandbox read-only`, `agy acp --sandbox --mode plan` / read-only policy, `claude-code`); if an adapter cannot guarantee read-only enforcement, fail closed to `NEEDS_YOU`. Prompts in `backend/internal/review/prompt.go` are adapter-aware (`agy`/`claude-code` use built-in read/search tools only with no shell commands; `codex` uses read-only inspection commands only inside `--sandbox read-only`, never edits, compilers/test runners, or outbound HTTP). `READ_ONLY` audit sessions clamp metadata and launch permissions away from `bypass-permissions` (`default`) and render a non-editable `Read-only` composer badge even when global `Full Access` is enabled.
-- **Git safety:** Never run `git commit` or `git push` without explicit Owner approval. Never force-delete dirty registered worktrees, and never mutate the Owner's primary repository working tree during Full Auto merges (use an isolated integration worktree).
+- **Git safety:** Never run `git commit` or `git push` without explicit Owner approval. Never force-delete dirty registered worktrees, and never mutate the Owner's primary repository working tree during unattended/DAG merges (use an isolated integration worktree).
 - **Loopback listener:** The daemon's primary listener stays bound to `127.0.0.1` and unauthenticated. Opt-in agent/harness tokens (`Authorization: Bearer aoa_...`, `AO_TOKEN`, or `Grant.Harness`) are enforced by `backend/internal/httpd/access_gate.go`; callers without a token remain unrestricted on loopback.
 - **Opt-in LAN listener (Connect Mobile):** Binds `0.0.0.0` only when explicitly enabled, behind bearer-password `authMiddleware`, excluding loopback-only control routes. Exactly two routes are exempt: `GET /api/v1/identity` ([ADR 0003](docs/adr/0003-unauthenticated-identity-probe.md)) and `POST /hooks/{key}` ([ADR 0007](docs/adr/0007-unauthenticated-automation-hook.md)). See [ADR 0001](docs/adr/0001-lan-listener-for-mobile.md) and [ADR 0008](docs/adr/0008-remote-computer-use.md).
 - **Offline exception:** `ao triage` reads bounded diagnostics without starting the daemon or opening SQLite.
 - **Derived status:** Do not store derived/display session status; compute it from durable facts (`activity_state`, `is_terminated`, PR/check/review facts, Harness grant/review state) at read time. Do not treat failed/unknown runtime probes as proof a session is dead.
 - **SQLite migrations & codegen:** Never modify already-merged SQLite migrations. Create new migrations with `npm run migration:create -- <snake_case_name>` and append them to `shippedMigrations` in `backend/internal/storage/sqlite/migrate_burned_versions_test.go`. Do not hand-edit `backend/internal/storage/sqlite/gen/*`; update `queries/` or migrations and run `npm run sqlc`.
-- **SQLite CDC (`change_log`):** Upstream table changes come from DB triggers; Harness events (`harness_grant_updated`, `harness_review_updated`, `harness_full_auto_updated`) must be written atomically inside the same SQLite transaction via `InsertHarnessChangeLog` and streamed via `/api/v1/events`.
+- **SQLite CDC (`change_log`):** Upstream table changes come from DB triggers; Harness events (`harness_grant_updated`, `harness_review_updated`, `harness_full_auto_updated`, `harness_dag_updated`, `harness_contract_updated`, `harness_evidence_updated`, `harness_lease_updated`, `harness_memory_updated`, `harness_unified_run_updated`, `harness_trace_appended`) must be written atomically inside the same SQLite transaction via `InsertHarnessChangeLog` and streamed via `/api/v1/events`.
 - **App state under `~/.ao` (or `AO_DATA_DIR`):** All daemon data, `running.json`, worktrees, and Electron `userData` (`~/.ao/electron`) must resolve under `~/.ao` (overridable via `AO_DATA_DIR`/`AO_RUN_FILE`). Do not commit local run state, binaries (`ao-spike.exe`), daemon data, worktrees, or credentials.
 
 ## API contract changes

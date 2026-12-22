@@ -919,6 +919,14 @@ func Run(buildVersion string) (retErr error) {
 	if settingsSvc != nil {
 		sessionSvc.SetDefaultPermissionModeResolver(settingsSvc.DefaultPermissionMode)
 	}
+	if checker, ok := sessMgr.(interface {
+		SetInPlacePolicyChecker(func(context.Context, domain.ProjectID) bool)
+	}); ok {
+		checker.SetInPlacePolicyChecker(func(policyCtx context.Context, projectID domain.ProjectID) bool {
+			pol, pErr := store.GetHarnessProjectPolicy(policyCtx, projectID)
+			return pErr == nil && strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
+		})
+	}
 	go projectSvc.WarmCanonicalRepos(ctx)
 	reportSessions, ok := sessMgr.(reportSemanticSession)
 	if !ok {

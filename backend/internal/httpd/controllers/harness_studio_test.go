@@ -1034,3 +1034,265 @@ func TestEvidenceRegister_StampsLivePostEditRevisionOverStaleReviewState(t *test
 	require.NoError(t, json.Unmarshal(rec2.Body.Bytes(), &resp2))
 	require.Equal(t, "snap:fallbackrev1234", resp2.Artifact.VerifiedRevision)
 }
+
+func TestHarnessStudioController_ProjectPolicyEnrichesWorkspaceAndLiveGitBranch(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	gitRun := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+	}
+
+	repoDir := initReviewControllerRepo(t)
+	gitRun(repoDir, "checkout", "-B", "main")
+
+	const pidGit = domain.ProjectID("policy-git-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pidGit),
+		Path:         repoDir,
+		RegisteredAt: now,
+		Config:       domain.ProjectConfig{DefaultBranch: "main"},
+	}))
+
+	nonGitDir := t.TempDir()
+	const pidNonGit = domain.ProjectID("policy-nongit-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pidNonGit),
+		Path:         nonGitDir,
+		RegisteredAt: now,
+		Config:       domain.ProjectConfig{DefaultBranch: "develop"},
+	}))
+
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	const pidMissing = domain.ProjectID("policy-missing-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pidMissing),
+		Path:         missingDir,
+		RegisteredAt: now,
+	}))
+
+	const pidScratch = domain.ProjectID("policy-scratch-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pidScratch),
+		Path:         repoDir,
+		Kind:         domain.ProjectKindScratch,
+		RegisteredAt: now,
+	}))
+
+	r := chi.NewRouter()
+	r.Use(caller.Middleware)
+	(&controllers.HarnessStudioController{Store: st}).Register(r)
+
+	doPolicy := func(method, pid string, body any) controllers.HarnessProjectPolicyResponse {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			reader = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, "/projects/"+pid+"/harness-policy", reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var out controllers.HarnessProjectPolicyResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		return out
+	}
+
+	// 1. Protected branch (main): GET & PUT return workspacePath, defaultBranch, currentBranch, currentBranchProtected=true, detachedHead=false.
+	gotMain := doPolicy(http.MethodGet, string(pidGit), nil)
+	require.Equal(t, filepath.Clean(repoDir), gotMain.WorkspacePath)
+	require.Equal(t, "main", gotMain.DefaultBranch)
+	require.Equal(t, "main", gotMain.CurrentBranch)
+	require.True(t, gotMain.CurrentBranchProtected)
+	require.False(t, gotMain.DetachedHead)
+
+	putMain := doPolicy(http.MethodPut, string(pidGit), map[string]any{
+		"workspaceMode": store.HarnessWorkspaceModeInPlaceBranchLease,
+	})
+	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, putMain.WorkspaceMode)
+	require.Equal(t, filepath.Clean(repoDir), putMain.WorkspacePath)
+	require.Equal(t, "main", putMain.DefaultBranch)
+	require.Equal(t, "main", putMain.CurrentBranch)
+	require.True(t, putMain.CurrentBranchProtected)
+	require.False(t, putMain.DetachedHead)
+
+	// 2. Dev branch (Vinh_dev): currentBranch="Vinh_dev", currentBranchProtected=false, detachedHead=false.
+	gitRun(repoDir, "checkout", "-b", "Vinh_dev")
+	gotDev := doPolicy(http.MethodGet, string(pidGit), nil)
+	require.Equal(t, filepath.Clean(repoDir), gotDev.WorkspacePath)
+	require.Equal(t, "main", gotDev.DefaultBranch)
+	require.Equal(t, "Vinh_dev", gotDev.CurrentBranch)
+	require.False(t, gotDev.CurrentBranchProtected)
+	require.False(t, gotDev.DetachedHead)
+
+	// Adding Vinh_dev to protectedBranches via PUT immediately marks currentBranchProtected=true.
+	putDevProtected := doPolicy(http.MethodPut, string(pidGit), map[string]any{
+		"protectedBranches": []string{"main", "master", "Vinh_dev"},
+	})
+	require.Equal(t, "Vinh_dev", putDevProtected.CurrentBranch)
+	require.True(t, putDevProtected.CurrentBranchProtected)
+	require.False(t, putDevProtected.DetachedHead)
+
+	// 3. Detached HEAD: detachedHead=true, currentBranchProtected=true, currentBranch="".
+	gitRun(repoDir, "checkout", "--detach", "HEAD")
+	gotDetached := doPolicy(http.MethodGet, string(pidGit), nil)
+	require.Equal(t, filepath.Clean(repoDir), gotDetached.WorkspacePath)
+	require.Equal(t, "main", gotDetached.DefaultBranch)
+	require.Empty(t, gotDetached.CurrentBranch)
+	require.True(t, gotDetached.DetachedHead)
+	require.True(t, gotDetached.CurrentBranchProtected)
+
+	// 4. Non-git dir & missing dir: 200 OK (never 500), preserves all policy fields, leaves Git branch empty.
+	putNonGit := doPolicy(http.MethodPut, string(pidNonGit), map[string]any{
+		"workspaceMode": store.HarnessWorkspaceModeWorktree,
+		"maxDiffLines":  250,
+	})
+	require.Equal(t, store.HarnessWorkspaceModeWorktree, putNonGit.WorkspaceMode)
+	require.Equal(t, 250, putNonGit.MaxDiffLines)
+	require.Equal(t, filepath.Clean(nonGitDir), putNonGit.WorkspacePath)
+	require.Equal(t, "develop", putNonGit.DefaultBranch)
+	require.Empty(t, putNonGit.CurrentBranch)
+	require.False(t, putNonGit.DetachedHead)
+	require.False(t, putNonGit.CurrentBranchProtected)
+
+	gotMissing := doPolicy(http.MethodGet, string(pidMissing), nil)
+	require.Equal(t, store.HarnessAutonomyManualGrants, gotMissing.AutonomyMode)
+	require.Equal(t, store.HarnessWorkspaceModeWorktree, gotMissing.WorkspaceMode)
+	require.Equal(t, filepath.Clean(missingDir), gotMissing.WorkspacePath)
+	require.Empty(t, gotMissing.DefaultBranch)
+	require.Empty(t, gotMissing.CurrentBranch)
+	require.False(t, gotMissing.DetachedHead)
+	require.False(t, gotMissing.CurrentBranchProtected)
+
+	// 5. Scratch project skips Git resolution cleanly.
+	gotScratch := doPolicy(http.MethodGet, string(pidScratch), nil)
+	require.Equal(t, filepath.Clean(repoDir), gotScratch.WorkspacePath)
+	require.Empty(t, gotScratch.CurrentBranch)
+	require.False(t, gotScratch.DetachedHead)
+	require.False(t, gotScratch.CurrentBranchProtected)
+}
+
+func TestHarnessStudioController_ProjectPolicyAutoDefaultBranchAndOrchestratorMismatch(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	gitRun := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "git %v: %s", args, string(out))
+	}
+
+	// Real git repo with a local bare remote advertising origin/HEAD -> main,
+	// while the local working tree is checked out on Vinh_dev and project config uses auto defaultBranch.
+	bareDir := t.TempDir()
+	initBare := exec.Command("git", "init", "--bare", bareDir)
+	bareOut, bareErr := initBare.CombinedOutput()
+	require.NoError(t, bareErr, string(bareOut))
+
+	repoDir := initReviewControllerRepo(t)
+	gitRun(repoDir, "checkout", "-B", "main")
+	gitRun(repoDir, "remote", "add", "origin", bareDir)
+	gitRun(repoDir, "push", "-u", "origin", "main")
+	gitRun(repoDir, "remote", "set-head", "origin", "main")
+	gitRun(repoDir, "checkout", "-b", "Vinh_dev")
+
+	const pid = domain.ProjectID("policy-auto-mismatch-proj")
+	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pid),
+		Path:         repoDir,
+		RegisteredAt: now,
+		// DefaultBranch intentionally left empty ("auto") to test gitdefault.Inspect fallback.
+	}))
+
+	r := chi.NewRouter()
+	r.Use(caller.Middleware)
+	(&controllers.HarnessStudioController{Store: st}).Register(r)
+
+	doPolicy := func(method string, body any) controllers.HarnessProjectPolicyResponse {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, err := json.Marshal(body)
+			require.NoError(t, err)
+			reader = bytes.NewReader(raw)
+		}
+		req := httptest.NewRequest(method, "/projects/"+string(pid)+"/harness-policy", reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var out controllers.HarnessProjectPolicyResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		return out
+	}
+
+	// 1. No active orchestrator yet: defaultBranch resolves via gitdefault.Inspect -> "main", currentBranch="Vinh_dev".
+	initial := doPolicy(http.MethodGet, nil)
+	require.Equal(t, "main", initial.DefaultBranch)
+	require.Equal(t, "Vinh_dev", initial.CurrentBranch)
+	require.Empty(t, initial.OrchestratorWorkspaceMode)
+	require.False(t, initial.OrchestratorWorkspaceMismatch)
+
+	// 2. Active Orchestrator running in a separate worktree matches WORKTREE policy (mismatch=false).
+	separateWorktree := t.TempDir()
+	orchWT, err := st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: pid,
+		Kind:      domain.KindOrchestrator,
+		Harness:   domain.HarnessCodex,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{Branch: "orchestrator/policy-auto-orchestrator", WorkspacePath: separateWorktree},
+		CreatedAt: now,
+		UpdatedAt: now,
+	})
+	require.NoError(t, err)
+
+	withWTOrch := doPolicy(http.MethodGet, nil)
+	require.Equal(t, store.HarnessWorkspaceModeWorktree, withWTOrch.OrchestratorWorkspaceMode)
+	require.False(t, withWTOrch.OrchestratorWorkspaceMismatch)
+
+	// 3. Switching policy to IN_PLACE_BRANCH_LEASE immediately flags orchestratorWorkspaceMismatch=true.
+	afterSwitchToInPlace := doPolicy(http.MethodPut, map[string]any{
+		"workspaceMode": store.HarnessWorkspaceModeInPlaceBranchLease,
+	})
+	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, afterSwitchToInPlace.WorkspaceMode)
+	require.Equal(t, store.HarnessWorkspaceModeWorktree, afterSwitchToInPlace.OrchestratorWorkspaceMode)
+	require.True(t, afterSwitchToInPlace.OrchestratorWorkspaceMismatch)
+
+	// 4. Restarting Orchestrator into project.Path clears mismatch=false and reports IN_PLACE_BRANCH_LEASE.
+	orchWT.IsTerminated = true
+	require.NoError(t, st.UpdateSession(ctx, orchWT))
+	_, err = st.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: pid,
+		Kind:      domain.KindOrchestrator,
+		Harness:   domain.HarnessCodex,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now.Add(time.Second)},
+		Metadata:  domain.SessionMetadata{Branch: "Vinh_dev", WorkspacePath: repoDir},
+		CreatedAt: now.Add(time.Second),
+		UpdatedAt: now.Add(time.Second),
+	})
+	require.NoError(t, err)
+
+	afterRestart := doPolicy(http.MethodGet, nil)
+	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, afterRestart.OrchestratorWorkspaceMode)
+	require.False(t, afterRestart.OrchestratorWorkspaceMismatch)
+
+	// 5. Switching policy back to WORKTREE flags mismatch=true again while Orchestrator is still In-Place.
+	afterSwitchBack := doPolicy(http.MethodPut, map[string]any{
+		"workspaceMode": store.HarnessWorkspaceModeWorktree,
+	})
+	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, afterSwitchBack.OrchestratorWorkspaceMode)
+	require.True(t, afterSwitchBack.OrchestratorWorkspaceMismatch)
+}

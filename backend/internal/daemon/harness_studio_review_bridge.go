@@ -138,6 +138,7 @@ func buildHarnessSpecQAFn(
 				VerificationProfile: pol.VerificationProfile,
 				TaskTitle:           "Phase 2 Shift-Left Quality Contract",
 				TaskPrompt:          inv.Brief,
+				AllowedFiles:        summarizeSpecQAAllowedFiles(inv.DAGNodes),
 				ExperienceMemories:  expMems,
 				PackContext:         packCtx,
 				DaemonURL:           daemonURL,
@@ -206,18 +207,50 @@ func buildHarnessSpecQAFn(
 	}
 }
 
+func summarizeSpecQAAllowedFiles(nodes []sqlitestore.HarnessProductionDAGNode) string {
+	collect := func(phase3Only bool) []string {
+		seen := make(map[string]struct{}, len(nodes))
+		out := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			if phase3Only && n.PhaseNo != sqlitestore.HarnessDAGPhaseNoSpecialistExec {
+				continue
+			}
+			scope := strings.TrimSpace(strings.ReplaceAll(n.AllowedFilesScope, "`", ""))
+			if scope == "" || strings.EqualFold(scope, "READ_ONLY") {
+				continue
+			}
+			entry := scope
+			if title := strings.TrimSpace(strings.ReplaceAll(n.Title, "`", "")); title != "" {
+				entry = fmt.Sprintf("%s (%s)", scope, title)
+			}
+			if _, dup := seen[entry]; dup {
+				continue
+			}
+			seen[entry] = struct{}{}
+			out = append(out, entry)
+		}
+		return out
+	}
+	entries := collect(true)
+	if len(entries) == 0 {
+		entries = collect(false)
+	}
+	return strings.Join(entries, "; ")
+}
+
 func parseHarnessSpecQAContract(text, provider, model string) (harnessloop.SpecQAOutput, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
 		return harnessloop.SpecQAOutput{}, errors.New("SPEC_QA returned empty response")
 	}
 	type rawContract struct {
-		ID                 string                                  `json:"id"`
-		NormalizedBrief    string                                  `json:"normalizedBrief"`
+		ID                 string                                   `json:"id"`
+		NormalizedBrief    string                                   `json:"normalizedBrief"`
 		AcceptanceCriteria []sqlitestore.HarnessAcceptanceCriterion `json:"acceptanceCriteria"`
 		Criteria           []sqlitestore.HarnessAcceptanceCriterion `json:"criteria"`
-		Rubric             json.RawMessage                         `json:"rubric"`
-		InterfaceContracts json.RawMessage                         `json:"interfaceContracts"`
+		Rubric             json.RawMessage                          `json:"rubric"`
+		InterfaceContracts json.RawMessage                          `json:"interfaceContracts"`
+		ImpactAudit        json.RawMessage                          `json:"impactAudit"`
 	}
 	for _, block := range slices.Backward(extractJSONBlocks(trimmed)) {
 		var parsed rawContract
@@ -231,17 +264,75 @@ func parseHarnessSpecQAContract(text, provider, model string) (harnessloop.SpecQ
 		if len(criteria) == 0 {
 			continue
 		}
+		iface := mergeSpecQAImpactAudit(
+			normalizeSpecQAObjectOrArrayJSON(parsed.InterfaceContracts, "contracts"),
+			parsed.ImpactAudit,
+		)
 		return harnessloop.SpecQAOutput{
 			ContractID:         strings.TrimSpace(parsed.ID),
 			NormalizedBrief:    strings.TrimSpace(parsed.NormalizedBrief),
 			AcceptanceCriteria: criteria,
 			Rubric:             normalizeSpecQARubricJSON(parsed.Rubric),
-			InterfaceContracts: normalizeSpecQAObjectOrArrayJSON(parsed.InterfaceContracts, "contracts"),
+			InterfaceContracts: iface,
 			ArchitectProvider:  provider,
 			ArchitectModel:     model,
 		}, nil
 	}
 	return harnessloop.SpecQAOutput{}, errors.New("SPEC_QA response did not contain a valid QualityContract JSON object")
+}
+
+func mergeSpecQAImpactAudit(iface map[string]any, topLevelRaw json.RawMessage) map[string]any {
+	if iface == nil {
+		iface = map[string]any{}
+	}
+	nestedAudit := harnessloop.NormalizeContractImpactAudit(iface["impactAudit"])
+	var topAudit *harnessloop.ContractImpactAudit
+	if trimmed := bytes.TrimSpace(topLevelRaw); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		var rawObj any
+		if err := json.Unmarshal(trimmed, &rawObj); err == nil {
+			topAudit = harnessloop.NormalizeContractImpactAudit(rawObj)
+		}
+	}
+	merged := mergeContractImpactAudits(nestedAudit, topAudit)
+	if merged != nil {
+		iface["impactAudit"] = merged.ToMap()
+	}
+	return iface
+}
+
+func mergeContractImpactAudits(base, extra *harnessloop.ContractImpactAudit) *harnessloop.ContractImpactAudit {
+	if base == nil {
+		return extra
+	}
+	if extra == nil {
+		return base
+	}
+	mergeList := func(a, b []string) []string {
+		seen := make(map[string]struct{}, len(a)+len(b))
+		out := make([]string, 0, len(a)+len(b))
+		for _, list := range [][]string{a, b} {
+			for _, item := range list {
+				if s := strings.TrimSpace(item); s != "" {
+					if _, dup := seen[s]; !dup {
+						seen[s] = struct{}{}
+						out = append(out, s)
+					}
+				}
+			}
+		}
+		return out
+	}
+	merged := &harnessloop.ContractImpactAudit{
+		BlastRadiusCallers:    mergeList(base.BlastRadiusCallers, extra.BlastRadiusCallers),
+		Hazards:               mergeList(base.Hazards, extra.Hazards),
+		ForbiddenTouches:      mergeList(base.ForbiddenTouches, extra.ForbiddenTouches),
+		RegressionTests:       mergeList(base.RegressionTests, extra.RegressionTests),
+		HarnessPrecedenceNote: cmp.Or(strings.TrimSpace(extra.HarnessPrecedenceNote), strings.TrimSpace(base.HarnessPrecedenceNote)),
+	}
+	if !merged.HasEntries() {
+		return nil
+	}
+	return merged
 }
 
 func normalizeSpecQARubricJSON(raw json.RawMessage) map[string]any {

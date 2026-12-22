@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import {
 	HarnessHttpError,
 	harnessFetch,
@@ -11,6 +12,7 @@ import {
 } from "./harness-grant-api";
 import {
 	HARNESS_STUDIO_GUILDS_QUERY_ROOT,
+	HARNESS_STUDIO_POLICY_QUERY_ROOT,
 	HARNESS_STUDIO_ROUTES,
 	harnessQualityContractsQueryKey,
 	harnessStudioGuildsQueryKey,
@@ -26,6 +28,7 @@ import {
 	type UpdateHarnessProjectPolicyPayload,
 	type UpsertHarnessStudioGuildPayload,
 } from "./harness-studio-types";
+import { HARNESS_PACKS_QUERY_ROOT } from "./harness-unified-types";
 
 export function parseJsonArray<T>(raw: unknown): T[] {
 	if (Array.isArray(raw)) return raw as T[];
@@ -151,6 +154,25 @@ function normalizeHarnessProjectPolicy(projectId: string, raw: unknown): Harness
 				? source.maxRepairIterations
 				: base.maxRepairIterations,
 		...(typeof source.updatedAt === "string" ? { updatedAt: source.updatedAt } : {}),
+		...(typeof source.workspacePath === "string" && source.workspacePath.trim()
+			? { workspacePath: source.workspacePath.trim() }
+			: {}),
+		...(typeof source.defaultBranch === "string" && source.defaultBranch.trim()
+			? { defaultBranch: source.defaultBranch.trim() }
+			: {}),
+		...(typeof source.currentBranch === "string" && source.currentBranch.trim()
+			? { currentBranch: source.currentBranch.trim() }
+			: {}),
+		...(typeof source.detachedHead === "boolean" ? { detachedHead: source.detachedHead } : {}),
+		...(typeof source.currentBranchProtected === "boolean"
+			? { currentBranchProtected: source.currentBranchProtected }
+			: {}),
+		...(typeof source.orchestratorWorkspaceMode === "string" && source.orchestratorWorkspaceMode.trim()
+			? { orchestratorWorkspaceMode: source.orchestratorWorkspaceMode.trim() }
+			: {}),
+		...(typeof source.orchestratorWorkspaceMismatch === "boolean"
+			? { orchestratorWorkspaceMismatch: source.orchestratorWorkspaceMismatch }
+			: {}),
 	};
 }
 
@@ -180,6 +202,7 @@ export function useHarnessProjectPolicy(projectId?: string, enabled = true) {
 				? fetchHarnessProjectPolicy(projectId)
 				: Promise.resolve(defaultHarnessProjectPolicy("")),
 		enabled: active,
+		refetchOnWindowFocus: true,
 	});
 }
 
@@ -192,11 +215,79 @@ export function useUpdateHarnessProjectPolicy(projectId?: string) {
 			const { projectId: _ignored, ...body } = payload;
 			return updateHarnessProjectPolicy(targetId, body);
 		},
-		onSuccess: (updated, variables) => {
+		onSuccess: async (updated, variables) => {
 			const targetId = variables.projectId ?? projectId ?? "";
 			if (!targetId) return;
 			queryClient.setQueryData(harnessStudioPolicyQueryKey(targetId), updated);
-			return queryClient.invalidateQueries({ queryKey: harnessStudioPolicyQueryKey(targetId) });
+			await Promise.all([
+				queryClient.invalidateQueries({ queryKey: HARNESS_STUDIO_POLICY_QUERY_ROOT }),
+				queryClient.invalidateQueries({ queryKey: HARNESS_PACKS_QUERY_ROOT }),
+			]);
+		},
+	});
+}
+
+interface ProjectDetailEnvelope {
+	status?: string;
+	project?: {
+		id?: string;
+		name?: string;
+		kind?: string;
+		config?: Record<string, unknown>;
+	};
+}
+
+export async function updateProjectDefaultBranch(
+	projectId: string,
+	nextBranch: string,
+): Promise<void> {
+	const trimmedProjectId = projectId.trim();
+	const trimmedBranch = nextBranch.trim();
+	if (!trimmedProjectId) throw new Error("projectId is required");
+	if (!trimmedBranch) throw new Error("Nhánh gốc mới không hợp lệ");
+
+	const path = `/api/v1/projects/${encodeURIComponent(trimmedProjectId)}`;
+	const current = await harnessFetch<ProjectDetailEnvelope>(path, { method: "GET" });
+	if (current?.status !== "ok" || !current.project) {
+		throw new Error("Không thể đọc cấu hình dự án hiện tại để cập nhật nhánh gốc");
+	}
+	if (current.project.kind === "scratch") {
+		throw new Error("Không thể đặt nhánh gốc cho không gian Scratchpad");
+	}
+	const nextConfig = {
+		...(current.project.config ?? {}),
+		defaultBranch: trimmedBranch,
+	};
+	await harnessFetch<unknown>(path, {
+		method: "PUT",
+		body: JSON.stringify({
+			displayName: current.project.name ?? "",
+			config: nextConfig,
+		}),
+	});
+}
+
+export function useUpdateProjectDefaultBranch(projectId?: string) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (input: string | { projectId?: string; defaultBranch: string }) => {
+			const targetId = typeof input === "string" ? (projectId ?? "") : (input.projectId ?? projectId ?? "");
+			const nextBranch = typeof input === "string" ? input : input.defaultBranch;
+			return updateProjectDefaultBranch(targetId, nextBranch);
+		},
+		onSuccess: async (_data, variables) => {
+			const targetId =
+				typeof variables === "string" ? (projectId ?? "") : (variables.projectId ?? projectId ?? "");
+			await Promise.all([
+				queryClient.invalidateQueries({ queryKey: HARNESS_STUDIO_POLICY_QUERY_ROOT }),
+				...(targetId
+					? [
+							queryClient.invalidateQueries({ queryKey: ["project", targetId] }),
+							queryClient.invalidateQueries({ queryKey: ["project-config", targetId] }),
+						]
+					: []),
+				queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost() }),
+			]);
 		},
 	});
 }

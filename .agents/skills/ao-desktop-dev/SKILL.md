@@ -61,9 +61,10 @@ cd frontend
 env -u AO_DATA_DIR -u AO_RUN_FILE -u AO_PORT npm run dev
 ```
 
-On PowerShell:
+On PowerShell (always enforce `POL-02` with `$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"`, or use `.\scripts\dev-harness.ps1` / `.\scripts\dev-harness.ps1 -Web` from the repo root):
 
 ```powershell
+$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"
 Set-Location frontend
 Remove-Item Env:AO_DATA_DIR, Env:AO_RUN_FILE, Env:AO_PORT -ErrorAction SilentlyContinue
 npm run dev
@@ -107,7 +108,7 @@ If several AO windows exist, identify the newest Electron main process belonging
 osascript -e 'tell application "System Events" to set frontmost of first process whose unix id is <verified-pid> to true'
 ```
 
-Do not claim real data from appearance alone. Verify the selected data directory and successful API responses. Do not claim visual success from compilation alone; interact with the requested flow in Electron or ask the user for a screenshot when screen capture is unavailable.
+Do not claim real data from appearance alone. Verify the selected data directory and successful API responses. Do not claim visual success from compilation alone; interact with the requested flow in Electron and capture screenshots + live daemon/SSE logs. If screen capture or live visual verification is unavailable, return **`BLOCKED_WITH_EVIDENCE`** (never report `PASS`) and ask the user only for the missing screenshot.
 
 ## Reload changes correctly
 

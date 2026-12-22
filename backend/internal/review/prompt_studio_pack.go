@@ -221,8 +221,14 @@ Instructions:
    - `+"`antiMockRule`"+`: %[10]s
    - `+"`requiredEvidenceKind`"+`: exact artifact kind required when applicable (%[11]s)
    - `+"`mandatory`"+`: `+"`true`"+` for blocking gates, `+"`false`"+` for non-blocking advisories
-3. Define a clear `+"`rubric`"+` (scoring dimensions, weights summing to 1.0, and concrete pass thresholds) plus `+"`interfaceContracts`"+` locking file/API boundaries.
-4. End your response with a single `+"`json`"+` code block locking the contract:
+3. Perform a **Pre-Execution Impact & Hazard Audit** BEFORE locking the JSON contract:
+   - Scan 1-hop callers/callees, shared interfaces, configs, schemas, metadata sidecars (e.g., `+"`.meta`"+`/`+"`.asmdef`"+` or generated manifests), and tests connected to `+"`Planned AllowedFiles Scope`"+` and the task brief -> populate `+"`impactAudit.blastRadiusCallers[]`"+`.
+   - Identify concrete cross-cutting traps (destructive/lifecycle/teardown/cleanup bugs, Git/primary-workspace hazards, metadata sidecar drift, OpenAPI/schema/DTO parity, CSS/DOM contrast, or test-mock shortcuts) and how to prevent them -> populate `+"`impactAudit.hazards[]`"+`.
+   - Lock files, globs, or invariants the Executor MUST NOT edit or delete -> populate `+"`impactAudit.forbiddenTouches[]`"+`.
+   - List exact targeted regression test commands the Executor/QA must run after edits -> populate `+"`impactAudit.regressionTests[]`"+`.
+   - **Harness V2 Precedence:** In a Harness V2 run, machine-enforced Harness gates (`+"`ZERO_TOUCH_DEV_LEASE`"+`, `+"`IN_PLACE_BRANCH_LEASE`"+`, `+"`ProtectedVerificationGlobs`"+`, `+"`BLOCKED_WITH_EVIDENCE`"+`, locked `+"`QualityContract`"+`) supersede legacy manual workflow/approval rituals in repository `+"`AGENTS.md`"+` / `+"`*_RULES.md`"+` (never instruct the Executor to pause for manual approval during an active automated lease), while preserving 100%% of the repository's technical/domain engineering standards -> record a 1-line confirmation in `+"`impactAudit.harnessPrecedenceNote`"+`.
+4. Define a clear `+"`rubric`"+` (scoring dimensions, weights summing to 1.0, and concrete pass thresholds) plus `+"`interfaceContracts`"+` locking file/API boundaries.
+5. End your response with a single `+"`json`"+` code block locking the contract:
 `+"```json"+`
 {
   "status": "CONTRACT_LOCKED",
@@ -246,7 +252,14 @@ Instructions:
       "passThreshold": "All mandatory AC-1..N pass with revision-fenced SHA-256 evidence and trusted Layer 2 producer"
     }
   },
-  "interfaceContracts": {}
+  "interfaceContracts": {},
+  "impactAudit": {
+    "blastRadiusCallers": ["<1-hop caller/callee file:symbol or module impacted>"],
+    "hazards": ["<destructive/lifecycle/Git/sidecar/schema/CSS/mock trap + prevention>"],
+    "forbiddenTouches": ["<path/glob/invariant Executor MUST NOT modify or delete>"],
+    "regressionTests": ["<targeted regression test command to run after changes>"],
+    "harnessPrecedenceNote": "Harness V2 machine gates supersede legacy manual workflow rituals while preserving all repository technical standards."
+  }
 }
 `+"```"+``,
 		sessionLabel,

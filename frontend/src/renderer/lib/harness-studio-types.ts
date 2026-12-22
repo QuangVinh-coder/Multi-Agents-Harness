@@ -114,13 +114,20 @@ export interface HarnessProjectPolicy {
 	maxRedteamRounds: number;
 	maxRepairIterations: number;
 	updatedAt?: string;
+	workspacePath?: string;
+	defaultBranch?: string;
+	currentBranch?: string;
+	detachedHead?: boolean;
+	currentBranchProtected?: boolean;
+	orchestratorWorkspaceMode?: string;
+	orchestratorWorkspaceMismatch?: boolean;
 }
 
 export interface UpdateHarnessProjectPolicyPayload {
-	autonomyMode: HarnessAutonomyMode;
-	workspaceMode: HarnessWorkspaceMode;
+	autonomyMode?: HarnessAutonomyMode;
+	workspaceMode?: HarnessWorkspaceMode;
 	protectedBranches?: string[];
-	verificationProfile: HarnessVerificationProfile;
+	verificationProfile?: HarnessVerificationProfile;
 	packId?: string;
 	protectedVerificationGlobs?: string[];
 	holdoutVerificationDir?: string;

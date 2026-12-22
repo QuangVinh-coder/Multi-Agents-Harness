@@ -6,6 +6,7 @@ import {
 	isHarnessUnifiedRunActive,
 	summarizeHardwareMutexLeases,
 	useHarnessGrants,
+	useHarnessProjectPolicy,
 	useHarnessResourceLeases,
 	useHarnessReviews,
 	useHarnessRoleConfigs,
@@ -30,6 +31,7 @@ import {
 	UnifiedRunStatusBadge,
 } from "./HarnessStudioSharedBadges";
 import { HarnessUnifiedRunPopover } from "./HarnessUnifiedRunPopover";
+import { HarnessWorkspaceContextBadge } from "./HarnessWorkspaceContextBadge";
 import { Button } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import { Popover, PopoverTrigger } from "./ui/popover";
@@ -60,6 +62,7 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 	const workspaceQuery = useWorkspaceQuery({ enabled: Boolean(projectId) });
 	const grantsQuery = useHarnessGrants(Boolean(projectId));
 	const leasesQuery = useHarnessResourceLeases(projectId, Boolean(projectId));
+	const policyQuery = useHarnessProjectPolicy(projectId, Boolean(projectId));
 
 	useEffect(() => {
 		setSelectedSessionIds([]);
@@ -151,9 +154,10 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		(latestRun?.status === "FAILED" ? (latestRun.errorMessage ?? null) : null);
 
 	const handleStartRun = () => {
+		const effectiveRunMode: HarnessUnifiedRunMode = preset === "full-studio" ? runMode : "step";
 		const payload: StartHarnessUnifiedRunPayload = {
 			preset,
-			runMode,
+			runMode: effectiveRunMode,
 			...(packId.trim() ? { packId: packId.trim() } : {}),
 		};
 		if (preset === "quick") {
@@ -165,7 +169,7 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 			const maxP = Number(maxParallelInput);
 			if (Number.isFinite(maxP) && maxP > 0) payload.maxParallel = Math.floor(maxP);
 		}
-		if (runMode === "unattended") {
+		if (preset === "full-studio" && runMode === "unattended") {
 			const hrs = Number(hoursInput);
 			if (Number.isFinite(hrs) && hrs > 0) payload.durationHours = hrs;
 			const maxRep = Number(maxRepairInput);
@@ -191,6 +195,7 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 			? `${doneNodes.length}/${latestRun.totalNodes}`
 			: `Pha ${latestRun.currentPhase}`
 		: null;
+	const showModeBadge = latestRun?.preset.trim().toLowerCase() === "full-studio";
 
 	return (
 		<>
@@ -211,10 +216,27 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 						</span>
 					) : null}
 
+					{policyQuery.data ? (
+						<HarnessWorkspaceContextBadge
+							policy={policyQuery.data}
+							projectId={projectId}
+							disableModeSwitch={isActive}
+							restartSource="board"
+							onRefresh={() => void policyQuery.refetch()}
+							isRefreshing={policyQuery.isFetching}
+							testId="harness-unified-workspace-context-badge"
+							side="bottom"
+							align="start"
+							className="h-5 px-1.5 text-[10px]"
+						/>
+					) : null}
+
 					{latestRun ? (
 						<>
 							<UnifiedPresetBadge preset={latestRun.preset} testId="harness-unified-preset-badge" />
-							<UnifiedRunModeBadge runMode={latestRun.runMode} testId="harness-unified-mode-badge" />
+							{showModeBadge ? (
+								<UnifiedRunModeBadge runMode={latestRun.runMode} testId="harness-unified-mode-badge" />
+							) : null}
 							<UnifiedRunStatusBadge
 								status={latestRun.status}
 								pausedAtPhase={latestRun.pausedAtPhase}

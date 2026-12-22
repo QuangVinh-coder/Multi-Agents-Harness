@@ -164,10 +164,119 @@ func formatQualityContractSection(contract *QualityContractSpec) string {
 		fmt.Fprintf(&b, "\nGrading Rubric JSON:\n```json\n%s\n```\n", strings.TrimSpace(contract.RubricJSON))
 	}
 
-	if strings.TrimSpace(contract.InterfaceContractsJSON) != "" && strings.TrimSpace(contract.InterfaceContractsJSON) != "{}" {
-		fmt.Fprintf(&b, "\nInterface Contracts:\n```json\n%s\n```\n", strings.TrimSpace(contract.InterfaceContractsJSON))
+	if rawIface := strings.TrimSpace(contract.InterfaceContractsJSON); rawIface != "" && rawIface != "{}" {
+		if formattedImpact, remainingJSON, ok := splitContractImpactAuditJSON(rawIface); ok {
+			if formattedImpact != "" {
+				b.WriteString(formattedImpact)
+			}
+			if remainingJSON != "" {
+				fmt.Fprintf(&b, "\nInterface Contracts:\n```json\n%s\n```\n", remainingJSON)
+			}
+		} else {
+			fmt.Fprintf(&b, "\nInterface Contracts:\n```json\n%s\n```\n", rawIface)
+		}
 	}
 	return b.String()
+}
+
+func splitContractImpactAuditJSON(rawJSON string) (impactSection string, remainingJSON string, parsedObj bool) {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(rawJSON), &obj); err != nil || obj == nil {
+		return "", "", false
+	}
+	rawImpact, hasImpact := obj["impactAudit"]
+	if !hasImpact {
+		return "", rawJSON, true
+	}
+	if m, ok := rawImpact.(map[string]any); ok && len(m) > 0 {
+		callers := extractPromptAuditList(m["blastRadiusCallers"])
+		hazards := extractPromptAuditList(m["hazards"])
+		forbidden := extractPromptAuditList(m["forbiddenTouches"])
+		tests := extractPromptAuditList(m["regressionTests"])
+		note := extractPromptAuditItem(m["harnessPrecedenceNote"])
+		if len(callers) > 0 || len(hazards) > 0 || len(forbidden) > 0 || len(tests) > 0 || note != "" {
+			var sb strings.Builder
+			sb.WriteString("\nPre-Execution Impact & Hazard Audit (Audit every hazard, forbidden touch & regression check):\n")
+			writeList := func(label string, items []string) {
+				if len(items) == 0 {
+					return
+				}
+				fmt.Fprintf(&sb, "- **%s:**\n", label)
+				for _, item := range items {
+					fmt.Fprintf(&sb, "  - %s\n", item)
+				}
+			}
+			writeList("Blast Radius (1-hop Callers/Callees)", callers)
+			writeList("Hazards (MUST PREVENT)", hazards)
+			writeList("Forbidden Touches (DO NOT MODIFY)", forbidden)
+			writeList("Required Regression Tests", tests)
+			if note != "" {
+				fmt.Fprintf(&sb, "- **Precedence Note:** %s\n", note)
+			}
+			impactSection = sb.String()
+		}
+	}
+	delete(obj, "impactAudit")
+	if len(obj) > 0 {
+		if b, err := json.Marshal(obj); err == nil {
+			remainingJSON = string(b)
+		}
+	}
+	return impactSection, remainingJSON, true
+}
+
+func extractPromptAuditList(v any) []string {
+	var items []any
+	switch typed := v.(type) {
+	case []any:
+		items = typed
+	case []string:
+		for _, s := range typed {
+			items = append(items, s)
+		}
+	case string:
+		if s := strings.TrimSpace(typed); s != "" {
+			return []string{s}
+		}
+		return nil
+	default:
+		return nil
+	}
+	var out []string
+	for _, item := range items {
+		if s := extractPromptAuditItem(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func extractPromptAuditItem(v any) string {
+	switch typed := v.(type) {
+	case string:
+		return strings.TrimSpace(typed)
+	case map[string]any:
+		pick := func(keys ...string) string {
+			for _, k := range keys {
+				if s, ok := typed[k].(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+			return ""
+		}
+		loc := pick("path", "file", "symbol", "target", "scope")
+		detail := pick("summary", "title", "description", "command", "rule", "reason", "message")
+		if loc != "" && detail != "" && loc != detail {
+			return loc + " — " + detail
+		}
+		if detail != "" {
+			return detail
+		}
+		if loc != "" {
+			return loc
+		}
+	}
+	return ""
 }
 
 func formatEvidenceArtifactsSection(artifacts []EvidenceArtifactSpec, expectedRevision string, harness domain.ReviewerHarness, packCtx *PackPromptContext) string {
@@ -448,8 +557,14 @@ Instructions:
    - `+"`antiMockRule`"+`: explicit prohibition against mocks/stubs/fakes in live/PlayMode/UAT paths, skipped tests (`+"`[Ignore]`"+`/`+"`t.Skip`"+`/`+"`.skip`"+`), hardcoded outputs, or placeholder geometry/materials/audio
    - `+"`requiredEvidenceKind`"+`: exact artifact kind required when applicable (`+"`contact_sheet_6view`"+`, `+"`wireframe`"+`, `+"`uv_checker`"+`, `+"`blender_viewport_8view`"+`, `+"`urp_filmstrip_8frame`"+`, `+"`playmode_screenshot`"+`, `+"`audio_sync_report`"+`, `+"`acid_race_report`"+`, `+"`vram_fps_profile`"+`, or `+"`\"\"`"+` for pure unit/code checks)
    - `+"`mandatory`"+`: `+"`true`"+` for blocking release/guild gates, `+"`false`"+` for non-blocking polish advisories
-3. Define a clear `+"`rubric`"+` (scoring dimensions, weights summing to 1.0, and concrete pass thresholds) plus `+"`interfaceContracts`"+` locking cross-guild file/asset/API boundaries.
-4. End your response with a single `+"`json`"+` code block locking the contract:
+3. Perform a **Pre-Execution Impact & Hazard Audit** BEFORE locking the JSON contract:
+   - Scan 1-hop callers/callees, shared interfaces, configs, schemas, metadata sidecars (`+"`.meta`"+`/`+"`.asmdef`"+`), and tests connected to `+"`Planned AllowedFiles Scope`"+` and the task brief -> populate `+"`impactAudit.blastRadiusCallers[]`"+`.
+   - Identify concrete cross-cutting traps (destructive/lifecycle/teardown bugs, Git/primary-workspace hazards, sidecar `+"`.meta`"+`/`+"`.asmdef`"+` drift, shader/asset or OpenAPI/schema parity, CSS/DOM contrast, or test-mock shortcuts) and how to prevent them -> populate `+"`impactAudit.hazards[]`"+`.
+   - Lock files, globs, or invariants the Executor MUST NOT edit or delete -> populate `+"`impactAudit.forbiddenTouches[]`"+`.
+   - List exact targeted regression test commands the Executor/QA must run after edits -> populate `+"`impactAudit.regressionTests[]`"+`.
+   - **Harness V2 Precedence:** In a Harness V2 run, machine-enforced Harness gates (`+"`ZERO_TOUCH_DEV_LEASE`"+`, `+"`IN_PLACE_BRANCH_LEASE`"+`, `+"`ProtectedVerificationGlobs`"+`, `+"`BLOCKED_WITH_EVIDENCE`"+`, locked `+"`QualityContract`"+`) supersede legacy manual workflow/approval rituals in project `+"`AGENTS.md`"+` / `+"`*_RULES.md`"+` (never instruct the Executor to pause for manual approval during an active automated lease), while preserving 100%% of the repository's technical/domain engineering standards -> record a 1-line confirmation in `+"`impactAudit.harnessPrecedenceNote`"+`.
+4. Define a clear `+"`rubric`"+` (scoring dimensions, weights summing to 1.0, and concrete pass thresholds) plus `+"`interfaceContracts`"+` locking cross-guild file/asset/API boundaries.
+5. End your response with a single `+"`json`"+` code block locking the contract:
 `+"```json"+`
 {
   "status": "CONTRACT_LOCKED",
@@ -473,7 +588,14 @@ Instructions:
       "passThreshold": "All mandatory AC-1..N pass with revision-fenced SHA-256 evidence and zero Console errors"
     }
   },
-  "interfaceContracts": {}
+  "interfaceContracts": {},
+  "impactAudit": {
+    "blastRadiusCallers": ["<1-hop caller/callee file:symbol or module impacted>"],
+    "hazards": ["<destructive/lifecycle/Git/sidecar/schema/CSS/mock trap + prevention>"],
+    "forbiddenTouches": ["<path/glob/invariant Executor MUST NOT modify or delete>"],
+    "regressionTests": ["<targeted regression test command to run after changes>"],
+    "harnessPrecedenceNote": "Harness V2 machine gates supersede legacy manual workflow rituals while preserving all repository technical standards."
+  }
 }
 `+"```"+``,
 		sessionLabel,

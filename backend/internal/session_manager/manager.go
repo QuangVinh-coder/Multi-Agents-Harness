@@ -535,8 +535,9 @@ type Manager struct {
 	// deterministically prove that a post-stop transcript read failure falls
 	// back without advertising the provider path.
 	openTranscriptFile func(string) (*os.File, error)
-	harnessUseGate     HarnessUseGate
-	readOnlyAuditStore ReadOnlyAuditStore
+	harnessUseGate       HarnessUseGate
+	readOnlyAuditStore   ReadOnlyAuditStore
+	inPlacePolicyChecker func(ctx context.Context, projectID domain.ProjectID) bool
 	// lookPath is exec.LookPath in production; tests substitute a stub so
 	// they don't need real binaries on PATH. Returns ports.ErrAgentBinaryNotFound
 	// when the binary is missing so the sentinel propagates through toAPIError.
@@ -1808,9 +1809,12 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		prepared(nil)
 	}
 	if ws.Path == "" {
-		fetched := BeginSpawnStep(ctx, SpawnStepBranchFetch)
-		baseRefs := m.refreshDefaultBranchesBestEffort(ctx, project)
-		fetched(nil)
+		var baseRefs map[string]string
+		if !cfg.InPlaceWorkspace {
+			fetched := BeginSpawnStep(ctx, SpawnStepBranchFetch)
+			baseRefs = m.refreshDefaultBranchesBestEffort(ctx, project)
+			fetched(nil)
+		}
 		created := BeginSpawnStep(ctx, SpawnStepWorktree)
 		ws, workspaceProject, err = m.createSessionWorkspace(ctx, project, cfg, id, branch, baseRefs)
 		created(err)
@@ -1827,13 +1831,16 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	}
 	// Per-project workspace provisioning: symlink shared files, copy the files
 	// .worktreeinclude names, then run any post-create commands (e.g.
-	// `pnpm install`) before the agent launches.
-	provisioned := BeginSpawnStep(ctx, SpawnStepSetup)
-	err = m.provisionSpawnWorkspace(ctx, project, id, ws.Path, spawnAttr)
-	provisioned(err)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceProvision, err)
+	// `pnpm install`) before the agent launches. Skipped for InPlaceWorkspace
+	// because the primary project directory already holds the live workspace.
+	if !cfg.InPlaceWorkspace {
+		provisioned := BeginSpawnStep(ctx, SpawnStepSetup)
+		err = m.provisionSpawnWorkspace(ctx, project, id, ws.Path, spawnAttr)
+		provisioned(err)
+		if err != nil {
+			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
+			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceProvision, err)
+		}
 	}
 
 	// CLI agents receive the prompt as text and cannot consume inline binary
@@ -1842,7 +1849,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	// exists) and before the launch command is built (so the references reach
 	// the agent).
 	if len(cfg.Attachments) > 0 {
-		if err := m.workspace.AddExclude(ctx, ws, "/"+attachmentsDir+"/"); err != nil {
+		if err := m.addWorkspaceExclude(ctx, cfg.ProjectID, ws, "/"+attachmentsDir+"/"); err != nil {
 			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnAttachments, err)
 		}
@@ -2774,12 +2781,7 @@ func (m *Manager) createSessionWorkspaceAt(ctx context.Context, project domain.P
 	if projectKind != domain.ProjectKindWorkspace {
 		if cfg.InPlaceWorkspace && projectKind == domain.ProjectKindSingleRepo && strings.TrimSpace(project.Path) != "" {
 			cleanPath := filepath.Clean(strings.TrimSpace(project.Path))
-			activeBranch := branch
-			if out, err := exec.CommandContext(ctx, "git", "-C", cleanPath, "rev-parse", "--abbrev-ref", "HEAD").Output(); err == nil {
-				if resolved := strings.TrimSpace(string(out)); resolved != "" && resolved != "HEAD" {
-					activeBranch = resolved
-				}
-			}
+			activeBranch := m.resolvePrimaryWorkspaceBranch(ctx, cleanPath, branch)
 			return ports.WorkspaceInfo{
 				ProjectID: cfg.ProjectID,
 				SessionID: id,
@@ -2958,6 +2960,9 @@ func spawnGitSingleLine(ctx context.Context, root string, args ...string) (strin
 }
 
 func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceInfo, workspaceProject *ports.WorkspaceProjectInfo) bool {
+	if m.isPrimaryProjectWorkspace(ctx, ws.ProjectID, ws.Path) {
+		return false
+	}
 	if release, ok := ctx.Value(spawnWorkspaceGateKey{}).(func()); ok {
 		release()
 	}
@@ -2986,7 +2991,7 @@ func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceI
 		} else {
 			err = m.workspace.Destroy(ctx, ws)
 		}
-	} else if !m.isPrimaryProjectWorkspace(ctx, ws.ProjectID, ws.Path) {
+	} else {
 		err = m.workspace.Destroy(ctx, ws)
 	}
 	if err != nil {
@@ -2994,18 +2999,6 @@ func (m *Manager) destroySpawnWorkspace(ctx context.Context, ws ports.WorkspaceI
 	}
 	_ = m.store.DeleteSessionWorktrees(ctx, ws.SessionID)
 	return true
-}
-
-func (m *Manager) isPrimaryProjectWorkspace(ctx context.Context, projectID domain.ProjectID, wsPath string) bool {
-	trimmedWS := strings.TrimSpace(wsPath)
-	if m == nil || m.store == nil || projectID == "" || trimmedWS == "" {
-		return false
-	}
-	proj, found, err := m.store.GetProject(ctx, string(projectID))
-	if err != nil || !found || strings.TrimSpace(proj.Path) == "" {
-		return false
-	}
-	return strings.EqualFold(filepath.Clean(trimmedWS), filepath.Clean(strings.TrimSpace(proj.Path)))
 }
 
 var spawnRollbackBudget = 30 * time.Second
@@ -3571,14 +3564,17 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, backgroundClean
 	m.stopPreviewBestEffort(ctx, id)
 	m.destroyBrowserBestEffort(ctx, id)
 	ws := workspaceInfo(rec)
+	isPrimary := m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, ws.Path)
 
 	var workspaceProjectRows []ports.WorkspaceRepoInfo
 	workspaceProject := false
-	if rows, ok, rowErr := m.workspaceProjectRows(ctx, rec); rowErr != nil {
-		return KillResult{}, errors.Errorf("kill %s: workspace rows: %w", id, rowErr)
-	} else if ok {
-		workspaceProjectRows = rows
-		workspaceProject = true
+	if !isPrimary {
+		if rows, ok, rowErr := m.workspaceProjectRows(ctx, rec); rowErr != nil {
+			return KillResult{}, errors.Errorf("kill %s: workspace rows: %w", id, rowErr)
+		} else if ok {
+			workspaceProjectRows = rows
+			workspaceProject = true
+		}
 	}
 	if err := m.terminateNativeSession(ctx, rec); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: native session: %w", id, err)
@@ -3595,6 +3591,16 @@ func (m *Manager) kill(ctx context.Context, id domain.SessionID, backgroundClean
 	}
 	if err := m.terminateReviewer(ctx, id, "cancelled by worker session termination"); err != nil {
 		return KillResult{}, errors.Errorf("kill %s: reviewer: %w", id, err)
+	}
+	// In-place sessions point directly at the Owner's primary project repository:
+	// never run PreRemove, background cleanup, fork-drop, Destroy, or agent
+	// workspace cleanup against project.Path.
+	if isPrimary {
+		if err := m.recordTermination(ctx, id, true); err != nil {
+			return KillResult{}, err
+		}
+		m.recordSettledWorkspaceCleanup(ctx, rec, domain.DispositionNotApplicable)
+		return KillResult{Freed: false}, nil
 	}
 	// Gate shut any shell terminal scoped to this session BEFORE the worktree
 	// goes away: an open shell whose cwd is that directory can otherwise
@@ -3738,6 +3744,22 @@ func (m *Manager) RetireForReplacement(ctx context.Context, id domain.SessionID)
 	}
 	m.stopPreviewBestEffort(ctx, id)
 	m.destroyBrowserBestEffort(ctx, id)
+	if m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, rec.Metadata.WorkspacePath) {
+		if err := m.terminateNativeSession(ctx, rec); err != nil {
+			return errors.Errorf("retire replacement %s: native session: %w", id, err)
+		}
+		if err := m.importAttachments(ctx, rec); err != nil {
+			return errors.Errorf("retire replacement %s: preserve attachments: %w", id, err)
+		}
+		if err := m.stopSessionController(ctx, rec); err != nil {
+			return errors.Errorf("retire replacement %s: runtime: %w", id, err)
+		}
+		if err := m.recordTermination(ctx, rec.ID, true); err != nil {
+			return err
+		}
+		m.recordSettledWorkspaceCleanup(ctx, rec, domain.DispositionNotApplicable)
+		return nil
+	}
 	if rec.Metadata.WorkspacePath == "" || rec.Metadata.Branch == "" {
 		if err := m.store.DeleteSessionWorktrees(ctx, rec.ID); err != nil {
 			return errors.Errorf("retire replacement %s: clear restore markers: %w", id, err)
@@ -5104,6 +5126,24 @@ func (m *Manager) SaveAndTeardownAll(ctx context.Context) error {
 // ForceDestroy; if either capture or the DB write fails, ForceDestroy is
 // not called.
 func (m *Manager) saveAndTeardownOne(ctx context.Context, rec domain.SessionRecord) error {
+	if m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, rec.Metadata.WorkspacePath) {
+		if err := m.terminateNativeSession(ctx, rec); err != nil {
+			return errors.Errorf("save %s: native session: %w", rec.ID, err)
+		}
+		if err := m.importAttachments(ctx, rec); err != nil {
+			return errors.Errorf("save %s: preserve attachments: %w", rec.ID, err)
+		}
+		if err := m.teardownReviewerTerminal(ctx, rec.ID); err != nil {
+			return errors.Errorf("save %s: teardown reviewer: %w", rec.ID, err)
+		}
+		if err := m.stopSessionController(ctx, rec); err != nil {
+			m.logger.Warn("save-teardown-all: stop controller failed", "sessionID", rec.ID, "error", err)
+		}
+		if err := m.lcm.MarkTerminated(ctx, rec.ID); err != nil {
+			return errors.Errorf("save %s: mark terminated: %w", rec.ID, err)
+		}
+		return nil
+	}
 	// Gate shut this session's scoped shell terminals before either branch
 	// below force-removes its worktree. SaveAndTeardownAll only reaches here for
 	// a session with a real workspace, so there is always a worktree to protect.
@@ -5740,6 +5780,7 @@ func (m *Manager) restoreAllSession(ctx context.Context, rec domain.SessionRecor
 	}
 	var ws ports.WorkspaceInfo
 	restoredWorkspaceProject := project.Kind.WithDefault() == domain.ProjectKindWorkspace
+	isPrimary := !restoredWorkspaceProject && m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, rec.Metadata.WorkspacePath)
 	var projectRows []ports.WorkspaceRepoInfo
 	if restoredWorkspaceProject {
 		var rowErr error
@@ -5756,6 +5797,14 @@ func (m *Manager) restoreAllSession(ctx context.Context, rec domain.SessionRecor
 			return
 		}
 		ws = workspaceInfoFromRepoInfo(root)
+	} else if isPrimary {
+		var restoreErr error
+		ws, restoreErr = m.restorePrimaryProjectWorkspace(ctx, rec)
+		if restoreErr != nil {
+			m.logger.Error("restore-all: primary workspace restore failed", "sessionID", rec.ID, "error", restoreErr)
+			captureBackgroundFault(ctx, restoreErr, "boot_restore", "restore_workspace")
+			return
+		}
 	} else {
 		var restoreErr error
 		ws, restoreErr = m.workspace.Restore(ctx, ports.WorkspaceConfig{
@@ -5788,7 +5837,7 @@ func (m *Manager) restoreAllSession(ctx context.Context, rec domain.SessionRecor
 	// Step 2: replay preserve ref when one was recorded.
 	if restoredWorkspaceProject {
 		m.applyWorkspaceProjectPreserved(ctx, projectRows)
-	} else {
+	} else if !isPrimary {
 		var preserveRef string
 		for _, r := range rows {
 			if r.PreservedRef != "" {
@@ -5809,15 +5858,17 @@ func (m *Manager) restoreAllSession(ctx context.Context, rec domain.SessionRecor
 			}
 		}
 	}
-	if recreated {
-		m.restoreForkStartingFiles(ctx, project, rec, ws.Path)
-	}
-	if err := m.runOwedSetup(rec.ID, recreated, func() error {
-		return m.provisionWorkspaceWith(ctx, project, rec.ID, ws.Path, attributionRecorded, "")
-	}); err != nil {
-		m.logger.Error("restore-all: setup recreated workspace failed", "sessionID", rec.ID, "error", err)
-		captureBackgroundFault(ctx, err, "boot_restore", "restore_workspace")
-		return
+	if !isPrimary {
+		if recreated {
+			m.restoreForkStartingFiles(ctx, project, rec, ws.Path)
+		}
+		if err := m.runOwedSetup(rec.ID, recreated, func() error {
+			return m.provisionWorkspaceWith(ctx, project, rec.ID, ws.Path, attributionRecorded, "")
+		}); err != nil {
+			m.logger.Error("restore-all: setup recreated workspace failed", "sessionID", rec.ID, "error", err)
+			captureBackgroundFault(ctx, err, "boot_restore", "restore_workspace")
+			return
+		}
 	}
 
 	// Step 3: relaunch the agent in the restored workspace.
@@ -5883,6 +5934,16 @@ func (m *Manager) markSessionWorktreesActive(ctx context.Context, rows []domain.
 
 func (m *Manager) restoreSessionWorkspace(ctx context.Context, project domain.ProjectRecord, rec domain.SessionRecord) (ports.WorkspaceInfo, error) {
 	if projectKindForSession(project, rec.ProjectID) != domain.ProjectKindWorkspace {
+		if m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, rec.Metadata.WorkspacePath) {
+			ws, err := m.restorePrimaryProjectWorkspace(ctx, rec)
+			if err != nil {
+				return ports.WorkspaceInfo{}, err
+			}
+			if err := m.restoreAttachments(ctx, rec.ID, ws); err != nil {
+				return ports.WorkspaceInfo{}, errors.Errorf("restore attachments: %w", err)
+			}
+			return ws, nil
+		}
 		recreated, err := workspacePathMissing(rec.Metadata.WorkspacePath)
 		if err != nil {
 			return ports.WorkspaceInfo{}, err
@@ -7086,6 +7147,9 @@ func (m *Manager) cleanupOne(ctx context.Context, rec domain.SessionRecord, ws p
 	if m.isBotSession(rec) {
 		return m.cleanupBotSession(ctx, rec, ws.ReleaseAgentState)
 	}
+	if m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, ws.Path) {
+		return ports.WorkspaceReclaimAlreadyAbsent, cleanupRefusal{}
+	}
 	{
 		release := m.acquireWorkspaceGate(rec.ProjectID)
 
@@ -7463,7 +7527,7 @@ func (m *Manager) importAttachments(ctx context.Context, rec domain.SessionRecor
 
 func (m *Manager) restoreAttachments(ctx context.Context, id domain.SessionID, workspace ports.WorkspaceInfo) error {
 	_, err := m.attachments.MaterializeWorkspace(ctx, id, workspace.Path, func() error {
-		if err := m.workspace.AddExclude(ctx, workspace, "/"+attachmentsDir+"/"); err != nil {
+		if err := m.addWorkspaceExclude(ctx, workspace.ProjectID, workspace, "/"+attachmentsDir+"/"); err != nil {
 			return errors.Errorf("exclude restored attachments: %w", err)
 		}
 		return nil

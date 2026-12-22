@@ -147,37 +147,39 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 					</div>
 				</div>
 
-				<div className="space-y-1">
-					<span className="block text-[11px] font-medium text-muted-foreground">
-						Nhịp vận hành (Run Mode)
-					</span>
-					<div className="grid grid-cols-2 gap-1">
-						<Button
-							type="button"
-							size="xs"
-							variant={runMode === "step" ? "secondary" : "ghost"}
-							aria-pressed={runMode === "step"}
-							data-active={runMode === "step" ? "true" : undefined}
-							data-testid="harness-unified-mode-step"
-							disabled={isSubmitting}
-							onClick={() => onRunModeChange("step")}
-						>
-							Step (Dừng duyệt pha)
-						</Button>
-						<Button
-							type="button"
-							size="xs"
-							variant={runMode === "unattended" ? "secondary" : "ghost"}
-							aria-pressed={runMode === "unattended"}
-							data-active={runMode === "unattended" ? "true" : undefined}
-							data-testid="harness-unified-mode-unattended"
-							disabled={isSubmitting}
-							onClick={() => onRunModeChange("unattended")}
-						>
-							Overnight (Tự chạy)
-						</Button>
+				{preset === "full-studio" ? (
+					<div className="space-y-1">
+						<span className="block text-[11px] font-medium text-muted-foreground">
+							Nhịp vận hành (Run Mode)
+						</span>
+						<div className="grid grid-cols-2 gap-1">
+							<Button
+								type="button"
+								size="xs"
+								variant={runMode === "step" ? "secondary" : "ghost"}
+								aria-pressed={runMode === "step"}
+								data-active={runMode === "step" ? "true" : undefined}
+								data-testid="harness-unified-mode-step"
+								disabled={isSubmitting}
+								onClick={() => onRunModeChange("step")}
+							>
+								Step (Dừng duyệt pha)
+							</Button>
+							<Button
+								type="button"
+								size="xs"
+								variant={runMode === "unattended" ? "secondary" : "ghost"}
+								aria-pressed={runMode === "unattended"}
+								data-active={runMode === "unattended" ? "true" : undefined}
+								data-testid="harness-unified-mode-unattended"
+								disabled={isSubmitting}
+								onClick={() => onRunModeChange("unattended")}
+							>
+								Overnight (Tự chạy)
+							</Button>
+						</div>
 					</div>
-				</div>
+				) : null}
 
 				{preset === "quick" ? (
 					<div className="space-y-2 border-t border-border pt-2">
@@ -306,7 +308,7 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 					</div>
 				)}
 
-				{runMode === "unattended" ? (
+				{preset === "full-studio" && runMode === "unattended" ? (
 					<div
 						className="space-y-2 rounded-(--radius-control) border border-border bg-surface/60 p-2"
 						data-testid="harness-unified-overnight-options"

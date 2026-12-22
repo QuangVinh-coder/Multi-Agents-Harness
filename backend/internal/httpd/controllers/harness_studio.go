@@ -14,6 +14,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/gitdefault"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
@@ -170,7 +171,7 @@ func (c *HarnessStudioController) getProjectPolicy(w http.ResponseWriter, r *htt
 		writeHarnessStudioError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, policy)
+	envelope.WriteJSON(w, http.StatusOK, enrichHarnessPolicyResponse(r.Context(), c.Store, pid, policy))
 }
 
 func (c *HarnessStudioController) putProjectPolicy(w http.ResponseWriter, r *http.Request) {
@@ -314,7 +315,119 @@ func (c *HarnessStudioController) putProjectPolicy(w http.ResponseWriter, r *htt
 		writeHarnessStudioError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, updated)
+	envelope.WriteJSON(w, http.StatusOK, enrichHarnessPolicyResponse(r.Context(), c.Store, pid, updated))
+}
+
+func enrichHarnessPolicyResponse(
+	ctx context.Context,
+	st HarnessStudioStore,
+	pid domain.ProjectID,
+	pol store.HarnessProjectPolicy,
+) HarnessProjectPolicyResponse {
+	resp := HarnessProjectPolicyResponse{
+		HarnessProjectPolicy: pol,
+	}
+	if st == nil || pid == "" {
+		return resp
+	}
+	projReader, ok := st.(interface {
+		GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
+	})
+	if !ok {
+		return resp
+	}
+	proj, found, err := projReader.GetProject(ctx, string(pid))
+	if err != nil || !found {
+		return resp
+	}
+	if trimmedPath := strings.TrimSpace(proj.Path); trimmedPath != "" {
+		resp.WorkspacePath = filepath.Clean(trimmedPath)
+	}
+	resp.DefaultBranch = strings.TrimSpace(proj.Config.WorktreeBaseBranch())
+	if resp.WorkspacePath == "" || proj.Kind == domain.ProjectKindScratch {
+		return resp
+	}
+	gitCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	if resp.DefaultBranch == "" {
+		if res, gErr := gitdefault.New("git", nil).Inspect(gitCtx, resp.WorkspacePath); gErr == nil {
+			resp.DefaultBranch = strings.TrimSpace(res.Branch)
+		}
+	}
+	branch, gitErr := harnessloop.ResolveCurrentGitBranch(gitCtx, resp.WorkspacePath)
+	switch {
+	case gitErr == nil:
+		resp.CurrentBranch = branch
+		resp.CurrentBranchProtected = harnessloop.IsProtectedBranch(branch, pol.ProtectedBranches)
+	case stderrors.Is(gitErr, harnessloop.ErrDetachedHeadLease):
+		resp.DetachedHead = true
+		resp.CurrentBranchProtected = true
+	}
+	if sessLister, ok := st.(interface {
+		ListSessions(ctx context.Context, project domain.ProjectID) ([]domain.SessionRecord, error)
+	}); ok {
+		if sessions, sErr := sessLister.ListSessions(ctx, pid); sErr == nil {
+			if newest, foundOrch := newestActiveOrchestrator(sessions); foundOrch {
+				if wsPath := strings.TrimSpace(newest.Metadata.WorkspacePath); wsPath != "" {
+					if sameCanonicalWorkspacePath(wsPath, resp.WorkspacePath) {
+						resp.OrchestratorWorkspaceMode = store.HarnessWorkspaceModeInPlaceBranchLease
+					} else {
+						resp.OrchestratorWorkspaceMode = store.HarnessWorkspaceModeWorktree
+					}
+					effectiveMode := strings.ToUpper(strings.TrimSpace(pol.WorkspaceMode))
+					if effectiveMode == "" {
+						effectiveMode = store.HarnessWorkspaceModeWorktree
+					}
+					resp.OrchestratorWorkspaceMismatch = !strings.EqualFold(resp.OrchestratorWorkspaceMode, effectiveMode)
+				}
+			}
+		}
+	}
+	return resp
+}
+
+func newestActiveOrchestrator(sessions []domain.SessionRecord) (domain.SessionRecord, bool) {
+	var best domain.SessionRecord
+	found := false
+	for _, rec := range sessions {
+		if rec.IsTerminated || rec.IsTaskPreparation || rec.Kind != domain.KindOrchestrator {
+			continue
+		}
+		if !found || isNewerSessionRecord(rec, best) {
+			best = rec
+			found = true
+		}
+	}
+	return best, found
+}
+
+func isNewerSessionRecord(a, b domain.SessionRecord) bool {
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.After(b.CreatedAt)
+	}
+	if !a.UpdatedAt.Equal(b.UpdatedAt) {
+		return a.UpdatedAt.After(b.UpdatedAt)
+	}
+	return string(a.ID) > string(b.ID)
+}
+
+func sameCanonicalWorkspacePath(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" {
+		return false
+	}
+	clean := func(raw string) string {
+		p := filepath.Clean(raw)
+		if abs, err := filepath.Abs(p); err == nil {
+			p = filepath.Clean(abs)
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && strings.TrimSpace(resolved) != "" {
+			return filepath.Clean(resolved)
+		}
+		return p
+	}
+	return strings.EqualFold(clean(ta), clean(tb))
 }
 
 func validateHoldoutDirOutsideProject(holdoutDir, projectRoot string) error {

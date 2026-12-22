@@ -10786,10 +10786,14 @@ export interface components {
             projectId: string;
             quarantinedNodes?: string[];
         };
-        HarnessProjectPolicy: {
+        HarnessProjectPolicyResponse: {
             activeProcessNames: string[];
             autoPairSidecarExts: string[];
             autonomyMode: string;
+            currentBranch?: string;
+            currentBranchProtected?: boolean;
+            defaultBranch?: string;
+            detachedHead?: boolean;
             holdoutVerificationCmd?: string;
             holdoutVerificationDir?: string;
             ignoreGlobs: string[];
@@ -10797,6 +10801,8 @@ export interface components {
             maxFilesPerNode: number;
             maxRedteamRounds: number;
             maxRepairIterations: number;
+            orchestratorWorkspaceMismatch?: boolean;
+            orchestratorWorkspaceMode?: string;
             packId?: string;
             projectId: string;
             protectedBranches: string[];
@@ -10806,6 +10812,7 @@ export interface components {
             updatedAt: string;
             verificationProfile: string;
             workspaceMode: string;
+            workspacePath?: string;
         };
         HarnessQualityContract: {
             acceptanceCriteria: components["schemas"]["HarnessAcceptanceCriterion"][];
@@ -27514,7 +27521,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HarnessProjectPolicy"];
+                    "application/json": components["schemas"]["HarnessProjectPolicyResponse"];
                 };
             };
             /** @description Bad Request */
@@ -27576,7 +27583,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HarnessProjectPolicy"];
+                    "application/json": components["schemas"]["HarnessProjectPolicyResponse"];
                 };
             };
             /** @description Bad Request */

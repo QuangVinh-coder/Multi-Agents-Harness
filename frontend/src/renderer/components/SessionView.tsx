@@ -2910,6 +2910,23 @@ export function SessionView({ sessionId, projectId, hostId }: SessionViewProps) 
 		browserEntryWidthFloorRef.current = null;
 	}, []);
 	const chatSession = useStableSessionForChat(session);
+	const orchestratorUnifiedRunProjectId =
+		!hostId &&
+		chatSession &&
+		isOrchestratorSession(chatSession) &&
+		sessionIsActive(chatSession) &&
+		chatSession.provisionState !== "provisioning" &&
+		chatSession.provisionState !== "failed" &&
+		!isScratchpadWorkspace(sessionWorkspace) &&
+		chatSession.workspaceId !== STANDALONE_WORKSPACE_ID &&
+		!usesPreviewWorkspaceData &&
+		hasTrustedApiBaseUrl()
+			? chatSession.workspaceId
+			: undefined;
+	const handleOrchestratorRestarted = useLatestCallback((newSessionId: string) => {
+		if (!orchestratorUnifiedRunProjectId) return;
+		void navigate(sessionNavigateTarget(orchestratorUnifiedRunProjectId, newSessionId));
+	});
 	const handleOpenReviewerChat = useLatestCallback((target: { reviewId: string }) => selectReviewerChat(target.reviewId));
 	const chatInterfaceSwitch = useMemo(
 		() => (isReadOnlyAudit ? undefined : { control: interfaceUi.switchControl, errorNotice: interfaceUi.switchErrorNotice }),
@@ -3036,6 +3053,8 @@ export function SessionView({ sessionId, projectId, hostId }: SessionViewProps) 
 									hostId={hostId}
 									showApprovals={chatShowsApprovals}
 									session={chatSession}
+									unifiedRunProjectId={orchestratorUnifiedRunProjectId}
+									onOrchestratorRestarted={orchestratorUnifiedRunProjectId ? handleOrchestratorRestarted : undefined}
 									reviewerTerminal={reviewerTerminal}
 									reviewerChat={reviewerChat}
 									reviewerChatSelected={Boolean(mainReviewerChatId)}

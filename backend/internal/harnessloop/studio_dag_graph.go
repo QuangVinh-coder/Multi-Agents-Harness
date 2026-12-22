@@ -329,6 +329,9 @@ func BuildSpecialistExecutionContextWithPack(
 			fmt.Fprintf(&pb, "- %s: %s%s\n", ac.ID, firstNonEmptyStr(ac.Title, ac.Description), evTag)
 		}
 	}
+	if impactSection := FormatExecutorImpactAuditAndPrecedenceSection(contract); impactSection != "" {
+		pb.WriteString("\n" + impactSection + "\n")
+	}
 	if expBlock != "" {
 		pb.WriteString("\n" + expBlock + "\n")
 	}

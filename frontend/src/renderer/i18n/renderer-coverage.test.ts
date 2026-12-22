@@ -65,6 +65,8 @@ const deferredLocalizationFiles = new Set([
 	"components/HarnessStudioSharedBadges.tsx",
 	"components/HarnessUnifiedRunBar.tsx",
 	"components/HarnessUnifiedRunPopover.tsx",
+	"components/HarnessWorkspaceContextBadge.tsx",
+	"components/HarnessWorkspaceQuickActions.tsx",
 	"components/HarnessBatchTracePanel.tsx",
 	"components/HarnessGrantPanel.tsx",
 	"components/HarnessGrantV2Controls.tsx",
@@ -88,10 +90,14 @@ const deferredLocalizationFiles = new Set([
 	"components/chat/CopyButton.tsx",
 	"components/chat/ElicitationDock.tsx",
 	"components/chat/MermaidBlock.tsx",
+	"components/chat/OrchestratorUnifiedRunBar.tsx",
+	"components/chat/OrchestratorUnifiedRunConfigPopover.tsx",
+	"components/chat/OrchestratorUnifiedRunStatusStrip.tsx",
 	"components/chat/SessionChatSurface.tsx",
 	"components/chat/TurnPlan.tsx",
 	"components/chat/TurnSettingsBar.tsx",
 	"components/chat/QueuedMessageDock.tsx",
+	"components/chat/useOrchestratorUnifiedRunComposer.tsx",
 ]);
 
 function rendererFiles(directory: string): string[] {

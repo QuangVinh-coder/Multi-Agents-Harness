@@ -44,7 +44,12 @@ func TestSpecQA_PromptToParserRoundTrip(t *testing.T) {
 	}
 
 	prompt, sysPrompt := reviewcore.BuildHarnessSpecQAPrompt(spec)
-	for _, want := range []string{"acceptanceCriteria", `"rubric": {`, "interfaceContracts", "Goblin Boss Arena", "Preserve custom normals"} {
+	for _, want := range []string{
+		"acceptanceCriteria", `"rubric": {`, "interfaceContracts",
+		"Pre-Execution Impact & Hazard Audit", "Harness V2 Precedence",
+		`"impactAudit"`, `"blastRadiusCallers"`, `"hazards"`, `"forbiddenTouches"`, `"regressionTests"`,
+		"Goblin Boss Arena", "Preserve custom normals",
+	} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("BuildHarnessSpecQAPrompt missing %q", want)
 		}
@@ -53,7 +58,7 @@ func TestSpecQA_PromptToParserRoundTrip(t *testing.T) {
 		t.Fatalf("BuildHarnessSpecQAPrompt system prompt missing read-only mandate: %q", sysPrompt)
 	}
 
-	// Case A: Canonical JSON output matching BuildHarnessSpecQAPrompt (acceptanceCriteria + rubric object + interfaceContracts object).
+	// Case A: Canonical JSON output matching BuildHarnessSpecQAPrompt (top-level impactAudit + interfaceContracts object).
 	canonicalLLM := "Contract locked.\n```json\n" + `{
 		"id": "qc-canonical-1",
 		"status": "CONTRACT_LOCKED",
@@ -76,6 +81,13 @@ func TestSpecQA_PromptToParserRoundTrip(t *testing.T) {
 		},
 		"interfaceContracts": {
 			"healthEndpoint": "GET /health -> 200"
+		},
+		"impactAudit": {
+			"blastRadiusCallers": ["Assets/Scripts/Arena/BossSpawner.cs:Spawn"],
+			"hazards": ["Do not regenerate .meta GUIDs for GoblinArena.unity"],
+			"forbiddenTouches": ["ProjectSettings/**"],
+			"regressionTests": ["go test ./internal/daemon -run TestSpecQA"],
+			"harnessPrecedenceNote": "Harness V2 lease gates override manual approval stops."
 		}
 	}` + "\n```"
 
@@ -91,6 +103,10 @@ func TestSpecQA_PromptToParserRoundTrip(t *testing.T) {
 	}
 	if gotA.InterfaceContracts["healthEndpoint"] != "GET /health -> 200" {
 		t.Fatalf("canonical interfaceContracts mismatch: %+v", gotA.InterfaceContracts)
+	}
+	auditA := harnessloop.NormalizeContractImpactAudit(gotA.InterfaceContracts["impactAudit"])
+	if auditA == nil || len(auditA.BlastRadiusCallers) != 1 || len(auditA.Hazards) != 1 || len(auditA.ForbiddenTouches) != 1 || len(auditA.RegressionTests) != 1 || auditA.HarnessPrecedenceNote == "" {
+		t.Fatalf("top-level impactAudit not merged into interfaceContracts: %+v", gotA.InterfaceContracts)
 	}
 
 	// Case B: Realistic LLM alternative output using "criteria" + array "rubric" + array "interfaceContracts".
@@ -128,6 +144,53 @@ func TestSpecQA_PromptToParserRoundTrip(t *testing.T) {
 	}
 	if _, ok := gotB.InterfaceContracts["contracts"]; !ok {
 		t.Fatalf("array interfaceContracts not wrapped under 'contracts': %+v", gotB.InterfaceContracts)
+	}
+	if _, hasImpact := gotB.InterfaceContracts["impactAudit"]; hasImpact {
+		t.Fatalf("legacy contract without impactAudit must not synthesize impactAudit: %+v", gotB.InterfaceContracts)
+	}
+
+	// Case C: Nested interfaceContracts.impactAudit (with object items) + preserved sibling interfaceContracts keys.
+	nestedLLM := "```json\n" + `{
+		"normalizedBrief": "Nested impactAudit schema",
+		"acceptanceCriteria": [{"id": "AC-3", "title": "Nested check", "mandatory": true}],
+		"rubric": {"Correctness": {"weight": 1.0}},
+		"interfaceContracts": {
+			"apiVersion": "v2",
+			"impactAudit": {
+				"blastRadiusCallers": [{"path": "backend/internal/daemon/bridge.go", "summary": "SpecQA caller"}],
+				"hazards": [{"title": "Avoid mutating primary worktree"}],
+				"forbiddenTouches": ["backend/internal/httpd/**"],
+				"regressionTests": [{"command": "go test ./internal/daemon -run TestSpecQA"}]
+			}
+		}
+	}` + "\n```"
+
+	gotC, err := parseHarnessSpecQAContract(nestedLLM, "agy", "gemini-4-neon-high")
+	if err != nil {
+		t.Fatalf("parseHarnessSpecQAContract(nested impactAudit): %v", err)
+	}
+	if gotC.InterfaceContracts["apiVersion"] != "v2" {
+		t.Fatalf("nested interfaceContracts lost sibling key apiVersion: %+v", gotC.InterfaceContracts)
+	}
+	auditC := harnessloop.NormalizeContractImpactAudit(gotC.InterfaceContracts["impactAudit"])
+	if auditC == nil || len(auditC.BlastRadiusCallers) != 1 || !strings.Contains(auditC.BlastRadiusCallers[0], "bridge.go") ||
+		len(auditC.Hazards) != 1 || len(auditC.ForbiddenTouches) != 1 || len(auditC.RegressionTests) != 1 {
+		t.Fatalf("nested impactAudit not normalized: %+v", gotC.InterfaceContracts)
+	}
+
+	// Verify summarizeSpecQAAllowedFiles aggregates Phase 3 scopes cleanly while omitting READ_ONLY phases.
+	gotScope := summarizeSpecQAAllowedFiles([]sqlitestore.HarnessProductionDAGNode{
+		{ID: "p2", PhaseNo: sqlitestore.HarnessDAGPhaseNoQualityContract, Title: "SpecQA", AllowedFilesScope: "READ_ONLY"},
+		{ID: "p3-a", PhaseNo: sqlitestore.HarnessDAGPhaseNoSpecialistExec, Title: "Backend Audit", AllowedFilesScope: "backend/internal/harnessloop/**"},
+		{ID: "p3-b", PhaseNo: sqlitestore.HarnessDAGPhaseNoSpecialistExec, Title: "Review Prompts", AllowedFilesScope: "backend/internal/review/**"},
+	})
+	for _, want := range []string{"backend/internal/harnessloop/** (Backend Audit)", "backend/internal/review/** (Review Prompts)"} {
+		if !strings.Contains(gotScope, want) {
+			t.Fatalf("summarizeSpecQAAllowedFiles missing %q: %q", want, gotScope)
+		}
+	}
+	if strings.Contains(gotScope, "READ_ONLY") {
+		t.Fatalf("summarizeSpecQAAllowedFiles must exclude READ_ONLY scopes: %q", gotScope)
 	}
 }
 

@@ -226,7 +226,7 @@ import { ChatImageSourceProvider } from "./chat-image-source";
 import type { AgentSwitchProps } from "./AgentSwitchPicker";
 import type { ComposerPromptSuggestion } from "./ComposerEditor";
 import { ChatTokenSkills } from "./sentComposerTokens";
-import { ChatComposer, type ChatComposerHandle, type StoredComposerAttachment } from "./ChatComposer";
+import { ChatComposer, type ChatComposerHandle, type ChatComposerSubmitOverride, type StoredComposerAttachment } from "./ChatComposer";
 import { ContextMeter } from "./ContextMeter";
 import { stagedAttachmentParts, attachmentName } from "./messageAttachments";
 import type { QueuedMessageEditOptions } from "../../types/conversation";
@@ -612,6 +612,10 @@ export interface ChatWorkspaceProps {
 	agentSwitch?: AgentSwitchProps;
 	/** A line above the chat box, such as a switch waiting for the next message. */
 	composerNotice?: ReactNode;
+	/** Optional compact mode bar rendered at the top inside the chat composer. */
+	composerModeBar?: ReactNode;
+	/** Optional override routing composer submission away from ordinary chat delivery. */
+	composerSubmitOverride?: ChatComposerSubmitOverride;
 	/**
 	 * Locks the chat box with this placeholder, as while someone else in a
 	 * shared session is writing to the agent. Decisions the current turn needs
@@ -1003,6 +1007,8 @@ function ChatWorkspaceContent({
 	models,
 	agentSwitch,
 	composerNotice,
+	composerModeBar,
+	composerSubmitOverride,
 	composerLockedPlaceholder,
 	emptyComposerPlaceholder,
 	sendBlockedReason,
@@ -2844,6 +2850,8 @@ function ChatWorkspaceContent({
 										</>
 									) : <ChatComposer
 										notice={composerNotice}
+										modeBar={composerModeBar}
+										submitOverride={composerSubmitOverride}
 										trayBand={composerTrayBand}
 										contextChip={composerContextChip}
 										onSelectAnnotation={navigateToAnnotation}
@@ -2859,7 +2867,7 @@ function ChatWorkspaceContent({
 										sentMessages={sentMessages}
 										sentMessagesScope={`${snapshot.conversationId}:${snapshot.activeBranchId ?? ""}`}
 										draftSeed={composerDraftSeed}
-										promptSuggestion={!queueEdit && !composerApproval && !composerElicitation && !turn &&
+										promptSuggestion={!composerSubmitOverride && !queueEdit && !composerApproval && !composerElicitation && !turn &&
 											!busy && !sendPending && !steerPending && !agentInputDisabled && !newWorkDisabled &&
 											!controllerTransitioning && !loadingQuietly && !agentResuming &&
 											!workspaceActiveTabKey && !reviewerActive && !shellActive && snapshot.controller.state === "ready"

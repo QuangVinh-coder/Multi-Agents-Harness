@@ -185,12 +185,15 @@ func (m *Manager) completeAsyncChatSpawn(ctx context.Context, in asyncChatSpawn)
 	ctx = context.WithValue(ctx, spawnWorkspaceGateKey{}, releaseWorkspaceGate)
 	defer releaseWorkspaceGate()
 	if ws.Path == "" {
-		fetched := BeginSpawnStep(ctx, SpawnStepBranchFetch)
-		baseRefs := m.refreshDefaultBranchesBestEffort(ctx, in.project)
-		fetched(nil)
-		m.logAsyncChatSpawnStage(id, "default_branch_refresh", stageStarted)
-		progress.complete(ctx, domain.SessionProvisionStepFetch)
-		stageStarted = time.Now()
+		var baseRefs map[string]string
+		if !in.cfg.InPlaceWorkspace {
+			fetched := BeginSpawnStep(ctx, SpawnStepBranchFetch)
+			baseRefs = m.refreshDefaultBranchesBestEffort(ctx, in.project)
+			fetched(nil)
+			m.logAsyncChatSpawnStage(id, "default_branch_refresh", stageStarted)
+			progress.complete(ctx, domain.SessionProvisionStepFetch)
+			stageStarted = time.Now()
+		}
 		created := BeginSpawnStep(ctx, SpawnStepWorktree)
 		ws, workspaceProject, err = m.createSessionWorkspace(ctx, in.project, in.cfg, id, in.branch, baseRefs)
 		created(err)
@@ -213,30 +216,32 @@ func (m *Manager) completeAsyncChatSpawn(ctx context.Context, in asyncChatSpawn)
 	m.logAsyncChatSpawnStage(id, "workspace_create", stageStarted)
 	progress.complete(ctx, domain.SessionProvisionStepWorktree)
 	stageStarted = time.Now()
-	if !reusePublishedWorkspace || slices.Contains(plan, domain.SessionProvisionStepSetup) {
-		provisioned := BeginSpawnStep(ctx, SpawnStepSetup)
-		err := m.provisionSpawnWorkspace(ctx, in.project, id, ws.Path, in.attribution)
-		provisioned(err)
-		if err != nil {
+	if !in.cfg.InPlaceWorkspace {
+		if !reusePublishedWorkspace || slices.Contains(plan, domain.SessionProvisionStepSetup) {
+			provisioned := BeginSpawnStep(ctx, SpawnStepSetup)
+			err := m.provisionSpawnWorkspace(ctx, in.project, id, ws.Path, in.attribution)
+			provisioned(err)
+			if err != nil {
+				m.cleanupAsyncChatWorkspace(ctx, id, ws, workspaceProject)
+				m.failAsyncChatSpawn(ctx, id, wrapSpawnStage(id, ErrWorkspaceProvision, err))
+				return
+			}
+		} else {
+			// A reused workspace skips Setup but still credits Orchestrator.
+			if in.attribution.decided {
+				m.configureAttribution(ctx, in.project, ws.Path, in.attribution.coAuthor)
+			} else {
+				m.applyCommitAttribution(ctx, in.project, id, ws.Path, attributionFromSettings)
+			}
+		}
+		if err := ctx.Err(); err != nil {
 			m.cleanupAsyncChatWorkspace(ctx, id, ws, workspaceProject)
-			m.failAsyncChatSpawn(ctx, id, wrapSpawnStage(id, ErrWorkspaceProvision, err))
+			m.failAsyncChatSpawn(ctx, id, err)
 			return
 		}
-	} else {
-		// A reused workspace skips Setup but still credits Orchestrator.
-		if in.attribution.decided {
-			m.configureAttribution(ctx, in.project, ws.Path, in.attribution.coAuthor)
-		} else {
-			m.applyCommitAttribution(ctx, in.project, id, ws.Path, attributionFromSettings)
-		}
+		m.logAsyncChatSpawnStage(id, "workspace_provision", stageStarted)
+		progress.complete(ctx, domain.SessionProvisionStepSetup)
 	}
-	if err := ctx.Err(); err != nil {
-		m.cleanupAsyncChatWorkspace(ctx, id, ws, workspaceProject)
-		m.failAsyncChatSpawn(ctx, id, err)
-		return
-	}
-	m.logAsyncChatSpawnStage(id, "workspace_provision", stageStarted)
-	progress.complete(ctx, domain.SessionProvisionStepSetup)
 	// Publish the worktree now rather than at the controller commit. Until the
 	// row carries it, every workspace-scoped read answers
 	// SESSION_WORKSPACE_NOT_FOUND, and the provider start that follows is long
@@ -401,11 +406,11 @@ func (p *provisionProgress) publish(ctx context.Context) {
 func provisionPlan(in asyncChatSpawn, reusePublishedWorkspace bool) []domain.SessionProvisionStepID {
 	var plan []domain.SessionProvisionStepID
 	if !reusePublishedWorkspace && (!in.retry || len(in.record.ProvisionSteps) == 0) {
-		if in.preparation == nil {
+		if in.preparation == nil && !in.cfg.InPlaceWorkspace {
 			plan = append(plan, domain.SessionProvisionStepFetch)
 		}
 		plan = append(plan, domain.SessionProvisionStepWorktree)
-		if slices.ContainsFunc(in.project.Config.PostCreate, func(command string) bool {
+		if !in.cfg.InPlaceWorkspace && slices.ContainsFunc(in.project.Config.PostCreate, func(command string) bool {
 			return strings.TrimSpace(command) != ""
 		}) {
 			plan = append(plan, domain.SessionProvisionStepSetup)
@@ -553,6 +558,7 @@ func (m *Manager) retryFailedChatSpawn(ctx context.Context, rec domain.SessionRe
 		ProjectID: rec.ProjectID, IssueID: rec.IssueID, Kind: rec.Kind,
 		Harness: rec.Harness, RequestedMode: domain.SessionModeChat,
 		AgentConfig: config, AgentConfigResolved: true, Async: true,
+		InPlaceWorkspace: m.shouldRetryInPlace(ctx, project, rec),
 	}
 	if m.forkRetry != nil && m.isSessionFork(ctx, rec.ID) {
 		// A fork that failed to start is copied again from its original;

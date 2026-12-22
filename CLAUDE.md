@@ -1,6 +1,10 @@
 # CLAUDE.md
 
-Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands, coding conventions, and hard rules.
+Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands, coding conventions, 2-layer verification, and hard rules.
+
+## Mandatory 2-layer verification
+
+Match `AGENTS.md`: every UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change requires **both** Layer 1 (build + unit/integration + Anti-Mock `total > 0`, `0` skip/only) **and** Layer 2 (`REAL_RUNTIME` UAT E2E on real `ao-spike.exe` + real Electron/browser with isolated `AO_DATA_DIR`, `POL-02`, screenshots + live SSE logs, no F5). Missing Layer 2 = **`BLOCKED`** (never `PASS`); guards need Negative Proof and `0 files / 0 tests = FAIL`.
 
 ## App state lives under `~/.ao` only
 
@@ -36,11 +40,4 @@ move the surface toward the guide in the smallest safe change. Build new UI
 from shadcn primitives (`components/ui/*`) where a component fits, and log a
 targeted migration when an existing mismatch needs broader work.
 
-When showing or demoing frontend changes, run `ao preview [url]` from inside the
-session so the change renders in the desktop browser panel (the inspector rail's
-Browser tab); do not just describe it. A new `ao preview` target, `ao browser open`,
-or `ao browser tab new` reveals Browser for the session being viewed. Revealing
-opens the inspector and selects Browser without changing the routed session,
-project, or OS window focus. Passive browser activity (`snapshot`, `click`,
-`fill`, `errors`, etc.) only badges a hidden Browser tab as unseen. Mention
-"check the Browser tab" when passive activity is the only update.
+When showing or demoing frontend changes, `ao preview [url]` renders in the desktop browser panel (the inspector rail's Browser tab) for quick in-session demos only — it **never** replaces Gate G10 `REAL_RUNTIME` verification on real `ao-spike.exe` + Electron/browser (`AO_DATA_DIR` isolated). A new `ao preview` target, `ao browser open`, or `ao browser tab new` reveals Browser for the session being viewed without changing the routed session, project, or OS window focus. Passive browser activity (`snapshot`, `click`, `fill`, `errors`, etc.) only badges a hidden Browser tab as unseen; mention "check the Browser tab" when passive activity is the only update.

@@ -25,6 +25,7 @@ import (
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
+	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 	"github.com/aoagents/agent-orchestrator/backend/internal/telemetrymeta"
 )
 
@@ -709,6 +710,9 @@ func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		if err != nil {
 			return domain.Session{}, 0, 0, err
 		}
+		if cfg.Kind == domain.KindOrchestrator && !cfg.InPlaceWorkspace && s.isInPlaceProjectPolicy(ctx, project) {
+			cfg.InPlaceWorkspace = true
+		}
 		s.applyHarnessRoleDefaults(ctx, &cfg)
 		needsHarness := cfg.Harness == "" && roleHarness(project, cfg.Kind) == ""
 		project = s.fillMissingRoleAgents(ctx, project)
@@ -1298,12 +1302,56 @@ func (s *Service) verifyOrchestratorReplacement(ctx context.Context, project dom
 	if expected != "" && !strings.EqualFold(strings.TrimSpace(string(sess.Harness)), strings.TrimSpace(string(expected))) {
 		return orchestratorReplacementUnverified("new session %s uses harness %q, want %q", sess.ID, sess.Harness, expected)
 	}
+	if s.isInPlaceProjectPolicy(ctx, project) || sameWorkspacePath(sess.Metadata.WorkspacePath, project.Path) {
+		if wsPath := strings.TrimSpace(sess.Metadata.WorkspacePath); wsPath != "" && !sameWorkspacePath(wsPath, project.Path) {
+			return orchestratorReplacementUnverified("new session %s uses workspace %q, want %q", sess.ID, wsPath, project.Path)
+		}
+		return nil
+	}
 	expectedBranch := sessionmanager.DefaultOrchestratorBranch(serviceSessionPrefix(project), s.dataDir)
 	legacyBranch := sessionmanager.LegacyOrchestratorBranch(serviceSessionPrefix(project), s.dataDir)
 	if branch := sess.Metadata.Branch; branch != "" && !isOrchestratorBranch(branch, expectedBranch) && !isOrchestratorBranch(branch, legacyBranch) {
 		return orchestratorReplacementUnverified("new session %s uses branch %q, want %q", sess.ID, branch, expectedBranch)
 	}
 	return nil
+}
+
+type harnessProjectPolicyStore interface {
+	GetHarnessProjectPolicy(ctx context.Context, projectID domain.ProjectID) (sqlitestore.HarnessProjectPolicy, error)
+}
+
+func (s *Service) isInPlaceProjectPolicy(ctx context.Context, project domain.ProjectRecord) bool {
+	if s == nil || s.store == nil || project.Kind.WithDefault() != domain.ProjectKindSingleRepo || strings.TrimSpace(project.Path) == "" {
+		return false
+	}
+	policyStore, ok := s.store.(harnessProjectPolicyStore)
+	if !ok {
+		return false
+	}
+	pol, err := policyStore.GetHarnessProjectPolicy(ctx, domain.ProjectID(project.ID))
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
+}
+
+func sameWorkspacePath(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" {
+		return false
+	}
+	clean := func(raw string) string {
+		p := filepath.Clean(raw)
+		if abs, err := filepath.Abs(p); err == nil {
+			p = filepath.Clean(abs)
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && strings.TrimSpace(resolved) != "" {
+			return filepath.Clean(resolved)
+		}
+		return p
+	}
+	return strings.EqualFold(clean(ta), clean(tb))
 }
 
 // orchestratorReplacementUnverified carries a code so a failed check is not

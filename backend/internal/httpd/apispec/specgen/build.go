@@ -241,6 +241,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"StoreHarnessQADispatchStatus":                         "HarnessQADispatchStatus",
 	"StoreLockedHarnessRoleConfig":                         "LockedHarnessRoleConfig",
 	"StoreHarnessProjectPolicy":                            "HarnessProjectPolicy",
+	"ControllersHarnessProjectPolicyResponse":              "HarnessProjectPolicyResponse",
 	"StoreHarnessAcceptanceCriterion":                      "HarnessAcceptanceCriterion",
 	"StoreHarnessQualityContract":                          "HarnessQualityContract",
 	"StoreHarnessProductionDAGNode":                        "HarnessProductionDAGNode",
@@ -5959,7 +5960,7 @@ func harnessOperations() []operation {
 			method: http.MethodGet, path: "/api/v1/projects/{projectId}/harness-policy", id: "getHarnessProjectPolicy", tag: "harness",
 			summary:    "Get the Studio autonomy, workspace lease, and verification profile policy for a project",
 			pathParams: []any{controllers.ProjectPathParam{}},
-			resps: append([]respUnit{{http.StatusOK, store.HarnessProjectPolicy{}}},
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessProjectPolicyResponse{}}},
 				errs(http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
 		{
@@ -5967,7 +5968,7 @@ func harnessOperations() []operation {
 			summary:    "Update the Studio autonomy, workspace lease, and verification profile policy for a project (Owner only)",
 			pathParams: []any{controllers.ProjectPathParam{}},
 			reqBody:    controllers.UpdateHarnessProjectPolicyRequest{},
-			resps: append([]respUnit{{http.StatusOK, store.HarnessProjectPolicy{}}},
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessProjectPolicyResponse{}}},
 				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
 		{

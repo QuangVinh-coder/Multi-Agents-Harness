@@ -252,6 +252,7 @@ func TestHarnessQAPromptMultimodalZeroTrustContractEvidenceAndAssetDiffTable(t *
 					PassThreshold: "All mandatory ACs pass with matching sha256 and verifiedRevision.",
 				},
 			},
+			InterfaceContractsJSON: `{"rpcSchema":"v2","impactAudit":{"blastRadiusCallers":["CombatLoop.Tick"],"hazards":["Preserve .meta GUIDs on Hero.fbx"],"forbiddenTouches":["Assets/Scenes/Main.unity"],"regressionTests":["go test ./internal/review/..."],"harnessPrecedenceNote":"Harness V2 gates supersede legacy rules."}}`,
 		},
 		EvidenceArtifacts: []EvidenceArtifactSpec{
 			{
@@ -331,6 +332,12 @@ func TestHarnessQAPromptMultimodalZeroTrustContractEvidenceAndAssetDiffTable(t *
 		"Assets/Art/Characters/Hero/HeroArena.unity",
 		"unity-scene-yaml",
 		"public sealed class HeroComboController",
+		"Pre-Execution Impact & Hazard Audit",
+		"CombatLoop.Tick",
+		"Preserve .meta GUIDs on Hero.fbx",
+		"Assets/Scenes/Main.unity",
+		"go test ./internal/review/...",
+		`"rpcSchema":"v2"`,
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("QA prompt missing %q", want)
@@ -404,6 +411,14 @@ func TestBuildHarnessSpecQAPromptLocksShiftLeftContract(t *testing.T) {
 		`"antiMockRule"`,
 		`"requiredEvidenceKind"`,
 		`"rubric"`,
+		"Pre-Execution Impact & Hazard Audit",
+		"Harness V2 Precedence",
+		`"impactAudit"`,
+		`"blastRadiusCallers"`,
+		`"hazards"`,
+		`"forbiddenTouches"`,
+		`"regressionTests"`,
+		`"harnessPrecedenceNote"`,
 		"CRITICAL: Do NOT invoke shell commands",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -424,8 +439,9 @@ func TestBuildHarnessRedTeamPromptEnforcesBlackBoxIsolation(t *testing.T) {
 		ReviewerRole: ReviewerRoleRedTeam,
 		// Populate contract & QA fields on LaunchSpec to verify BuildHarnessRedTeamPrompt NEVER leaks them!
 		QualityContract: &QualityContractSpec{
-			ID:              "SECRET_INTERNAL_CONTRACT_ID",
-			NormalizedBrief: "SECRET_INTERNAL_DESIGN_BRIEF",
+			ID:                     "SECRET_INTERNAL_CONTRACT_ID",
+			NormalizedBrief:        "SECRET_INTERNAL_DESIGN_BRIEF",
+			InterfaceContractsJSON: `{"impactAudit":{"hazards":["SECRET_IMPACT_AUDIT_HAZARD"]}}`,
 		},
 		HarnessRedTeam: &HarnessRedTeamSpec{
 			SessionID:        "sess-rt-1",
@@ -466,7 +482,7 @@ func TestBuildHarnessRedTeamPromptEnforcesBlackBoxIsolation(t *testing.T) {
 			t.Errorf("RedTeam prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	for _, leaked := range []string{"SECRET_INTERNAL_CONTRACT_ID", "SECRET_INTERNAL_DESIGN_BRIEF"} {
+	for _, leaked := range []string{"SECRET_INTERNAL_CONTRACT_ID", "SECRET_INTERNAL_DESIGN_BRIEF", "SECRET_IMPACT_AUDIT_HAZARD"} {
 		if strings.Contains(prompt, leaked) || strings.Contains(system, leaked) {
 			t.Fatalf("RedTeam prompt leaked white-box contract secret %q!", leaked)
 		}
@@ -653,6 +669,14 @@ func TestPackPromptContext_LazyNonUnityQAAndSpecQAOmitUnityBoilerplateAndRenderP
 			`"requiredEvidenceKind": "http_transcript"`,
 			"`no_in_memory_fake_db_in_live_uat`",
 			"(`ao`)",
+			"Pre-Execution Impact & Hazard Audit",
+			"Harness V2 Precedence",
+			`"impactAudit"`,
+			`"blastRadiusCallers"`,
+			`"hazards"`,
+			`"forbiddenTouches"`,
+			`"regressionTests"`,
+			`"harnessPrecedenceNote"`,
 		} {
 			if !strings.Contains(specPrompt, want) {
 				t.Errorf("non-Unity SpecQA prompt missing %q:\n%s", want, specPrompt)

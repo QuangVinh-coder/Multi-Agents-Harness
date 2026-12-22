@@ -63,7 +63,7 @@ func (m *Manager) stageAttachments(
 	}
 	if rec.Metadata.WorkspacePath != "" {
 		// Establish the git guard before any attachment becomes visible to git.
-		if err := m.workspace.AddExclude(ctx, workspaceInfo(rec), "/"+attachmentsDir+"/"); err != nil {
+		if err := m.addWorkspaceExclude(ctx, rec.ProjectID, workspaceInfo(rec), "/"+attachmentsDir+"/"); err != nil {
 			return nil, errors.Errorf("exclude attachments: %w", err)
 		}
 	}
@@ -120,7 +120,7 @@ func (m *Manager) stageAttachments(
 			return refs, nil
 		}
 		rec = latest
-		if err := m.workspace.AddExclude(ctx, workspaceInfo(rec), "/"+attachmentsDir+"/"); err != nil {
+		if err := m.addWorkspaceExclude(ctx, rec.ProjectID, workspaceInfo(rec), "/"+attachmentsDir+"/"); err != nil {
 			return nil, errors.Errorf("exclude attachments: %w", err)
 		}
 		if _, err := m.attachments.MaterializeWorkspace(ctx, id, rec.Metadata.WorkspacePath, nil); err != nil {
