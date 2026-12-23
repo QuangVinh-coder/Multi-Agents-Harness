@@ -393,6 +393,7 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 			ProjectID:         projectID,
 			SessionID:         targetNode.SessionID,
 			RunID:             repairRunID,
+			BatchID:           batchID,
 			GuildID:           order.GuildID,
 			WorkspaceRoot:     nodeWS,
 			WorkspaceMode:     policy.WorkspaceMode,

@@ -297,7 +297,7 @@ func TestCoordinatorLint_ProjectEnvReachesCommandButNotOutputOrPrompts(t *testin
 	require.Contains(t, fix.Output, "lease=")
 	require.NotContains(t, fix.Output, "forged-lease")
 	requireNoProjectSecret(t, "output handed to the Executor", fix.Output)
-	require.Contains(t, fix.Output, "lease token="+secretredact.Placeholder)
+	require.Contains(t, fix.Output, "lease token=\n", "a project command gets no lease token")
 
 	require.NotEmpty(t, fix.LeaseEnvVars)
 	prompted := strings.Join(fix.LeaseEnvVars, "\n")

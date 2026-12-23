@@ -58,7 +58,7 @@
 ## Done
 - [x] **Milestone 1** (`1.1`–`1.6b`, 2026-12-22): 4-mode chat and board, Worktree/In-Place, impact audit, rules and pack hardening; committed (`ddb1177`, game `990fa2c`).
 - [x] **`2A.1`** (2026-12-22): live app bugs, MCP trust lock, pack conflicts, write guard; committed.
-- [x] **`2A.2` slice 1** (2026-12-23, awaiting the Owner's commit): verification commands get an allowlisted environment, `.dev.vars` is no longer copied, secrets are masked in output, traces, logs, and evidence, and a manual approval stays manual. **Frozen**; promises and accepted limits are in [findings.md](findings.md) section 7.
+- [x] **`2A.2` slice 1** (2026-12-23, committed `53b2e0b`): verification commands get an allowlisted environment, `.dev.vars` is no longer copied, secrets are masked in output, traces, logs, and evidence, and a manual approval stays manual. **Frozen**; promises and accepted limits are in [findings.md](findings.md) section 7.
 
 ---
 
@@ -66,7 +66,7 @@
 
 > **Result for the Owner:** one small code or server job in `GameProject3D` is built, really run, and proven while the Owner watches. Work the items from top to bottom.
 
-- [ ] **S1.1 The lease token never reaches an AI** (`2A.2` slice 2):
+- [x] **S1.1 The lease token never reaches an AI** (`2A.2` slice 2; verified 2026-12-24, awaiting the Owner's commit; promises and limits in [findings.md](findings.md) section 8):
   - **Now:** the raw `HARNESS_LEASE_TOKEN` stands in worker prompts (`command_resolver.go:L598`) and is handed to check commands; MCP servers inherit nearly the whole environment of the computer.
   - **Do:** the `ao-mcp` proxy adds the token to Unity/Blender calls itself; it refuses a call from a turn whose lease has ended or that began before the daemon restarted; MCP servers start with a clean environment; servers that need no token notice nothing. No lease numbers and no second call log: every lease already has a fresh random token, and the app already stores each tool call.
   - **Proof:** the token appears nowhere in a worker's prompt, history, or environment while its Unity call succeeds; a call after the lease ended or after a restart is refused.

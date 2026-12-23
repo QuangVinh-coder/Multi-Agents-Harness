@@ -74,6 +74,7 @@ type AcquireWorkspaceLeaseRequest struct {
 	ProjectID         domain.ProjectID
 	SessionID         domain.SessionID
 	RunID             string
+	BatchID           string // the unified run the lease is for, so that its Stop finds it
 	GuildID           string
 	WorkspaceRoot     string
 	WorkspaceMode     string
@@ -186,6 +187,7 @@ func (l *ActiveWorkspaceLease) Release(ctx context.Context) error {
 	sid := l.SessionID
 	rid := l.RunID
 	l.mu.Unlock()
+	workspaceLeases.release(l)
 
 	if l.unmaskToken != nil {
 		time.AfterFunc(secretRedactionGrace, l.unmaskToken)

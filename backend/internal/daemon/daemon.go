@@ -1029,6 +1029,7 @@ func Run(buildVersion string) (retErr error) {
 	sessMgr.SetComputerUseSessionTarget(computerUse.SessionBinding)
 	connectorSvc := connectors.New(cfg.DataDir, fmt.Sprintf("http://%s:%d", config.LoopbackHost, cfg.Port))
 	wireConnectors(connectorSvc, store, sessMgr)
+	toolLeases := newToolLeases(connectorSvc, store)
 	sessMgr.SetVersionRefreshPolicy(func() sessionmanager.VersionRefreshPolicy {
 		return versionRefreshPolicy(ctx, cfg, settingsSvc)
 	})
@@ -1573,7 +1574,7 @@ func Run(buildVersion string) (retErr error) {
 		PaneTerminals:      shellTermSvc,
 		Bots:               botDeletes,
 		BotFolders:         botSvc,
-		Connectors:         connectorSvc,
+		Connectors:         toolLeases,
 		AgentAuth:          agentAuthSvc,
 		AgentMCP: agentmcp.New(agentmcp.Deps{
 			Binary: func(ctx context.Context, h domain.AgentHarness) (string, error) {

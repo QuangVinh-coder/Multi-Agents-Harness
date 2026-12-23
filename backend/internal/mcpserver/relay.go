@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/hostenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
@@ -120,17 +121,12 @@ func Launch(ctx context.Context, in io.Reader, out, errOut io.Writer, target, au
 	defer stop()
 	cmd := process.CommandContext(ctx, spec.Command, spec.Args...)
 	process.ConfigureTreeCancellation(cmd)
-	for _, pair := range os.Environ() {
-		name, _, _ := strings.Cut(pair, "=")
-		if name != EnvLaunchURL && name != EnvRelayURL && name != EnvRelayAuthorization && name != EnvConnectorToken {
-			cmd.Env = append(cmd.Env, pair)
-		}
-	}
+	// Only what a program needs to run at all: nothing of the AI program's own.
+	cmd.Env = hostenv.Filter(os.Environ())
 	for name, value := range spec.Env {
 		cmd.Env = append(cmd.Env, name+"="+value)
 	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, errOut
-	return cmd.Run()
+	return runStdio(ctx, cmd, in, out, errOut, newLeaseDesk(target, authorization))
 }
 
 // Relay passes MCP messages from in to the HTTP tool server at target and writes its answers on out, until in ends.

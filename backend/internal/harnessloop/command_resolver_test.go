@@ -108,9 +108,11 @@ func TestResolveProjectHarnessCommands(t *testing.T) {
 			"unity-antigravity-v2, ao",
 			"HARNESS_LEASE_FILE=/tmp/lease.json",
 			"HARNESS_LEASE_ID=lease-1",
-			"HARNESS_LEASE_TOKEN=hlt_abc",
 		} {
 			require.True(t, strings.Contains(sec, want), "prompt section missing %q:\n%s", want, sec)
+		}
+		for _, never := range []string{"HARNESS_LEASE_TOKEN", "hlt_abc"} {
+			require.NotContains(t, sec, never, "the token must not appear")
 		}
 	})
 }

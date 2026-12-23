@@ -51,6 +51,12 @@ type ConnectorService interface {
 	DeclineProposal(ctx context.Context, id string) (connectors.Proposal, error)
 }
 
+// ToolLeaseService is the part of a ConnectorService that knows the workspace
+// leases: it answers the relay for every call that takes the Harness token.
+type ToolLeaseService interface {
+	ServeLease(w http.ResponseWriter, r *http.Request, sessionID, key string)
+}
+
 // ConnectorsController owns the connector routes.
 type ConnectorsController struct {
 	Svc ConnectorService
@@ -78,7 +84,7 @@ func (c *ConnectorsController) Register(r chi.Router) {
 	r.Get("/sessions/{sessionId}/connectors/proposals", c.sessionProposals)
 }
 
-// RegisterRoot mounts the two routes outside /api/v1: the page a sign-in server sends the browser back to, and the address agents call.
+// RegisterRoot mounts the routes outside /api/v1: the page a sign-in server sends the browser back to, and the addresses agents call.
 func (c *ConnectorsController) RegisterRoot(root chi.Router) {
 	root.Get(connectorCallbackPath, c.callback)
 	root.HandleFunc("/mcp/s/{sessionId}/connectors/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +100,14 @@ func (c *ConnectorsController) RegisterRoot(root chi.Router) {
 			return
 		}
 		c.Svc.ServeLaunch(w, r, chi.URLParam(r, "sessionId"), chi.URLParam(r, "key"))
+	})
+	root.Get("/mcp/s/{sessionId}/connectors/{key}/lease", func(w http.ResponseWriter, r *http.Request) {
+		leases, ok := c.Svc.(ToolLeaseService)
+		if !ok || requestscope.IsLAN(r.Context()) {
+			http.NotFound(w, r)
+			return
+		}
+		leases.ServeLease(w, r, chi.URLParam(r, "sessionId"), chi.URLParam(r, "key"))
 	})
 }
 

@@ -561,7 +561,7 @@ func formatScriptCommand(relSlashPath string) string {
 
 // FormatExecutorUATPromptSection renders Layer 1 Real UAT execution instructions,
 // Guild MCP allowlist, required SHA-256 evidence kinds, and active Workspace Lease
-// environment variables to inject into Executor turns (InitialExec, AutoFix, Specialist, CTO fresh-session).
+// environment variables (never the raw token) to inject into Executor turns (InitialExec, AutoFix, Specialist, CTO fresh-session).
 func FormatExecutorUATPromptSection(
 	cmds ResolvedProjectHarnessCommands,
 	profile string,
@@ -595,13 +595,17 @@ func FormatExecutorUATPromptSection(
 	if len(allowedMCPServers) > 0 {
 		fmt.Fprintf(&b, "\n### Guild MCP Allowlist\n- Permitted MCP servers for this turn: `%s` (do not invoke tools outside this allowlist).\n", strings.Join(allowedMCPServers, ", "))
 	}
-	if len(leaseEnvVars) > 0 {
+	if promptVars := withoutLeaseToken(leaseEnvVars); len(promptVars) > 0 {
 		b.WriteString("\n### Active Workspace Lease Environment\n")
 		b.WriteString("- Export/pass these lease environment variables when invoking Unity/Blender/bridge CLI tools or UAT commands:\n")
-		for _, kv := range leaseEnvVars {
+		for _, kv := range promptVars {
 			if strings.TrimSpace(kv) != "" {
 				fmt.Fprintf(&b, "  - `%s`\n", kv)
 			}
+		}
+		// Only a ZERO_TOUCH_DEV_LEASE lease carries the token. The relay adds it at each call.
+		if slices.ContainsFunc(leaseEnvVars, isLeaseToken) {
+			b.WriteString("- Call the project's tools normally: the Harness adds its authorization to them while this task is active.\n")
 		}
 	}
 	return strings.TrimSpace(b.String())

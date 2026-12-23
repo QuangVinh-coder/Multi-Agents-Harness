@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/hostenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
@@ -70,7 +71,8 @@ func (s *Service) probe(ctx context.Context, rec *record) (tools []string, step 
 		step = "start"
 		cmd := process.CommandContext(ctx, rec.Command, rec.Args...)
 		process.ConfigureTreeCancellation(cmd)
-		cmd.Env = os.Environ()
+		// The same environment a session's server gets (mcpserver.Launch).
+		cmd.Env = hostenv.Filter(os.Environ())
 		for name, value := range rec.Env {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}

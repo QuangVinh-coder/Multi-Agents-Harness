@@ -14,6 +14,8 @@ import (
 )
 
 func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopState, willRunInitialExec bool) (bool, store.HarnessReviewSnapshot, error) {
+	// The batch that asked for this review, not studioCtx.BatchID: that may be the finished one of the session's node.
+	workspaceLeases.tie(leaseHolder{domain.ProjectID(st.projectID), st.sid}, st.runID, strings.TrimSpace(st.in.BatchID))
 	execReq := InitialExecRequest{
 		SessionID: st.sid, ProjectID: domain.ProjectID(st.projectID), RunID: st.runID,
 		WorktreePath: st.worktreePath, Scope: st.grant.Scope, BaseRevision: st.grant.BaseRevision,

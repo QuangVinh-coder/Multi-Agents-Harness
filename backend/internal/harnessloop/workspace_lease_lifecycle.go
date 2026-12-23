@@ -273,6 +273,7 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 	}
 
 	setupSucceeded = true
+	workspaceLeases.add(active, strings.TrimSpace(req.BatchID))
 	return active, nil
 }
 

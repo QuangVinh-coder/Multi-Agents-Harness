@@ -55,6 +55,7 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 			ProjectID:         req.ProjectID,
 			SessionID:         uatSID,
 			RunID:             runID,
+			BatchID:           req.BatchID,
 			GuildID:           store.HarnessGuildQAPerfRedTeam,
 			WorkspaceRoot:     req.WorkspaceRoot,
 			WorkspaceMode:     policy.WorkspaceMode,

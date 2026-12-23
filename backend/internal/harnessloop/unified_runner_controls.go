@@ -130,6 +130,12 @@ func (r *StudioDAGBatchRunner) StopBatchRun(ctx context.Context, projectID domai
 		entry.state.Status = stoppingStatus
 		entry.mu.Unlock()
 	}
+	// The AI turn may go on for minutes. Its token tools stop here.
+	var over <-chan struct{}
+	if entry != nil {
+		over = entry.doneCh
+	}
+	workspaceLeases.stopBatch(curState.ProjectID, bid, over)
 	return curState, nil
 }
 

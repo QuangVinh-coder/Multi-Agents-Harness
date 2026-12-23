@@ -151,27 +151,31 @@ func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatM
 func (s *Service) ServeLaunch(w http.ResponseWriter, r *http.Request, sessionID, key string) {
 	rec, problem := s.admit(r, sessionID, key, TransportStdio)
 	if problem != "" {
-		status := http.StatusForbidden
-		if rec == nil {
-			status = http.StatusUnauthorized
-		}
-		if rec != nil && rec.ID != "" && !rec.isTrusted() {
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			w.WriteHeader(http.StatusForbidden)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error":   "forbidden",
-				"code":    CodeConnectorTrustRequired,
-				"message": errTrustRequired(*rec).Error(),
-			})
-			return
-		}
-		http.Error(w, problem, status)
+		refuseAdmission(w, rec, problem)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"command": rec.Command, "args": rec.Args, "env": rec.Env})
+}
+
+func refuseAdmission(w http.ResponseWriter, rec *record, problem string) {
+	status := http.StatusForbidden
+	if rec == nil {
+		status = http.StatusUnauthorized
+	}
+	if rec != nil && rec.ID != "" && !rec.isTrusted() {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":   "forbidden",
+			"code":    CodeConnectorTrustRequired,
+			"message": errTrustRequired(*rec).Error(),
+		})
+		return
+	}
+	http.Error(w, problem, status)
 }
 
 // SessionConnectors returns the connectors a session got and how it used them.

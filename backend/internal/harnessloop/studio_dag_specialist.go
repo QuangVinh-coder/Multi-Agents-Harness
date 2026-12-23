@@ -83,7 +83,7 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	}
 	leaseSessionID := firstNonEmptySessionID(sessionID, domain.SessionID("dag-node-"+specCtx.Node.ID))
 	lease, err := o.leaseManager().Acquire(ctx, AcquireWorkspaceLeaseRequest{
-		ProjectID: req.ProjectID, SessionID: leaseSessionID, RunID: runID, GuildID: specCtx.Guild.GuildID,
+		ProjectID: req.ProjectID, SessionID: leaseSessionID, RunID: runID, BatchID: req.BatchID, GuildID: specCtx.Guild.GuildID,
 		WorkspaceRoot: wsRoot, WorkspaceMode: policy.WorkspaceMode, AutonomyMode: policy.AutonomyMode,
 		ProtectedBranches: policy.ProtectedBranches, IgnoreGlobs: policy.IgnoreGlobs,
 		RequiredMutexKeys: mutexKeys, TTL: req.LeaseTTL, WaitTimeout: waitTimeout,

@@ -48,15 +48,23 @@
 - **Layer 2 (`REAL_RUNTIME` UAT E2E on Real Electron Desktop App + Real `ao-spike.exe`, isolated `AO_DATA_DIR`, `POL-02`):**
   - **24/24 checks PASS (`UAT_EXIT=0`, `0` errors)** with `Developer mode` OFF by default: verified live `window.ao` preload IPC bridge (`app://renderer/index.html`) + isolated `ao-spike.exe` (`PID 24040`, `/readyz 200`), `Connectors` immediately visible without `Developer mode`, clean `unity-3d-studio` pack (`200`) + shadowed pack Negative Proof (`400 HARNESS_PACK_INVALID`), 3-step MCP trust lifecycle (`pending_approval` `403` + `0` spawn -> Owner Approve + `Connected · 1 tool` -> on-disk tamper auto-relock `changed_reapproval_required` `403` + `0` spawn), Overnight popover without hours input, `Standard` & `Full Studio` empty brief (`400 HARNESS_BRIEF_REQUIRED`, zero `404 batch run not found`), live `Full Studio` Overnight start (zero `durationHours`, Play button morphed to enabled `Dừng Unified Run`, clicked Stop -> `STOPPED`), live `Standard` start (`202`, reached Phase 2 with zero `requires a command` and zero `batch run not found` in runs and `daemon.log`), all 7 screenshots visually inspected directly via `read_file`, zero leftover UAT processes.
 
-### Package `2A.2`, slice 1 `[2-LAYER VERIFIED & FROZEN — PENDING OWNER COMMIT]` (`2026-12-23`)
+### Package `2A.2`, slice 1 `[2-LAYER VERIFIED & FROZEN — COMMITTED 53b2e0b]` (`2026-12-23`)
 
-- **Delivered on `Vinh_dev` (uncommitted):** allowlisted environment for every verification command (`harnessloop/verification_env.go`), no more copying of `.dev.vars` (its values are only registered for masking, `dev_vars.go`), one masking package for output, traces, evidence, and `daemon.log` (`secretredact/`), and `MANUAL_GRANTS` that stays manual (`workspace_lease*.go`).
+- **Delivered on `Vinh_dev`:** allowlisted environment for every verification command (`harnessloop/verification_env.go`), no more copying of `.dev.vars` (its values are only registered for masking, `dev_vars.go`), one masking package for output, traces, evidence, and `daemon.log` (`secretredact/`), and `MANUAL_GRANTS` that stays manual (`workspace_lease*.go`).
 - **Last repair (two points):** text files in the Windows code page without a known extension (`.csv`, `.out`, none) are masked; the rest of an unregistered token with 40-41 characters including Base64 padding is masked on the next line.
 - **Layer 1:** `go build ./...` and `go vet` clean; `secretredact` 45/45, `harnessloop` 120/120, `sqlite/store` 633/633; `daemon` and `controllers` show only the 9 tests that were already red on `ddb1177` ([findings.md](findings.md) section 7).
 - **Layer 2 (real `ao-spike.exe`, isolated `AO_DATA_DIR`, `POL-02`):** the same two live cases on both builds: the old build leaves 79 places readable in files, HTTP answers, and database, the new one `0`; accented text stays readable; PNG, ZIP, and EXE files stay byte-identical. On 16,242 real files old and new results are identical.
 - **Frozen:** accepted limits are listed in [findings.md](findings.md) section 7.
 
+### Package `2A.2`, slice 2 = `S1.1` `[2-LAYER VERIFIED — PENDING OWNER COMMIT]` (`2026-12-24`)
+
+- **Delivered on `Vinh_dev` (uncommitted):** the raw lease token is gone from prompts, tool lists, tool output, and verification commands; the `ao mcp` relay asks the daemon at every call and adds the token itself; calls of an ended, stopped, or pre-restart task are refused; tool servers start with a clean environment. No migration, no frontend change.
+- **Process:** one Worker, one Verifier. First verdict `FAIL` on one point (Stop of one run ended the live lease of another run of the same session), one repair turn, re-check `PASS`.
+- **Layer 1:** `go build ./...` and `go vet` clean; `harnessloop`, `mcpserver`, `secretredact` green; `daemon`, `httpd/controllers`, `service/connectors`, `storage/sqlite`, `session_manager` show only tests that were already red at `53b2e0b` ([findings.md](findings.md) sections 7 and 8). `httpd`, `storage/sqlite`, and `session_manager` ran before the repair, which did not touch them.
+- **Layer 2 (real `ao-spike.exe`, isolated `AO_DATA_DIR`, `POL-02`):** real Codex, Claude, and Antigravity turns wrote through a stand-in token tool; a search of every database cell and file finds `0` tokens in the new build and finds them in the old one; the next call after Stop was refused and never reached the server; same after a killed daemon; a real Blender 5.2.6 write was accepted under the lease and refused after it; the game's C# verifier accepted the lease file; the four suite connectors list the same tools. Extra time per token tool call: about 2 ms.
+- **Not run:** a live call into Unity, `-race` (no C compiler), the desktop app (no frontend change).
+
 ### Roadmap v4 (`2026-12-23`)
 
 - [todo.md](todo.md) rewritten with the Owner's approval (amendment 11); the old text is kept in [docs/archive/todo-v3-2026-12-23.md](docs/archive/todo-v3-2026-12-23.md). Four small trials on copies settled the open points; results are in the table at its end.
-- **Next priority:** S1.1, the lease token never reaches an AI (`2A.2` slice 2), with a contract trimmed to the approved scope.
+- **Next priority:** S1.2, one way to run tasks and one way to undo them, starting with its contract.
