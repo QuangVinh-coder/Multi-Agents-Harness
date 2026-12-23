@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -59,9 +61,10 @@ func prepareHarnessRunnerEvidenceDir(configuredDataDir string, projectID domain.
 	return dir, nil
 }
 
-// captureHarnessRunnerEvidenceArtifacts writes realapp_runner_report.json, hashes it and
-// every non-empty file produced inside AO_HARNESS_EVIDENCE_DIR on disk, and registers
-// each artifact in SQLite with Producer = harness_runner.
+// captureHarnessRunnerEvidenceArtifacts writes realapp_runner_report.json, masks secrets in it
+// and every text file produced inside AO_HARNESS_EVIDENCE_DIR, hashes each non-empty file on
+// disk, and registers it in SQLite with Producer = harness_runner. Nothing is registered when
+// the report cannot be written or a file cannot be masked; the other files are masked even then.
 func captureHarnessRunnerEvidenceArtifacts(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -83,12 +86,12 @@ func captureHarnessRunnerEvidenceArtifacts(
 			exitCode = 137
 		}
 	}
-	outTail := strings.TrimSpace(res.Output)
+	outTail := strings.TrimSpace(secretredact.String(res.Output))
 	if len(outTail) > realAppRunnerMaxOutputTail {
 		outTail = outTail[len(outTail)-realAppRunnerMaxOutputTail:]
 	}
 	report := harnessRunnerEvidenceReport{
-		Command:    strings.TrimSpace(command),
+		Command:    strings.TrimSpace(secretredact.String(command)),
 		ExitCode:   exitCode,
 		Passed:     res.Passed,
 		TimedOut:   res.TimedOut,
@@ -102,8 +105,14 @@ func captureHarnessRunnerEvidenceArtifacts(
 		return nil, fmt.Errorf("marshal %s: %w", realAppRunnerReportName, err)
 	}
 	reportPath := filepath.Join(evidenceDir, realAppRunnerReportName)
-	if err := os.WriteFile(reportPath, append(reportBytes, '\n'), 0o600); err != nil {
-		return nil, fmt.Errorf("write %s: %w", reportPath, err)
+	writeErr := os.WriteFile(reportPath, append(reportBytes, '\n'), 0o600)
+	// The command's own files stay on disk whether or not there is a report.
+	redactErr := secretredact.EvidenceDir(evidenceDir)
+	if writeErr != nil {
+		return nil, errors.Join(fmt.Errorf("write %s: %w", reportPath, writeErr), redactErr)
+	}
+	if redactErr != nil {
+		return nil, redactErr
 	}
 
 	var registered []sqlitestore.HarnessEvidenceArtifact

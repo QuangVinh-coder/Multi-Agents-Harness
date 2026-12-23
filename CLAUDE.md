@@ -1,10 +1,8 @@
 # CLAUDE.md
 
-Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands, coding conventions, 2-layer verification, and hard rules.
+Read and follow `AGENTS.md` (imported below) for repository layout, commands, coding conventions, 2-layer verification, and hard rules.
 
-## Mandatory 2-layer verification
-
-Match `AGENTS.md`: every UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change requires **both** Layer 1 (build + unit/integration + Anti-Mock `total > 0`, `0` skip/only) **and** Layer 2 (`REAL_RUNTIME` UAT E2E on real `ao-spike.exe` + real Electron desktop app for Electron/preload/IPC/UI changes, or live `ao-spike.exe` for pure daemon/HTTP/CLI changes, with isolated `AO_DATA_DIR`, `POL-02`, no F5). Both Verifier and Coordinator MUST visually inspect every captured screenshot (`read_file`) and live daemon/SSE log (existence/`sha256` alone = `BLOCKED`), capture BOTH GREEN valid flows and RED Negative Proof rejections, and deliver an Owner visual report embedding screenshots, scenario table, and live HTTP/log excerpts. Missing Layer 2 = **`BLOCKED`** (never `PASS`); guards need both Negative Proof and Positive Regression Proof, and `0 files / 0 tests = FAIL`.
+@AGENTS.md
 
 ## App state lives under `~/.ao` only
 

@@ -118,21 +118,25 @@ type ActiveWorkspaceLease struct {
 	mgr            *WorkspaceLeaseManager
 	journalDir     string
 	journalBackups []journalBackupEntry
+	unmaskToken    func()
 	stopRenew      context.CancelFunc
 	renewWG        sync.WaitGroup
 	mu             sync.Mutex
 	released       bool
 }
 
-// EnvVars returns the worker environment variable pairs exposing the raw lease token and signed lease file path.
+// EnvVars returns the worker environment variable pairs exposing the lease ID and signed lease file path.
+// Only ZERO_TOUCH_DEV_LEASE also exposes the raw lease token: under MANUAL_GRANTS a bridge must see
+// no token at all to ask the Owner for approval, since it rejects a token that does not verify.
 func (l *ActiveWorkspaceLease) EnvVars() []string {
 	if l == nil || l.RawToken == "" {
 		return nil
 	}
-	vars := []string{
-		HarnessLeaseEnvToken + "=" + l.RawToken,
-		HarnessLeaseEnvID + "=" + l.LeaseID,
+	vars := make([]string, 0, 3)
+	if l.AutonomyMode == store.HarnessAutonomyZeroTouchDevLease {
+		vars = append(vars, HarnessLeaseEnvToken+"="+l.RawToken)
 	}
+	vars = append(vars, HarnessLeaseEnvID+"="+l.LeaseID)
 	if strings.TrimSpace(l.LeaseFilePath) != "" {
 		vars = append(vars, HarnessLeaseEnvFile+"="+l.LeaseFilePath)
 	}
@@ -183,6 +187,9 @@ func (l *ActiveWorkspaceLease) Release(ctx context.Context) error {
 	rid := l.RunID
 	l.mu.Unlock()
 
+	if l.unmaskToken != nil {
+		time.AfterFunc(secretRedactionGrace, l.unmaskToken)
+	}
 	if stopRenew != nil {
 		stopRenew()
 	}

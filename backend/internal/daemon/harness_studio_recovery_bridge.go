@@ -17,6 +17,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -399,6 +400,11 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			if evidenceDir != "" {
 				isoEnv = append(isoEnv, envHarnessEvidenceDir+"="+evidenceDir)
 			}
+			runEnv, releaseEnv, envErr := harnessloop.ProjectVerificationEnv(ctx, store, inv.ProjectID, isoEnv)
+			defer releaseEnv()
+			if envErr != nil {
+				return harnessloop.IntegratedUATOutput{}, envErr
+			}
 			var cleanupDevVars func()
 			if proj, found, pErr := store.GetProject(ctx, string(inv.ProjectID)); pErr == nil && found && strings.TrimSpace(proj.Path) != "" {
 				cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, inv.WorkspaceRoot)
@@ -408,10 +414,20 @@ func buildHarnessIntegratedUATFnWithReviewer(
 				timeout = 5 * time.Minute
 			}
 			runStart := time.Now()
-			res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, isoEnv, timeout, nil)
+			res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, runEnv, timeout, nil)
 			elapsed := time.Since(runStart)
 			if cleanupDevVars != nil {
 				cleanupDevVars()
+			}
+			// Mask what is on disk first: a failed start or a batch without a session
+			// registers nothing, but the files stay.
+			if evidenceDir != "" {
+				if redactErr := secretredact.EvidenceDir(evidenceDir); redactErr != nil {
+					return harnessloop.IntegratedUATOutput{
+						Passed:  false,
+						Summary: fmt.Sprintf("Phase 4 Integrated UAT failed closed: %v", redactErr),
+					}, runErr
+				}
 			}
 			if runErr != nil {
 				return harnessloop.IntegratedUATOutput{}, runErr
@@ -421,11 +437,16 @@ func buildHarnessIntegratedUATFnWithReviewer(
 					ctx, store, inv.ProjectID, batchSessionID, uatRunKey, "",
 					sqlitestore.HarnessGuildQAPerfRedTeam, cmp.Or(strings.TrimSpace(inv.Revision), "HEAD"),
 					profile, evidenceDir, realAppCmd, res, elapsed,
-				); capErr == nil && len(captured) > 0 {
+				); errors.Is(capErr, secretredact.ErrEvidenceNotRedacted) {
+					return harnessloop.IntegratedUATOutput{
+						Passed:  false,
+						Summary: fmt.Sprintf("Phase 4 Integrated UAT failed closed: %v", capErr),
+					}, nil
+				} else if capErr == nil && len(captured) > 0 {
 					batchEvidence = append(batchEvidence, captured...)
 				}
 			}
-			cmdOutputTail = strings.TrimSpace(res.Output)
+			cmdOutputTail = strings.TrimSpace(secretredact.String(res.Output))
 			if len(cmdOutputTail) > 2500 {
 				cmdOutputTail = cmdOutputTail[len(cmdOutputTail)-2500:]
 			}
@@ -436,7 +457,7 @@ func buildHarnessIntegratedUATFnWithReviewer(
 				}
 				return harnessloop.IntegratedUATOutput{
 					Passed:  false,
-					Summary: cmp.Or(tail, fmt.Sprintf("Phase 4 Integrated UAT command %q failed", realAppCmd)),
+					Summary: cmp.Or(tail, fmt.Sprintf("Phase 4 Integrated UAT command %q failed", secretredact.String(realAppCmd))),
 				}, nil
 			}
 			if strings.TrimSpace(inv.Revision) != "" {
@@ -456,7 +477,7 @@ func buildHarnessIntegratedUATFnWithReviewer(
 		if launcher != nil {
 			verdict, rErr := runIndependentIntegratedUATReviewer(
 				ctx, store, launcher, roChecker, agentTokens, baseURLFn,
-				inv, pol, profile, realAppCmd, cmdOutputTail, batchSessionID, batchEvidence,
+				inv, pol, profile, secretredact.String(realAppCmd), cmdOutputTail, batchSessionID, batchEvidence,
 			)
 			if rErr != nil {
 				return harnessloop.IntegratedUATOutput{
@@ -513,7 +534,7 @@ func buildHarnessIntegratedUATFnWithReviewer(
 
 		summaryParts := make([]string, 0, 2)
 		if ranCmdPassed {
-			summaryParts = append(summaryParts, fmt.Sprintf("real_app_test_cmd (%s) passed", realAppCmd))
+			summaryParts = append(summaryParts, fmt.Sprintf("real_app_test_cmd (%s) passed", secretredact.String(realAppCmd)))
 		}
 		if reviewerPassed {
 			summaryParts = append(summaryParts, cmp.Or(reviewerSummary, "independent ReviewerRoleIntegratedUAT verified evidence & live state"))

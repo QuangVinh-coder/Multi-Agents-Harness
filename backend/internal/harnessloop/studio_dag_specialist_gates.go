@@ -175,12 +175,17 @@ func (o *StudioDAGOrchestrator) runSpecialistLintAndHoldout(
 	if lintTimeout <= 0 {
 		lintTimeout = 5 * time.Minute
 	}
+	verifyEnv, releaseEnv, envErr := ProjectVerificationEnv(ctx, o.Store, req.ProjectID, lease.EnvVars())
+	defer releaseEnv()
+	if envErr != nil {
+		return LintTestResult{}, false, envErr
+	}
 	var lintRes LintTestResult
 	var lintErr error
 	if req.RunLintFn != nil {
-		lintRes, lintErr = req.RunLintFn(ctx, wsRoot, req.LintCmd, req.TestCmd, lease.EnvVars(), lintTimeout)
+		lintRes, lintErr = req.RunLintFn(ctx, wsRoot, req.LintCmd, req.TestCmd, verifyEnv, lintTimeout)
 	} else {
-		lintRes, lintErr = RunLintTestWithEnv(ctx, wsRoot, req.LintCmd, req.TestCmd, lease.EnvVars(), lintTimeout, nil)
+		lintRes, lintErr = RunLintTestWithEnv(ctx, wsRoot, req.LintCmd, req.TestCmd, verifyEnv, lintTimeout, nil)
 	}
 	if lintErr != nil {
 		return lintRes, false, lintErr
@@ -188,7 +193,7 @@ func (o *StudioDAGOrchestrator) runSpecialistLintAndHoldout(
 	holdoutDir := firstNonEmptyStr(req.HoldoutVerificationDir, policy.HoldoutVerificationDir)
 	holdoutCmd := firstNonEmptyStr(req.HoldoutVerificationCmd, policy.HoldoutVerificationCmd)
 	if lintRes.Passed && holdoutDir != "" && holdoutCmd != "" {
-		hRes, hErr := RunHoldoutVerification(ctx, holdoutDir, holdoutCmd, req.WorkspaceRoot, wsRoot, verifiedRev, lease.EnvVars(), lintTimeout)
+		hRes, hErr := RunHoldoutVerification(ctx, holdoutDir, holdoutCmd, req.WorkspaceRoot, wsRoot, verifiedRev, verifyEnv, lintTimeout)
 		if hErr != nil {
 			return lintRes, true, hErr
 		}

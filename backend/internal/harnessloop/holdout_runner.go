@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -107,6 +108,14 @@ func RunHoldoutVerification(
 	}, "", "  ")
 	_ = os.WriteFile(reportPath, append(reportBody, '\n'), 0o644)
 
+	if redactErr := secretredact.EvidenceDir(evidenceDir); redactErr != nil {
+		return HoldoutVerificationResult{
+			Passed:      false,
+			Summary:     "holdout evidence could not be redacted",
+			EvidenceDir: evidenceDir,
+			TimedOut:    res.TimedOut,
+		}, fmt.Errorf("redact holdout evidence: %w", redactErr)
+	}
 	artifacts := collectRunnerEvidenceArtifacts(evidenceDir, strings.TrimSpace(revision))
 	return HoldoutVerificationResult{
 		Passed:            res.Passed,

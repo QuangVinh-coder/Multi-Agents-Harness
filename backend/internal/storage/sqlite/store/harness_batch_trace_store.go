@@ -10,6 +10,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 )
 
 // HarnessBatchTrace stores one immutable append-only observability event in harness_batch_traces.
@@ -71,7 +72,8 @@ const harnessBatchTraceColumns = `seq, id, project_id, batch_id, node_id, sessio
 	phase_no, step_kind, status, actor_role, provider, model, revision, duration_ms, payload_json, created_at`
 
 // AppendHarnessBatchTrace inserts an immutable trace event into harness_batch_traces (strictly INSERT-only)
-// and emits harness_trace_appended atomically inside the same SQLite write transaction.
+// and emits harness_trace_appended atomically inside the same SQLite write transaction. Secrets in the
+// payload are masked first, so neither the row nor the event ever holds them.
 func (s *Store) AppendHarnessBatchTrace(ctx context.Context, in AppendHarnessBatchTraceInput) (HarnessBatchTrace, error) {
 	pid := strings.TrimSpace(string(in.ProjectID))
 	bid := strings.TrimSpace(in.BatchID)
@@ -96,6 +98,7 @@ func (s *Store) AppendHarnessBatchTrace(ctx context.Context, in AppendHarnessBat
 			payloadJSON = "{}"
 		}
 	}
+	payloadJSON = secretredact.JSON(payloadJSON)
 	durationMs := in.DurationMs
 	if durationMs < 0 {
 		durationMs = 0

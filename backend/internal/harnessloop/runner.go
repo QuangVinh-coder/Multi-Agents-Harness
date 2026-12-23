@@ -17,6 +17,7 @@ import (
 
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 )
 
 const maxLintTestOutputBytes = 64 * 1024
@@ -172,6 +173,8 @@ func RunLintTest(
 }
 
 // RunLintTestWithEnv executes lintCmd then testCmd inside worktreePath with optional env overrides.
+// The commands inherit only allowlisted host variables (see hostEnvAllowlist), and secrets are
+// masked in the returned output, digest, and errors.
 func RunLintTestWithEnv(
 	ctx context.Context,
 	worktreePath, lintCmd, testCmd string,
@@ -206,6 +209,7 @@ func RunLintTestWithEnv(
 		defer cancel()
 	}
 
+	defer secretredact.Register(secretredact.EnvSecrets(envOverrides)...)()
 	outBuf := &limitedBuffer{maxBytes: maxLintTestOutputBytes}
 
 	for _, s := range steps {
@@ -222,9 +226,7 @@ func RunLintTestWithEnv(
 
 		cmd := shellCommand(runCtx, s.cmd)
 		cmd.Dir = worktreePath
-		if len(envOverrides) > 0 {
-			cmd.Env = mergeEnvOverrides(os.Environ(), envOverrides)
-		}
+		cmd.Env = verificationCommandEnv(envOverrides)
 		cmd.Stdout = outBuf
 		cmd.Stderr = outBuf
 		aoprocess.ConfigureTreeCancellation(cmd)
@@ -241,7 +243,7 @@ func RunLintTestWithEnv(
 					Killed:   true,
 				}, nil
 			}
-			return LintTestResult{}, fmt.Errorf("start %s command: %w", s.name, err)
+			return LintTestResult{}, fmt.Errorf("start %s command: %w", s.name, secretredact.Error(err))
 		}
 
 		if onStart != nil && cmd.Process != nil {
@@ -450,11 +452,13 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// limitedBuffer keeps the start of a command's output. It holds a little more
+// than maxBytes so that String can mask a secret cut by the limit, or split
+// between writes, as a whole.
 type limitedBuffer struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	maxBytes  int
-	truncated bool
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	maxBytes int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
@@ -464,26 +468,20 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	if b.maxBytes <= 0 {
 		return len(p), nil
 	}
-	if b.buf.Len() < b.maxBytes {
-		remaining := b.maxBytes - b.buf.Len()
-		if len(p) <= remaining {
-			b.buf.Write(p)
-		} else {
-			b.buf.Write(p[:remaining])
-			b.truncated = true
-		}
-	} else {
-		b.truncated = true
+	if remaining := b.maxBytes + secretredact.Lookahead - b.buf.Len(); remaining > 0 {
+		b.buf.Write(p[:min(len(p), remaining)])
 	}
 	return len(p), nil
 }
 
+// String returns the output with secrets masked, cut to maxBytes.
 func (b *limitedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.truncated {
-		return b.buf.String() + "\n... [truncated]"
+	out, truncated := secretredact.Prefix(b.buf.String(), b.maxBytes)
+	if truncated {
+		return out + "\n... [truncated]"
 	}
-	return b.buf.String()
+	return out
 }

@@ -102,6 +102,10 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 }
 
 func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (done bool, rev string, lintRes LintTestResult, outSnap store.HarnessReviewSnapshot, err error) {
+	// Verification commands get the project's own variables as well. They stay out of
+	// LeaseEnvVars, which is printed into agent prompts.
+	verifyEnv, releaseEnv, envErr := ProjectVerificationEnv(ctx, c.Store, domain.ProjectID(st.projectID), st.studioCtx.LeaseEnvVars)
+	defer releaseEnv()
 	for {
 		snap, sErr := c.Store.GetHarnessReviewSnapshot(ctx, st.sid)
 		if sErr != nil {
@@ -169,10 +173,12 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 			}
 			_ = c.Store.UpdateActiveHarnessPID(ctx, st.sid, st.runID, pid, startedAt)
 		}
-		if st.runLint != nil {
+		if envErr != nil {
+			runErr = envErr
+		} else if st.runLint != nil {
 			lintRes, runErr = st.runLint(ctx, st.worktreePath, st.lintCmd, st.testCmd, st.timeout, onLintPID)
 		} else {
-			lintRes, runErr = RunLintTestWithEnv(ctx, st.worktreePath, st.lintCmd, st.testCmd, st.studioCtx.LeaseEnvVars, st.timeout, onLintPID)
+			lintRes, runErr = RunLintTestWithEnv(ctx, st.worktreePath, st.lintCmd, st.testCmd, verifyEnv, st.timeout, onLintPID)
 		}
 		if runErr != nil {
 			_, _ = c.Store.CompleteHarnessRun(context.WithoutCancel(ctx), store.CompleteHarnessRunInput{
@@ -183,7 +189,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 		}
 
 		if lintRes.Passed && strings.TrimSpace(st.studioCtx.HoldoutVerificationDir) != "" && strings.TrimSpace(st.studioCtx.HoldoutVerificationCmd) != "" {
-			holdoutRes, hErr := RunHoldoutVerification(ctx, st.studioCtx.HoldoutVerificationDir, st.studioCtx.HoldoutVerificationCmd, st.studioCtx.ProjectRoot, st.worktreePath, rev, st.studioCtx.LeaseEnvVars, st.timeout)
+			holdoutRes, hErr := RunHoldoutVerification(ctx, st.studioCtx.HoldoutVerificationDir, st.studioCtx.HoldoutVerificationCmd, st.studioCtx.ProjectRoot, st.worktreePath, rev, verifyEnv, st.timeout)
 			if hErr != nil {
 				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), st.sid, st.runID, FormatStructuredBlocker(BlockerStepLint, hErr.Error(), "Move holdout verification outside project workspace and re-run", BlockerActorOwner), nil)
 				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), st.sid, st.runID)

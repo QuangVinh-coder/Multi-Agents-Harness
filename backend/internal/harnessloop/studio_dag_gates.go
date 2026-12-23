@@ -228,12 +228,17 @@ func (o *StudioDAGOrchestrator) RunPhase5BlackBoxRedTeam(
 
 	reVerifyFn := func(vCtx context.Context, newRev string) error {
 		if strings.TrimSpace(req.WorkspaceRoot) != "" && (strings.TrimSpace(req.LintCmd) != "" || strings.TrimSpace(req.TestCmd) != "" || req.RunLintFn != nil) {
+			verifyEnv, releaseEnv, envErr := ProjectVerificationEnv(vCtx, o.Store, req.ProjectID, nil)
+			defer releaseEnv()
+			if envErr != nil {
+				return envErr
+			}
 			var lintRes LintTestResult
 			var lErr error
 			if req.RunLintFn != nil {
-				lintRes, lErr = req.RunLintFn(vCtx, req.WorkspaceRoot, req.LintCmd, req.TestCmd, nil, 5*time.Minute)
+				lintRes, lErr = req.RunLintFn(vCtx, req.WorkspaceRoot, req.LintCmd, req.TestCmd, verifyEnv, 5*time.Minute)
 			} else {
-				lintRes, lErr = RunLintTest(vCtx, req.WorkspaceRoot, req.LintCmd, req.TestCmd, 5*time.Minute, nil)
+				lintRes, lErr = RunLintTestWithEnv(vCtx, req.WorkspaceRoot, req.LintCmd, req.TestCmd, verifyEnv, 5*time.Minute, nil)
 			}
 			if lErr != nil {
 				return lErr

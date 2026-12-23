@@ -13,6 +13,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
@@ -157,6 +158,11 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			envHarnessEvidenceDir + "=" + evidenceDir,
 			envHarnessRevision + "=" + strings.TrimSpace(req.Revision),
 		}
+		runEnv, releaseEnv, envErr := harnessloop.ProjectVerificationEnv(ctx, store, sess.ProjectID, isoEnv)
+		defer releaseEnv()
+		if envErr != nil {
+			return envErr
+		}
 		var cleanupDevVars func()
 		if proj, projFound, pErr := store.GetProject(ctx, string(sess.ProjectID)); pErr == nil && projFound && strings.TrimSpace(proj.Path) != "" {
 			cleanupDevVars = hydrateGitignoredDevVars(ctx, proj.Path, req.WorktreePath)
@@ -166,14 +172,15 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			realAppTimeout = 5 * time.Minute
 		}
 		startedAt := time.Now()
-		testRes, runErr := runFn(ctx, req.WorktreePath, "", realAppCmd, isoEnv, realAppTimeout, nil)
+		testRes, runErr := runFn(ctx, req.WorktreePath, "", realAppCmd, runEnv, realAppTimeout, nil)
 		elapsed := time.Since(startedAt)
 		if cleanupDevVars != nil {
 			cleanupDevVars()
 		}
 		if runErr != nil {
-			return fmt.Errorf("daemon real-app test execution failed: %w", runErr)
+			return fmt.Errorf("daemon real-app test execution failed: %w", secretredact.Error(runErr))
 		}
+		testRes.Output = secretredact.String(testRes.Output)
 
 		_, captureErr := captureHarnessRunnerEvidenceArtifacts(
 			ctx, store, sess.ProjectID, req.SessionID, effectiveRunID, req.QARoundID,
@@ -220,45 +227,30 @@ func hydrateGitignoredDevVars(ctx context.Context, projectRoot, worktreePath str
 		return nil
 	}
 	var created []string
-	_ = filepath.WalkDir(srcRoot, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
+	for _, p := range harnessloop.FindDevVarsFiles(srcRoot) {
 		rel, relErr := filepath.Rel(srcRoot, p)
-		if relErr != nil || rel == "." {
-			return nil
-		}
-		depth := strings.Count(filepath.ToSlash(rel), "/")
-		if d.IsDir() {
-			name := strings.ToLower(d.Name())
-			if depth >= 3 || name == ".git" || name == "node_modules" || name == "target" || name == "dist" || name == ".wrangler" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.EqualFold(d.Name(), ".dev.vars") {
-			return nil
+		if relErr != nil {
+			continue
 		}
 		dstPath := filepath.Join(dstRoot, rel)
 		if _, statErr := os.Stat(dstPath); statErr == nil {
-			return nil
+			continue
 		}
 		// Only hydrate if the destination path is gitignored in the worktree.
 		if exec.CommandContext(ctx, "git", "-C", dstRoot, "check-ignore", "-q", filepath.ToSlash(rel)).Run() != nil {
-			return nil
+			continue
 		}
 		if _, parentErr := os.Stat(filepath.Dir(dstPath)); parentErr != nil {
-			return nil
+			continue
 		}
 		data, readErr := os.ReadFile(p)
 		if readErr != nil {
-			return nil
+			continue
 		}
 		if writeErr := os.WriteFile(dstPath, data, 0o600); writeErr == nil {
 			created = append(created, dstPath)
 		}
-		return nil
-	})
+	}
 	if len(created) == 0 {
 		return nil
 	}

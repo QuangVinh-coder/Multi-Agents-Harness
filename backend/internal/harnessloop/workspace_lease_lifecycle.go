@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -54,14 +55,11 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 
 	autonomyMode := strings.ToUpper(strings.TrimSpace(req.AutonomyMode))
 	if autonomyMode == "" {
-		autonomyMode = pol.AutonomyMode
+		autonomyMode = strings.ToUpper(strings.TrimSpace(pol.AutonomyMode))
 	}
-	if autonomyMode == "" {
-		if wsMode == store.HarnessWorkspaceModeInPlaceBranchLease {
-			autonomyMode = store.HarnessAutonomyZeroTouchDevLease
-		} else {
-			autonomyMode = store.HarnessAutonomyManualGrants
-		}
+	if autonomyMode != store.HarnessAutonomyZeroTouchDevLease {
+		// Fail closed: only an explicit choice skips the Owner's manual grants.
+		autonomyMode = store.HarnessAutonomyManualGrants
 	}
 
 	protected := req.ProtectedBranches
@@ -216,6 +214,7 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 		AcquiredAt:      acquiredAt.UTC(),
 		ExpiresAt:       expiresAt.UTC(),
 		mgr:             m,
+		unmaskToken:     secretredact.Register(rawToken),
 	}
 
 	setupSucceeded := false
@@ -239,10 +238,6 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 		active.journalDir = journalDir
 		active.journalBackups = backups
 
-		signedAutonomy := autonomyMode
-		if signedAutonomy == "" || signedAutonomy == store.HarnessAutonomyManualGrants {
-			signedAutonomy = store.HarnessAutonomyZeroTouchDevLease
-		}
 		payload := HarnessLeasePayload{
 			Version:           HarnessLeaseSchemaVersion,
 			LeaseID:           leaseID,
@@ -253,7 +248,7 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 			WorkspaceRoot:     filepath.ToSlash(absRoot),
 			BranchName:        branchName,
 			ProtectedBranches: protected,
-			AutonomyMode:      signedAutonomy,
+			AutonomyMode:      autonomyMode,
 			TokenSHA256:       tokenSHA,
 			AcquiredAt:        active.AcquiredAt.UTC().Format(time.RFC3339),
 			ExpiresAt:         active.ExpiresAt.UTC().Format(time.RFC3339),
