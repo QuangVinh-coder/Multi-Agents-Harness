@@ -4,13 +4,14 @@ The code is from this repository (Go and TypeScript). The examples guide lines y
 
 | Topic | Write | Avoid |
 | --- | --- | --- |
-| Name that lives longer than about 10 lines | `var projectID string` | `var pid string` for a project id; in the same file `pid` is also a process id |
+| Full explicit names everywhere (zero abbreviations) | `func (runner *StudioDAGBatchRunner) Load(requestContext context.Context, projectID string)`, `taskStore`, `record`, `snapshots`, `readError`, `found`, `itemIndex`, `builder` | ANY abbreviation or single-letter name regardless of scope length: `r`, `c`, `o`, `t`, `st`, `rec`, `b`, `ctx`, `err`, `ok`, `tx`, `i`, `j`, `pid`, `sid`, `wt` |
+| Plain, straightforward control flow (no clever syntax) | Plain `if` / `else`, plain `for` loops, separate lines (`node, readError := loadNode(...)` then `if readError == nil && ...`), named variable `buttonLabel` instead of nested ternaries | Tagless `switch { case !match: ... }` with empty cases, packed Go `if node, err := ...; err == nil && ...`, nested ternaries (`a ? b : c ? d : e`), unnecessary `_` discards instead of explicit `if == nil` checks, or wrapper abstractions with only one caller |
 | Number with a meaning | `QAFailCount+1 < store.HarnessEscalationCap` | `QAFailCount+1 < 2`: nobody can tell what the 2 protects |
 | Equal numbers, different meaning | `HarnessEscalationCap = 2` (failed QA rounds) and `maxTransientHarnessRetries = 2` (retries after a transient error) stay two constants | one shared `maxAttempts = 2` |
 | Same block twice | when the task changes the block, first move it into one hook (example: the model query in `HarnessRoutingEntryRow.tsx`) | fixing one copy only, or merging copies the task does not touch |
 | Stored and wire names | rename the variable, keep `json:"projectId"`, the column, and the event name | renaming a JSON key, a database column, or an SSE event in passing |
 
-Go keeps its short names (`ctx`, `err`, `ok`, `i`, `tx`) and the one-line doc comment on every exported name (`revive: exported`). In contracts and reviews the topics in this table stay `ADVISORY`, unless the Owner asks for them or the code behaves wrongly. Comments have their own standard below.
+Go keeps the one-line doc comment on every exported name (`revive: exported`) and uses the compiler-required discard operator `_` strictly when a multi-return call forces ignoring an unused return value. Go does **NOT** exempt abbreviated names (`r`, `c`, `st`, `rec`, `ctx`, `err`, `ok`, `i`, `tx`): write full explicit names in all new or edited code, avoiding shadowed package or built-in names (for example `coordinator`, `requestContext`, `readError`, `found`, `index`, `transaction`). In contracts and reviews the topics in this table stay `ADVISORY`, unless the Owner asks for them or the code behaves wrongly. Comments have their own standard below.
 
 ## Comment standard
 
@@ -37,7 +38,7 @@ function handleHarnessEvent(event: Event, isNamedEvent: boolean) {
 
 ```go
 // CaptureStartupRuns snapshots active review runs before the HTTP API opens so startup reconcile only touches pre-boot runs.
-func (c *Coordinator) CaptureStartupRuns(ctx context.Context) ([]store.HarnessReviewState, error) {
+func (coordinator *Coordinator) CaptureStartupRuns(requestContext context.Context) ([]store.HarnessReviewState, error) {
 ```
 
 - **Never invent a reason.** Take it from the task, the contract, the code, or the Owner. If it is unknown, leave it out of the code and name it in the report.

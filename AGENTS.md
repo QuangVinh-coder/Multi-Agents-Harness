@@ -69,7 +69,7 @@ When showing or demoing frontend changes from an AO-managed session, `ao preview
 - [docs/cli/README.md](docs/cli/README.md): Thin Cobra CLI design over daemon HTTP.
 - [docs/development.md](docs/development.md), [docs/daemon-environment.md](docs/daemon-environment.md), [docs/stack.md](docs/stack.md): Local dev setup, environment variables, and stack details.
 - [DESIGN.md](DESIGN.md) & [ICONS.md](ICONS.md): UI design system and editorial icon rules (read before visual/UI changes).
-- [docs/coding-examples.md](docs/coding-examples.md): Concrete Write/Avoid examples for Go and TypeScript (names, business numbers, scoped dedup, stored/wire names) and the **Comment standard** for readers who have only the code. Read before writing, editing, or reviewing code; comment breaches listed there are fixed before PASS, the other topics are `ADVISORY` unless contract-required or causing a bug.
+- [docs/coding-examples.md](docs/coding-examples.md): Concrete Write/Avoid examples for Go and TypeScript (full explicit names with zero abbreviations, plain straightforward control flow, business numbers, scoped dedup, stored/wire names) and the **Comment standard** for readers who have only the code. Read before writing, editing, or reviewing code; comment breaches listed there are fixed before PASS, the other topics are `ADVISORY` unless contract-required or causing a bug.
 - [CLAUDE.md](CLAUDE.md): Compatibility pointer for Claude Code.
 
 Key code entry points:
