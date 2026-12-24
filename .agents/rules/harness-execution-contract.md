@@ -28,6 +28,7 @@ Canonical execution contract for Specialists and Engineers working on **Multi-Ag
 ## 4. Go / SQLite / Shell Standards & Mandatory 2-Layer Verification
 
 - **Shell & SQLite/API:** On Windows PowerShell 5.1, use `;` + `$LASTEXITCODE` only (forbid `&&`, `||`, `rm -rf`, `head -n`, `grep`); always set `GOTOOLCHAIN=auto` for Go. Never hold `writeMu`/SQLite tx across external I/O; verify `(session_id, run_id, qa_round_id, revision)` and write `change_log` inside the same short tx; never modify merged migrations (`shippedMigrations` + `npm run sqlc`); run `npm run api` after DTO/route changes.
+- **Comments for outside readers (`#R-COMMENT`):** Every code change, including `preset=quick`, follows the **Comment standard** in `docs/coding-examples.md` (Meaning, WHY, `WARNING:`; no invented reasons; understandable with only the code).
 - **Mandatory 2-Layer Verification (never substitute Layer 1 for Layer 2):** Every UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change MUST pass **BOTH**:
   1. **Layer 1 (Isolated):** `go build ./...`, `ao-spike.exe`, `go test -count=1`, `npx tsgo --noEmit`, `vitest`, `vite build` + Anti-Mock (`total > 0`, `0` skip/only) + 2-way Negative & Positive Regression Proof.
   2. **Layer 2 (`REAL_RUNTIME` UAT E2E — Surface-Locked, Zero Downgrade):**
