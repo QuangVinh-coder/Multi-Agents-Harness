@@ -278,7 +278,7 @@ func TestRollbackScopedNodeChanges_ProtectsMainMasterAndPreservesSiblingFiles(t 
 
 			require.NoError(t, os.WriteFile(target, []byte("modified-on-protected\n"), 0o644))
 
-			_, err := RollbackScopedNodeChanges(ctx, NodeRollbackRequest{
+			_, err := UndoNodeChanges(ctx, nil, NodeRollbackRequest{
 				WorkspaceRoot:     dir,
 				AllowedFilesScope: "Assets/Scripts/UI/**",
 			})
@@ -316,8 +316,10 @@ func TestRollbackScopedNodeChanges_ProtectsMainMasterAndPreservesSiblingFiles(t 
 		require.NoError(t, os.WriteFile(siblingSword, []byte("Sword-GLB-completed\n"), 0o644))
 		require.NoError(t, os.WriteFile(siblingSwordMeta, []byte("guid: sword\n"), 0o644))
 
-		preStuckSnap, err := captureWorktreeSnapshot(ctx, dir)
+		task, err := OpenTaskSnapshots(t.TempDir()).enterFolder(ctx, dir, nil, 0)
 		require.NoError(t, err)
+		defer task.leave()
+		require.NoError(t, task.begin(ctx, taskStart{batchID: "b", nodeID: "stuck", spec: folderSpec{Scope: []string{"Assets/Scripts/UI/**"}}}))
 
 		// Stuck Node B (07 - UI) modifies HUD.cs, deletes Inventory.cs, and creates untracked BrokenPopup.cs + .meta.
 		require.NoError(t, os.WriteFile(uiHUD, []byte("HUD-corrupted-by-stuck-node\n"), 0o644))
@@ -328,10 +330,10 @@ func TestRollbackScopedNodeChanges_ProtectsMainMasterAndPreservesSiblingFiles(t 
 		require.NoError(t, os.WriteFile(brokenPopup, []byte("syntax error {{{\n"), 0o644))
 		require.NoError(t, os.WriteFile(brokenPopupMeta, []byte("guid: broken-popup\n"), 0o644))
 
-		rolled, err := RollbackScopedNodeChanges(ctx, NodeRollbackRequest{
+		rolled, err := UndoNodeChanges(ctx, nil, NodeRollbackRequest{
 			WorkspaceRoot:       dir,
 			AllowedFilesScope:   "Assets/Scripts/UI/**",
-			BaseRevision:        preStuckSnap.TreeSHA,
+			task:                task,
 			ProtectedBranches:   []string{"main", "master"},
 			AutoPairSidecarExts: []string{".meta"},
 		})
@@ -341,7 +343,7 @@ func TestRollbackScopedNodeChanges_ProtectsMainMasterAndPreservesSiblingFiles(t 
 			"Assets/Scripts/UI/Inventory.cs",
 			"Assets/Scripts/UI/Popup/BrokenPopup.cs",
 			"Assets/Scripts/UI/Popup/BrokenPopup.cs.meta",
-		}, rolled)
+		}, rolled.touched())
 
 		// Stuck Node B's tracked edits/deletions are restored and untracked files removed:
 		hudBytes, err := os.ReadFile(uiHUD)

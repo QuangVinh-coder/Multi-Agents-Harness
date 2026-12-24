@@ -15,7 +15,8 @@ import (
 // QuickModeSessionStore is the optional SQLite store subset satisfied by *store.Store
 // used by Unified Quick Mode (preset="quick") to auto-synthesize Phase 3 nodes from Grant-approved sessions.
 type QuickModeSessionStore interface {
-	HandoffCheckpointStore
+	HandoffStore
+	GetHarnessGrant(ctx context.Context, sessionID domain.SessionID) (store.HarnessGrant, error)
 	GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 	ListApprovedHarnessGrantsForProject(ctx context.Context, projectID domain.ProjectID) ([]store.HarnessGrant, error)

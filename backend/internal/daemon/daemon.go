@@ -1644,10 +1644,14 @@ func Run(buildVersion string) (retErr error) {
 		ShellPreviewCapabilities: shellTermSvc,
 		HarnessGrants:            store,
 		OnHarnessGrantApproved: func(ctx context.Context, sid string) {
+			// An approval is a start by the Owner: the check commands run again, whatever failed before.
+			if err := store.ForgetHarnessCheckFailures(ctx, domain.SessionID(sid)); err != nil {
+				log.Warn("forget earlier check failures", "sessionId", sid, "err", err)
+			}
 			dispatchPendingGrantQA(ctx, store, sessionSvc, domain.SessionID(sid), harnessGrantBootID(cfg.AppRunID), runApprovedQA, log)
 		},
 		HarnessReviewStore:     store,
-		HarnessReview:          harnessCoord,
+		HarnessReview:          ownerReviewStarts{Coordinator: harnessCoord, store: store},
 		HarnessFullAuto:        fullAutoSvc,
 		HarnessStudio:          store,
 		HarnessStudioDAG:       studioDAGRunner,
@@ -1832,6 +1836,11 @@ func Run(buildVersion string) (retErr error) {
 				log.Warn("recover active full auto batches", "err", faRecErr)
 			}
 			recoverPendingGrantQAs(ctx, store, sessionSvc, harnessGrantBootID(cfg.AppRunID), runApprovedQA, log)
+			if snapshots, snapErr := harnessloop.TaskSnapshotsForStore(ctx, store); snapErr != nil {
+				log.Warn("find harness task snapshots", "err", snapErr)
+			} else {
+				snapshots.CleanUpWhenDue()
+			}
 			// A restore cut short by shutdown is not a startup measurement.
 			if ctx.Err() == nil {
 				emitStartupSteps(telemetrySink, daemonStartupReconciledEvent, restore, daemonReconcileTotal)

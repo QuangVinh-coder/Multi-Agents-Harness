@@ -87,8 +87,8 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 		}
 		p := planned{grant: g, wt: wt, wtKey: worktreeQueueKey(wt)}
 		if g.SessionID != intID && intID != "" && revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
-			if rev := nonSnapRevision(revSnap.State.CurrentRevision); rev != "" {
-				if curRev, dirty, cErr := ComputeWorktreeRevisionWithOptions(ctx, wt, ignoreGlobs); cErr == nil && !dirty && curRev == rev {
+			if rev := strings.TrimSpace(revSnap.State.CurrentRevision); rev != "" {
+				if curRev, _, cErr := ComputeWorktreeRevisionWithOptions(ctx, wt, ignoreGlobs); cErr == nil && curRev == rev {
 					p.alreadyReady = true
 					p.readyRev = rev
 				}
@@ -135,7 +135,7 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 		var deps []string
 		// When quarantine is enabled, failed predecessors are rolled back cleanly so independent
 		// siblings on the same worktree must NOT be cascade-blocked via DependsOnNodeIDs;
-		// executeQuickModePhase3 still serializes them strictly by worktree via seenWTInWave + wtLocks.
+		// the engine still runs them one after the other, because they share a folder.
 		if !quarantine {
 			if prev, ok := lastByWT[p.wtKey]; ok {
 				deps = []string{prev}
@@ -194,7 +194,7 @@ func (m *UnifiedFullAutoCompat) wrapMergeBranchesFn(
 		snap, err := m.Store.GetHarnessProductionDAGSnapshot(ctx, projectID, batchID)
 		if err == nil {
 			// Track ONLY the latest DONE node per worktree: on shared worktrees, earlier DONE nodes
-			// are legitimately advanced by their successor's verified handoff commit.
+			// are legitimately advanced by their successor's verified work.
 			latestByWT := make(map[string]store.HarnessProductionDAGNode)
 			wtPathByKey := make(map[string]string)
 			for _, n := range snap.Nodes {
@@ -216,8 +216,8 @@ func (m *UnifiedFullAutoCompat) wrapMergeBranchesFn(
 			for wtKey, n := range latestByWT {
 				wt := wtPathByKey[wtKey]
 				expectedRev := strings.TrimSpace(n.HandoffRevision)
-				curRev, dirty, rErr := ComputeWorktreeRevisionWithOptions(ctx, wt, ignoreGlobs)
-				if rErr != nil || dirty || curRev != expectedRev {
+				curRev, _, rErr := ComputeWorktreeRevisionWithOptions(ctx, wt, ignoreGlobs)
+				if rErr != nil || curRev != expectedRev {
 					reason := "worktree modified out-of-turn after QA_PASS before integration merge"
 					_, _ = m.Store.MarkStale(ctx, n.SessionID, curRev, reason)
 					_, _ = m.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{

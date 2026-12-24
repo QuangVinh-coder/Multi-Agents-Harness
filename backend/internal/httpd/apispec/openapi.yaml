@@ -10494,6 +10494,138 @@ paths:
         loopback only)
       tags:
       - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/restore:
+    post:
+      operationId: restoreProjectHarnessTask
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: nodeId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreHarnessTaskResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Put the rejected version of an undone task back; refuses and names
+        the files that changed after the undo (Owner loopback only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/undo:
+    post:
+      operationId: undoProjectHarnessTaskAgain
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: nodeId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UndoHarnessTaskResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Go on with the undo of a rejected task that a locked file had stopped
+        (Owner loopback only)
+      tags:
+      - harness
   /api/v1/projects/{projectId}/harness-runs/{batchId}/replay:
     post:
       operationId: replayProjectHarnessUnifiedRun
@@ -35357,6 +35489,26 @@ components:
       - path
       - version
       type: object
+    RestoreHarnessTaskResponse:
+      properties:
+        batchId:
+          type: string
+        filesPutBack:
+          items:
+            type: string
+          type: array
+        filesRemoved:
+          items:
+            type: string
+          type: array
+        nodeId:
+          type: string
+      required:
+      - batchId
+      - nodeId
+      - filesPutBack
+      - filesRemoved
+      type: object
     RestoreReviewResponse:
       properties:
         reviewerHandleId:
@@ -38947,6 +39099,41 @@ components:
           type: array
       required:
       - agents
+      type: object
+    UndoHarnessTaskResponse:
+      properties:
+        batchId:
+          type: string
+        commitsLeftBehind:
+          items:
+            type: string
+          type: array
+        filesLeft:
+          items:
+            type: string
+          type: array
+        filesNotPutBack:
+          items:
+            type: string
+          type: array
+        filesPutBack:
+          items:
+            type: string
+          type: array
+        filesRemoved:
+          items:
+            type: string
+          type: array
+        nodeId:
+          type: string
+      required:
+      - batchId
+      - nodeId
+      - filesRemoved
+      - filesPutBack
+      - filesNotPutBack
+      - filesLeft
+      - commitsLeftBehind
       type: object
     UnregisterPushDeviceResponse:
       properties:

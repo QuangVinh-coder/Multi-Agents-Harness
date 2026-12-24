@@ -109,9 +109,9 @@ func TestUnifiedQuickCompat_SharedWorktreeHandoff_ParallelWorktrees_AndAutoFix(t
 			case s1:
 				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("draft-v1\n"), 0o644)
 			case s2:
-				_, dirty, rErr := ComputeWorktreeRevision(ctx, req.WorktreePath)
+				left, rErr := os.ReadFile(filepath.Join(req.WorktreePath, "a.txt"))
 				require.NoError(t, rErr)
-				require.False(t, dirty, "shared worktree must be clean at s1 handoff commit")
+				require.Equal(t, "fixed-v2\n", string(left), "s2 must start from the accepted work of s1")
 				return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-ok\n"), 0o644)
 			case s3:
 				return os.WriteFile(filepath.Join(req.WorktreePath, "c.txt"), []byte("c-ok\n"), 0o644)
@@ -163,7 +163,7 @@ func TestUnifiedQuickCompat_SharedWorktreeHandoff_ParallelWorktrees_AndAutoFix(t
 
 	g2, err := s.GetHarnessGrant(ctx, s2)
 	require.NoError(t, err)
-	require.NotEqual(t, base1, g2.BaseRevision, "s2 base_revision must advance to s1 handoff commit")
+	require.NotEqual(t, base1, g2.BaseRevision, "s2 base_revision must advance to what s1 left in the folder")
 }
 
 func TestUnifiedQuickCompat_ReadOnlyGuard_DeadlineCutoff_AndResumeFromLint(t *testing.T) {
@@ -251,7 +251,7 @@ func TestUnifiedQuickCompat_ReadOnlyGuard_DeadlineCutoff_AndResumeFromLint(t *te
 func TestUnifiedQuickCompat_OutOfTurnEditBlocksIntegration_AndHandoffRaces(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("concurrent edit before commit-tree marks STALE and preserves user disk edits", func(t *testing.T) {
+	t.Run("edit between QA_PASS and handoff marks STALE and preserves user disk edits", func(t *testing.T) {
 		s := sqlitetest.MustOpen(t)
 		_, _ = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4"})
 		_, _ = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex"})
@@ -273,14 +273,9 @@ func TestUnifiedQuickCompat_OutOfTurnEditBlocksIntegration_AndHandoffRaces(t *te
 		require.NoError(t, err)
 		require.Equal(t, store.HarnessReviewStatusQAPass, resSnap.State.ReviewStatus)
 
-		_, hErr := VerifyAndCheckpointWorktreeHandoff(ctx, s, wt, sid, resSnap.State.CurrentRevision, DiffScopeOptions{}, false, &handoffTestHooks{
-			beforeCommitTree: func(_ context.Context, wp string) error {
-				if wErr := os.WriteFile(filepath.Join(wp, "a.txt"), []byte("user-concurrent-edit\n"), 0o644); wErr != nil {
-					return wErr
-				}
-				return os.WriteFile(filepath.Join(wp, "concurrent.txt"), []byte("keep-me\n"), 0o644)
-			},
-		})
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "a.txt"), []byte("user-concurrent-edit\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "concurrent.txt"), []byte("keep-me\n"), 0o644))
+		_, hErr := VerifyWorktreeHandoff(ctx, s, wt, sid, nil)
 		require.Error(t, hErr)
 		afterSnap, err := s.GetHarnessReviewSnapshot(ctx, sid)
 		require.NoError(t, err)
@@ -426,11 +421,12 @@ func TestUnifiedQuickCompat_UnboundedAutoApproveRejected_AndUnityIgnoreGlobs(t *
 	compat.Wait()
 
 	uSnap, _ := compat.GetLatest(ctx, pid)
-	committedOut, err := runGitCommand(ctx, wt, "show", "--name-only", "--pretty=format:", "HEAD")
+	require.Equal(t, 1, uSnap.Run.DoneCount, "snap=%+v items=%+v", uSnap.Run, uSnap.Items)
+	commits, err := runGitCommand(ctx, wt, "rev-list", "--count", "--all")
 	require.NoError(t, err)
-	require.Contains(t, string(committedOut), "Assets/Scripts/Player.cs", "snap=%+v items=%+v", uSnap.Run, uSnap.Items)
-	require.Contains(t, string(committedOut), "Assets/Scripts/Player.cs.meta")
-	require.NotContains(t, string(committedOut), "Library/")
+	require.Equal(t, "1\n", string(commits), "HEAD must not move: accepted files stay uncommitted")
+	require.FileExists(t, filepath.Join(wt, "Assets", "Scripts", "Player.cs"))
+	require.FileExists(t, filepath.Join(wt, "Assets", "Scripts", "Player.cs.meta"))
 }
 
 func TestUnifiedQuickCompat_ConcurrentWorktreeAtomicLockAndSubmitQARealAppGuard(t *testing.T) {

@@ -151,14 +151,16 @@ func buildHarnessScopedRollbackFn(store *sqlite.Store, log *slog.Logger) func(ct
 				req.AutoPairSidecarExts = pol.AutoPairSidecarExts
 			}
 		}
-		rolledBack, err := harnessloop.RollbackScopedNodeChanges(ctx, req)
-		if err == nil && log != nil && len(rolledBack) > 0 {
-			log.Info("harness scoped quarantine rollback completed",
+		undo, err := harnessloop.UndoNodeChanges(ctx, store, req)
+		if undo != nil && log != nil {
+			log.Info("harness undid a rejected task",
 				"projectId", req.ProjectID,
 				"batchId", req.BatchID,
 				"nodeId", req.NodeID,
 				"sessionId", req.SessionID,
-				"files", len(rolledBack),
+				"filesRemoved", len(undo.Removed),
+				"filesPutBack", len(undo.PutBack),
+				"filesUnfinished", len(undo.Unfinished),
 			)
 		}
 		return err

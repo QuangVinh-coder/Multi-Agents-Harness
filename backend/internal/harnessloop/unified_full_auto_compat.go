@@ -305,7 +305,7 @@ func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 			case store.FullAutoItemDone:
 				status = store.HarnessDAGNodeDone
 				if handoffRev != "" && wt != "" {
-					if curRev, dirty, rErr := ComputeWorktreeRevisionWithOptions(ctx, wt, diffOpts.IgnoreGlobs); rErr != nil || dirty || curRev != handoffRev {
+					if curRev, _, rErr := ComputeWorktreeRevisionWithOptions(ctx, wt, diffOpts.IgnoreGlobs); rErr != nil || curRev != handoffRev {
 						reason := "worktree modified after QA_PASS before recovery"
 						_, _ = m.Store.MarkStale(ctx, it.SessionID, curRev, reason)
 						status = store.HarnessDAGNodeBlocked
@@ -323,7 +323,7 @@ func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 				if revSnap, rErr := m.Store.GetHarnessReviewSnapshot(ctx, it.SessionID); rErr == nil &&
 					revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass &&
 					strings.HasPrefix(revSnap.State.CurrentRevision, "snap:") {
-					if cpRev, cpErr := VerifyAndCheckpointWorktreeHandoff(ctx, m.Store, wt, it.SessionID, revSnap.State.CurrentRevision, diffOpts, true, nil); cpErr == nil {
+					if cpRev, cpErr := VerifyWorktreeHandoff(ctx, m.Store, wt, it.SessionID, diffOpts.IgnoreGlobs); cpErr == nil {
 						status = store.HarnessDAGNodeDone
 						handoffRev = cpRev
 					} else {

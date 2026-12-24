@@ -32,6 +32,10 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	specCtx, err := BuildSpecialistExecutionContextWithPack(
 		ctx, o.Store, o.experienceEngine(), guildPack, node, &contract, req.RequestedMCPServers, req.ExperienceTopK,
 	)
+	if err != nil && req.quick {
+		// A chosen session needs its Grant only, not a guild the project knows.
+		specCtx, err = StudioSpecialistContext{ProjectID: node.ProjectID, BatchID: node.BatchID, Node: node, Guild: store.HarnessStudioGuild{GuildID: node.GuildID}}, nil
+	}
 	if err != nil {
 		return StudioNodeExecutionReport{NodeID: node.ID, GuildID: node.GuildID, Status: store.HarnessDAGNodeBlocked}, err
 	}
@@ -54,7 +58,9 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	}
 
 	wsRoot := strings.TrimSpace(req.WorkspaceRoot)
-	if req.ResolveNodeWorkspaceFn != nil {
+	if req.quick {
+		wsRoot = quickNodeWorktreePath(ctx, o.Store, specCtx.Node, req.WorkspaceRoot)
+	} else if req.ResolveNodeWorkspaceFn != nil {
 		resolvedWS, wsErr := req.ResolveNodeWorkspaceFn(ctx, specCtx.Node)
 		if wsErr != nil {
 			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, wsErr.Error()), wsErr
@@ -70,16 +76,44 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: specCtx.Node.ID,
 		SessionID: sessionID, RunID: runID, PhaseNo: specCtx.Node.PhaseNo,
 		StepKind: TraceStepNodeStart, Status: TraceStatusStarted, ActorRole: "EXECUTOR",
-		Payload: map[string]any{"guildId": specCtx.Guild.GuildID, "title": specCtx.Node.Title},
+		Payload: map[string]any{"guildId": specCtx.Guild.GuildID, "title": specCtx.Node.Title, "worktreePath": wsRoot},
 	})
+
+	waitTimeout := req.LeaseWaitTimeout
+	if waitTimeout <= 0 {
+		waitTimeout = 30 * time.Second
+		if req.quick {
+			waitTimeout = 5 * time.Minute
+		}
+	}
+	stopWait := time.Duration(0)
+	if req.quick {
+		stopWait = waitTimeout
+	}
+	snapshots, err := TaskSnapshotsForStore(ctx, o.Store)
+	if err != nil {
+		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, err.Error()), err
+	}
+	task, err := snapshots.enterFolder(ctx, wsRoot, req.ShouldStopFn, stopWait)
+	if err == nil {
+		if err = o.waitForReviews(ctx, task.folder, req.ShouldStopFn, waitTimeout); err != nil {
+			task.leave()
+		}
+	}
+	if errors.Is(err, ErrCutoffReached) {
+		return o.markNodePending(ctx, specCtx.Node.ID, report), err
+	}
+	if err != nil {
+		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, err.Error()), err
+	}
+	defer task.leave()
+	if req.ShouldStopFn != nil && req.ShouldStopFn() {
+		req.ShouldStopFn = stopAfterNextTurn(req.ShouldStopFn)
+	}
 
 	mutexKeys := specCtx.Node.RequiredMutexKeys
 	if len(mutexKeys) == 0 {
 		mutexKeys = specCtx.Guild.DefaultMutexKeys
-	}
-	waitTimeout := req.LeaseWaitTimeout
-	if waitTimeout <= 0 {
-		waitTimeout = 30 * time.Second
 	}
 	leaseSessionID := firstNonEmptySessionID(sessionID, domain.SessionID("dag-node-"+specCtx.Node.ID))
 	lease, err := o.leaseManager().Acquire(ctx, AcquireWorkspaceLeaseRequest{
@@ -93,11 +127,12 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	}
 	defer func() { _ = lease.Release(context.WithoutCancel(ctx)) }()
 
-	preSnap, err := captureWorktreeSnapshotWithOptions(ctx, wsRoot, policy.IgnoreGlobs)
+	baseTreeSHA, err := o.beginNodeTask(ctx, task, req, policy, activePack, specCtx.Node, sessionID)
 	if err != nil {
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, err.Error()), err
 	}
-	baseRev, baseTreeSHA := preSnap.Revision, preSnap.TreeSHA
+	defer task.end(context.WithoutCancel(ctx))
+	baseRev := task.rec.BaseRevision
 
 	var savedRealAppCmd string
 	if cmdReader, ok := o.Store.(interface {
@@ -125,7 +160,7 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 		return report, err
 	}
 
-	if sessionID != "" {
+	if sessionID != "" && !req.quick {
 		phaseNo := store.HarnessDAGPhaseNoSpecialistExec
 		activeMutexLabel := strings.Join(lease.ResourceKeys, ",")
 		contractID := contract.ID
@@ -141,7 +176,14 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 
 	// Path A: Delegate to Coordinator.TriggerReview when wired and no custom SpecialistExecFn override is set.
 	if o.Coordinator != nil && req.SpecialistExecFn == nil && sessionID != "" {
-		return o.executeSpecialistNodePathA(ctx, req, policy, activePack, contract, specCtx, sessionID, wsRoot, baseTreeSHA, lease, report)
+		return o.executeSpecialistNodePathA(ctx, req, policy, activePack, contract, specCtx, sessionID, wsRoot, baseTreeSHA, lease, task, report)
+	}
+	if prepare, pErr := quickIntegration(ctx, o.Store, req, specCtx.Node, task); pErr != nil {
+		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, pErr.Error()), pErr
+	} else if prepare != nil {
+		if mErr := prepare(ctx, InitialExecRequest{SessionID: sessionID, WorktreePath: wsRoot}); mErr != nil {
+			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, mErr.Error()), mErr
+		}
 	}
 
 	// Path B: Direct SpecialistExecFn -> Hinge 1 (Protected Paths) -> AllowedFiles -> Hinge 5 (Slice Limits) -> LINT_TEST -> Holdout -> AntimockGate -> GuildQA.
@@ -193,7 +235,7 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 
 	failOrQuarantine := func(reason string, cause error) (StudioNodeExecutionReport, error) {
 		if shouldQuarantineStuckNode(req, policy) && isQuarantinableNodeFailure(ctx, cause) {
-			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, baseTreeSHA, sessionID, lease, report, reason, cause)
+			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, sessionID, task, report, reason, cause)
 		}
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), cause
 	}
@@ -204,7 +246,7 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if req.ShouldStopFn != nil && req.ShouldStopFn() {
-			return report, ErrCutoffReached
+			return o.markNodePending(ctx, specCtx.Node.ID, report), ErrCutoffReached
 		}
 		report.Attempts = attempt
 		curRev, _, revErr := ComputeWorktreeRevisionWithOptions(ctx, wsRoot, policy.IgnoreGlobs)
@@ -245,9 +287,6 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 						}
 					}
 					return o.markNodeBlockedWithEvidence(ctx, specCtx.Node.ID, report, escReason), nil
-				}
-				if lease.HasJournalBackup() {
-					_ = lease.RestoreJournalBackup()
 				}
 				if recovered, _, diag := ctoRec.tryRecover(ctx, attempt, curRev, execErr.Error(), priorFindings); recovered {
 					maxAttempts++
@@ -432,6 +471,7 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	markNodeDonePathB:
 		report.GuildQAPassed, report.Status, report.HandoffRevision = true, store.HarnessDAGNodeDone, verifiedRev
 		emptyReason := ""
+		task.accept(ctx)
 		if _, err := o.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{
 			NodeID: specCtx.Node.ID, SessionID: sidPtr, Status: store.HarnessDAGNodeDone,
 			HandoffRevision: &verifiedRev, HandoffPayload: handoffData, BlockReason: &emptyReason,

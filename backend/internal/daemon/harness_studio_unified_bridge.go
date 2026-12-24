@@ -22,6 +22,7 @@ import (
 var (
 	_ controllers.HarnessStudioDAGRunner   = (*harnessStudioDAGService)(nil)
 	_ controllers.HarnessUnifiedRunService = (*harnessStudioDAGService)(nil)
+	_ controllers.HarnessTaskUndoService   = (*harnessStudioDAGService)(nil)
 )
 
 // StartUnifiedRun validates, wires daemon callbacks, and launches a V2 Unified DAG Engine run.
@@ -107,6 +108,22 @@ func (s *harnessStudioDAGService) ContinueUnifiedRun(ctx context.Context, projec
 		return harnessloop.UnifiedRunState{}, err
 	}
 	return s.defaults.batchRunner.ContinueBatchRunWithRequest(s.daemonCtx, cur.ProjectID, cur.BatchID, &override)
+}
+
+// RestoreTask puts the rejected version of an undone task back into its folder.
+func (s *harnessStudioDAGService) RestoreTask(ctx context.Context, projectID domain.ProjectID, batchID, nodeID string) (harnessloop.TaskRestoreReport, error) {
+	if s == nil || s.defaults.batchRunner == nil {
+		return harnessloop.TaskRestoreReport{}, errors.New("unified runner is unavailable")
+	}
+	return s.defaults.batchRunner.RestoreTask(ctx, projectID, batchID, nodeID)
+}
+
+// UndoTaskAgain goes on with an undo that a locked file had stopped.
+func (s *harnessStudioDAGService) UndoTaskAgain(ctx context.Context, projectID domain.ProjectID, batchID, nodeID string) (*harnessloop.TaskUndoReport, error) {
+	if s == nil || s.defaults.batchRunner == nil {
+		return nil, errors.New("unified runner is unavailable")
+	}
+	return s.defaults.batchRunner.UndoTaskAgain(ctx, projectID, batchID, nodeID)
 }
 
 // StopUnifiedRun requests a clean turn-boundary stop (STOPPING -> STOPPED).

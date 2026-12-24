@@ -91,6 +91,20 @@ func harnessV2Operations() []operation {
 				errs(http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
 		{
+			method: http.MethodPost, path: "/api/v1/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/restore", id: "restoreProjectHarnessTask", tag: "harness",
+			summary:    "Put the rejected version of an undone task back; refuses and names the files that changed after the undo (Owner loopback only)",
+			pathParams: []any{controllers.ProjectBatchNodePathParam{}},
+			resps: append([]respUnit{{http.StatusOK, controllers.RestoreHarnessTaskResponse{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/undo", id: "undoProjectHarnessTaskAgain", tag: "harness",
+			summary:    "Go on with the undo of a rejected task that a locked file had stopped (Owner loopback only)",
+			pathParams: []any{controllers.ProjectBatchNodePathParam{}},
+			resps: append([]respUnit{{http.StatusOK, controllers.UndoHarnessTaskResponse{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
 			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-review/report-blocked", id: "reportSessionHarnessBlocked", tag: "harness",
 			summary:    "Submit a Hinge 4 structured escape-hatch blocker report with on-disk evidence (zero fail-counter penalty)",
 			pathParams: sid,

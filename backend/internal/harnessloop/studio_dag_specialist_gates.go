@@ -2,6 +2,7 @@ package harnessloop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -22,13 +23,18 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 	wsRoot string,
 	baseTreeSHA string,
 	lease *ActiveWorkspaceLease,
+	task *folderTask,
 	report StudioNodeExecutionReport,
 ) (StudioNodeExecutionReport, error) {
+	prepareIntegration, intErr := quickIntegration(ctx, o.Store, req, specCtx.Node, task)
+	if intErr != nil {
+		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, intErr.Error()), nil
+	}
 	packID := req.PackID
 	if packID == "" && activePack != nil {
 		packID = activePack.ID
 	}
-	snap, trigErr := o.Coordinator.TriggerReview(ctx, TriggerReviewInput{
+	trigger := TriggerReviewInput{
 		SessionID: sessionID, BatchID: req.BatchID, PackID: packID, WorktreePath: wsRoot,
 		RequireInitialExec: true, BaseTreeSHA: baseTreeSHA, StudioInjectedPrompt: specCtx.InjectedPrompt,
 		GuildID: specCtx.Guild.GuildID, DAGNodeID: specCtx.Node.ID, QualityContractID: contract.ID,
@@ -49,7 +55,17 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 		ExcludedProvidersOrModels: req.ExcludedProvidersOrModels, ShouldStopFn: req.ShouldStopFn,
 		InitialExecFn: req.InitialExecFn, AutoFixFn: req.AutoFixFn, AutoFixFreshSessionFn: req.AutoFixFreshSessionFn,
 		AutoQAFn: req.AutoQAFn, AutoCTOFn: req.AutoCTOFn, CheckInteractiveFn: req.CheckInteractiveFn,
-	})
+		PrepareIntegrationFn: prepareIntegration,
+	}
+	if req.quick {
+		// The gates are the same ones. A chosen session brings its own prompt and Grant, and shows no more evidence than they ask for.
+		trigger.StudioInjectedPrompt, trigger.ExperiencePromptBlock, trigger.AllowedMCPServers = "", "", nil
+		trigger.AcceptanceCriteria, trigger.RequiredEvidenceKinds = nil, nil
+	}
+	snap, trigErr := o.Coordinator.TriggerReview(ctx, trigger)
+	if errors.Is(trigErr, ErrCutoffReached) {
+		return o.markNodePending(ctx, specCtx.Node.ID, report), trigErr
+	}
 	if trigErr != nil {
 		if shouldQuarantineStuckNode(req, policy) && isQuarantinableNodeFailure(ctx, trigErr) {
 			latestSnap, _ := o.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sessionID)
@@ -57,7 +73,7 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 				latestSnap = snap
 			}
 			reason := buildQuarantineBlockReason(latestSnap, trigErr, latestSnap.State.ReviewStatus)
-			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, baseTreeSHA, sessionID, lease, report, reason, trigErr)
+			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, sessionID, task, report, reason, trigErr)
 		}
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, trigErr.Error()), trigErr
 	}
@@ -75,12 +91,20 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), fmt.Errorf("%w: %s", ErrProtectedVerificationTampered, reason)
 		}
 		if shouldQuarantineStuckNode(req, policy) && isQuarantinableNodeFailure(ctx, failErr) {
-			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, baseTreeSHA, sessionID, lease, report, reason, failErr)
+			return o.quarantineOrBlockNode(ctx, req, policy, specCtx.Node, specCtx.Guild.GuildID, wsRoot, sessionID, task, report, reason, failErr)
 		}
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), failErr
 	}
-	report.Status, report.AntimockPassed, report.GuildQAPassed = store.HarnessDAGNodeDone, true, true
 	report.HandoffRevision = snap.State.CurrentRevision
+	if checker, ok := o.Store.(HandoffStore); ok {
+		checked, hErr := VerifyWorktreeHandoff(ctx, checker, wsRoot, sessionID, policy.IgnoreGlobs)
+		if hErr != nil {
+			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, hErr.Error()), hErr
+		}
+		report.HandoffRevision = checked
+	}
+	task.accept(ctx)
+	report.Status, report.AntimockPassed, report.GuildQAPassed = store.HarnessDAGNodeDone, true, true
 	report.ResolvedDefects = ExtractResolvedDefectsFromSnapshot(sessionID, specCtx.Guild.GuildID, snap)
 	handoff, emptyReason := report.HandoffRevision, ""
 	_, _ = o.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{

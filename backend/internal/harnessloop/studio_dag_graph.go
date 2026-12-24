@@ -421,6 +421,7 @@ func isQuarantinableNodeFailure(ctx context.Context, err error) bool {
 	if errors.Is(err, context.Canceled) ||
 		errors.Is(err, ErrCutoffReached) ||
 		errors.Is(err, ErrProtectedVerificationTampered) ||
+		errors.Is(err, store.ErrHarnessRunBusy) || // another review is at work: no verdict on this task
 		errors.Is(err, store.ErrHarnessProtectedBranchLease) {
 		return false
 	}
@@ -432,9 +433,9 @@ func (o *StudioDAGOrchestrator) quarantineOrBlockNode(
 	req StudioDAGRunRequest,
 	policy store.HarnessProjectPolicy,
 	node store.HarnessProductionDAGNode,
-	guildID, wsRoot, baseTreeSHA string,
+	guildID, wsRoot string,
 	sessionID domain.SessionID,
-	lease *ActiveWorkspaceLease,
+	task *folderTask,
 	rep StudioNodeExecutionReport,
 	reason string,
 	fallbackCause error,
@@ -447,53 +448,64 @@ func (o *StudioDAGOrchestrator) quarantineOrBlockNode(
 	if cleanReason == "" {
 		cleanReason = "stuck node quarantined after exhausting automated recovery"
 	}
-	if lease != nil && lease.HasJournalBackup() {
-		_ = lease.RestoreJournalBackup()
-	}
 	rollbackReq := NodeRollbackRequest{
 		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: node.ID, SessionID: sessionID,
 		GuildID: guildID, WorkspaceRoot: wsRoot, AllowedFilesScope: node.AllowedFilesScope,
-		BaseRevision: baseTreeSHA, ProtectedBranches: policy.ProtectedBranches,
-		IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts, Reason: cleanReason,
+		BaseRevision: task.rec.BaseTreeSHA, ProtectedBranches: policy.ProtectedBranches,
+		IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts, Reason: cleanReason, task: task,
 	}
+	var rbErr error
 	if req.RollbackNodeChangesFn != nil {
-		if rbErr := req.RollbackNodeChangesFn(cleanCtx, rollbackReq); rbErr != nil {
-			failMsg := fmt.Sprintf("scoped rollback failed during quarantine (%v): %s", rbErr, cleanReason)
-			return o.markNodeBlocked(cleanCtx, node.ID, rep, failMsg), errors.Join(rbErr, fallbackCause)
-		}
+		rbErr = req.RollbackNodeChangesFn(cleanCtx, rollbackReq)
 	} else {
-		rolledBack, rbErr := RollbackScopedNodeChanges(cleanCtx, rollbackReq)
-		if rbErr != nil {
-			failMsg := fmt.Sprintf("scoped rollback failed during quarantine (%v): %s", rbErr, cleanReason)
-			return o.markNodeBlocked(cleanCtx, node.ID, rep, failMsg), errors.Join(rbErr, fallbackCause)
+		_, rbErr = UndoNodeChanges(cleanCtx, o.Store, rollbackReq)
+	}
+	undo := task.rec.Undo
+	if undo != nil {
+		rep.RolledBackFiles = undo.touched()
+	}
+	if rbErr != nil {
+		if undo != nil {
+			o.traceUndo(cleanCtx, req, node, task.rec, cleanReason, TraceStatusBlocked)
 		}
-		rep.RolledBackFiles = rolledBack
+		failMsg := fmt.Sprintf("the rejected task could not be undone (%v): %s", rbErr, cleanReason)
+		return o.markNodeBlocked(cleanCtx, node.ID, rep, failMsg), errors.Join(rbErr, fallbackCause)
 	}
-	if sessionID != "" {
-		if revSt, ok := o.Store.(ReviewStore); ok {
-			markSessionReviewQuarantined(cleanCtx, revSt, sessionID, wsRoot, guildID, cleanReason, policy.IgnoreGlobs)
-		}
-	}
-	var sidPtr *domain.SessionID
-	if sessionID != "" {
-		sidPtr = &sessionID
-	}
-	emptyHandoff := ""
-	if _, uErr := o.Store.UpdateHarnessProductionDAGNodeState(cleanCtx, store.UpdateHarnessProductionDAGNodeStateInput{
-		NodeID: node.ID, SessionID: sidPtr, Status: StudioDAGNodeStatusQuarantined,
-		HandoffRevision: &emptyHandoff, BlockReason: &cleanReason,
-	}); uErr != nil {
+	cleanReason += undo.note()
+	if uErr := o.markNodeUndone(cleanCtx, node.ID, sessionID, guildID, wsRoot, cleanReason, policy.IgnoreGlobs); uErr != nil {
 		return o.markNodeBlocked(cleanCtx, node.ID, rep, cleanReason), uErr
 	}
 	recordBatchTrace(cleanCtx, o.Store, store.AppendHarnessBatchTraceInput{
 		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: node.ID, SessionID: sessionID,
 		PhaseNo: node.PhaseNo, StepKind: TraceStepNodeQuarantined, Status: TraceStatusQuarantined,
-		ActorRole: "HARNESS_RUNNER", Payload: map[string]any{"reason": cleanReason, "rolledBackFiles": rep.RolledBackFiles},
+		ActorRole: "HARNESS_RUNNER", Payload: undoTracePayload(cleanReason, undo),
 	})
 	rep.Status = StudioDAGNodeStatusQuarantined
 	rep.BlockReason = cleanReason
 	rep.HandoffRevision = ""
 	return rep, nil
+}
+
+// markNodeUndone settles a node whose changes are out of its folder. The next start gives the task to the worker again.
+func (o *StudioDAGOrchestrator) markNodeUndone(ctx context.Context, nodeID string, sessionID domain.SessionID, guildID, wsRoot, reason string, ignoreGlobs []string) error {
+	var sidPtr *domain.SessionID
+	if sessionID != "" {
+		sidPtr = &sessionID
+		if revSt, ok := o.Store.(ReviewStore); ok {
+			markSessionReviewQuarantined(ctx, revSt, sessionID, wsRoot, guildID, reason, ignoreGlobs)
+		}
+		if review, ok := o.Store.(taskReviewStore); ok {
+			if err := review.SetHarnessWorkerTurnDone(ctx, sessionID, false); err != nil {
+				return err
+			}
+		}
+	}
+	emptyHandoff := ""
+	_, err := o.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{
+		NodeID: nodeID, SessionID: sidPtr, Status: StudioDAGNodeStatusQuarantined,
+		HandoffRevision: &emptyHandoff, BlockReason: &reason,
+	})
+	return err
 }
 
 func (o *StudioDAGOrchestrator) markPhaseNodesBlocked(ctx context.Context, nodes []store.HarnessProductionDAGNode, reason string) {

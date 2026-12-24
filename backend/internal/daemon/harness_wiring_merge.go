@@ -108,6 +108,14 @@ func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger, resoluti
 			return nil
 		}
 
+		policy := resolveProjectStudioPolicy(ctx, store, projectID)
+		acceptedByFolder := map[string][]string{}
+		for _, it := range snap.Items {
+			if !it.IsIntegration && it.Status == sqlitestore.FullAutoItemDone {
+				folder := filepath.Clean(strings.TrimSpace(it.WorktreePath))
+				acceptedByFolder[folder] = append(acceptedByFolder[folder], strings.TrimSpace(it.HandoffRevision))
+			}
+		}
 		seenCommits := map[string]struct{}{}
 		mergedAny := false
 		attemptsRemaining := 2
@@ -132,6 +140,19 @@ func buildHarnessMergeBranchesFn(store *sqlite.Store, log *slog.Logger, resoluti
 					_ = rollbackToPreMergeHEAD()
 				}
 				return fmt.Errorf("handoff revision is empty for completed item %s (%s)", it.SessionID, wt)
+			}
+			if strings.HasPrefix(commitSHA, "snap:") {
+				object, oErr := harnessloop.HandoffCommitObject(ctx, wt, commitSHA, acceptedByFolder[wt], policy)
+				if oErr != nil {
+					if mergedAny {
+						_ = rollbackToPreMergeHEAD()
+					}
+					return fmt.Errorf("accepted work of item %s (%s) cannot be merged: %w", it.SessionID, wt, oErr)
+				}
+				if object == "" {
+					continue
+				}
+				commitSHA = object
 			}
 			catCmd := exec.CommandContext(ctx, "git", "-C", wt, "cat-file", "-e", commitSHA+"^{commit}")
 			if out, cErr := catCmd.CombinedOutput(); cErr != nil {

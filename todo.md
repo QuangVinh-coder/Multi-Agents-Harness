@@ -28,8 +28,8 @@
 
 1. **Contract first.** Before any code, one page `CONTRACT.md` lists what must be true and the known limits. The Worker builds against it, the Verifier judges against it, and nothing outside it can fail the package.
 2. **One Worker, then one independent Verifier**, both with a fresh context. Always Opus 5.6 at effort `high`; `xhigh` only for the security core or where data can be lost; `max` only after asking the Owner. Never Sonnet or Haiku.
-3. **The Verifier needs 15–25 minutes:** the key cases plus the real run (Layer 2). No mass-generated cases and no mass mutation. Edge cases outside the core and best-effort parts are `ADVISORY`, never `FAIL`.
-4. **At most one repair turn and one re-check.** If it still fails, stop and report; a second design needs the Owner.
+3. **The Verifier is limited by scope, never by the clock** (Owner, 2026-12-24): it reads whole files and carries out every check listed in its prompt, the real run (Layer 2) included. Forbidden are only mass fuzzing, mass mutation, and a search for edge cases outside the contract. Edge cases outside the core and best-effort parts are `ADVISORY`, never `FAIL`.
+4. **At most one repair turn and one re-check.** If it still fails, stop and report; a second design needs the Owner. This is the Orchestrator's own fuse: it is never mentioned to a Verifier. A design problem is reported openly; loosening a test to get green is forbidden.
 5. **Both proofs, always:** the injected violation turns RED and the valid baseline stays GREEN. Worker and Verifier both operate the real thing; a report without evidence of a real run counts as not done.
 6. **Stop and report** on anything unexpected. Ask before every commit and before touching the real `GameProject3D`. No new audits: from now on, real use decides which defects matter.
 
@@ -66,11 +66,13 @@
 
 > **Result for the Owner:** one small code or server job in `GameProject3D` is built, really run, and proven while the Owner watches. Work the items from top to bottom.
 
-- [x] **S1.1 The lease token never reaches an AI** (`2A.2` slice 2; verified 2026-12-24, awaiting the Owner's commit; promises and limits in [findings.md](findings.md) section 8):
+- [x] **S1.1 The lease token never reaches an AI** (`2A.2` slice 2; verified 2026-12-24, committed `2acc784`; promises and limits in [findings.md](findings.md) section 8):
   - **Now:** the raw `HARNESS_LEASE_TOKEN` stands in worker prompts (`command_resolver.go:L598`) and is handed to check commands; MCP servers inherit nearly the whole environment of the computer.
   - **Do:** the `ao-mcp` proxy adds the token to Unity/Blender calls itself; it refuses a call from a turn whose lease has ended or that began before the daemon restarted; MCP servers start with a clean environment; servers that need no token notice nothing. No lease numbers and no second call log: every lease already has a fresh random token, and the app already stores each tool call.
   - **Proof:** the token appears nowhere in a worker's prompt, history, or environment while its Unity call succeeds; a call after the lease ended or after a restart is refused.
 - [ ] **S1.2 One way to run tasks, one way to undo them** (`[H1]`, `[A2]`, core of `2A.4`):
+  - [x] **Part 1, engine, undo, and restore through the API** (verified 2026-12-24, awaiting the Owner's commit; promises and limits in [findings.md](findings.md) section 9).
+  - [ ] **Part 2, on the board:** a Restore button and the list of files an undo removed, put back, or could not put back. With it two gaps found in part 1: a review started on the board after an undo checks the untouched folder without calling the worker first; and a worker who gets a task again is not told that its files were taken back.
   - **Now:** `Quick` has its own engine that deletes older uncommitted files, commits by itself, and reuses an old failure. The `Standard` undo keeps older work in ordinary cases, but when a task edits or deletes `.gitignore` it deletes files that Git used to ignore, for example a `.blend` source (trial 1: 5 of 11 cases).
   - **Do:** `Quick` becomes the `Standard` engine with fewer phases, and its own path is removed. Before each task the daemon lists the **names** of all files, ignored ones included (except the build folders the Pack names, such as `Library`, where no task may write), and stores the raw bytes of everything the task may write (with a size limit, never secret files). Undo runs from the newest task to the oldest, deletes only what that list proves was absent before, keeps the rejected version for one-click restore, and lists every removed file. It never commits and never moves `HEAD`. A file known only by name (`.env`, a database) is reported when it changed, not copied. A corrected check command always leads to a new check.
   - **Proof:** the 16 ways to break it from trial 1, with and without line-ending conversion: `0` older files lost or changed, the task's own changes are gone and can be restored.

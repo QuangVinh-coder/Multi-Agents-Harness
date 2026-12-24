@@ -242,6 +242,10 @@ type StudioDAGRunRequest struct {
 	CheckInteractiveFn func(ctx context.Context) (needsInput bool, detail string)
 
 	onPhaseProgress func(currentPhase, completedPhase int, snap store.HarnessProductionDAGSnapshot)
+
+	// quick marks the Quick preset: chosen sessions with their Grants, no QualityContract, and an optional last node that merges.
+	quick           bool
+	mergeBranchesFn func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
 }
 
 // StudioDAGRunResult summarizes the end-to-end 6-Phase Studio Production DAG execution.

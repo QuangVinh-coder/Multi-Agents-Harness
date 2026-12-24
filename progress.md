@@ -56,15 +56,23 @@
 - **Layer 2 (real `ao-spike.exe`, isolated `AO_DATA_DIR`, `POL-02`):** the same two live cases on both builds: the old build leaves 79 places readable in files, HTTP answers, and database, the new one `0`; accented text stays readable; PNG, ZIP, and EXE files stay byte-identical. On 16,242 real files old and new results are identical.
 - **Frozen:** accepted limits are listed in [findings.md](findings.md) section 7.
 
-### Package `2A.2`, slice 2 = `S1.1` `[2-LAYER VERIFIED — PENDING OWNER COMMIT]` (`2026-12-24`)
+### Package `2A.2`, slice 2 = `S1.1` `[2-LAYER VERIFIED — COMMITTED 2acc784]` (`2026-12-24`)
 
-- **Delivered on `Vinh_dev` (uncommitted):** the raw lease token is gone from prompts, tool lists, tool output, and verification commands; the `ao mcp` relay asks the daemon at every call and adds the token itself; calls of an ended, stopped, or pre-restart task are refused; tool servers start with a clean environment. No migration, no frontend change.
+- **Delivered on `Vinh_dev`:** the raw lease token is gone from prompts, tool lists, tool output, and verification commands; the `ao mcp` relay asks the daemon at every call and adds the token itself; calls of an ended, stopped, or pre-restart task are refused; tool servers start with a clean environment. No migration, no frontend change.
 - **Process:** one Worker, one Verifier. First verdict `FAIL` on one point (Stop of one run ended the live lease of another run of the same session), one repair turn, re-check `PASS`.
 - **Layer 1:** `go build ./...` and `go vet` clean; `harnessloop`, `mcpserver`, `secretredact` green; `daemon`, `httpd/controllers`, `service/connectors`, `storage/sqlite`, `session_manager` show only tests that were already red at `53b2e0b` ([findings.md](findings.md) sections 7 and 8). `httpd`, `storage/sqlite`, and `session_manager` ran before the repair, which did not touch them.
 - **Layer 2 (real `ao-spike.exe`, isolated `AO_DATA_DIR`, `POL-02`):** real Codex, Claude, and Antigravity turns wrote through a stand-in token tool; a search of every database cell and file finds `0` tokens in the new build and finds them in the old one; the next call after Stop was refused and never reached the server; same after a killed daemon; a real Blender 5.2.6 write was accepted under the lease and refused after it; the game's C# verifier accepted the lease file; the four suite connectors list the same tools. Extra time per token tool call: about 2 ms.
 - **Not run:** a live call into Unity, `-race` (no C compiler), the desktop app (no frontend change).
 
+### `S1.2` part 1, one engine and one undo `[2-LAYER VERIFIED — PENDING OWNER COMMIT]` (`2026-12-24`)
+
+- **Delivered on `Vinh_dev` (uncommitted):** `Quick` runs on the `Standard` engine; one snapshot and one undo for every preset; Restore through the API; a corrected check command always leads to a new check. No migration, no new dependency; in `frontend/` only the generated `schema.ts`.
+- **Process:** contract approved by the Owner, one Worker (`xhigh`, risk of data loss), one Verifier (`high`): `PASS` at the first verdict, no repair turn, three advisories ([findings.md](findings.md) section 9).
+- **Layer 1:** `go build ./...`, `go vet` clean; `harnessloop` 159/159; the 16 cases of trial 1 with line-ending conversion on and off, in `Quick` and `Standard`: 64 of 64 red on the old code, 64 of 64 green now, Restore included. `daemon`, `httpd`, `storage/sqlite` show only tests that were already red ([findings.md](findings.md) sections 7 and 8). Tests that existed before changed only in the ranges the Owner approved.
+- **Layer 2 (real `ao-spike.exe`, isolated `AO_DATA_DIR`, `POL-02`, real Codex, Claude, and Antigravity turns):** a rejected `Quick` task: 16 of 16 older files byte-identical and the rejected version restored byte for byte, while the old build lost 5 older files and damaged 2; two accepted tasks in one folder without a commit; wrong check command corrected, with and without Restore; daemon killed between undo and Restore; tokens and an AI session refused with `403`.
+- **Speed on a copy of the game (5.5 GB):** first snapshot 15.8 s cold (one measurement), 2.3–4.2 s warm; later ones 1.2–1.9 s; undo 1.7 s.
+
 ### Roadmap v4 (`2026-12-23`)
 
 - [todo.md](todo.md) rewritten with the Owner's approval (amendment 11); the old text is kept in [docs/archive/todo-v3-2026-12-23.md](docs/archive/todo-v3-2026-12-23.md). Four small trials on copies settled the open points; results are in the table at its end.
-- **Next priority:** S1.2, one way to run tasks and one way to undo them, starting with its contract.
+- **Next priority:** S1.2 part 2 (Restore button and file list on the board, plus the two open points of part 1), starting with its contract.

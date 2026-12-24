@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/google/uuid"
@@ -58,7 +55,7 @@ type FreshSessionFixRequest struct {
 	Attempt                   int
 }
 
-// NodeRollbackRequest configures a scoped Git rollback for a stuck DAG node or Full Auto task.
+// NodeRollbackRequest names the rejected DAG node whose folder goes back to the task's start.
 type NodeRollbackRequest struct {
 	ProjectID           domain.ProjectID
 	BatchID             string
@@ -72,6 +69,9 @@ type NodeRollbackRequest struct {
 	IgnoreGlobs         []string
 	AutoPairSidecarExts []string
 	Reason              string
+
+	// task is set while the engine itself holds the folder; its record carries the undo report back.
+	task *folderTask
 }
 
 // SelectNextFallbackExecutor picks the first candidate (provider, model) pair that:
@@ -234,172 +234,6 @@ func appendUniqueRoleEndpoint(dst []store.HarnessRoleEndpoint, ep store.HarnessR
 		}
 	}
 	return append(dst, norm)
-}
-
-func isUnboundedRollbackScope(patterns []string) bool {
-	if len(patterns) == 0 {
-		return true
-	}
-	for _, raw := range patterns {
-		pat := normalizeRepoPath(raw)
-		switch pat {
-		case "*", "**", ".", "./", "/":
-			return true
-		}
-	}
-	return false
-}
-
-// RollbackScopedNodeChanges safely reverts tracked modifications and deletes newly created
-// untracked files strictly matching req.AllowedFilesScope (plus configured companion sidecars
-// such as ".meta") on a verified non-protected Git branch, leaving all sibling nodes' files untouched.
-func RollbackScopedNodeChanges(ctx context.Context, req NodeRollbackRequest) ([]string, error) {
-	wsRoot := strings.TrimSpace(req.WorkspaceRoot)
-	if wsRoot == "" {
-		return nil, ErrWorktreeMissing
-	}
-	absRoot, err := filepath.Abs(wsRoot)
-	if err != nil {
-		return nil, fmt.Errorf("resolve workspace root %q: %w", wsRoot, err)
-	}
-	absRoot = filepath.Clean(absRoot)
-
-	branchName, err := ResolveCurrentGitBranch(ctx, absRoot)
-	if err != nil {
-		return nil, fmt.Errorf("scoped rollback requires named git branch: %w", err)
-	}
-	if IsProtectedBranch(branchName, req.ProtectedBranches) {
-		return nil, fmt.Errorf("%w: scoped rollback refused on protected branch %q", store.ErrHarnessProtectedBranchLease, branchName)
-	}
-
-	scope := strings.TrimSpace(req.AllowedFilesScope)
-	if scope == "" || IsReadOnlyAuditScope(scope) {
-		return nil, nil
-	}
-	allowedPatterns := ParseAllowedFiles(scope)
-	if isUnboundedRollbackScope(allowedPatterns) {
-		return nil, fmt.Errorf("%w: scoped rollback refused on unbounded scope %q", store.ErrHarnessGrantScopeUnbounded, scope)
-	}
-
-	diffOpts := DiffScopeOptions{
-		IgnoreGlobs:         req.IgnoreGlobs,
-		AutoPairSidecarExts: req.AutoPairSidecarExts,
-	}
-	sidecarExts := diffOpts.effectiveSidecarExts()
-
-	restoreSource := strings.TrimSpace(req.BaseRevision)
-	if restoreSource == "" || strings.HasPrefix(restoreSource, "snap:") || !gitTreeIshExists(ctx, absRoot, restoreSource) {
-		restoreSource = "HEAD"
-	}
-
-	changedSet := make(map[string]struct{})
-	changedVsBase, err := ListWorktreeChangedFilesWithOptions(ctx, absRoot, restoreSource, req.IgnoreGlobs)
-	if err != nil {
-		return nil, fmt.Errorf("list changed files for scoped rollback (%s): %w", restoreSource, err)
-	}
-	for _, f := range changedVsBase {
-		changedSet[f] = struct{}{}
-	}
-	if restoreSource != "HEAD" {
-		if changedVsHead, hErr := ListWorktreeChangedFilesWithOptions(ctx, absRoot, "HEAD", req.IgnoreGlobs); hErr == nil {
-			for _, f := range changedVsHead {
-				changedSet[f] = struct{}{}
-			}
-		}
-	}
-
-	var targetFiles []string
-	for f := range changedSet {
-		norm := normalizeRepoPath(f)
-		if norm == "" || norm == "." || MatchesAnyIgnoreGlob(norm, req.IgnoreGlobs) {
-			continue
-		}
-		if matchesAnyAllowedPatternWithSidecars(norm, allowedPatterns, sidecarExts) {
-			targetFiles = append(targetFiles, norm)
-		}
-	}
-	if len(targetFiles) == 0 {
-		return nil, nil
-	}
-	sort.Strings(targetFiles)
-
-	var rolledBack []string
-	for _, relPath := range targetFiles {
-		diskPath, safe := resolveSafeScopedDiskPath(absRoot, relPath)
-		if !safe {
-			continue
-		}
-
-		inBase := gitObjectExists(ctx, absRoot, restoreSource+":"+relPath)
-		inHead := gitObjectExists(ctx, absRoot, "HEAD:"+relPath)
-
-		if inBase {
-			if _, coErr := runGitCommand(ctx, absRoot, "checkout", restoreSource, "--", relPath); coErr != nil {
-				return rolledBack, fmt.Errorf("scoped git checkout %s -- %s: %w", restoreSource, relPath, coErr)
-			}
-			if !inHead {
-				// File existed in pre-node snapshot as an untracked file; unstage from index while keeping restored bytes.
-				_, _ = runGitCommand(ctx, absRoot, "reset", "-q", "HEAD", "--", relPath)
-			}
-			rolledBack = append(rolledBack, relPath)
-			continue
-		}
-
-		// File did not exist in restoreSource (created by the stuck node): unstage if added and delete from disk.
-		_, _ = runGitCommand(ctx, absRoot, "rm", "-f", "--cached", "--ignore-unmatch", "--", relPath)
-		if rmErr := os.Remove(diskPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			return rolledBack, fmt.Errorf("remove untracked stuck-node file %s: %w", relPath, rmErr)
-		}
-		pruneEmptyParentDirs(absRoot, filepath.Dir(diskPath))
-		rolledBack = append(rolledBack, relPath)
-	}
-
-	return rolledBack, nil
-}
-
-func gitTreeIshExists(ctx context.Context, wsRoot, rev string) bool {
-	rev = strings.TrimSpace(rev)
-	if rev == "" {
-		return false
-	}
-	_, err := runGitCommand(ctx, wsRoot, "rev-parse", "--verify", "--quiet", rev+"^{tree}")
-	return err == nil
-}
-
-func gitObjectExists(ctx context.Context, wsRoot, spec string) bool {
-	_, err := runGitCommand(ctx, wsRoot, "cat-file", "-e", spec)
-	return err == nil
-}
-
-func resolveSafeScopedDiskPath(absRoot, relRepoPath string) (string, bool) {
-	joined := filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(relRepoPath)))
-	rel, err := filepath.Rel(absRoot, joined)
-	if err != nil {
-		return "", false
-	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", false
-	}
-	return joined, true
-}
-
-func pruneEmptyParentDirs(absRoot, startDir string) {
-	cur := filepath.Clean(startDir)
-	root := filepath.Clean(absRoot)
-	for cur != "" && cur != root && cur != "." {
-		rel, err := filepath.Rel(root, cur)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return
-		}
-		entries, err := os.ReadDir(cur)
-		if err != nil || len(entries) > 0 {
-			return
-		}
-		if err := os.Remove(cur); err != nil {
-			return
-		}
-		cur = filepath.Dir(cur)
-	}
 }
 
 // PropagateQuarantineToDownstreamDAGNodes marks all direct and transitive downstream Phase 3

@@ -165,22 +165,18 @@ func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 			}
 		case store.HarnessDAGPhaseNoSpecialistExec:
 			if runRec.Preset == store.HarnessUnifiedPresetQuick {
-				reps, rev, e := executeQuickModePhase3(ctx, orch, req, policy, activePack, shouldStop)
-				res.NodeReports, phaseErr = reps, e
-				if rev != "" {
-					res.FinalRevision = rev
+				if _, phaseErr = PlanQuickModeNodes(ctx, orch.Store, activePack, req); phaseErr != nil {
+					break
 				}
-			} else {
-				if contract.ID == "" {
-					contract, _ = orch.Store.GetLatestHarnessQualityContractForBatch(ctx, pid, bid)
-					res.QualityContract = contract
-				}
-				reps, defs, rev, e := orch.RunPhase3SpecialistExec(ctx, dagReq, policy, roles, contract)
-				res.NodeReports, phaseErr = reps, e
-				resolvedDefects = append(resolvedDefects, defs...)
-				if rev != "" {
-					res.FinalRevision = rev
-				}
+			} else if contract.ID == "" {
+				contract, _ = orch.Store.GetLatestHarnessQualityContractForBatch(ctx, pid, bid)
+				res.QualityContract = contract
+			}
+			reps, defs, rev, e := orch.RunPhase3SpecialistExec(ctx, dagReq, policy, roles, contract)
+			res.NodeReports, phaseErr = reps, e
+			resolvedDefects = append(resolvedDefects, defs...)
+			if rev != "" {
+				res.FinalRevision = rev
 			}
 		case store.HarnessDAGPhaseNoIntegratedUAT:
 			if contract.ID == "" {

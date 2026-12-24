@@ -405,15 +405,20 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 	roles store.HarnessFourPolarRoles,
 	contract store.HarnessQualityContract,
 ) ([]StudioNodeExecutionReport, []ResolvedDefectInput, string, error) {
-	if strings.TrimSpace(contract.ID) == "" || contract.LockedAt.IsZero() {
-		return nil, nil, "", ErrQualityContractRequired
+	if !req.quick { // Quick takes chosen sessions with their Grants; there is no contract.
+		if strings.TrimSpace(contract.ID) == "" || contract.LockedAt.IsZero() {
+			return nil, nil, "", ErrQualityContractRequired
+		}
+		// Confirm contract is durably locked in SQLite before any Phase 3 node can run.
+		persistedContract, err := o.Store.GetHarnessQualityContract(ctx, contract.ID)
+		if err != nil || persistedContract.ID == "" || persistedContract.LockedAt.IsZero() {
+			return nil, nil, "", ErrQualityContractRequired
+		}
+		contract = persistedContract
 	}
-	// Confirm contract is durably locked in SQLite before any Phase 3 node can run.
-	persistedContract, err := o.Store.GetHarnessQualityContract(ctx, contract.ID)
-	if err != nil || persistedContract.ID == "" || persistedContract.LockedAt.IsZero() {
-		return nil, nil, "", ErrQualityContractRequired
+	if err := o.forgetCheckFailures(ctx, req); err != nil {
+		return nil, nil, "", err
 	}
-	contract = persistedContract
 
 	maxParallel := req.MaxParallelNodes
 	if maxParallel <= 0 {
@@ -434,6 +439,9 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 	for {
 		if ctx.Err() != nil {
 			return reports, resolvedDefects, latestRev, ctx.Err()
+		}
+		if req.ShouldStopFn != nil && req.ShouldStopFn() {
+			return reports, resolvedDefects, latestRev, ErrCutoffReached
 		}
 		snap, err := o.Store.GetHarnessProductionDAGSnapshot(ctx, req.ProjectID, req.BatchID)
 		if err != nil {
@@ -472,6 +480,9 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 		if len(pendingPhase3) == 0 {
 			if len(hardBlockedPhase3) > 0 {
 				return reports, resolvedDefects, latestRev, fmt.Errorf("%w: %s", ErrStudioDAGBlocked, strings.Join(hardBlockedPhase3, "; "))
+			}
+			if req.quick { // rejected and undone tasks are a result, not a failure of the run
+				return reports, resolvedDefects, latestRev, nil
 			}
 			if len(quarantinedPhase3) > 0 && donePhase3Count == 0 {
 				return reports, resolvedDefects, latestRev, fmt.Errorf("%w: all Phase 3 nodes quarantined (%s)", ErrStudioDAGBlocked, strings.Join(quarantinedPhase3, "; "))
@@ -524,10 +535,7 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 			return reports, resolvedDefects, latestRev, fmt.Errorf("%w: no ready Phase 3 nodes (unresolved upstream dependencies)", ErrStudioDAGBlocked)
 		}
 
-		wave := readyPhase3
-		if len(wave) > maxParallel {
-			wave = wave[:maxParallel]
-		}
+		wave := oneTaskPerFolder(ctx, o.Store, req, policy, readyPhase3, maxParallel)
 
 		handlePostNode := func(rep StudioNodeExecutionReport) {
 			reports = append(reports, rep)

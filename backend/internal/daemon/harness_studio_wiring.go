@@ -312,7 +312,7 @@ func buildHarnessStructuredDiffForPrompt(
 	if strings.TrimSpace(worktreePath) == "" {
 		return "", nil
 	}
-	changed, err := harnessloop.ListWorktreeChangedFilesWithOptions(ctx, worktreePath, baseRev, ignoreGlobs)
+	baseRev, changed, err := harnessloop.ChangesForReview(ctx, worktreePath, baseRev, ignoreGlobs)
 	if err != nil {
 		return "", nil
 	}

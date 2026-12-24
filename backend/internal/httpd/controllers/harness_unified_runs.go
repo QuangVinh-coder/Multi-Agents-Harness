@@ -77,6 +77,8 @@ func (c *HarnessUnifiedRunsController) Register(r chi.Router) {
 	r.Post("/projects/{projectId}/harness-runs/{batchId}/stop", c.stopRun)
 	r.Post("/projects/{projectId}/harness-runs/{batchId}/replay", c.replayRun)
 	r.Get("/projects/{projectId}/harness-runs/{batchId}/trace", c.getTrace)
+	r.Post("/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/restore", c.restoreTask)
+	r.Post("/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/undo", c.undoTaskAgain)
 }
 
 func requireOwnerLoopbackOnly(w http.ResponseWriter, r *http.Request, actionDesc string) bool {

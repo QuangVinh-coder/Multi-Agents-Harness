@@ -151,6 +151,7 @@ func (r UnifiedRunRequest) toStudioDAGRequest(shouldStop func() bool) StudioDAGR
 		PersistRedTeamPoCDir: r.PersistRedTeamPoCDir, ReleaseMergeFn: r.ReleaseMergeFn,
 		AdditionalDefects: r.AdditionalDefects, ExperienceTopK: r.ExperienceTopK,
 		CheckInteractiveFn: r.CheckInteractiveFn,
+		quick:              strings.EqualFold(strings.TrimSpace(r.Preset), store.HarnessUnifiedPresetQuick), mergeBranchesFn: r.MergeBranchesFn,
 	}
 }
 

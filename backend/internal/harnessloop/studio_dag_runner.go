@@ -505,6 +505,10 @@ func (r *StudioDAGBatchRunner) RecoverOnStartup(ctx context.Context) (int, error
 		if st, exists := r.GetBatchRunState(node.BatchID); exists && st.Status == StudioDAGBatchStatusRunning {
 			continue
 		}
+		// The task still belongs to its run, which the Owner continues; the daemon opens no review of its own.
+		if review, ok := r.Orchestrator.Store.(taskReviewStore); ok && node.SessionID != "" {
+			_ = review.SpendHarnessGrantReview(ctx, node.SessionID)
+		}
 
 		// Release orphaned leases held by dead OS processes for this node's session or synthetic lease id.
 		syntheticSID := domain.SessionID("dag-node-" + node.ID)

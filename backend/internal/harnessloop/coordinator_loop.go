@@ -238,6 +238,9 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	if studioCtx.BaseTreeSHA == "" && willRunInitialExec && (strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(studioCtx.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)) {
 		studioCtx.BaseTreeSHA = initSnap.TreeSHA
 	}
+	if studioCtx.BaseTreeSHA == "" && isTree(ctx, worktreePath, grant.BaseRevision) {
+		studioCtx.BaseTreeSHA = strings.TrimSpace(grant.BaseRevision) // the start of the session's last task
+	}
 
 	acqRound, acqErr := c.Store.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
 		SessionID: sid, RunID: runID, Stage: acquireStage, Revision: initRev,
