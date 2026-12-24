@@ -15,6 +15,7 @@ import {
 	type HarnessReviewSnapshot,
 } from "./harness-types";
 import {
+	HARNESS_TASK_UNDOS_QUERY_ROOT,
 	HARNESS_V2_ROUTES,
 	harnessBatchTraceFilteredQueryKey,
 	harnessBuiltinPacksQueryKey,
@@ -267,6 +268,11 @@ export async function replayHarnessUnifiedRun(
 	return normalizeUnifiedRun(raw);
 }
 
+/**
+ * What the Owner's buttons do with a run: start it, continue it after a pause, stop it, or replay it from a chosen task or phase.
+ * When the daemon has agreed, the run's new state is shown at once, and everything else that a run changes is read again,
+ * also the card of undone tasks.
+ */
 export function useHarnessUnifiedRunMutations(projectId: string) {
 	const queryClient = useQueryClient();
 
@@ -285,6 +291,7 @@ export function useHarnessUnifiedRunMutations(projectId: string) {
 		await Promise.all([
 			queryClient.invalidateQueries({ queryKey: HARNESS_UNIFIED_RUNS_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_BATCH_TRACE_QUERY_ROOT }),
+			queryClient.invalidateQueries({ queryKey: HARNESS_TASK_UNDOS_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_DAG_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_LEASES_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_FULL_AUTO_QUERY_ROOT }),

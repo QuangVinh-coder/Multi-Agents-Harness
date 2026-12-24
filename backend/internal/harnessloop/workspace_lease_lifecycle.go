@@ -19,7 +19,7 @@ import (
 )
 
 // Acquire validates branch protection, acquires required hardware/workspace mutexes sequentially,
-// snapshots Git HEAD/tree + backs up operation_journal.jsonl, and writes signed harness_lease.json.
+// snapshots Git HEAD/tree, and writes signed harness_lease.json.
 func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspaceLeaseRequest) (*ActiveWorkspaceLease, error) {
 	if m == nil || m.Store == nil {
 		return nil, errors.New("workspace lease store is required")
@@ -230,13 +230,6 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 			active.PreLeaseHeadSHA = snap.HeadSHA
 			active.PreLeaseTreeSHA = snap.TreeSHA
 		}
-
-		journalDir, backups, bErr := backupOperationJournals(absRoot)
-		if bErr != nil {
-			return nil, bErr
-		}
-		active.journalDir = journalDir
-		active.journalBackups = backups
 
 		payload := HarnessLeasePayload{
 			Version:           HarnessLeaseSchemaVersion,

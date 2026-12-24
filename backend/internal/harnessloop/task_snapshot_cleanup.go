@@ -19,7 +19,7 @@ func (t *TaskSnapshots) CleanUp() error {
 	for _, rec := range recs {
 		if t.Now().Sub(rec.UpdatedAt) > t.Keep {
 			// The record goes first: without it the rest is half a snapshot that nobody uses.
-			if err := os.Remove(filepath.Join(rec.dir, "record.json")); err != nil {
+			if err := t.removeRecord(rec); err != nil {
 				return err
 			}
 			if err := removeStoredTask(rec.dir); err != nil {

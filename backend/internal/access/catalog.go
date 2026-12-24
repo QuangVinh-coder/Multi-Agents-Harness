@@ -57,6 +57,8 @@ func everyProject(id, level, method, path string) Action {
 	return Action{ID: id, Level: level, Method: method, Path: path, Project: ProjectAll}
 }
 
+// catalog lists the daemon's routes that an access token can be allowed to use, with the level each one asks for. Apart from
+// the open routes and the submit routes of a reviewer's token (access_gate.go), a token is refused everywhere else.
 var catalog = []Action{
 	{ID: "session.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/sessions", Project: ProjectQuery, Key: "project"},
 	onSession("session.get", LevelRead, http.MethodGet, ""),
@@ -182,6 +184,7 @@ var catalog = []Action{
 	{ID: "harness.dag.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.dag.run", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}/run", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.dag.run.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}/run", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.task-undo.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-task-undos", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.project-evidence.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-evidence", Project: ProjectParam, Key: "projectId"},
 	onSession("harness.evidence.list", LevelRead, http.MethodGet, "/harness-evidence"),
 	onSession("harness.evidence.register", LevelOperate, http.MethodPost, "/harness-evidence"),

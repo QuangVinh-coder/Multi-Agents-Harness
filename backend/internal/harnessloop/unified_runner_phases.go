@@ -7,10 +7,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// executeUnifiedPhases works through the phases of a run from startPhase on and stores after each one how far the run is. It
+// ends early when the Owner stops the run, when its time or token budget is used up, or when a phase fails. In step mode it
+// pauses after every phase until the Owner continues. A finished run in which a task was undone says so in its status.
 func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 	ctx context.Context,
 	entry *activeUnifiedBatchRun,
@@ -70,32 +74,11 @@ func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 	}
 
 	_ = orch.Store.SeedDefaultHarnessStudioGuilds(ctx)
-	policy, polErr := orch.Store.GetHarnessProjectPolicy(ctx, pid)
+	policy, activePack, polErr := r.policyForRun(ctx, pid, req)
 	if polErr != nil {
 		r.finishUnifiedRun(ctx, entry, runRec, store.HarnessUnifiedStatusFailed, "", polErr.Error(), nil)
 		return
 	}
-	if req.MaxRepairIterations > 0 {
-		policy.MaxRepairIterations = req.MaxRepairIterations
-	}
-	var activePack *packs.DomainPack
-	if p, ok := ResolveActiveDomainPack(req.WorkspaceRoot, policy, req.PackID); ok {
-		pCopy := p
-		activePack = &pCopy
-		if len(policy.IgnoreGlobs) == 0 && len(p.Workspace.IgnoreGlobs) > 0 {
-			policy.IgnoreGlobs = append([]string(nil), p.Workspace.IgnoreGlobs...)
-		}
-		if len(policy.AutoPairSidecarExts) == 0 && len(p.Workspace.AutoPairSidecarExts) > 0 {
-			policy.AutoPairSidecarExts = append([]string(nil), p.Workspace.AutoPairSidecarExts...)
-		}
-		if len(policy.ActiveProcessNames) == 0 && len(p.Workspace.ActiveProcessNames) > 0 {
-			policy.ActiveProcessNames = append([]string(nil), p.Workspace.ActiveProcessNames...)
-		}
-		if policy.SliceEnforcement == "" {
-			policy.SliceEnforcement = p.Verification.SliceLimits.Enforcement
-		}
-	}
-	policy.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
 
 	var roles store.HarnessFourPolarRoles
 	if runRec.Preset != store.HarnessUnifiedPresetQuick {
@@ -295,6 +278,36 @@ func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 	}
 	res.Status = finalStatus
 	r.finishUnifiedRun(ctx, entry, runRec, finalStatus, res.FinalRevision, "", &res)
+}
+
+// policyForRun is the project's policy as a run applies it: what the Owner left open comes from the run's pack.
+func (r *StudioDAGBatchRunner) policyForRun(ctx context.Context, projectID domain.ProjectID, req UnifiedRunRequest) (store.HarnessProjectPolicy, *packs.DomainPack, error) {
+	policy, err := r.Orchestrator.Store.GetHarnessProjectPolicy(ctx, projectID)
+	if err != nil {
+		return policy, nil, err
+	}
+	if req.MaxRepairIterations > 0 {
+		policy.MaxRepairIterations = req.MaxRepairIterations
+	}
+	var activePack *packs.DomainPack
+	if p, ok := ResolveActiveDomainPack(req.WorkspaceRoot, policy, req.PackID); ok {
+		pCopy := p
+		activePack = &pCopy
+		if len(policy.IgnoreGlobs) == 0 && len(p.Workspace.IgnoreGlobs) > 0 {
+			policy.IgnoreGlobs = append([]string(nil), p.Workspace.IgnoreGlobs...)
+		}
+		if len(policy.AutoPairSidecarExts) == 0 && len(p.Workspace.AutoPairSidecarExts) > 0 {
+			policy.AutoPairSidecarExts = append([]string(nil), p.Workspace.AutoPairSidecarExts...)
+		}
+		if len(policy.ActiveProcessNames) == 0 && len(p.Workspace.ActiveProcessNames) > 0 {
+			policy.ActiveProcessNames = append([]string(nil), p.Workspace.ActiveProcessNames...)
+		}
+		if policy.SliceEnforcement == "" {
+			policy.SliceEnforcement = p.Verification.SliceLimits.Enforcement
+		}
+	}
+	policy.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
+	return policy, activePack, nil
 }
 
 func (r *StudioDAGBatchRunner) finishUnifiedRun(

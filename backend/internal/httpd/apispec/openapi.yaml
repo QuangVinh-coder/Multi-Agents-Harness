@@ -10840,6 +10840,61 @@ paths:
       summary: Query append-only execution trace entries for a V2 Unified Run
       tags:
       - harness
+  /api/v1/projects/{projectId}/harness-task-undos:
+    get:
+      operationId: listProjectHarnessTaskUndos
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: batchId
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ControllersListHarnessTaskUndosResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List the undone, restored and half-finished tasks of a project or of
+        one run, with names of files only (this computer only; an AI reads its own
+        project)
+      tags:
+      - harness
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -28585,6 +28640,18 @@ components:
         deleteArtifacts:
           type: boolean
       type: object
+    ControllersListHarnessTaskUndosResponse:
+      properties:
+        projectId:
+          type: string
+        tasks:
+          items:
+            $ref: '#/components/schemas/HarnessloopTaskUndoStatus'
+          type: array
+      required:
+      - projectId
+      - tasks
+      type: object
     ControllersListKeptArtifactsResponse:
       properties:
         sets:
@@ -32617,6 +32684,74 @@ components:
       - blockedNodes
       - startedAt
       - updatedAt
+      type: object
+    HarnessloopTaskUndoStatus:
+      properties:
+        batchId:
+          type: string
+        canRestore:
+          type: boolean
+        changedAt:
+          format: date-time
+          type: string
+        commitsLeftBehind:
+          items:
+            type: string
+          type: array
+        copiesExpired:
+          type: boolean
+        filesLeft:
+          items:
+            type: string
+          type: array
+        filesNotPutBack:
+          items:
+            type: string
+          type: array
+        filesPutBack:
+          items:
+            type: string
+          type: array
+        filesRemoved:
+          items:
+            type: string
+          type: array
+        filesUnfinished:
+          items:
+            type: string
+          type: array
+        nodeId:
+          type: string
+        projectId:
+          type: string
+        reason:
+          type: string
+        sessionId:
+          type: string
+        state:
+          enum:
+          - UNDONE
+          - UNDO_UNFINISHED
+          - RESTORED
+          - RESTORE_UNFINISHED
+          type: string
+        title:
+          type: string
+      required:
+      - projectId
+      - batchId
+      - nodeId
+      - title
+      - state
+      - changedAt
+      - filesRemoved
+      - filesPutBack
+      - filesNotPutBack
+      - filesLeft
+      - filesUnfinished
+      - commitsLeftBehind
+      - canRestore
+      - copiesExpired
       type: object
     IdentityResponse:
       properties:

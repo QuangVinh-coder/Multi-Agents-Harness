@@ -61,6 +61,8 @@ var studioReadTools = []catalogTool{
 			}}),
 }
 
+// studioWriteTools are the Harness tools with which an AI plans or starts a run, registers evidence, or starts a review.
+// WARNING: the main list in catalog.go takes them by their place in this list.
 var studioWriteTools = []catalogTool{
 	ownSession(routed("harness_dag_upsert", "Create or update a 6-Phase Studio DAG",
 		"Creates or updates the 6-Phase Production DAG nodes for a project batch across the 12 Studio Guilds.", true,
@@ -107,7 +109,7 @@ var studioWriteTools = []catalogTool{
 				return m
 			}})),
 	ownSession(routed("harness_review_run", "Run Harness verification loop",
-		"Triggers the Harness verification loop (AllowedFiles scope check, Anti-Mock gate, lint/test, independent read-only QA, and real-app verification) for a session.", true,
+		"Triggers the Harness verification loop (AllowedFiles scope check, Anti-Mock gate, lint/test, independent read-only QA, and real-app verification) for a session. If the Harness undid the session's task, its worker does the work again before anything is checked.", true,
 		map[string]any{
 			"sessionId":        sessionProp,
 			"scope":            stringProp("Optional AllowedFiles scope when seeding an initial grant."),

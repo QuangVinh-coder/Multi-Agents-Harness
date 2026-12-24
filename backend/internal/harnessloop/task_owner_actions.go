@@ -13,13 +13,16 @@ import (
 var ErrTaskUndoFinished = errors.New("this task has no unfinished undo")
 
 // TaskRestoreReport says what a restore changed: PutBack are files of the rejected version that are there again,
-// Removed are files the task had deleted, which are gone again.
+// Removed are files the task had deleted, which are gone again. Unfinished are files that were locked; pressing Restore
+// again goes on with them.
 type TaskRestoreReport struct {
-	PutBack []string
-	Removed []string
+	PutBack    []string `json:"filesPutBack"`
+	Removed    []string `json:"filesRemoved"`
+	Unfinished []string `json:"filesUnfinished,omitempty"`
 }
 
-// RestoreTask puts the rejected version of a node's task back into its folder. The next start sends it straight to the checks.
+// RestoreTask puts the rejected version of a node's task back into its folder and leaves one line in the trace. Nothing
+// starts by itself; the next start sends the task straight to the checks.
 func (r *StudioDAGBatchRunner) RestoreTask(ctx context.Context, projectID domain.ProjectID, batchID, nodeID string) (TaskRestoreReport, error) {
 	report := TaskRestoreReport{PutBack: []string{}, Removed: []string{}}
 	err := r.withRejectedTask(ctx, projectID, batchID, nodeID, func(t *TaskSnapshots, rec *taskRecord, recs []*taskRecord) error {
@@ -35,18 +38,12 @@ func (r *StudioDAGBatchRunner) RestoreTask(ctx context.Context, projectID domain
 		if rec.Status != taskUndone {
 			return ErrTaskNotUndone
 		}
-		restored, items, err := t.restoreRecord(ctx, rec, half)
+		restored, _, err := t.restoreRecord(ctx, rec, half)
 		if err != nil {
 			return err
 		}
-		for _, item := range items {
-			switch {
-			case item.Is != nil && item.Is.Kind != entryDir:
-				report.PutBack = append(report.PutBack, item.Is.Path)
-			case item.Is == nil && item.Was.Kind != entryDir:
-				report.Removed = append(report.Removed, item.Was.Path)
-			}
-		}
+		report.PutBack, report.Removed = restored.Restore.PutBack, restored.Restore.Removed
+		r.Orchestrator.traceRestore(ctx, restored)
 		if review, ok := r.Orchestrator.Store.(taskReviewStore); ok {
 			return review.SetHarnessWorkerTurnDone(ctx, restored.SessionID, true)
 		}

@@ -7,6 +7,7 @@ import {
 	UnifiedRunModeBadge,
 	UnifiedRunStatusBadge,
 } from "../HarnessStudioSharedBadges";
+import { HarnessTaskUndoCard } from "../HarnessTaskUndoCard";
 import { isInPlaceBranchRisk } from "../HarnessWorkspaceContextBadge";
 import type { OrchestratorComposerMode } from "./OrchestratorUnifiedRunBar";
 import { Button } from "../ui/button";
@@ -200,12 +201,20 @@ export function OrchestratorUnifiedRunStatusStrip({
 					{actionError}
 				</p>
 			) : null}
+
+			{latestRun ? (
+				<HarnessTaskUndoCard projectId={controller.projectId} batchId={latestRun.batchId} run={latestRun} />
+			) : null}
 				</div>
 			) : null}
 		</div>
 	);
 }
 
+/**
+ * The Trace sheet of the orchestrator's screen: the timeline of the chosen run and above it the tasks this run undid, with
+ * the Owner's buttons to restore them, do them again, or have them checked.
+ */
 export function OrchestratorUnifiedRunTraceSheet({
 	open,
 	onOpenChange,
@@ -242,6 +251,7 @@ export function OrchestratorUnifiedRunTraceSheet({
 						run={controller.selectedTraceRun}
 						runs={controller.runs}
 						onSelectBatchId={controller.setSelectedTraceBatchId}
+						showTaskUndos
 					/>
 				</div>
 			</SheetContent>

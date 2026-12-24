@@ -23,6 +23,7 @@ var (
 	_ controllers.HarnessStudioDAGRunner   = (*harnessStudioDAGService)(nil)
 	_ controllers.HarnessUnifiedRunService = (*harnessStudioDAGService)(nil)
 	_ controllers.HarnessTaskUndoService   = (*harnessStudioDAGService)(nil)
+	_ controllers.HarnessTaskUndoReader    = (*harnessStudioDAGService)(nil)
 )
 
 // StartUnifiedRun validates, wires daemon callbacks, and launches a V2 Unified DAG Engine run.

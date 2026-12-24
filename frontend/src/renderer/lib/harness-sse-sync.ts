@@ -16,7 +16,7 @@ import {
 	type HarnessApprovalStatus, type HarnessFullAutoItem, type HarnessFullAutoRun,
 	type HarnessFullAutoSnapshot, type HarnessGrant, type HarnessReviewSnapshot, type HarnessReviewState,
 } from "./harness-types";
-import { HARNESS_PACKS_QUERY_ROOT, type HarnessBatchTrace, type HarnessUnifiedRun } from "./harness-unified-types";
+import { HARNESS_PACKS_QUERY_ROOT, HARNESS_TASK_UNDOS_QUERY_ROOT, type HarnessBatchTrace, type HarnessUnifiedRun } from "./harness-unified-types";
 import {
 	HARNESS_CONTRACTS_QUERY_ROOT, HARNESS_DAG_QUERY_ROOT, HARNESS_EVIDENCE_QUERY_ROOT,
 	HARNESS_LEASES_QUERY_ROOT, HARNESS_MEMORIES_QUERY_ROOT,
@@ -27,6 +27,7 @@ const EVENTSOURCE_CLOSED = 2;
 const HARNESS_SSE_INVALIDATE_DEBOUNCE_MS = 150;
 const HARNESS_SSE_EVENT_TYPES = HARNESS_CDC_EVENT_TYPES;
 
+/** The stored lists that an event of the daemon can make out of date. Each is read again as a whole. */
 const SIMPLE_INVALIDATION_QUERY_KEYS = {
 	roleConfigs: HARNESS_ROLE_CONFIGS_QUERY_KEY,
 	studioGuilds: HARNESS_STUDIO_GUILDS_QUERY_ROOT,
@@ -39,6 +40,7 @@ const SIMPLE_INVALIDATION_QUERY_KEYS = {
 	memories: HARNESS_MEMORIES_QUERY_ROOT,
 	unifiedRuns: HARNESS_UNIFIED_RUNS_QUERY_ROOT,
 	batchTrace: HARNESS_BATCH_TRACE_QUERY_ROOT,
+	taskUndos: HARNESS_TASK_UNDOS_QUERY_ROOT,
 	packs: HARNESS_PACKS_QUERY_ROOT,
 } as const;
 
@@ -359,6 +361,14 @@ function retryHarnessEventSource() {
 	}, computeSseRetryDelayMs(++harnessSseFailures));
 }
 
+/**
+ * Keeps the screen on the daemon's state: from the kind of an event it works out which lists are out of date and has them
+ * read again. An undo, a Restore, a new start, and a review each change what the card of undone tasks says, so trace, DAG,
+ * run, and review events all refresh it.
+ *
+ * WARNING: a list that no event refreshes keeps showing an old state. The Owner could then see "Khôi phục" for a task that is
+ * restored already.
+ */
 function handleHarnessEvent(event: Event, isNamedEvent: boolean) {
 	recordHarnessLastEventId(event);
 	const info = parseHarnessEventPayload(event);
@@ -395,6 +405,7 @@ function handleHarnessEvent(event: Event, isNamedEvent: boolean) {
 		dag: isDag || isLease || isUnifiedRun, contracts: effectiveType.includes("contract"),
 		evidence: isEvidence, leases: isLease || isDag || isUnifiedRun,
 		memories: effectiveType.includes("memory"), unifiedRuns: isUnifiedRun || isDag, batchTrace: isTrace,
+		taskUndos: isTrace || isDag || isUnifiedRun || isReview,
 	});
 }
 

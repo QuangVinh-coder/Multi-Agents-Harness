@@ -24,10 +24,12 @@ import {
 	UnifiedRunModeBadge,
 	UnifiedRunStatusBadge,
 } from "./HarnessStudioSharedBadges";
+import { HarnessTaskUndoCard } from "./HarnessTaskUndoCard";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
 import { Input } from "./ui/input";
 
+/** Which run the timeline is about. Without `batchId` it is `run`, and without that the first of `runs`. */
 export interface HarnessBatchTracePanelProps {
 	projectId: string;
 	batchId?: string;
@@ -37,8 +39,14 @@ export interface HarnessBatchTracePanelProps {
 	runs?: HarnessUnifiedRun[];
 	onSelectBatchId?: (batchId: string) => void;
 	compact?: boolean;
+	/** Shows above the timeline what the chosen run undid, with the buttons for it. Only the orchestrator's screen does. */
+	showTaskUndos?: boolean;
 }
 
+/**
+ * The timeline of one run: every turn, gate, and verdict as the daemon recorded it, with filters. From a step at which the
+ * run stopped or a task was rejected, the Owner can start it again.
+ */
 export function HarnessBatchTracePanel({
 	projectId,
 	batchId,
@@ -47,6 +55,7 @@ export function HarnessBatchTracePanel({
 	runs,
 	onSelectBatchId,
 	compact = false,
+	showTaskUndos = false,
 }: HarnessBatchTracePanelProps) {
 	const [phaseFilter, setPhaseFilter] = useState<number>(0);
 	const [nodeFilter, setNodeFilter] = useState<string>(initialNodeId);
@@ -113,6 +122,10 @@ export function HarnessBatchTracePanel({
 					<UnifiedRunModeBadge runMode={run.runMode} />
 					<UnifiedRunStatusBadge status={run.status} pausedAtPhase={run.pausedAtPhase} />
 				</div>
+			) : null}
+
+			{showTaskUndos && activeBatchId ? (
+				<HarnessTaskUndoCard projectId={projectId} batchId={activeBatchId} run={run} />
 			) : null}
 
 			<div className="flex flex-wrap items-center gap-1.5" data-testid="trace-filter-bar">

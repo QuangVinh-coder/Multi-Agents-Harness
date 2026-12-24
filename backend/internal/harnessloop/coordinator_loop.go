@@ -80,6 +80,14 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 	return finalSnap, ErrEscalationLocked
 }
 
+// triggerReviewAttempt goes through a review once: the worker's turn when one is due, then the gates, the check commands,
+// repairs, and the reviewer. The string is the run's task (DAG node) whose status has to follow the result.
+//
+// The returned input decides what the caller does next. Nil means that this result is final. Otherwise the attempt ended
+// without a verdict, and the caller starts another one with exactly this input, after the attempt has let go of the folder:
+//   - the CTO sent the work back and it was repaired once more, perhaps by another model: the next attempt checks it;
+//   - the task had been undone while it was locked for the CTO. This attempt gave it to its worker and stopped there: the
+//     next one asks the CTO, who then judges finished work and not the folder without it.
 func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReviewInput) (store.HarnessReviewSnapshot, string, *TriggerReviewInput, error) {
 	sid := domain.SessionID(strings.TrimSpace(string(in.SessionID)))
 
@@ -149,7 +157,10 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	studioCtx := c.resolveStudioRuntimeContext(ctx, projectID, sid, worktreePath, grant, snap.State, in)
 	dagNodeID := studioCtx.DAGNodeID
 
-	if snap.State.EscalationLocked {
+	// WARNING: a task that was undone goes to its worker first. The lock for the CTO stays and counts right after that turn;
+	// if it came first, the CTO could approve a folder in which the task has not been done.
+	workerBeforeCTO := snap.State.EscalationLocked && in.UndoneAttempt != nil && in.RequireInitialExec && !snap.State.InitialExecDone
+	if snap.State.EscalationLocked && !workerBeforeCTO {
 		if autoCTOFn == nil || !c.canAttemptCTOArbitration(ctx, sid, projectID, hasGrant, grant, studioCtx, snap, execProvider, execModel, revProvider, revModel, autoFixFreshFn != nil, in) {
 			return snap, dagNodeID, nil, ErrEscalationLocked
 		}
@@ -293,6 +304,14 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 
 	if done, outSnap, initErr := c.runInitialExecPhase(ctx, st, willRunInitialExec); done {
 		return outSnap, dagNodeID, nil, initErr
+	}
+	if workerBeforeCTO {
+		if _, relErr := c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID); relErr != nil {
+			return snap, dagNodeID, nil, relErr
+		}
+		next := in
+		next.UndoneAttempt = nil
+		return snap, dagNodeID, &next, nil
 	}
 
 	// Hinge 1 (ProtectedVerificationGlobs) -> AllowedFiles Scope -> Hinge 5 (Slice Limits) BEFORE Lint/Antimock/QA!

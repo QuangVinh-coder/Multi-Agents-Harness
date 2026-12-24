@@ -34,7 +34,10 @@ type folderTask struct {
 	again, restored bool
 	// before is the undone attempt when again is set.
 	before *taskRecord
-	// finished are older tasks whose interrupted undo this start had to finish first.
+	// takenBack is the undone attempt that no finished start has replaced since, also behind a turn that a dead daemon left
+	// half-way. The worker has to hear about it.
+	takenBack *taskRecord
+	// finished are older tasks whose interrupted undo or Restore this start had to finish first.
 	finished []*taskRecord
 }
 
@@ -64,6 +67,7 @@ func (f *folderTask) begin(ctx context.Context, in taskStart) error {
 		return err
 	}
 	in.spec.SkipDir = filepath.Dir(t.Dir)
+	f.takenBack = attemptTakenBack(recs, in.sessionID, taskNodeRef{in.batchID, in.nodeID})
 	last := lastStartOf(recs, in)
 	if last != nil && last.Status != taskUndone && laterTask(last, recs) == nil {
 		keep := last.Status == taskRunning && last.EndState == "" // the daemon died in the middle of the turn
@@ -149,6 +153,7 @@ func (f *folderTask) finishInterrupted(ctx context.Context, protected []string) 
 					if _, _, err := t.restoreRecord(ctx, from, rec); err != nil {
 						return nil, fmt.Errorf("task %s was being restored: %w", rec.label(), err)
 					}
+					f.finished = append(f.finished, rec)
 				}
 			}
 		}
@@ -338,6 +343,9 @@ func UndoNodeChanges(ctx context.Context, st any, req NodeRollbackRequest) (*Tas
 	}
 	if rec.Status == taskUndone {
 		return rec.Undo, nil
+	}
+	if reason := strings.TrimSpace(req.Reason); reason != "" {
+		rec.Reason = reason
 	}
 	err = t.undoRecord(ctx, rec)
 	return rec.Undo, err

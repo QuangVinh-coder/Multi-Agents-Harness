@@ -15,6 +15,10 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// executeSingleSpecialistNode does one task of a run from beginning to end: it finds or starts the worker, waits until the
+// folder is free and keeps everybody else out of it, stores how the folder looks before the task, lets the worker work, has
+// the result checked, and notes on the task whether it is done, undone, blocked, or waiting for the next start. A review of
+// an undone or restored task that somebody starts outside a run comes through here as well.
 func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	ctx context.Context,
 	req StudioDAGRunRequest,
@@ -132,6 +136,9 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, err.Error()), err
 	}
 	defer task.end(context.WithoutCancel(ctx))
+	// WARNING: again at the end, and not only when the task begins. A Grant approved while the task is at work brings a new
+	// automatic review with it. Left open, the daemon would start on the undone or restored task at the next start of the app.
+	defer func() { _ = o.spendGrantReview(context.WithoutCancel(ctx), sessionID) }()
 	baseRev := task.rec.BaseRevision
 
 	var savedRealAppCmd string

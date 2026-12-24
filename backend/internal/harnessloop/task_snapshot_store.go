@@ -59,6 +59,11 @@ type TaskSnapshots struct {
 	placing     sync.Mutex
 	// inUse is held for reading while files are stored that no record names yet, and for writing by the clean-up.
 	inUse sync.RWMutex
+	// recordFiles is held for writing while a record.json is replaced or removed. The Owner's screen reads the records at
+	// any time, also in the middle of an undo.
+	// WARNING: on Windows a file cannot be replaced while somebody reads it. Without this lock a screen that refreshes at
+	// the wrong moment would make an undo fail.
+	recordFiles sync.RWMutex
 }
 
 // taskRecord is one start of one task in one folder. Seq grows with every start in the folder, which decides
@@ -80,8 +85,12 @@ type taskRecord struct {
 	// MergeHead is the commit the accepted work of other folders was merged into before the integration task began to write.
 	MergeHead string          `json:"mergeHead,omitempty"`
 	Undo      *TaskUndoReport `json:"undo,omitempty"`
-	CreatedAt time.Time       `json:"createdAt"`
-	UpdatedAt time.Time       `json:"updatedAt"`
+	// Reason is why this attempt was rejected, for the Owner and the orchestrator who ask later.
+	Reason string `json:"reason,omitempty"`
+	// Restore is set on the record that a Restore began: what it put back, and what it could not change yet.
+	Restore   *TaskRestoreReport `json:"restore,omitempty"`
+	CreatedAt time.Time          `json:"createdAt"`
+	UpdatedAt time.Time          `json:"updatedAt"`
 
 	dir string
 }
@@ -227,6 +236,8 @@ func (t *TaskSnapshots) folderDir(folder string) string {
 // records lists the tasks of a folder, oldest first. A folder without a readable record.json is half a snapshot
 // left by a crash: its task never began.
 func (t *TaskSnapshots) records(folder string) ([]*taskRecord, error) {
+	t.recordFiles.RLock()
+	defer t.recordFiles.RUnlock()
 	return readTaskRecords(filepath.Join(t.folderDir(folder), "tasks"))
 }
 
@@ -252,7 +263,10 @@ func readTaskRecords(tasksDir string) ([]*taskRecord, error) {
 	return out, nil
 }
 
+// allRecords reads the tasks of every folder that a run has worked in; within one folder the oldest comes first.
 func (t *TaskSnapshots) allRecords() ([]*taskRecord, error) {
+	t.recordFiles.RLock()
+	defer t.recordFiles.RUnlock()
 	dirs, err := t.allTaskFolders()
 	if err != nil {
 		return nil, err
@@ -300,9 +314,20 @@ func (t *TaskSnapshots) newTaskDir(folder string) (int, string, error) {
 	return next, dir, os.Mkdir(dir, 0o700)
 }
 
+// saveRecord stores where a task stands. The Owner's card, Restore, and the next start of the task read it, also after a
+// restart of the daemon. The time set here says when a task was undone or restored; the card shows the latest one first.
 func (t *TaskSnapshots) saveRecord(rec *taskRecord) error {
 	rec.UpdatedAt = t.Now()
+	t.recordFiles.Lock()
+	defer t.recordFiles.Unlock()
 	return writeJSONFile(filepath.Join(rec.dir, "record.json"), rec)
+}
+
+// removeRecord makes a task unknown. What else is stored for it counts as half a snapshot from then on.
+func (t *TaskSnapshots) removeRecord(rec *taskRecord) error {
+	t.recordFiles.Lock()
+	defer t.recordFiles.Unlock()
+	return os.Remove(filepath.Join(rec.dir, "record.json"))
 }
 
 func readJSONFile(path string, into any) error {

@@ -12,6 +12,15 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// executeSpecialistNodePathA is the usual way to do a task that has a worker session: the Coordinator lets the worker work,
+// checks and repairs, and asks the independent reviewer. Its answer decides what becomes of the work in the folder:
+//   - accepted: the work stays and the task is done;
+//   - stopped before a verdict: the task waits for the next start;
+//   - rejected: when the run undoes rejected tasks, the task's files are taken back;
+//   - anything else: the files stay and the task is blocked. That is so in a run without undo, while another review is at
+//     work, when the worker reports that it cannot go on, and when protected test files were changed.
+//
+// A task that was undone before goes to its worker with the names of the files that were taken back.
 func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 	ctx context.Context,
 	req StudioDAGRunRequest,
@@ -56,6 +65,11 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 		InitialExecFn: req.InitialExecFn, AutoFixFn: req.AutoFixFn, AutoFixFreshSessionFn: req.AutoFixFreshSessionFn,
 		AutoQAFn: req.AutoQAFn, AutoCTOFn: req.AutoCTOFn, CheckInteractiveFn: req.CheckInteractiveFn,
 		PrepareIntegrationFn: prepareIntegration,
+		UndoneAttempt:        o.undoneAttemptOf(ctx, task),
+	}
+	if asked := req.reviewStart; asked != nil {
+		trigger.ExecutorProvider, trigger.ExecutorModel = asked.ExecutorProvider, asked.ExecutorModel
+		trigger.ReviewerProvider, trigger.ReviewerModel = asked.ReviewerProvider, asked.ReviewerModel
 	}
 	if req.quick {
 		// The gates are the same ones. A chosen session brings its own prompt and Grant, and shows no more evidence than they ask for.

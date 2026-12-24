@@ -25,6 +25,22 @@ type HarnessReviewCoordinator interface {
 	SubmitQA(ctx context.Context, in harnessloop.SubmitQAInput) (store.HarnessReviewSnapshot, error)
 }
 
+// undoAwareReviews tells whether an undo or a Restore came after a session's last check results.
+type undoAwareReviews interface {
+	ConcernedByUndo(ctx context.Context, sessionID domain.SessionID) (bool, error)
+}
+
+// oldResultsCount reports whether earlier check results of the session may answer a new review request. After an undo or a
+// Restore they may not: they are about other files than those in the folder now.
+func (c *HarnessReviewController) oldResultsCount(ctx context.Context, sessionID domain.SessionID) bool {
+	reviews, ok := c.Coordinator.(undoAwareReviews)
+	if !ok {
+		return true
+	}
+	concerned, err := reviews.ConcernedByUndo(ctx, sessionID)
+	return err == nil && !concerned
+}
+
 // HarnessReviewController exposes M2 role config and review loop endpoints.
 type HarnessReviewController struct {
 	Store       harnessloop.ReviewStore
@@ -133,6 +149,15 @@ func (c *HarnessReviewController) getReview(w http.ResponseWriter, r *http.Reque
 	envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), snap))
 }
 
+// runReview answers "check this worker's task" from the app, the orchestrator's tool, and the "ao" command, on this computer
+// only. The review goes on when the caller hangs up, and the answer comes when it has ended.
+//
+// It needs an approved Grant. A missing one is created from the request. Under the Zero-Touch policy a start by the Owner or
+// by the project's orchestrator also approves it, and that approval belongs to this very start: when the start is refused,
+// the daemon does not try again by itself after a restart. In every other case the Owner has to approve first (409). The
+// models locked in the Grant count more than the ones in the request.
+//
+// An AI that asks again for files that are checked already gets the old result, unless an undo or a Restore came after it.
 func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Request) {
 	if c.Coordinator == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/sessions/{sessionId}/harness-review/run")
@@ -285,7 +310,7 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 				in.ReviewerModel = qaCfg.Model
 			}
 		}
-		if fromAgent(r) {
+		if fromAgent(r) && c.oldResultsCount(r.Context(), sid) {
 			if checker, ok := c.Store.(interface {
 				HasPostApprovalRoundOnRevision(context.Context, domain.SessionID, string) (bool, error)
 			}); ok {
@@ -392,8 +417,14 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 	envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), snap))
 }
 
+// writeHarnessReviewError answers a refused or failed review request. The code tells the app, the "ao" command, and the AI
+// tools what stands in the way; the message says it in words, and locked or changed files are named.
 func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
+	case stderrors.Is(err, harnessloop.ErrWorkerTurnFirst):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_WORKER_TURN_FIRST", err.Error(), nil)
+	case isTaskUndoError(err):
+		writeTaskUndoError(w, r, err)
 	case stderrors.Is(err, store.ErrHarnessRunBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
 	case stderrors.Is(err, store.ErrWorktreeBlockedOrBusy):

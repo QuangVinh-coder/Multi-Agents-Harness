@@ -79,7 +79,10 @@ type StudioDAGBatchRunner struct {
 	mu          sync.Mutex
 	runs        map[string]*activeStudioBatchRun
 	unifiedRuns map[string]*activeUnifiedBatchRun
-	wg          sync.WaitGroup
+	// reviewStarts are the sessions whose undone or restored task a review start has in its hands, so that a second start at
+	// the same time does not call the worker twice.
+	reviewStarts map[domain.SessionID]bool
+	wg           sync.WaitGroup
 }
 
 // NewStudioDAGBatchRunner constructs a thread-safe StudioDAGBatchRunner backed by orch.
@@ -485,6 +488,7 @@ func (r *StudioDAGBatchRunner) RecoverOnStartup(ctx context.Context) (int, error
 	}
 	now := r.now().Truncate(time.Millisecond)
 	_, _ = r.Orchestrator.Store.ReapExpiredHarnessResourceLeases(ctx, now)
+	_ = r.dropReviewsFromBeforeAnUndo(ctx) // when the task records cannot be read, no review can start on them either
 
 	lister, ok := r.Orchestrator.Store.(studioDAGRunningNodeLister)
 	if !ok {
@@ -506,9 +510,7 @@ func (r *StudioDAGBatchRunner) RecoverOnStartup(ctx context.Context) (int, error
 			continue
 		}
 		// The task still belongs to its run, which the Owner continues; the daemon opens no review of its own.
-		if review, ok := r.Orchestrator.Store.(taskReviewStore); ok && node.SessionID != "" {
-			_ = review.SpendHarnessGrantReview(ctx, node.SessionID)
-		}
+		_ = r.Orchestrator.spendGrantReview(ctx, node.SessionID)
 
 		// Release orphaned leases held by dead OS processes for this node's session or synthetic lease id.
 		syntheticSID := domain.SessionID("dag-node-" + node.ID)

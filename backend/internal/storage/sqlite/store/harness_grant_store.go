@@ -29,9 +29,11 @@ const (
 type HarnessQADispatchStatus string
 
 const (
-	HarnessQADispatchNone          HarnessQADispatchStatus = ""
-	HarnessQADispatchPending       HarnessQADispatchStatus = "PENDING"
-	HarnessQADispatchWaking        HarnessQADispatchStatus = "WAKING"
+	HarnessQADispatchNone    HarnessQADispatchStatus = ""
+	HarnessQADispatchPending HarnessQADispatchStatus = "PENDING"
+	HarnessQADispatchWaking  HarnessQADispatchStatus = "WAKING"
+	// HarnessQADispatchReviewStarted: the one automatic review of the Grant is used up, by that review or by a run that took
+	// the task over. The daemon starts no other one by itself.
 	HarnessQADispatchReviewStarted HarnessQADispatchStatus = "REVIEW_STARTED"
 	HarnessQADispatchFailed        HarnessQADispatchStatus = "FAILED"
 )
@@ -1225,6 +1227,12 @@ func autoApproveSessionGrantTx(ctx context.Context, tx *sql.Tx, projectID string
 	return autoApproveSessionGrantWithOverridesTx(ctx, tx, projectID, sid, autoApproveGrantOverrides{}, now)
 }
 
+// autoApproveSessionGrantWithOverridesTx approves the pending or missing Grant of a session on behalf of a run or of a review
+// start. That run or start has the task checked, so the one automatic review of an approved Grant counts as used at once.
+//
+// WARNING: write the approval and the used review (HarnessQADispatchReviewStarted) in this one transaction, never
+// HarnessQADispatchPending. A review that is still open is started by the daemon at its next start: a task the Harness has
+// undone would be worked on with nobody asking, and files the Owner has just restored would be rejected and taken away again.
 func autoApproveSessionGrantWithOverridesTx(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -1412,7 +1420,7 @@ func autoApproveSessionGrantWithOverridesTx(
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '', ?, ?)
 		`, string(sid), scope, role, model, olID, HarnessPhase2, string(HarnessGrantApproved), decisionNote, effectiveBaseRev,
 			g.GuildID, g.DAGNodeID, g.QualityContractID, g.WorkspaceMode, g.AutonomyLeaseID,
-			string(lockedBytes), string(HarnessQADispatchPending), dispatchToken, now, now); err != nil {
+			string(lockedBytes), string(HarnessQADispatchReviewStarted), dispatchToken, now, now); err != nil {
 			return HarnessGrant{}, false, errors.Errorf("insert full auto approved grant %s: %w", sid, err)
 		}
 	} else {
@@ -1426,7 +1434,7 @@ func autoApproveSessionGrantWithOverridesTx(
 			WHERE session_id = ?
 		`, scope, role, model, olID, HarnessPhase2, string(HarnessGrantApproved), decisionNote,
 			effectiveBaseRev, g.GuildID, g.DAGNodeID, g.QualityContractID, g.WorkspaceMode, g.AutonomyLeaseID,
-			string(lockedBytes), string(HarnessQADispatchPending), dispatchToken, now, now, string(sid)); err != nil {
+			string(lockedBytes), string(HarnessQADispatchReviewStarted), dispatchToken, now, now, string(sid)); err != nil {
 			return HarnessGrant{}, false, errors.Errorf("update full auto approved grant %s: %w", sid, err)
 		}
 	}

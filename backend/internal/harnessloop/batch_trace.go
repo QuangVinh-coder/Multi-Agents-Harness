@@ -39,6 +39,10 @@ const (
 	TraceStepNodeReplay        = "NODE_REPLAY"
 	TraceStepBatchEnd          = "BATCH_END"
 
+	// TraceStepTaskRestored is the line a finished Restore leaves: the rejected version of a task is back in its folder and
+	// has not passed any check yet.
+	TraceStepTaskRestored = "TASK_RESTORED"
+
 	TraceStatusStarted        = "STARTED"
 	TraceStatusPass           = "PASS"
 	TraceStatusWarn           = "WARN"

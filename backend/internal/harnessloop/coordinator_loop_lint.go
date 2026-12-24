@@ -13,6 +13,14 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// runInitialExecPhase gives the worker its turn before anything is checked. willRunInitialExec says whether a turn is due; an
+// integration task has the accepted work of the others merged in first, also when no turn is due.
+//
+// True means that the review ends here with the returned snapshot and error: the merge or the turn failed, the run was
+// stopped, or the worker reported that it is blocked. False means: go on to the checks.
+//
+// The worker is told about an undone earlier attempt only when it really gets a turn. A restored task goes to the checks
+// without one, because its files are in the folder again and the notice would be false.
 func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopState, willRunInitialExec bool) (bool, store.HarnessReviewSnapshot, error) {
 	// The batch that asked for this review, not studioCtx.BatchID: that may be the finished one of the session's node.
 	workspaceLeases.tie(leaseHolder{domain.ProjectID(st.projectID), st.sid}, st.runID, strings.TrimSpace(st.in.BatchID))
@@ -24,6 +32,9 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 		ExperiencePromptBlock: st.studioCtx.ExperiencePromptBlock, StudioInjectedPrompt: st.studioCtx.StudioInjectedPrompt,
 		LeaseEnvVars: st.studioCtx.LeaseEnvVars, ExecutorProvider: st.execProvider, ExecutorModel: st.execModel, ExecutorEffort: st.execEffort,
 		ShouldStop: st.in.ShouldStopFn,
+	}
+	if willRunInitialExec {
+		execReq.UndoneAttempt = st.in.UndoneAttempt
 	}
 	markBlocked := func(reason string) (bool, store.HarnessReviewSnapshot, error) {
 		cleanupCtx := context.WithoutCancel(ctx)

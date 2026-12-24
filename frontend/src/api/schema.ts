@@ -3685,6 +3685,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectId}/harness-task-undos": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the undone, restored and half-finished tasks of a project or of one run, with names of files only (this computer only; an AI reads its own project) */
+        get: operations["listProjectHarnessTaskUndos"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/clone": {
         parameters: {
             query?: never;
@@ -9547,6 +9564,10 @@ export interface components {
             callerSessionId?: string;
             deleteArtifacts?: boolean;
         };
+        ControllersListHarnessTaskUndosResponse: {
+            projectId: string;
+            tasks: components["schemas"]["HarnessloopTaskUndoStatus"][];
+        };
         ControllersListKeptArtifactsResponse: {
             sets: components["schemas"]["ControllersKeptArtifactsView"][];
         };
@@ -11103,6 +11124,26 @@ export interface components {
             totalNodes: number;
             /** Format: date-time */
             updatedAt: string;
+        };
+        HarnessloopTaskUndoStatus: {
+            batchId: string;
+            canRestore: boolean;
+            /** Format: date-time */
+            changedAt: string;
+            commitsLeftBehind: string[];
+            copiesExpired: boolean;
+            filesLeft: string[];
+            filesNotPutBack: string[];
+            filesPutBack: string[];
+            filesRemoved: string[];
+            filesUnfinished: string[];
+            nodeId: string;
+            projectId: string;
+            reason?: string;
+            sessionId?: string;
+            /** @enum {string} */
+            state: "UNDONE" | "UNDO_UNFINISHED" | "RESTORED" | "RESTORE_UNFINISHED";
+            title: string;
         };
         IdentityResponse: {
             apiVersion: number;
@@ -28428,6 +28469,75 @@ export interface operations {
             };
             /** @description Bad Request */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    listProjectHarnessTaskUndos: {
+        parameters: {
+            query?: {
+                batchId?: string;
+            };
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControllersListHarnessTaskUndosResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

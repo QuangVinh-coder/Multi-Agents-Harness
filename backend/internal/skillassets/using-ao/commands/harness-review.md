@@ -38,6 +38,7 @@ ao harness-review run <sessionId> [flags]
 
 **Behavior & boundaries:**
 - Under `MANUAL_GRANTS`, if the worker session's Harness Grant is `PENDING_APPROVAL` (or incomplete for `PHASE_2`), ask the user to approve the Grant in the Board/Inspector (`ao://sessions/{project-id}/{worker-session-id}`) and re-run once approved. Under Owner-enabled `ZERO_TOUCH_DEV_LEASE`, valid project Orchestrator sessions on loopback can trigger DAG/Contract/review steps automatically within explicit guild scopes (modifying `autonomy_mode` itself remains strictly Owner-only).
+- If the Harness undid the session's task, the worker gets the task again first; nothing is checked before that turn has ended. A worker that asks for this itself is answered with `409 HARNESS_WORKER_TURN_FIRST` and only has to end its turn. After the Owner restored the task, the review goes straight to the checks. While a locked file keeps an undo or a Restore unfinished, the answer is `409 HARNESS_TASK_FILES_LOCKED` with the names. `harness_undo_list` shows such tasks.
 - Only one Harness run may be active per worker session at a time; duplicate triggers return `409 HARNESS_RUN_BUSY`.
 - Reviewers (`SPEC_QA`, `QA_VERIFIER`, `RED_TEAM`, `CTO`) run read-only with role-locked tokens (`contract-submit`, `qa-submit`, `redteam-submit`); if tracked files outside `ignore_globs` change during QA or after `QA_PASS`, the session transitions to `STALE` (`Cần kiểm lại`).
 

@@ -39,7 +39,7 @@ func (s *Store) SetHarnessWorkerTurnDone(ctx context.Context, sessionID domain.S
 }
 
 // SpendHarnessGrantReview uses up the one automatic review an approved Grant gets, because a run has taken the task over.
-// A new approval gives a new one.
+// A new approval by the Owner gives a new one.
 func (s *Store) SpendHarnessGrantReview(ctx context.Context, sessionID domain.SessionID) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

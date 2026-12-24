@@ -7,6 +7,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 )
 
+// harnessV2Operations describes Harness routes for the API document, from which the app's types are generated.
 func harnessV2Operations() []operation {
 	sid := []any{controllers.SessionIDParam{}}
 	pid := []any{controllers.ProjectPathParam{}}
@@ -103,6 +104,13 @@ func harnessV2Operations() []operation {
 			pathParams: []any{controllers.ProjectBatchNodePathParam{}},
 			resps: append([]respUnit{{http.StatusOK, controllers.UndoHarnessTaskResponse{}}},
 				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
+			method: http.MethodGet, path: "/api/v1/projects/{projectId}/harness-task-undos", id: "listProjectHarnessTaskUndos", tag: "harness",
+			summary:    "List the undone, restored and half-finished tasks of a project or of one run, with names of files only (this computer only; an AI reads its own project)",
+			pathParams: []any{controllers.ProjectPathParam{}, controllers.ListHarnessTaskUndosQuery{}},
+			resps: append([]respUnit{{http.StatusOK, controllers.ListHarnessTaskUndosResponse{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
 		{
 			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-review/report-blocked", id: "reportSessionHarnessBlocked", tag: "harness",

@@ -50,6 +50,7 @@ Prefer typed MCP tools in Developer Mode Chat sessions:
 - `harness_contract_get` — inspect the locked Phase 2 `QualityContract` (`AC-1..N` & `Rubric`).
 - `harness_evidence_register` — register a `sha256`-fenced multimodal evidence artifact and metrics JSON at the current revision.
 - `harness_experience_list` — query distilled `ExperienceMemory` lessons by project and `guildId` (`01..12`; canonical host bootstrap seed lives at `.harness/seed/operational_pitfalls_9.json`).
+- `harness_undo_list` — list the tasks whose files the Harness took back, brought back, or could not finish, with names of files only. You cannot restore a task: tell the Owner to press "Khôi phục" beside the task's title, right above the message box of the orchestrator's chat (for a task of an older run: in the Trace sheet there, with that run chosen; not on the Board). Do not rebuild the files yourself instead.
 - `harness_review_run` — trigger the Thick Verifier loop on a worker session (CLI equivalent: `ao harness-review run <sessionId>`).
 
 From the shell, run `ao harness-studio --help`, `ao harness-review --help`, or `ao actions ls` / `ao call <action>` to inspect or invoke Studio endpoints over loopback HTTP. Note that changing `autonomy_mode` is strictly **Owner-only**, role-bound review tokens are locked to their single submit endpoint (`contract-submit`, `qa-submit`, `redteam-submit`), and all Studio control routes are blocked on the opt-in LAN listener.

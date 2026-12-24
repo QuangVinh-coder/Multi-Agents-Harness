@@ -244,7 +244,10 @@ type StudioDAGRunRequest struct {
 	onPhaseProgress func(currentPhase, completedPhase int, snap store.HarnessProductionDAGSnapshot)
 
 	// quick marks the Quick preset: chosen sessions with their Grants, no QualityContract, and an optional last node that merges.
-	quick           bool
+	quick bool
+	// reviewStart is set when a review start outside a run gives the task to its worker or to the checks: the models that
+	// the caller asked for count as they do in any other review.
+	reviewStart     *TriggerReviewInput
 	mergeBranchesFn func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
 }
 

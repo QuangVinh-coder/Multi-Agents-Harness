@@ -23,8 +23,6 @@ import (
 const (
 	// HarnessLeaseRelPath is the canonical signed lease path consumed by Wave 2 Unity & Blender bridges.
 	HarnessLeaseRelPath = "Library/AntigravityBridgeV2/harness_lease.json"
-	// OperationJournalRelPath is the Unity Antigravity Bridge v2 undo/operation journal path.
-	OperationJournalRelPath = "Library/AntigravityBridgeV2/operation_journal.jsonl"
 
 	HarnessLeaseEnvToken = "HARNESS_LEASE_TOKEN"
 	HarnessLeaseEnvFile  = "HARNESS_LEASE_FILE"
@@ -90,11 +88,6 @@ type AcquireWorkspaceLeaseRequest struct {
 	RenewInterval     time.Duration
 }
 
-type journalBackupEntry struct {
-	originalPath string
-	backupPath   string
-}
-
 // ActiveWorkspaceLease represents a live InPlaceBranchLease and held HardwareResourceMutex set.
 type ActiveWorkspaceLease struct {
 	LeaseID         string
@@ -116,14 +109,12 @@ type ActiveWorkspaceLease struct {
 	ExpiresAt       time.Time
 	Payload         HarnessLeasePayload
 
-	mgr            *WorkspaceLeaseManager
-	journalDir     string
-	journalBackups []journalBackupEntry
-	unmaskToken    func()
-	stopRenew      context.CancelFunc
-	renewWG        sync.WaitGroup
-	mu             sync.Mutex
-	released       bool
+	mgr         *WorkspaceLeaseManager
+	unmaskToken func()
+	stopRenew   context.CancelFunc
+	renewWG     sync.WaitGroup
+	mu          sync.Mutex
+	released    bool
 }
 
 // EnvVars returns the worker environment variable pairs exposing the lease ID and signed lease file path.
@@ -144,30 +135,8 @@ func (l *ActiveWorkspaceLease) EnvVars() []string {
 	return vars
 }
 
-// HasJournalBackup reports whether an existing operation_journal.jsonl was snapshotted prior to execution.
-func (l *ActiveWorkspaceLease) HasJournalBackup() bool {
-	return l != nil && len(l.journalBackups) > 0
-}
-
-// RestoreJournalBackup restores backed-up operation_journal.jsonl file(s) if an aborted turn corrupted the journal.
-func (l *ActiveWorkspaceLease) RestoreJournalBackup() error {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	backups := append([]journalBackupEntry(nil), l.journalBackups...)
-	l.mu.Unlock()
-
-	for _, b := range backups {
-		if err := copyFileAtomic(b.backupPath, b.originalPath, 0o644); err != nil {
-			return fmt.Errorf("restore journal backup %s: %w", b.originalPath, err)
-		}
-	}
-	return nil
-}
-
 // Release immediately revokes and deletes Library/AntigravityBridgeV2/harness_lease.json,
-// cleans up temporary journal backups, stops background renewal, and releases all held SQLite mutexes.
+// stops background renewal, and releases all held SQLite mutexes.
 // Safe to call multiple times via defer.
 func (l *ActiveWorkspaceLease) Release(ctx context.Context) error {
 	if l == nil {
@@ -181,7 +150,6 @@ func (l *ActiveWorkspaceLease) Release(ctx context.Context) error {
 	l.released = true
 	stopRenew := l.stopRenew
 	leaseFile := l.LeaseFilePath
-	journalDir := l.journalDir
 	keys := append([]string(nil), l.ResourceKeys...)
 	mgr := l.mgr
 	sid := l.SessionID
@@ -202,9 +170,6 @@ func (l *ActiveWorkspaceLease) Release(ctx context.Context) error {
 		if err := os.Remove(leaseFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("remove harness lease file %s: %w", leaseFile, err))
 		}
-	}
-	if strings.TrimSpace(journalDir) != "" {
-		_ = os.RemoveAll(journalDir)
 	}
 
 	if mgr != nil && mgr.Store != nil {
@@ -440,39 +405,6 @@ func writeSignedHarnessLeaseFile(leaseFilePath string, payload HarnessLeasePaylo
 		return fmt.Errorf("commit harness_lease.json: %w", err)
 	}
 	return nil
-}
-
-func backupOperationJournals(absRoot string) (string, []journalBackupEntry, error) {
-	candidates := []string{
-		filepath.Join(absRoot, filepath.FromSlash(OperationJournalRelPath)),
-		filepath.Join(absRoot, "operation_journal.jsonl"),
-	}
-	var existing []string
-	for _, p := range candidates {
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			existing = append(existing, p)
-		}
-	}
-	if len(existing) == 0 {
-		return "", nil, nil
-	}
-	backupDir, err := os.MkdirTemp("", "harness-opjournal-backup-*")
-	if err != nil {
-		return "", nil, fmt.Errorf("create operation_journal backup dir: %w", err)
-	}
-	backups := make([]journalBackupEntry, 0, len(existing))
-	for i, src := range existing {
-		dst := filepath.Join(backupDir, fmt.Sprintf("journal_%d_%s", i, filepath.Base(src)))
-		if err := copyFileAtomic(src, dst, 0o600); err != nil {
-			_ = os.RemoveAll(backupDir)
-			return "", nil, fmt.Errorf("backup %s: %w", src, err)
-		}
-		backups = append(backups, journalBackupEntry{
-			originalPath: src,
-			backupPath:   dst,
-		})
-	}
-	return backupDir, backups, nil
 }
 
 func copyFileAtomic(src, dst string, perm os.FileMode) error {

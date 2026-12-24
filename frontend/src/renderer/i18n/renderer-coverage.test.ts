@@ -73,6 +73,7 @@ const deferredLocalizationFiles = new Set([
 	"components/HarnessReviewSection.tsx",
 	"components/HarnessStudioContractSection.tsx",
 	"components/HarnessStudioEvidenceSection.tsx",
+	"components/HarnessTaskUndoCard.tsx",
 	"components/settings/HarnessRoleRoutingSection.tsx",
 	"components/settings/HarnessExperienceMemoryDrawer.tsx",
 	"components/settings/HarnessRoutingEntryRow.tsx",

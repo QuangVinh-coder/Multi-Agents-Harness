@@ -176,6 +176,11 @@ func isLANControlBlockedPath(path string) bool {
 		if strings.HasSuffix(rest, "/harness-commands") || strings.Contains(rest, "/harness-commands/") {
 			return true
 		}
+		// WARNING: reading is closed here as well. The list names files of the Owner's folders, and unlike the other lists of
+		// runs it is not in the group above, which only stops requests that change something.
+		if strings.HasSuffix(rest, "/harness-task-undos") || strings.Contains(rest, "/harness-task-undos/") {
+			return true
+		}
 	}
 	for _, prefix := range lanControlBlockedPrefixes {
 		trimmed := prefix

@@ -117,21 +117,15 @@ func (o *StudioDAGOrchestrator) beginNodeTask(
 		Scope:       append(ParseAllowedFiles(node.AllowedFilesScope), ParseAllowedFiles(grant.Scope)...),
 		SidecarExts: diffOpts.effectiveSidecarExts(),
 	}
-	if err := task.begin(ctx, start); err != nil {
+	err := task.begin(ctx, start)
+	o.settleFinished(ctx, task)
+	if err != nil {
+		return "", err
+	}
+	if err := o.spendGrantReview(ctx, sessionID); err != nil {
 		return "", err
 	}
 	review, _ := o.Store.(taskReviewStore)
-	if review != nil && sessionID != "" {
-		if err := review.SpendHarnessGrantReview(ctx, sessionID); err != nil {
-			return "", err
-		}
-	}
-	for _, rec := range task.finished {
-		o.traceUndo(ctx, req, node, rec, "undo of an earlier task finished", TraceStatusQuarantined)
-		if review != nil {
-			_ = review.SetHarnessWorkerTurnDone(ctx, rec.SessionID, false)
-		}
-	}
 	if review != nil && (task.again || task.restored) {
 		if err := review.SetHarnessWorkerTurnDone(ctx, sessionID, task.restored); err != nil {
 			return "", err
@@ -159,6 +153,15 @@ func (o *StudioDAGOrchestrator) beginNodeTask(
 		}
 	}
 	return tree, nil
+}
+
+// spendGrantReview uses up the one automatic review that an approved Grant brings, because the run checks the task itself.
+func (o *StudioDAGOrchestrator) spendGrantReview(ctx context.Context, sessionID domain.SessionID) error {
+	review, ok := o.Store.(taskReviewStore)
+	if !ok || sessionID == "" {
+		return nil
+	}
+	return review.SpendHarnessGrantReview(ctx, sessionID)
 }
 
 // startCountsAsTasksOwn reports whether everything that changed since the Grant's base lies in the Grant's scope and no
@@ -257,6 +260,38 @@ func (o *StudioDAGOrchestrator) traceUndo(ctx context.Context, req StudioDAGRunR
 		ProjectID: rec.ProjectID, BatchID: batchID, NodeID: nodeID, SessionID: rec.SessionID,
 		PhaseNo: node.PhaseNo, StepKind: TraceStepNodeQuarantined, Status: status,
 		ActorRole: "HARNESS_RUNNER", Payload: undoTracePayload(reason, rec.Undo),
+	})
+}
+
+// settleFinished tells the trace and the review state about undos and Restores of older tasks that this start had to finish
+// first: an undone task goes to its worker next, a restored one to the checks.
+func (o *StudioDAGOrchestrator) settleFinished(ctx context.Context, task *folderTask) {
+	review, _ := o.Store.(taskReviewStore)
+	for _, rec := range task.finished {
+		restored := rec.Status == taskRestored
+		if restored {
+			o.traceRestore(ctx, rec)
+		} else {
+			node := store.HarnessProductionDAGNode{PhaseNo: store.HarnessDAGPhaseNoSpecialistExec}
+			o.traceUndo(ctx, StudioDAGRunRequest{}, node, rec, "undo of an earlier task finished", TraceStatusQuarantined)
+		}
+		if review != nil {
+			_ = review.SetHarnessWorkerTurnDone(ctx, rec.SessionID, restored)
+		}
+	}
+	task.finished = nil
+}
+
+// traceRestore leaves the one line of a finished Restore: names only, never what is in the files.
+func (o *StudioDAGOrchestrator) traceRestore(ctx context.Context, rec *taskRecord) {
+	if len(rec.Nodes) == 0 || rec.Restore == nil {
+		return
+	}
+	at := rec.Nodes[len(rec.Nodes)-1]
+	recordBatchTrace(ctx, o.Store, store.AppendHarnessBatchTraceInput{
+		ProjectID: rec.ProjectID, BatchID: at.BatchID, NodeID: at.NodeID, SessionID: rec.SessionID,
+		PhaseNo: store.HarnessDAGPhaseNoSpecialistExec, StepKind: TraceStepTaskRestored, Status: TraceStatusCompleted, ActorRole: "OWNER",
+		Payload: map[string]any{"filesPutBack": rec.Restore.PutBack, "filesRemoved": rec.Restore.Removed},
 	})
 }
 

@@ -1390,17 +1390,8 @@ func Run(buildVersion string) (retErr error) {
 		},
 	}
 	fullAutoSvc := buildHarnessFullAutoService(store, fullAutoCompat)
-	runApprovedQA := func(ctx context.Context, sid domain.SessionID) error {
-		waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-		defer cancel()
-		if snap, err := harnessCoord.WaitForWorkerTurn(waitCtx, sid, nil, nil); err != nil {
-			return fmt.Errorf("chờ Executor dừng lượt trước khi mở QA: %w", err)
-		} else if snap.State.ReviewStatus == sqlitestore.HarnessReviewStatusQAPass {
-			return nil
-		}
-		_, err := harnessCoord.TriggerReview(ctx, harnessloop.TriggerReviewInput{SessionID: sid, CoalesceDuplicate: true})
-		return err
-	}
+	reviewStarts := ownerReviewStarts{Coordinator: harnessCoord, store: store, tasks: studioDAGRunner}
+	runApprovedQA := reviewStarts.afterGrantApproval
 	preBootHarnessRuns, harnessSnapErr := harnessCoord.CaptureStartupRuns(ctx)
 	if harnessSnapErr != nil {
 		log.Warn("capture pre-boot harness runs failed", "err", harnessSnapErr)
@@ -1651,7 +1642,7 @@ func Run(buildVersion string) (retErr error) {
 			dispatchPendingGrantQA(ctx, store, sessionSvc, domain.SessionID(sid), harnessGrantBootID(cfg.AppRunID), runApprovedQA, log)
 		},
 		HarnessReviewStore:     store,
-		HarnessReview:          ownerReviewStarts{Coordinator: harnessCoord, store: store},
+		HarnessReview:          reviewStarts,
 		HarnessFullAuto:        fullAutoSvc,
 		HarnessStudio:          store,
 		HarnessStudioDAG:       studioDAGRunner,

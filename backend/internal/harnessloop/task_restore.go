@@ -78,15 +78,41 @@ func (t *TaskSnapshots) restoreRecord(ctx context.Context, rec, half *taskRecord
 			break
 		}
 		if time.Since(firstTry) >= t.LockedFileWait {
-			return nil, nil, fmt.Errorf("%w: %s", ErrTaskRestoreUnfinished, describeProblems(problems))
+			half.Restore = restoreReport(version.Items, problems)
+			if err := t.saveRecord(half); err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, filesLocked(ErrTaskRestoreUnfinished, problems)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	if half.EndState, err = t.stateNow(ctx, half); err != nil {
 		return nil, nil, err
 	}
-	half.Status = taskRestored
+	half.Status, half.Restore = taskRestored, restoreReport(version.Items, nil)
 	return half, version.Items, t.saveRecord(half)
+}
+
+// restoreReport lists the files that a Restore of these items brings back and takes away again. Files with a problem count
+// as unfinished only.
+func restoreReport(items []rejectedItem, problems []fileProblem) *TaskRestoreReport {
+	report := &TaskRestoreReport{PutBack: []string{}, Removed: []string{}, Unfinished: problemNames(problems)}
+	open := map[string]bool{}
+	for _, name := range report.Unfinished {
+		open[foldName(name)] = true
+	}
+	for _, item := range items {
+		switch {
+		case open[foldName(item.path())]:
+		case item.Is != nil && item.Is.Kind != entryDir:
+			report.PutBack = append(report.PutBack, item.Is.Path)
+		case item.Is == nil && item.Was.Kind != entryDir:
+			report.Removed = append(report.Removed, item.Was.Path)
+		}
+	}
+	sort.Strings(report.PutBack)
+	sort.Strings(report.Removed)
+	return report
 }
 
 func onlyFolderRemovals(plan []change) bool {

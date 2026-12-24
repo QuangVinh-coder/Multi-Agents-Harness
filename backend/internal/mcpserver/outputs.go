@@ -31,6 +31,7 @@ func withField(fields map[string]any, name string, schema map[string]any) map[st
 	return out
 }
 
+// toolOutputs says, by tool name, which fields an AI finds in the tool's answer.
 var toolOutputs = map[string]map[string]any{
 	"capabilities": object(map[string]any{
 		"agents":   listOf(object(map[string]any{"id": textOut, "label": textOut, "authStatus": textOut})),
@@ -114,6 +115,15 @@ var toolOutputs = map[string]map[string]any{
 			"requiredEvidenceKinds": listOut, "defaultMutexKeys": listOut,
 			"antiMockRules": listOut, "provider": textOut, "model": textOut,
 			"effort": textOut, "fallbacks": listOut, "updatedAt": textOut,
+		})),
+	}),
+	"harness_undo_list": object(map[string]any{
+		"projectId": textOut, "tasksNotShown": intOut,
+		"tasks": listOf(object(map[string]any{
+			"batchId": textOut, "nodeId": textOut, "sessionId": textOut, "title": textOut, "state": textOut, "reason": textOut,
+			"changedAt": textOut, "canRestore": boolOut, "copiesExpired": boolOut,
+			"filesRemoved": listOf(textOut), "filesPutBack": listOf(textOut), "filesNotPutBack": listOf(textOut), "filesLeft": listOf(textOut),
+			"filesUnfinished": listOf(textOut), "commitsLeftBehind": listOf(textOut), "notShown": anyOut,
 		})),
 	}),
 	"harness_dag_upsert": object(map[string]any{

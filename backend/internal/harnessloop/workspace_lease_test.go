@@ -87,12 +87,6 @@ func TestWorkspaceLease_DevBranchSequentialMutexJournalBackupAndRevocation(t *te
 	runGit(t, dir, "add", ".")
 	runGit(t, dir, "commit", "-m", "init on dev")
 
-	// Seed an existing operation_journal.jsonl to verify automatic backup & restore.
-	journalPath := filepath.Join(dir, filepath.FromSlash(OperationJournalRelPath))
-	require.NoError(t, os.MkdirAll(filepath.Dir(journalPath), 0o755))
-	origJournal := "{\"op\":\"checkpoint_1\"}\n"
-	require.NoError(t, os.WriteFile(journalPath, []byte(origJournal), 0o644))
-
 	pid := domain.ProjectID("proj-studio-dev")
 	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
 		ID:           string(pid),
@@ -130,7 +124,6 @@ func TestWorkspaceLease_DevBranchSequentialMutexJournalBackupAndRevocation(t *te
 	require.Equal(t, "dev", lease.BranchName)
 	require.NotEmpty(t, lease.PreLeaseHeadSHA)
 	require.NotEmpty(t, lease.PreLeaseTreeSHA)
-	require.True(t, lease.HasJournalBackup())
 
 	// Verify signed Library/AntigravityBridgeV2/harness_lease.json matches shared Wave 2 contract!
 	rawBytes, err := os.ReadFile(lease.LeaseFilePath)
@@ -167,13 +160,6 @@ func TestWorkspaceLease_DevBranchSequentialMutexJournalBackupAndRevocation(t *te
 		RequiredMutexKeys: []string{store.HarnessResourceKeyGPUHost},
 	})
 	require.ErrorIs(t, busyErr, store.ErrHarnessResourceLeaseBusy)
-
-	// Corrupt journal and restore from pre-lease backup.
-	require.NoError(t, os.WriteFile(journalPath, []byte("corrupted"), 0o644))
-	require.NoError(t, lease.RestoreJournalBackup())
-	restoredBytes, err := os.ReadFile(journalPath)
-	require.NoError(t, err)
-	require.Equal(t, origJournal, string(restoredBytes))
 
 	// Release revokes & deletes harness_lease.json immediately and frees all 4 SQLite mutex rows.
 	require.NoError(t, lease.Release(ctx))

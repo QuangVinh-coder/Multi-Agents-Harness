@@ -29,6 +29,12 @@ export const harnessBatchTraceFilteredQueryKey = (
 		filters?.stepKind?.trim().toUpperCase() ?? "", filters?.afterSeq ?? 0, filters?.limit ?? 200,
 	] as const;
 
+/** Refreshing this key refreshes the lists of undone tasks of all runs. */
+export const HARNESS_TASK_UNDOS_QUERY_ROOT = ["harness", "task-undos"] as const;
+/** The list of undone tasks of one run. */
+export const harnessTaskUndosQueryKey = (projectId: string, batchId: string) =>
+	["harness", "task-undos", projectId, batchId] as const;
+
 export type HarnessSliceEnforcement = "warn" | "enforce" | (string & {});
 
 export interface HarnessPackDetectSpec {
@@ -242,6 +248,7 @@ export interface EscapeHatchDetails {
 }
 
 const enc = encodeURIComponent;
+/** The daemon's addresses for packs, runs, their timeline, and undone tasks. */
 export const HARNESS_V2_ROUTES = {
 	builtinPacks: "/api/v1/harness/packs",
 	projectPacks: (projectId: string) => `/api/v1/projects/${enc(projectId)}/harness-packs`,
@@ -255,6 +262,10 @@ export const HARNESS_V2_ROUTES = {
 		`/api/v1/projects/${enc(projectId)}/harness-runs/${enc(batchId)}/stop`,
 	replayRun: (projectId: string, batchId: string) =>
 		`/api/v1/projects/${enc(projectId)}/harness-runs/${enc(batchId)}/replay`,
+	taskUndos: (projectId: string, batchId: string) =>
+		`/api/v1/projects/${enc(projectId)}/harness-task-undos?batchId=${enc(batchId)}`,
+	restoreTask: (projectId: string, batchId: string, nodeId: string) =>
+		`/api/v1/projects/${enc(projectId)}/harness-runs/${enc(batchId)}/nodes/${enc(nodeId)}/restore`,
 	batchTrace: (projectId: string, batchId: string, filter?: HarnessBatchTraceFilter) => {
 		const s = new URLSearchParams();
 		if (filter?.nodeId?.trim()) s.set("nodeId", filter.nodeId.trim());

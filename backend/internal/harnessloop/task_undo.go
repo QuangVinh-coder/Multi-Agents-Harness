@@ -1,6 +1,7 @@
 package harnessloop
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,28 @@ var (
 	// ErrTaskUndoUnfinished means that files could not be put back yet. The same undo can be asked for again.
 	ErrTaskUndoUnfinished = errors.New("the undo is not finished")
 )
+
+// TaskFilesLockedError names the files that an undo or a Restore could not change yet, for example because a game engine
+// holds them open. The same step can be asked for again; what is done already stays done.
+type TaskFilesLockedError struct {
+	Files []string
+	// unfinished says which step it was: ErrTaskUndoUnfinished or ErrTaskRestoreUnfinished.
+	unfinished error
+	detail     string
+}
+
+// Error says which step is not finished and names the files, each with its cause where the cause is known.
+func (e *TaskFilesLockedError) Error() string {
+	return e.Unwrap().Error() + ": " + cmp.Or(e.detail, strings.Join(e.Files, ", "))
+}
+
+// Unwrap tells callers which step is unfinished: the Restore, or the undo when nothing else was said.
+func (e *TaskFilesLockedError) Unwrap() error { return cmp.Or(e.unfinished, ErrTaskUndoUnfinished) }
+
+// filesLocked is the answer when an undo or a Restore could not change some files.
+func filesLocked(unfinished error, problems []fileProblem) *TaskFilesLockedError {
+	return &TaskFilesLockedError{Files: problemNames(problems), unfinished: unfinished, detail: describeProblems(problems)}
+}
 
 // TaskUndoReport says what one undo did. NotPutBack are files known by name only that the task changed or deleted;
 // Left are new files with a secret's name, which can be neither kept nor therefore removed.
@@ -102,7 +125,7 @@ func (t *TaskSnapshots) undoRecord(ctx context.Context, rec *taskRecord) error {
 			if err := t.saveRecord(rec); err != nil {
 				return err
 			}
-			return fmt.Errorf("%w: %s", ErrTaskUndoUnfinished, describeProblems(problems))
+			return filesLocked(ErrTaskUndoUnfinished, problems)
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -157,6 +180,16 @@ func describeProblems(problems []fileProblem) string {
 		parts = append(parts, fmt.Sprintf("%s (%v)", p.path, lastCause(p.err)))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// problemNames lists the files that could not be changed, by name only and in alphabetical order.
+func problemNames(problems []fileProblem) []string {
+	names := make([]string, 0, len(problems))
+	for _, p := range problems {
+		names = append(names, p.path)
+	}
+	sort.Strings(names)
+	return names
 }
 
 func lastCause(err error) error {

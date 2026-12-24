@@ -10,12 +10,13 @@ import {
 } from "./harness-grant-api";
 import { QUARANTINED_BADGE_CLASSES } from "../components/HarnessStudioSharedBadges";
 
+/** The kinds of lines that the filter over the timeline offers, with the names the daemon writes (`batch_trace.go`). */
 export const TRACE_STEP_KINDS = [
 	"BATCH_START", "PHASE_START", "PHASE_COMPLETE", "PHASE_PAUSED_STEP", "NODE_START",
 	"SPEC_QA", "EXECUTOR_TURN", "PROTECTED_PATH_GATE", "SCOPE_GATE", "SLICE_LIMIT_GATE",
 	"LINT_TEST", "ANTIMOCK_GATE", "EVIDENCE_CHECK", "QA_VERDICT", "REAL_APP_UAT",
 	"CTO_ARBITRATION", "ESCAPE_HATCH", "RED_TEAM_ROUND", "RELEASE_DISTILL",
-	"NODE_QUARANTINED", "NODE_REPLAY", "BATCH_END",
+	"NODE_QUARANTINED", "TASK_RESTORED", "NODE_REPLAY", "BATCH_END",
 ] as const;
 
 export type GateHighlightKind =
@@ -91,6 +92,10 @@ export function traceGateContainerClasses(kind: GateHighlightKind): string {
 	}
 }
 
+/**
+ * The details below a line of the timeline, in words for the Owner: code, reason, names of files, size of the change. Fields
+ * that are not listed here are not shown.
+ */
 export function summarizeTracePayload(payload?: Record<string, unknown>): string[] {
 	if (!payload) return [];
 	const lines: string[] = [];
@@ -106,6 +111,9 @@ export function summarizeTracePayload(payload?: Record<string, unknown>): string
 	const listKeys = [
 		["protectedFiles", "Tệp kiểm định bị chạm"], ["violatingFiles", "Tệp vi phạm"],
 		["attemptedSteps", "Các bước đã thử"], ["evidencePaths", "Bằng chứng đính kèm"],
+		["filesUnfinished", "Tệp đang bị khóa"], ["filesNotPutBack", "Không trả lại được, vì không có bản sao"],
+		["filesLeft", "Tệp mới để nguyên, vì tên giống tệp bí mật"], ["filesRemoved", "Tệp đã xóa"],
+		["filesPutBack", "Tệp đã trả lại"], ["commitsLeftBehind", "Commit còn lại trong Git"],
 	] as const;
 	for (const [key, label] of listKeys) {
 		const val = payload[key];

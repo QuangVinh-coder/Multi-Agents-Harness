@@ -99,6 +99,15 @@ type InitialExecRequest struct {
 	ExecutorEffort        string
 	MergeConflictFiles    []string
 	ShouldStop            func() bool
+	// UndoneAttempt is set when the Harness has taken an earlier attempt at this task back. The message to the worker says
+	// so before anything else, or the worker believes its work is still in the folder and does nothing.
+	UndoneAttempt *UndoneAttempt
+}
+
+// UndoneAttempt names the files that an undo changed, never what is in them.
+type UndoneAttempt struct {
+	Removed []string // the worker had made them
+	PutBack []string // the worker had changed or deleted them
 }
 
 // FixRequest describes a lint, antimock, or QA failure passed to an automated Executor fix hook.
@@ -259,6 +268,10 @@ type TriggerReviewInput struct {
 	CleanupReviewerFn            func(ctx context.Context, req QARequest) error
 	RunAntimockFn                func(ctx context.Context, in AntimockInput) (AntimockResult, error)
 	CheckInteractiveFn           func(ctx context.Context) (needsInput bool, detail string)
+
+	// UndoneAttempt says that the task was undone and its worker has not finished a turn since. The worker's turn then
+	// comes before the CTO as well, who would otherwise judge the untouched base.
+	UndoneAttempt *UndoneAttempt
 
 	ctoFallbackOverride *store.HarnessRoleEndpoint
 	ctoTriedExecutors   []store.HarnessRoleEndpoint

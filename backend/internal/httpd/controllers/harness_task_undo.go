@@ -98,11 +98,14 @@ func (c *HarnessUnifiedRunsController) undoTaskAgain(w http.ResponseWriter, r *h
 	})
 }
 
+// writeTaskUndoError answers when a Restore, an undo, or a start after one is refused. The Owner's card chooses its
+// words by the code and shows the files that are named. Errors that are not about an undo get the answers of a run.
 func writeTaskUndoError(w http.ResponseWriter, r *http.Request, err error) {
 	conflict := func(code string, details map[string]any) {
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", code, err.Error(), details)
 	}
 	var changed *harnessloop.RestoreConflictError
+	var locked *harnessloop.TaskFilesLockedError
 	switch {
 	case stderrors.As(err, &changed):
 		conflict("HARNESS_TASK_RESTORE_CONFLICT", map[string]any{"files": changed.Files})
@@ -114,6 +117,8 @@ func writeTaskUndoError(w http.ResponseWriter, r *http.Request, err error) {
 		conflict("HARNESS_TASK_UNDO_FINISHED", nil)
 	case stderrors.Is(err, harnessloop.ErrNewerTaskStands):
 		conflict("HARNESS_TASK_NEWER_STANDS", nil)
+	case stderrors.As(err, &locked):
+		conflict("HARNESS_TASK_FILES_LOCKED", map[string]any{"files": locked.Files})
 	case stderrors.Is(err, harnessloop.ErrTaskUndoUnfinished), stderrors.Is(err, harnessloop.ErrTaskRestoreUnfinished):
 		conflict("HARNESS_TASK_FILES_LOCKED", nil)
 	case stderrors.Is(err, harnessloop.ErrTaskSnapshotMissing), stderrors.Is(err, store.ErrHarnessDAGNodeNotFound):
