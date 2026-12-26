@@ -172,6 +172,10 @@ func isControllerNotRunningErr(err error) bool {
 		strings.Contains(low, "hibernated")
 }
 
+// onlyOthersChanged marks a revision of the folder that only other tasks have made since a task was accepted, so that the
+// watcher does not compare the same files again every second.
+const onlyOthersChanged = "only-others-changed:"
+
 func startHarnessStaleWatcher(ctx context.Context, store *sqlite.Store, log *slog.Logger) {
 	if store == nil {
 		return
@@ -218,6 +222,13 @@ func runHarnessStaleWatcherTick(ctx context.Context, store *sqlite.Store, log *s
 		}
 		if rev == snap.State.CurrentRevision {
 			delete(pendingRevs, g.SessionID)
+			continue
+		}
+		if pendingRevs[g.SessionID] == onlyOthersChanged+rev {
+			continue
+		}
+		if harnessloop.OnlyOtherTasksChangedFolder(ctx, store, sess, effectiveStudioIgnoreGlobs(pol)) {
+			pendingRevs[g.SessionID] = onlyOthersChanged + rev
 			continue
 		}
 		ownedBySibling, ownErr := store.IsWorktreeOwnedBySibling(ctx, sess.Metadata.WorkspacePath, g.SessionID, rev)

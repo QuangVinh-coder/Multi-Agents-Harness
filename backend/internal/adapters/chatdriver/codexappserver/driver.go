@@ -20,6 +20,7 @@ import (
 	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/backgroundtasks"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver/codexproto"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/launchcheck"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/processenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
@@ -101,6 +102,8 @@ func (fixedCodexPlugin) AuthStatus(context.Context) (ports.AgentAuthStatus, erro
 
 // Driver opens Codex conversations over `codex app-server`.
 type Driver struct {
+	// Gate asks the app before every start of a process (see connectSession).
+	launchcheck.Gate
 	plugin       codexPlugin
 	log          *slog.Logger
 	spawn        spawnFunc
@@ -411,6 +414,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	}
 
 	init := conversationInit{
+		ownerSession:    ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID),
 		providerScopeID: cfg.ProviderScopeID,
 		readOnly:        cfg.ReadOnly,
 		disableNetwork:  cfg.DisableNetwork,
@@ -430,7 +434,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	}
 
 	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
-	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, conv.readOnly)
+	policy, sandbox, reviewer := conv.launchApproval(cfg.Permissions)
 	params := map[string]any{
 		"cwd":               cfg.WorkspacePath,
 		"approvalPolicy":    policy,
@@ -446,7 +450,7 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	// thread/start has no top-level effort field either; carry the durable AO
 	// choice as a config override like thread/resume does, so a fresh thread
 	// does not silently fall back to the provider default.
-	if config := threadConfigForMode(cfg.Effort, cfg.MCPServers, conv.readOnly); len(config) > 0 {
+	if config := conv.openingConfig(ctx, cfg.WorkspacePath, cfg.Effort, cfg.MCPServers); len(config) > 0 {
 		params["config"] = config
 	}
 	if cfg.SystemPrompt != "" {
@@ -514,6 +518,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 	}
 
 	init := conversationInit{
+		ownerSession:    ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID),
 		providerScopeID: cfg.ProviderScopeID,
 		readOnly:        cfg.ReadOnly,
 		launchMode:      cfg.Permissions,
@@ -537,7 +542,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 	}
 
 	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
-	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, conv.readOnly)
+	policy, sandbox, reviewer := conv.launchApproval(cfg.Permissions)
 	params := map[string]any{
 		"threadId":          cfg.ProviderConversationID,
 		"cwd":               cfg.WorkspacePath,
@@ -551,7 +556,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 	// thread/resume has no top-level effort field. Codex exposes persistent
 	// reasoning effort as a config override, so carry the durable AO choice into
 	// the resumed thread instead of silently falling back to the provider default.
-	if config := threadConfigForMode(cfg.Effort, cfg.MCPServers, conv.readOnly); len(config) > 0 {
+	if config := conv.openingConfig(ctx, cfg.WorkspacePath, cfg.Effort, cfg.MCPServers); len(config) > 0 {
 		params["config"] = config
 	}
 	// Developer instructions are launch context, not durable conversation
@@ -686,7 +691,7 @@ func applyEnvToConversationInit(init conversationInit, env map[string]string) co
 	if isHeadlessReviewEnv(env) {
 		init.readOnly = true
 	}
-	return init
+	return init.withWriteFolders(env)
 }
 
 // connect spawns app-server and completes the initialize handshake.
@@ -722,18 +727,25 @@ func (d *Driver) connectSession(
 	init conversationInit,
 	reconnectOnly bool,
 ) (*conversation, bool, error) {
+	// WARNING: both ways to start a process below take their environment from
+	// here, so none of them starts without the launch check. A reconnect does
+	// not call it.
+	launchEnvironment := func(launchContext context.Context) (map[string]string, error) {
+		return d.EnvironmentFor(launchContext, ports.ChatLaunch{
+			Harness: domain.HarnessCodex, SessionID: init.ownerSession, WorkspacePath: workdir,
+			Environment: env, ReadOnly: init.readOnly,
+		}, prepareEnv)
+	}
 	// Injected driver tests intentionally retain the direct pipe launcher. The
 	// shipped driver uses spawnAppServer and therefore the persistent host.
 	if !d.persistent {
 		if reconnectOnly {
 			return nil, false, ports.ErrChatHostNotRunning
 		}
-		if prepareEnv != nil {
-			var err error
-			env, err = prepareEnv(ctx)
-			if err != nil {
-				return nil, false, err
-			}
+		var err error
+		env, err = launchEnvironment(ctx)
+		if err != nil {
+			return nil, false, err
 		}
 		conv, err := d.connectWithInit(ctx, workdir, env, init)
 		if conv != nil {
@@ -751,24 +763,32 @@ func (d *Driver) connectSession(
 			return nil, false, fmt.Errorf("%w: %w", ports.ErrChatDriverUnavailable, err)
 		}
 	}
+	serverArgs, sandboxError := confinedAppServerArgs(env)
+	if sandboxError != nil {
+		return nil, false, sandboxError
+	}
 	hostConfig := persistenthost.Config{
 		SessionID:     string(sessionID),
 		ReconnectOnly: reconnectOnly,
 		DataDir:       dataDir,
 		Workdir:       workdir,
 		Env:           codexProcessEnv(ctx, bin, env),
-		Argv:          append([]string{bin}, appServerArgs(env)...),
+		Argv:          append([]string{bin}, serverArgs...),
 	}
-	if prepareEnv != nil {
-		hostConfig.Prepare = func(prepareCtx context.Context) (persistenthost.PreparedProvider, error) {
-			preparedEnv, prepareErr := prepareEnv(prepareCtx)
-			if prepareErr != nil {
-				return persistenthost.PreparedProvider{}, prepareErr
-			}
-			return persistenthost.PreparedProvider{
-				Env: codexProcessEnv(prepareCtx, bin, preparedEnv), Argv: append([]string{bin}, appServerArgs(preparedEnv)...),
-			}, nil
+	startedEnv := env
+	hostConfig.Prepare = func(prepareCtx context.Context) (persistenthost.PreparedProvider, error) {
+		preparedEnv, prepareErr := launchEnvironment(prepareCtx)
+		if prepareErr != nil {
+			return persistenthost.PreparedProvider{}, prepareErr
 		}
+		preparedArgs, prepareErr := confinedAppServerArgs(preparedEnv)
+		if prepareErr != nil {
+			return persistenthost.PreparedProvider{}, prepareErr
+		}
+		startedEnv = launchcheck.WithWriteFolders(env, preparedEnv)
+		return persistenthost.PreparedProvider{
+			Env: codexProcessEnv(prepareCtx, bin, preparedEnv), Argv: append([]string{bin}, preparedArgs...),
+		}, nil
 	}
 	transport, err := d.connectHost(ctx, hostConfig)
 	if err != nil {
@@ -797,7 +817,9 @@ func (d *Driver) connectSession(
 			return persistenthost.Shutdown(shutdownCtx, dataDir, string(sessionID))
 		},
 	}
-	conv := newConversation(proc, d.log, applyEnvToConversationInit(init, env))
+	// Every turn repeats the sandbox, so it needs the folders that the process
+	// started now was given. A process that was running keeps those of env.
+	conv := newConversation(proc, d.log, applyEnvToConversationInit(init, startedEnv))
 	conv.backgroundObserved.SessionID = string(sessionID)
 	conv.backgroundObserved.Store = backgroundtasks.NewFileStore(dataDir)
 	conv.backgroundObserved.Log = d.log
@@ -857,9 +879,10 @@ func initializeConnection(ctx context.Context, connection *conn) error {
 // approval policy and sandbox.
 //
 // The default matches what AO already passes a Codex TUI session
-// (--dangerously-bypass-approvals-and-sandbox): AO sessions run in isolated
-// worktrees and are expected to work without prompting. Chat does not quietly
-// become stricter than the terminal path for the same setting.
+// (--dangerously-bypass-approvals-and-sandbox): AO sessions are expected to work
+// without prompting. Chat does not quietly become stricter than the terminal
+// path for the same setting. A worker never gets here: it is confined to its
+// folder in every mode, in both surfaces (see launchApproval).
 func approvalSettings(mode ports.PermissionMode) (policy, sandbox string) {
 	switch ports.NormalizePermissionMode(mode) {
 	case ports.PermissionModeAcceptEdits, ports.PermissionModeAuto:
@@ -883,13 +906,13 @@ func approvalReviewer(mode ports.PermissionMode) string {
 
 // SandboxAllowsNetwork reports whether this thread's agent can reach the
 // network. Codex's workspace-write sandbox, used for accept-edits and auto, has
-// no network (AO never grants it), while full access and the read-only
-// reviewer sandbox do.
+// no network, while full access, the read-only reviewer sandbox, and the sandbox
+// of a confined worker do.
 func (c *conversation) SandboxAllowsNetwork(turnMode ports.PermissionMode) bool {
 	if c.disableNetwork {
 		return false
 	}
-	if c.readOnly {
+	if c.readOnly || c.isConfined {
 		return true
 	}
 	if turnMode == "" {
@@ -1040,6 +1063,7 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceProviderConversationID,
 		return nil, fmt.Errorf("workspace path must be absolute, got %q", cfg.WorkspacePath)
 	}
 	init := conversationInit{
+		ownerSession:    ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID),
 		providerScopeID: cfg.ProviderScopeID,
 		readOnly:        cfg.ReadOnly,
 		disableNetwork:  cfg.DisableNetwork,
@@ -1054,7 +1078,7 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceProviderConversationID,
 		return nil, errors.New("side provider host already owns a conversation")
 	}
 	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
-	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, conv.readOnly)
+	policy, sandbox, reviewer := conv.launchApproval(cfg.Permissions)
 	params := map[string]any{
 		"threadId":          sourceProviderConversationID,
 		"cwd":               cfg.WorkspacePath,
@@ -1070,7 +1094,7 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceProviderConversationID,
 	}
 	// Same overrides as thread/start and thread/resume: without the MCP servers
 	// a fresh fork has no AO tools until a restart resumes it.
-	if config := threadConfigForMode(cfg.Effort, cfg.MCPServers, conv.readOnly); len(config) > 0 {
+	if config := conv.openingConfig(ctx, cfg.WorkspacePath, cfg.Effort, cfg.MCPServers); len(config) > 0 {
 		params["config"] = config
 	}
 	if cfg.SystemPrompt != "" {

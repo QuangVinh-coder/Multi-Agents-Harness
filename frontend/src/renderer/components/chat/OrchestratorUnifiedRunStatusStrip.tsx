@@ -1,5 +1,6 @@
 import { Activity, AlertTriangle, CircleStop, Clock, Lock, Package, Play } from "@/components/app-icons";
 import type { HarnessUnifiedRunController } from "../../hooks/useHarnessUnifiedRunController";
+import { folderQueueText, folderWaitText, noWorkBranchText } from "../../lib/harness-workplace";
 import { HarnessBatchTracePanel } from "../HarnessBatchTracePanel";
 import {
 	StudioQuarantinedBadge,
@@ -8,7 +9,8 @@ import {
 	UnifiedRunStatusBadge,
 } from "../HarnessStudioSharedBadges";
 import { HarnessTaskUndoCard } from "../HarnessTaskUndoCard";
-import { isInPlaceBranchRisk } from "../HarnessWorkspaceContextBadge";
+import { HarnessPlaceLabel } from "../HarnessPlaceLabel";
+import { isWritingRefused } from "../HarnessWorkspaceContextBadge";
 import type { OrchestratorComposerMode } from "./OrchestratorUnifiedRunBar";
 import { Button } from "../ui/button";
 import { CloseButton } from "../ui/close-button";
@@ -31,6 +33,8 @@ export function OrchestratorUnifiedRunStatusStrip({
 }: OrchestratorUnifiedRunStatusStripProps) {
 	const {
 		projectPolicy,
+		workplace,
+		place,
 		latestRun,
 		isActive,
 		isPausedStep,
@@ -43,9 +47,10 @@ export function OrchestratorUnifiedRunStatusStrip({
 		actionError,
 	} = controller;
 
-	const showInPlaceBranchWarning = mode !== "chat" && isInPlaceBranchRisk(projectPolicy);
+	const refusedPlace = mode !== "chat" && isWritingRefused(projectPolicy, workplace) ? place : undefined;
 	const hasRunSummary = Boolean(latestRun || heldLeases.length > 0);
-	if (!hasRunSummary && !showInPlaceBranchWarning) return null;
+	const waitingText = folderQueueText(workplace) || (latestRun?.waitingFor ? folderWaitText(latestRun.waitingFor) : "");
+	if (!hasRunSummary && !refusedPlace && !waitingText) return null;
 
 	const doneNodes = Array.isArray(latestRun?.doneNodes) ? latestRun.doneNodes : [];
 	const quarantinedNodes = Array.isArray(latestRun?.quarantinedNodes) ? latestRun.quarantinedNodes : [];
@@ -55,13 +60,10 @@ export function OrchestratorUnifiedRunStatusStrip({
 			: `Pha ${latestRun.currentPhase}`
 		: null;
 	const showModeBadge = latestRun?.preset.trim().toLowerCase() === "full-studio";
-	const warningBranchLabel = projectPolicy?.detachedHead
-		? "HEAD rời (Detached HEAD)"
-		: `nhánh bảo vệ "${projectPolicy?.currentBranch?.trim() || "main"}"`;
 
 	return (
 		<div className="mx-auto mb-2 flex w-[calc(100%-2rem)] flex-col gap-1.5">
-			{showInPlaceBranchWarning ? (
+			{refusedPlace ? (
 				<div
 					role="alert"
 					data-testid="orchestrator-in-place-branch-warning"
@@ -71,12 +73,18 @@ export function OrchestratorUnifiedRunStatusStrip({
 						className="mt-0.5 size-3.5 shrink-0 text-amber-700 dark:text-amber-300"
 						aria-hidden="true"
 					/>
-					<p className="min-w-0">
-						<span className="font-semibold">Chế độ In-Place đang đứng trên {warningBranchLabel}.</span>{" "}
-						Backend sẽ chặn khởi chạy Unified Run (<span className="font-mono">409</span>) để bảo vệ nhánh. Hãy{" "}
-						<span className="font-mono">git checkout</span> sang nhánh phát triển hoặc bấm nhãn không gian làm việc
-						ngay bên dưới để đổi nhanh sang <span className="font-medium">Worktree</span>.
-					</p>
+					<p className="min-w-0 break-words">{noWorkBranchText(refusedPlace)}</p>
+				</div>
+			) : null}
+
+			{waitingText ? (
+				<div
+					role="status"
+					data-testid="orchestrator-folder-queue"
+					className="flex items-start gap-2 rounded-(--radius-control) border border-border bg-surface/95 px-2.5 py-1.5 text-[11px] leading-snug text-foreground"
+				>
+					<Clock className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+					<p className="min-w-0 break-words">{waitingText}</p>
 				</div>
 			) : null}
 
@@ -191,6 +199,8 @@ export function OrchestratorUnifiedRunStatusStrip({
 					) : null}
 				</div>
 			</div>
+
+			{place ? <HarnessPlaceLabel place={place} testId="orchestrator-unified-place" /> : null}
 
 			{actionError ? (
 				<p

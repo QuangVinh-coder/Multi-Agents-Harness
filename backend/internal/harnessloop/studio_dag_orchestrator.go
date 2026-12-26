@@ -42,6 +42,7 @@ func (o *StudioDAGOrchestrator) Execute(ctx context.Context, req StudioDAGRunReq
 	if err != nil {
 		return out, err
 	}
+	policy.WorkspaceMode = o.leaseModeInRun(ctx, pid, req.WorkspaceRoot, policy)
 	policy.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
 	out.Policy = policy
 
@@ -50,6 +51,13 @@ func (o *StudioDAGOrchestrator) Execute(ctx context.Context, req StudioDAGRunReq
 		return out, err
 	}
 	out.FourPolarRoles = roles
+
+	folderTurn, folderError := o.takeRunFolder(ctx, req, runName("studio", req.Brief), nil)
+	if folderError != nil {
+		return out, folderError
+	}
+	defer folderTurn.Release()
+	req.folderTurn, req.runName = folderTurn, runName("studio", req.Brief)
 
 	var baselineRev string
 	if strings.TrimSpace(req.WorkspaceRoot) != "" {
@@ -422,11 +430,7 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 
 	maxParallel := req.MaxParallelNodes
 	if maxParallel <= 0 {
-		if strings.EqualFold(policy.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease) {
-			maxParallel = 1
-		} else {
-			maxParallel = 2
-		}
+		maxParallel = 1
 	}
 
 	var (
@@ -535,7 +539,7 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 			return reports, resolvedDefects, latestRev, fmt.Errorf("%w: no ready Phase 3 nodes (unresolved upstream dependencies)", ErrStudioDAGBlocked)
 		}
 
-		wave := oneTaskPerFolder(ctx, o.Store, req, policy, readyPhase3, maxParallel)
+		wave := oneTaskPerFolder(ctx, o.Store, req, readyPhase3, maxParallel)
 
 		handlePostNode := func(rep StudioNodeExecutionReport) {
 			reports = append(reports, rep)

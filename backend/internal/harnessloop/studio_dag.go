@@ -243,12 +243,18 @@ type StudioDAGRunRequest struct {
 
 	onPhaseProgress func(currentPhase, completedPhase int, snap store.HarnessProductionDAGSnapshot)
 
-	// quick marks the Quick preset: chosen sessions with their Grants, no QualityContract, and an optional last node that merges.
+	// quick marks the Quick preset: chosen sessions with their Grants and no QualityContract.
 	quick bool
+	// folderTurn is the run's hold on its folder, from its first phase to its pause or end. Nil when every task takes the
+	// lock of its folder by itself.
+	folderTurn *FolderTurn
+	// runName is what the cards of waiting tasks call this run.
+	runName string
 	// reviewStart is set when a review start outside a run gives the task to its worker or to the checks: the models that
 	// the caller asked for count as they do in any other review.
-	reviewStart     *TriggerReviewInput
-	mergeBranchesFn func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
+	reviewStart *TriggerReviewInput
+	// joinOwnTurn is set when the worker of the task may be the one who asks for the review, in the middle of its own turn.
+	joinOwnTurn bool
 }
 
 // StudioDAGRunResult summarizes the end-to-end 6-Phase Studio Production DAG execution.

@@ -39,7 +39,6 @@ type UnifiedFullAutoCompat struct {
 	Store                 *store.Store
 	Coordinator           *Coordinator
 	Runner                *StudioDAGBatchRunner
-	MergeBranchesFn       func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
 	RollbackNodeChangesFn func(ctx context.Context, req NodeRollbackRequest) error
 	QuarantineOnStuck     bool
 	NowFn                 func() time.Time
@@ -137,8 +136,16 @@ func (m *UnifiedFullAutoCompat) Start(ctx context.Context, in StartFullAutoInput
 		activePack = &pCopy
 	}
 
+	// WARNING: this has to come before the tasks are planned, because planning approves waiting Grants.
+	refusal := runner.refuseUnsuitableRun(ctx, pid, UnifiedRunRequest{
+		ProjectID: pid, BatchID: batchID, Preset: store.HarnessUnifiedPresetQuick, SessionIDs: in.SessionIDs, IntegrationSessionID: in.IntegrationSessionID,
+	})
+	if refusal != nil {
+		return store.HarnessFullAutoSnapshot{}, refusal
+	}
+
 	quarantine := m.QuarantineOnStuck || in.QuarantineOnStuck || strings.EqualFold(pol.AutonomyMode, store.HarnessAutonomyZeroTouchDevLease)
-	nodes, err := m.prepareQuickCompatNodes(ctx, pid, batchID, workspaceRoot, pol, activePack, in.SessionIDs, in.IntegrationSessionID, quarantine)
+	nodes, err := m.prepareQuickCompatNodes(ctx, pid, batchID, workspaceRoot, pol, activePack, in.SessionIDs, quarantine)
 	if err != nil {
 		return store.HarnessFullAutoSnapshot{}, err
 	}
@@ -171,7 +178,6 @@ func (m *UnifiedFullAutoCompat) Start(ctx context.Context, in StartFullAutoInput
 		QuarantineOnStuck:     quarantine,
 		DisableQuarantine:     !quarantine,
 		RollbackNodeChangesFn: m.RollbackNodeChangesFn,
-		MergeBranchesFn:       m.wrapMergeBranchesFn(batchID, pol),
 	}
 	if _, err := runner.StartUnifiedRun(ctx, req); err != nil {
 		if errors.Is(err, ErrStudioDAGBatchBusy) {
@@ -259,6 +265,9 @@ func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 ) error {
 	pid := snap.Run.ProjectID
 	batchID := snap.Run.ID
+	if refusal := m.refuseLegacyRun(ctx, runner, snap); refusal != nil {
+		return m.showRefusedLegacyRun(ctx, snap, refusal)
+	}
 	pol, _ := m.Store.GetHarnessProjectPolicy(ctx, pid)
 	diffOpts := DiffScopeOptions{
 		IgnoreGlobs:         ensureInPlaceLeaseIgnoreGlobs(pol.WorkspaceMode, pol.IgnoreGlobs),
@@ -399,9 +408,33 @@ func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 		QuarantineOnStuck:     quarantine,
 		DisableQuarantine:     !quarantine,
 		RollbackNodeChangesFn: m.RollbackNodeChangesFn,
-		MergeBranchesFn:       m.wrapMergeBranchesFn(batchID, pol),
 	})
 	return err
+}
+
+// refuseLegacyRun returns why an interrupted run of an older version cannot go on: it wanted to merge copies, one of its
+// tasks lives in a copy, or the project folder is not on a work branch.
+func (manager *UnifiedFullAutoCompat) refuseLegacyRun(requestContext context.Context, runner *StudioDAGBatchRunner, snapshot store.HarnessFullAutoSnapshot) error {
+	request := UnifiedRunRequest{ProjectID: snapshot.Run.ProjectID, BatchID: snapshot.Run.ID, IntegrationSessionID: snapshot.Run.IntegrationSessionID}
+	for _, item := range snapshot.Items {
+		request.SessionIDs = append(request.SessionIDs, item.SessionID)
+	}
+	return runner.refuseUnsuitableRun(requestContext, snapshot.Run.ProjectID, request)
+}
+
+// showRefusedLegacyRun ends the run and leaves the reason where the Owner looks for runs. Its tasks and their copies stay as
+// they are. The other interrupted runs go on.
+func (manager *UnifiedFullAutoCompat) showRefusedLegacyRun(requestContext context.Context, snapshot store.HarnessFullAutoSnapshot, refusal error) error {
+	_, finalizeError := manager.Store.FinalizeHarnessFullAutoRun(requestContext, snapshot.Run.ID, store.FullAutoStatusStopped)
+	if finalizeError != nil {
+		return finalizeError
+	}
+	_, saveError := manager.Store.UpsertHarnessUnifiedRun(requestContext, store.UpsertHarnessUnifiedRunInput{
+		BatchID: snapshot.Run.ID, ProjectID: snapshot.Run.ProjectID,
+		Preset: store.HarnessUnifiedPresetQuick, RunMode: store.HarnessUnifiedRunModeUnattended,
+		Status: store.HarnessUnifiedStatusStopped, ErrorMessage: refusal.Error(),
+	})
+	return saveError
 }
 
 func (m *UnifiedFullAutoCompat) preflightReadOnlyQA(ctx context.Context, projectID domain.ProjectID) error {

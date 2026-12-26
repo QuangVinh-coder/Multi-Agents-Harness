@@ -126,7 +126,6 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 	if s.sessionSvc == nil {
 		return nil
 	}
-	inPlace := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
 	return func(ctx context.Context, node sqlitestore.HarnessProductionDAGNode, guild sqlitestore.HarnessStudioGuild) (domain.SessionID, error) {
 		if node.SessionID != "" {
 			return node.SessionID, nil
@@ -146,8 +145,8 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 			KeepDisplayName:     strings.TrimSpace(node.Title) != "",
 			GrantScope:          strings.TrimSpace(node.AllowedFilesScope),
 			GuildID:             guild.GuildID,
-			InPlaceWorkspace:    inPlace,
 			DeferInitialTurn:    true,
+			InPlaceWorkspace:    s.worksInProjectFolder(ctx, node.ProjectID),
 			AgentConfig: ports.AgentConfig{
 				Model:  strings.TrimSpace(guild.Model),
 				Effort: strings.TrimSpace(guild.Effort),
@@ -157,10 +156,7 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 			return "", err
 		}
 		if s.store != nil {
-			wsForRev := strings.TrimSpace(spawned.Metadata.WorkspacePath)
-			if inPlace && strings.TrimSpace(workspaceRoot) != "" {
-				wsForRev = strings.TrimSpace(workspaceRoot)
-			}
+			wsForRev := cmp.Or(strings.TrimSpace(spawned.Metadata.WorkspacePath), strings.TrimSpace(workspaceRoot))
 			var baseRev string
 			if wsForRev != "" {
 				if rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, wsForRev, policy.IgnoreGlobs); revErr == nil {
@@ -182,6 +178,16 @@ func (s *harnessStudioDAGService) buildEnsureNodeSessionFn(
 		}
 		return spawned.ID, nil
 	}
+}
+
+// worksInProjectFolder reports whether the tasks of a project share the folder that the user added. A project made of several
+// repositories keeps a copy for each task.
+func (service *harnessStudioDAGService) worksInProjectFolder(requestContext context.Context, projectID domain.ProjectID) bool {
+	if service.store == nil {
+		return false
+	}
+	project, found, readError := service.store.GetProject(requestContext, string(projectID))
+	return readError == nil && found && project.TasksShareFolder()
 }
 
 func (s *harnessStudioDAGService) buildSurfaceManifestFn(
@@ -365,12 +371,11 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 		}
 		policy := resolveProjectStudioPolicy(ctx, s.store, projectID)
 		policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
-		inPlace := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
+		// The worker's own folder: the project folder, or its copy in a project made of several repositories.
 		nodeWS := workspaceRoot
-		if !inPlace {
-			if sess, ok, sErr := s.store.GetSession(ctx, targetNode.SessionID); sErr == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
-				nodeWS = strings.TrimSpace(sess.Metadata.WorkspacePath)
-			}
+		worker, found, readError := s.store.GetSession(ctx, targetNode.SessionID)
+		if readError == nil && found && strings.TrimSpace(worker.Metadata.WorkspacePath) != "" {
+			nodeWS = strings.TrimSpace(worker.Metadata.WorkspacePath)
 		}
 
 		mutexKeys := append([]string(nil), targetNode.RequiredMutexKeys...)

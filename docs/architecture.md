@@ -454,6 +454,21 @@ flowchart TD
 
 ```
 
+A worker may write only in its workplace, whatever its permission mode is. Its
+agent process therefore needs two things before it starts: an environment that
+names the folders (`AO_WRITE_FOLDERS`) and finds this daemon's `ao`, and, for
+Claude Code and Antigravity, the vendor's settings file in the workplace that
+makes the agent ask `ao` before each write. For Chat, the driver of the vendor
+asks the session manager for both (`CheckChatLaunch`) immediately before it
+starts the process, so a new task, a provider switch, an edited message, a side
+chat, and a daemon restart all pass the same check; joining a process that is
+still running does not. When the check fails, no process starts and the reason
+reaches the user. Until the daemon has connected the check, the registered
+drivers refuse every start. A new driver embeds `launchcheck.Gate` and asks it at
+the one place where it starts a process; the registry leaves out a driver that
+cannot be checked. Terminal launches do both steps themselves, on spawn and on
+relaunch.
+
 New Git worker sessions from the desktop, CLI, or orchestrator with an initial
 prompt generate a title and task slug together
 through the selected agent's background-task driver. The call starts with
@@ -1444,7 +1459,7 @@ Agent Orchestrator's architecture is designed around:
 - **Port-based design:** Core code depends on interfaces, not implementations.
 - **Durable minimalism:** Store only facts, and compute everything else.
 - **Event-driven updates:** CDC broadcasts changes to all subscribers.
-- **Isolation:** Each project session owns a Git worktree, each standalone worker owns an AO-managed directory, and every session has exactly one live mode-specific controller, including across handoffs.
+- **One folder, one writer:** A task of a project with one repository works directly in the project folder, on the checked-out branch. Only one worker writes there at a time; the others wait in the folder's one queue. A task that names its own branch, an automation, a tracker issue, a fork, and every session of a project with several repositories owns a Git worktree instead. Each standalone worker owns an AO-managed directory, and every session has exactly one live mode-specific controller, including across handoffs.
 - **Safety:** Termination is conservative, paths are validated, and hooks are gitignored.
 
 This architecture enables parallel AI agents to work safely while maintaining complete visibility and control.

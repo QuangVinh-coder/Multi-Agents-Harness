@@ -233,7 +233,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		}
 	}
 
-	usesInitStage := willRunInitialExec || in.PrepareIntegrationFn != nil
+	usesInitStage := willRunInitialExec
 	acquireStage := store.HarnessStageLint
 	if usesInitStage {
 		acquireStage = store.HarnessStageInit
@@ -246,7 +246,8 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	if activeLease != nil {
 		defer func() { _ = activeLease.Release(context.WithoutCancel(ctx)) }()
 	}
-	if studioCtx.BaseTreeSHA == "" && willRunInitialExec && (strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(studioCtx.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)) {
+	comparesWithStart := studioCtx.InProjectFolder || strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(studioCtx.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)
+	if studioCtx.BaseTreeSHA == "" && willRunInitialExec && comparesWithStart {
 		studioCtx.BaseTreeSHA = initSnap.TreeSHA
 	}
 	if studioCtx.BaseTreeSHA == "" && isTree(ctx, worktreePath, grant.BaseRevision) {

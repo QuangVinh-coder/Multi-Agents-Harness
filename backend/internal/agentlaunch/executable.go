@@ -11,11 +11,13 @@ import (
 // stableExecutable is the ao AO-owned commands run instead of this process's
 // own path when that path dies with the app: an AppImage mounts the app under
 // a new /tmp/.mount_* directory on every launch, so a session that outlives an
-// app restart would otherwise call a binary that no longer exists.
+// app restart would otherwise call a binary that no longer exists. It is also
+// set when this process's own file is not named ao (see UseProgramNamedAO).
 var stableExecutable atomic.Pointer[string]
 
-// Executable returns the ao that sessions, hooks and terminals should run:
-// the link UseStableExecutable keeps, or else this process's executable.
+// Executable returns the ao that sessions, hooks and terminals should run: the
+// program that UseStableExecutable or UseProgramNamedAO keeps in the data
+// folder, or else this process's executable.
 func Executable() (string, error) {
 	if link := stableExecutable.Load(); link != nil {
 		return *link, nil

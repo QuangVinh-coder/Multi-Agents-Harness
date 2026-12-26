@@ -23,6 +23,7 @@ import (
 	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/modelcatalog"
 	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
+	"github.com/aoagents/agent-orchestrator/backend/internal/appfiles"
 	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/canvas"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
@@ -535,8 +536,14 @@ type Manager struct {
 	// deterministically prove that a post-stop transcript read failure falls
 	// back without advertising the provider path.
 	openTranscriptFile func(string) (*os.File, error)
-	harnessUseGate       HarnessUseGate
-	readOnlyAuditStore   ReadOnlyAuditStore
+	harnessUseGate     HarnessUseGate
+	readOnlyAuditStore ReadOnlyAuditStore
+	// folderTurns is the lock of the project folders; nil in tests that need none.
+	folderTurns ProjectFolderTurns
+	// openingNote says where a worker works, behind the prompt of a terminal session.
+	openingNote OpeningNote
+	// startupFolderWaits are the tasks that stood in the queue of a project folder when the daemon stopped.
+	startupFolderWaits   []domain.SessionRecord
 	inPlacePolicyChecker func(ctx context.Context, projectID domain.ProjectID) bool
 	// lookPath is exec.LookPath in production; tests substitute a stub so
 	// they don't need real binaries on PATH. Returns ports.ErrAgentBinaryNotFound
@@ -546,6 +553,7 @@ type Manager struct {
 	// production); its directory is prepended to spawned sessions' PATH so the
 	// workspace hook commands resolve back to this daemon. Tests inject a stub.
 	executable                     func() (string, error)
+	requireWriteCheck              bool
 	newLaunchID                    func() string
 	codexOperationGate             ports.CodexOperationGate
 	startupBackgroundReconcileDone chan struct{}
@@ -1021,6 +1029,10 @@ type Deps struct {
 	// hookPATH). Production wiring leaves this nil; tests inject a stub so they
 	// control what the test binary appears to be.
 	Executable func() (string, error)
+	// RequireWriteCheck lets a worker start only when its agent finds this
+	// daemon's own ao, which it asks before each write (see confineWrites). The
+	// daemon always sets it; a test whose program is not named ao cannot.
+	RequireWriteCheck bool
 	// NewLaunchID overrides supervised-process generation for deterministic tests.
 	NewLaunchID func() string
 	// CodexOperationGate is shared with account clients and reviewer launches.
@@ -1090,6 +1102,7 @@ func New(d Deps) *Manager {
 		openTranscriptFile:             os.Open,
 		lookPath:                       d.LookPath,
 		executable:                     d.Executable,
+		requireWriteCheck:              d.RequireWriteCheck,
 		newLaunchID:                    d.NewLaunchID,
 		codexOperationGate:             defaultCodexOperationGate(d.CodexOperationGate),
 		backgroundContext:              d.BackgroundContext,
@@ -1568,7 +1581,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 
 	var prep *taskPreparation
 	if cfg.AutomationRunID == nil && cfg.Branch == "" {
-		prep = m.claimTaskPreparation(cfg.TaskPreparation, cfg.ProjectID)
+		prep = m.claimTaskPreparation(cfg.TaskPreparation, cfg.ProjectID, cfg.InPlaceWorkspace)
 	}
 	var rec domain.SessionRecord
 	if prep != nil {
@@ -1582,6 +1595,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		if asyncChat {
 			seed.ProvisionState = domain.SessionProvisionProvisioning
 		}
+		seed.Metadata.WorkspacePath = existingTaskFolder(cfg, project)
 		if cfg.ClientRequestID != "" {
 			var fresh bool
 			rec, fresh, err = m.store.CreateClientRequestSession(ctx, seed)
@@ -1610,6 +1624,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		}
 	}
 	id := rec.ID
+	cfg.Attachments = attachmentsForFolder(cfg, id)
 	if m.agentAccounts != nil || cfg.AgentAccountID != "" {
 		err := ports.ErrAgentAccountUnknown
 		if m.agentAccounts != nil {
@@ -1731,16 +1746,20 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	// for it above without holding the gate, then serialize the remaining
 	// synchronous workspace lifecycle as before. Async Chat acquires it in its
 	// background half so the API response never waits on Git.
-	var taskName func() generatedTaskName
-	cancelNaming := context.CancelFunc(func() {})
-	namingHandedOff := false
+	launch := &spawnLaunch{
+		cfg: cfg, project: project, projectKind: projectKind, record: rec, prompt: prompt,
+		systemPrompt: systemPrompt, systemPromptFile: systemPromptFile,
+		promptBytes: promptBytes, systemPromptBytes: systemPromptBytes,
+		preparation: prep, attribution: spawnAttr, mode: mode, agentConfig: agentConfig, adapterConfig: adapterConfig,
+		cancelNaming: func() {},
+	}
 	defer func() {
-		if !namingHandedOff {
-			cancelNaming()
+		if !launch.namingHandedOff {
+			launch.cancelNaming()
 		}
 	}()
 	if !asyncChat {
-		taskName, cancelNaming = m.startTaskNaming(cfg, rec, project.Config)
+		launch.taskName, launch.cancelNaming = m.startTaskNaming(cfg, rec, project.Config)
 		releaseWorkspaceGate := sync.OnceFunc(m.acquireWorkspaceGate(cfg.ProjectID))
 		ctx = context.WithValue(ctx, spawnWorkspaceGateKey{}, releaseWorkspaceGate)
 		defer releaseWorkspaceGate()
@@ -1752,6 +1771,26 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		branch = prep.record.Metadata.Branch
 	} else if branch == "" {
 		branch = DefaultSpawnBranch(id, cfg.Kind, sessionPrefix(project), projectKind, m.dataDir)
+	}
+	launch.branch = branch
+	m.noteFolderOfEmptyStart(ctx, launch)
+
+	if !asyncChat {
+		startsLater, folderError := m.enterFolderNow(ctx, launch)
+		if folderError != nil {
+			m.rollbackSpawnSeedRowAfterFailure(ctx, id)
+			m.cleanupArtifactDir(id)
+			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn %s: %w", id, folderError)
+		}
+		if startsLater && mode == domain.SessionModeTUI {
+			waiting, waitError := m.startTerminalLater(ctx, launch, releaseHarness)
+			if waitError != nil {
+				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCreate, waitError)
+			}
+			releaseHarness = nil // the background start owns the installer guard now
+			return waiting, promptBytes, systemPromptBytes, nil
+		}
+		asyncChat = startsLater
 	}
 
 	// An asynchronous Chat spawn stops here and answers the caller. Everything
@@ -1791,339 +1830,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		return started, promptBytes, systemPromptBytes, err
 	}
 
-	var ws ports.WorkspaceInfo
-	var workspaceProject *ports.WorkspaceProjectInfo
-	if prep != nil {
-		prepared := BeginSpawnStep(ctx, SpawnStepWorktree)
-		ws, workspaceProject, err = m.awaitTaskPreparation(ctx, prep)
-		if err != nil && ctx.Err() != nil {
-			prepared(err)
-			cleanupCtx, cancel := spawnRollbackContext(ctx)
-			m.discardClaimedTaskPreparation(cleanupCtx, prep)
-			cancel()
-			m.cleanupArtifactDir(id)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceCreate, err)
-		}
-		// A preparation that failed on its own is not the spawn's failure: the
-		// worktree is created afresh below, which records its own outcome.
-		prepared(nil)
-	}
-	if ws.Path == "" {
-		var baseRefs map[string]string
-		if !cfg.InPlaceWorkspace {
-			fetched := BeginSpawnStep(ctx, SpawnStepBranchFetch)
-			baseRefs = m.refreshDefaultBranchesBestEffort(ctx, project)
-			fetched(nil)
-		}
-		created := BeginSpawnStep(ctx, SpawnStepWorktree)
-		ws, workspaceProject, err = m.createSessionWorkspace(ctx, project, cfg, id, branch, baseRefs)
-		created(err)
-	}
-	if err != nil {
-		if ws.Path != "" {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, prep != nil, false)
-		} else {
-			// No worktree exists, so the seed row can be discarded.
-			m.rollbackSpawnSeedRowAfterFailure(ctx, id)
-			m.cleanupArtifactDir(id)
-		}
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceCreate, err)
-	}
-	// Per-project workspace provisioning: symlink shared files, copy the files
-	// .worktreeinclude names, then run any post-create commands (e.g.
-	// `pnpm install`) before the agent launches. Skipped for InPlaceWorkspace
-	// because the primary project directory already holds the live workspace.
-	if !cfg.InPlaceWorkspace {
-		provisioned := BeginSpawnStep(ctx, SpawnStepSetup)
-		err = m.provisionSpawnWorkspace(ctx, project, id, ws.Path, spawnAttr)
-		provisioned(err)
-		if err != nil {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceProvision, err)
-		}
-	}
-
-	// CLI agents receive the prompt as text and cannot consume inline binary
-	// data, so any pasted/dropped images are written into the worktree and
-	// referenced by path in the prompt. Done after provisioning (so the worktree
-	// exists) and before the launch command is built (so the references reach
-	// the agent).
-	if len(cfg.Attachments) > 0 {
-		if err := m.addWorkspaceExclude(ctx, cfg.ProjectID, ws, "/"+attachmentsDir+"/"); err != nil {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnAttachments, err)
-		}
-		refs, err := m.writeSpawnAttachments(ctx, id, ws.Path, cfg.Attachments)
-		if err != nil {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnAttachments, err)
-		}
-		prompt = appendAttachmentReferences(prompt, refs)
-	}
-
-	if cfg.ReadOnly || rec.Metadata.ReadOnly {
-		var diffBaseSHA string
-		if projectKind == domain.ProjectKindSingleRepo {
-			diffBaseSHA, _ = resolveSpawnDiffBase(ctx, ws.Path, ws.BaseRef)
-		}
-		scope := strings.TrimSpace(cfg.GrantScope)
-		if scope == "" {
-			scope = "READ_ONLY"
-		}
-		m.attachReadOnlyAuditGrant(ctx, id, scope, agentConfig.Model, diffBaseSHA)
-		if roErr := m.checkExecutorReadOnly(ctx, cfg.Harness, mode); roErr != nil {
-			if _, wsErr := m.store.SetSessionProvisionedWorkspace(ctx, id, ws.Branch, ws.Path, ws.RepoPath, m.clock()); wsErr != nil {
-				m.logger.Warn("publish workspace for unsupported read-only spawn failed", "sessionId", id, "err", wsErr)
-			}
-			_, _ = m.setProvisionState(ctx, id, domain.SessionProvisionReady, "")
-			m.markReadOnlyUnsupportedNeedsYou(ctx, id, cfg.Harness, roErr)
-			updated, gErr := m.getRecord(ctx, id)
-			if gErr == nil {
-				rec = updated
-			}
-			return rec, promptBytes, systemPromptBytes, nil
-		}
-	}
-
-	// Everything above is shared: project, harness, prompts, seed row, worktree,
-	// provisioning, attachments. From here the two modes launch different
-	// controllers, and exactly one of them runs.
-	if mode == domain.SessionModeChat {
-		chatPrompt := prompt
-		if cfg.DeferInitialTurn {
-			chatPrompt = ""
-		}
-		started := BeginSpawnStep(ctx, SpawnStepAgentStart)
-		rec, err = m.launchChatController(ctx, chatSpawn{
-			cfg:              cfg,
-			project:          project,
-			projectKind:      projectKind,
-			record:           rec,
-			workspace:        ws,
-			workspaceProject: workspaceProject,
-			prompt:           chatPrompt,
-			systemPrompt:     systemPrompt,
-			systemPromptFile: systemPromptFile,
-		})
-		started(err)
-		if err != nil {
-			return domain.SessionRecord{}, 0, 0, err
-		}
-		if cfg.AutomationRunID != nil {
-			if err := m.markAutomationLaunchCompleted(ctx, id); err != nil {
-				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-			}
-			rec, err = m.getRecord(ctx, id)
-			if err != nil {
-				return domain.SessionRecord{}, 0, 0, err
-			}
-		}
-		if cfg.ClientRequestID != "" {
-			if err := m.store.CommitClientRequestSession(ctx, id); err != nil {
-				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-			}
-		}
-		namingHandedOff = true
-		m.nameTaskBranchLater(ctx, rec, ws, workspaceProject, taskName, cancelNaming)
-		return rec, promptBytes, systemPromptBytes, nil
-	}
-
-	agent, ok := m.agents.Agent(cfg.Harness)
-	if !ok {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
-		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn %s: %w: no agent adapter for harness %q", id, ErrUnknownHarness, cfg.Harness)
-	}
-	var env map[string]string
-	rec, env, err = m.prepareWorkerLaunchEnv(ctx, rec, project.Config.Env)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnBrowser, err)
-	}
-	m.augmentAgentRuntimeEnv(agent, env)
-	pinRuntimePermissionEnv(env, adapterConfig.Permissions)
-	if validator, ok := agent.(ports.AgentLaunchAuthValidator); ok {
-		status, authErr := validator.ValidateLaunchAuth(ctx, ws.Path, env)
-		if authErr != nil {
-			m.logger.Debug("spawn: launch authentication probe inconclusive; continuing",
-				"sessionID", id, "harness", cfg.Harness, "error", agentlaunch.RedactValues(authErr.Error(), project.Config.Env))
-		} else if status == ports.AgentAuthStatusUnauthorized {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-			return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn %s: %w", id, ports.ErrAgentAuthRequired)
-		}
-	}
-	if err := m.prepareWorkspace(ctx, agent, id, ws.Path, systemPrompt, systemPromptFile, adapterConfig, env, workspaceRestoreContext{}); err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, false, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPrepare, err)
-	}
-	// A text-handoff fork's agent starts with the original's conversation as
-	// its first message. It is not the session's task, so it isn't saved as one.
-	launchPrompt := prompt
-	if cfg.DeferInitialTurn {
-		launchPrompt = ""
-	}
-	if fork := cfg.Fork; fork != nil && fork.Handoff != nil && fork.PrepareTerminal == nil {
-		note, noteErr := fork.Handoff(ctx, ports.ForkTarget{SessionID: id, DataDir: m.dataDir, WorkspacePath: ws.Path, Env: env})
-		if noteErr != nil {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPromptDelivery, errors.Errorf("fork: copy conversation: %w", noteErr))
-		}
-		launchPrompt = note
-	}
-	launchCfg := ports.LaunchConfig{
-		DataDir:          m.dataDir,
-		SessionID:        string(id),
-		WorkspacePath:    ws.Path,
-		Kind:             cfg.Kind,
-		Prompt:           launchPrompt,
-		SystemPrompt:     systemPrompt,
-		SystemPromptFile: systemPromptFile,
-		IssueID:          string(cfg.IssueID),
-		Config:           adapterConfig,
-		Permissions:      adapterConfig.Permissions,
-		Env:              env,
-	}
-	delivery, err := agent.GetPromptDeliveryStrategy(ctx, launchCfg)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPromptDelivery, err)
-	}
-	afterStartPrompt := launchPrompt
-	if delivery == ports.PromptDeliveryAfterStart {
-		afterStartPrompt, err = buildAfterStartPrompt(ctx, agent, launchCfg)
-		if err != nil {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPromptDelivery, err)
-		}
-		launchCfg.Prompt = ""
-	}
-	argv, err := agent.GetLaunchCommand(ctx, launchCfg)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnLaunchCommand, err)
-	}
-	forkAgentSessionID := ""
-	if fork := cfg.Fork; fork != nil && fork.PrepareTerminal != nil {
-		launch, forkErr := fork.PrepareTerminal(ctx, ports.ForkTarget{
-			SessionID: id, DataDir: m.dataDir, WorkspacePath: ws.Path, Env: env,
-			SystemPrompt: systemPrompt, SystemPromptFile: systemPromptFile,
-		})
-		if forkErr == nil && len(launch.Argv) == 0 {
-			forkErr = errors.New("no fork command")
-		}
-		if forkErr != nil {
-			m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnLaunchCommand, errors.Errorf("fork: %w", forkErr))
-		}
-		argv, forkAgentSessionID = launch.Argv, launch.AgentSessionID
-	}
-	// Pre-flight: confirm argv[0] actually exists on PATH (or as an absolute
-	// path the adapter returned) BEFORE handing the launch to the runtime.
-	// tmux happily creates a session+pane around a missing command, so an
-	// unresolved binary would leak through as a "live" session that never ran.
-	argv = m.terminalConnectors(ctx, agent, cfg.Harness, id, cfg.ProjectID, ws.Path, argv, env)
-	if err := m.validateAgentBinary(argv); err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn %s: %w", id, err)
-	}
-	m.augmentRuntimePATHForLaunchBinary(ctx, env, argv)
-	argv, launchID, err := m.superviseAgentProcess(agent, id, env, argv)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnSupervisor, err)
-	}
-	if err := m.prepareRuntimeLaunch(ctx, agent, id, ws.Path, systemPrompt, systemPromptFile, adapterConfig, env, workspaceRestoreContext{}); err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPrepare, err)
-	}
-	if err := m.lcm.PrepareLaunch(id, launchID); err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnPrepareLaunch, err)
-	}
-	defer m.lcm.CancelLaunch(id, launchID)
-	releaseCodexAdmission, err := m.acquireCodexControllerAdmission(ctx, cfg.Harness)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, errors.Errorf("spawn %s: %w", id, err)
-	}
-	defer releaseCodexAdmission()
-	started := BeginSpawnStep(ctx, SpawnStepAgentStart)
-	handle, err := m.runtime.Create(ctx, ports.RuntimeConfig{
-		SessionID:     id,
-		WorkspacePath: ws.Path,
-		Argv:          argv,
-		Env:           env,
-	})
-	started(err)
-	if err != nil {
-		m.rollbackSeedSpawnWorkspace(ctx, rec, ws, workspaceProject, true, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrRuntimeCreate, agentlaunch.RedactError(err, project.Config.Env))
-	}
-
-	metadata := domain.SessionMetadata{
-		Permissions:               rec.Metadata.Permissions,
-		Branch:                    ws.Branch,
-		WorkspacePath:             ws.Path,
-		WorkspaceRepoPath:         ws.RepoPath,
-		RuntimeHandleID:           handle.ID,
-		RuntimeLaunchID:           launchID,
-		Prompt:                    prompt,
-		LatestUserPrompt:          prompt,
-		BrowserCapabilityVerifier: rec.Metadata.BrowserCapabilityVerifier,
-		ArtifactDir:               rec.Metadata.ArtifactDir,
-		AgentSessionID:            forkAgentSessionID,
-		// The user-visible resolved selection is Model for regular harnesses and
-		// Mode for adapters whose catalog is a mode list (e.g. Amp). If an explicit
-		// Model override exists it wins; otherwise fall back to the resolved Mode.
-		Model:  resolvedModelForMetadata(cfg.Harness, agentConfig, adapterConfig),
-		Effort: agentConfig.Effort,
-	}
-	if prompt != "" {
-		metadata.LatestUserPromptAt = m.clock()
-	}
-	if projectKind == domain.ProjectKindSingleRepo {
-		metadata.DiffBaseSHA, metadata.DiffBaseRef = resolveSpawnDiffBase(ctx, ws.Path, ws.BaseRef)
-	}
-	if cfg.AutomationRunID != nil {
-		rec.Metadata = metadata
-		rec.UpdatedAt = m.clock()
-		if err := m.store.UpdateSession(ctx, rec); err != nil {
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
-			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
-			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-		}
-	}
-	if err := m.lcm.MarkSpawned(ctx, id, metadata); err != nil {
-		runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
-		m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
-		m.markSpawnFailedTerminatedAfterFailure(ctx, id, false)
-		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-	}
-	if delivery == ports.PromptDeliveryAfterStart {
-		if err := m.deliverAfterStartPrompt(ctx, agent, launchCfg, handle, id, afterStartPrompt); err != nil {
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, handle)
-			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
-			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
-		}
-	}
-	if cfg.AutomationRunID != nil {
-		if err := m.markAutomationLaunchCompleted(ctx, id); err != nil {
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-		}
-	}
-	if cfg.ClientRequestID != "" {
-		if err := m.store.CommitClientRequestSession(ctx, id); err != nil {
-			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
-		}
-	}
-	rec, err = m.getRecord(ctx, id)
-	if err != nil {
-		return domain.SessionRecord{}, 0, 0, err
-	}
-	namingHandedOff = true
-	m.nameTaskBranchLater(ctx, rec, ws, workspaceProject, taskName, cancelNaming)
-	return rec, promptBytes, systemPromptBytes, nil
+	return m.launchInFolder(ctx, launch)
 }
 
 func (m *Manager) markAutomationLaunchCompleted(ctx context.Context, id domain.SessionID) error {
@@ -3049,6 +2756,14 @@ func (m *Manager) markSpawnFailedTerminatedAfterFailure(ctx context.Context, id 
 }
 
 func (m *Manager) rollbackSeedSpawnWorkspace(ctx context.Context, rec domain.SessionRecord, ws ports.WorkspaceInfo, workspaceProject *ports.WorkspaceProjectInfo, prepared, published bool) {
+	if m.isPrimaryProjectWorkspace(ctx, ws.ProjectID, ws.Path) {
+		// The start built nothing in the project folder, so there is nothing to remove there. Only the row goes.
+		if !published {
+			m.rollbackSpawnSeedRowAfterFailure(ctx, rec.ID)
+			m.cleanupArtifactDir(rec.ID)
+		}
+		return
+	}
 	cleanupCtx, cancel := spawnRollbackContext(ctx)
 	workspaceDestroyed := m.destroySpawnWorkspace(cleanupCtx, ws, workspaceProject)
 	cancel()
@@ -3360,6 +3075,7 @@ func (m *Manager) markSpawnFailedTerminatedWithoutWorkspace(ctx context.Context,
 // rows still in seed state; if the row has progressed or the delete itself
 // fails, fall back to parking it terminated so a phantom row never looks live.
 func (m *Manager) rollbackSpawnSeedRow(ctx context.Context, id domain.SessionID) {
+	m.forgetExistingTaskFolder(ctx, id)
 	if deleted, err := m.store.DeleteSession(ctx, id); err == nil && deleted {
 		m.forgetSerializedInput(id)
 		m.cleanupSystemPromptDir(id)
@@ -4436,6 +4152,14 @@ func (m *Manager) resumeAgentWithMode(ctx context.Context, id domain.SessionID, 
 	if rec.ProvisionState == domain.SessionProvisionFailed && m.isBotSession(rec) {
 		return m.retryFailedBotStart(ctx, rec)
 	}
+	if rec.ProvisionState == domain.SessionProvisionFailed && m.canStartTerminalAgain(rec) {
+		waiting, startError := m.startTerminalAgain(ctx, rec, releaseHarness)
+		if startError != nil {
+			return RestoreResult{}, errors.Errorf("resume agent %s: %w", id, startError)
+		}
+		releaseHarness, resumeHandedOff = nil, true
+		return RestoreResult{Session: waiting, Mode: RestoreModeSavedPrompt}, nil
+	}
 	if rec.ProvisionState == domain.SessionProvisionFailed {
 		result, handedOff, err := m.retryFailedChatSpawn(ctx, rec, releaseHarness)
 		if handedOff {
@@ -4744,6 +4468,9 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 	}
 	m.applyImportedConfigEnv(ctx, rec, env)
 	pinRuntimePermissionEnv(env, agentConfig.Permissions)
+	if checkError := m.confineWrites(env, rec, ws.Path); checkError != nil {
+		return RestoreResult{}, relaunchFailed("write check", errors.Errorf("%s %s: %w", operation, rec.ID, checkError))
+	}
 	if validator, ok := agent.(ports.AgentLaunchAuthValidator); ok {
 		status, authErr := validator.ValidateLaunchAuth(ctx, launchPath, env)
 		if authErr != nil {
@@ -4777,6 +4504,7 @@ func (m *Manager) relaunchSessionWithPolicyAndGeneration(ctx context.Context, op
 	if promptOverride != nil {
 		rec.Metadata.Prompt = *promptOverride
 	}
+	rec.Metadata.Prompt = m.withOpeningNote(ctx, rec, launchPath, rec.Metadata.Prompt)
 	// Claude Code pins its native id to the AO session and refuses the id an
 	// earlier conversation used, so a handoff's fresh conversation gets a new one.
 	freshNativeSessionID := ""
@@ -7503,6 +7231,9 @@ func spawnAttachmentName(index int, attachment ports.SpawnAttachment) string {
 	if ext == "" {
 		ext = ".bin"
 	}
+	if attachment.Owner != "" {
+		return fmt.Sprintf("attachment-%s-%d%s", attachment.Owner, index+1, ext)
+	}
 	return fmt.Sprintf("attachment-%d%s", index+1, ext)
 }
 
@@ -7519,7 +7250,9 @@ func spawnAttachmentRefs(attachments []ports.SpawnAttachment) []string {
 }
 
 func (m *Manager) importAttachments(ctx context.Context, rec domain.SessionRecord) error {
-	if rec.Metadata.WorkspacePath == "" {
+	// All tasks of a project share its folder, so the attachments that lie there belong to many sessions. Those of this one
+	// are stored already.
+	if rec.Metadata.WorkspacePath == "" || m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, rec.Metadata.WorkspacePath) {
 		return nil
 	}
 	return m.attachments.ImportWorkspace(ctx, rec.ID, rec.Metadata.WorkspacePath)
@@ -7614,6 +7347,10 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 
 	switch kind {
 	case domain.KindOrchestrator:
+		cfg.Workplace, err = m.orchestratorWorkplacePrompt(ctx, project, sessionID)
+		if err != nil {
+			return "", err
+		}
 		rules, err := buildProjectRules(projectRulesConfig{
 			ProjectPath:    project.Path,
 			Rules:          project.Config.OrchestratorRules,
@@ -7632,6 +7369,10 @@ func (m *Manager) buildSystemPrompt(ctx context.Context, kind domain.SessionKind
 			}
 			if ok {
 				cfg.OrchestratorSessionID = string(orchestratorID)
+			}
+			cfg.InProjectFolder, err = m.worksInProjectFolder(ctx, project, sessionID)
+			if err != nil {
+				return "", err
 			}
 		}
 		rules, err := buildProjectRules(projectRulesConfig{
@@ -7988,7 +7729,8 @@ func spawnEnvForOS(id domain.SessionID, project domain.ProjectID, issue domain.I
 // `ao` is first on the inherited PATH (e.g. a legacy CLI without the hooks
 // command, which fails every callback and silently kills activity tracking).
 // When the pin cannot be applied the inherited PATH is kept and a warning is
-// logged so the degradation isn't silent.
+// logged so the degradation isn't silent. A worker does not start then, because
+// its agent could not ask before it writes (see confineWrites).
 func (m *Manager) runtimeEnv(id domain.SessionID, project domain.ProjectID, issue domain.IssueID, projectEnv map[string]string) map[string]string {
 	env, _ := m.runtimeEnvForHarness(id, project, issue, projectEnv, "")
 	return env
@@ -8100,6 +7842,7 @@ func (m *Manager) runtimeEnvChecked(id domain.SessionID, project domain.ProjectI
 	setProtectedEnv(env, EnvBrowserCapability, "", caseInsensitive)
 	setProtectedEnv(env, EnvBrowserRuntimeToken, "", caseInsensitive)
 	setProtectedEnv(env, EnvBrowserRuntimeTokenStdin, "", caseInsensitive)
+	m.nameWriteFolders(env, id)
 	// On a self-hosted host, sessions learn the agent browser's URL so `ao
 	// browser` uses its command interface, but never its token: the command
 	// goes to this daemon, which asks the user before consequential actions
@@ -8602,6 +8345,10 @@ func (m *Manager) prepareWorkspace(ctx context.Context, agent ports.Agent, id do
 	if err := agent.GetAgentHooks(ctx, hookCfg); err != nil {
 		m.cleanupPreparedAgentWorkspace(ctx, agent, id, workspacePath, env)
 		return errors.Errorf("install hooks: %w", err)
+	}
+	if err := appfiles.HideHookSettings(ctx, workspacePath); err != nil {
+		m.cleanupPreparedAgentWorkspace(ctx, agent, id, workspacePath, env)
+		return errors.Errorf("hide hooks: %w", err)
 	}
 	if pl, ok := agent.(preLauncher); ok {
 		if err := pl.PreLaunch(ctx, ports.LaunchConfig{

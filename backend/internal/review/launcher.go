@@ -461,6 +461,8 @@ type agentLauncher struct {
 	chat       ReviewerChatController
 	forceStop  forceStopHooks
 	stops      forceStopState
+	// workplaceSentence is nil when nobody can say where the reviewed work stands; the tasks then do not mention it.
+	workplaceSentence WorkplaceSentence
 	// pending holds review tasks still waiting for their reviewer to become
 	// ready after the launch returned.
 	pending pendingDeliveries
@@ -703,6 +705,7 @@ func (l *agentLauncher) prepareInvocation(ctx context.Context, spec LaunchSpec) 
 		return ports.ReviewInvocation{}, err
 	}
 	inv := l.invocation(spec)
+	inv.Prompt = l.withWorkplace(ctx, spec, inv.Prompt)
 	if strings.TrimSpace(l.dataDir) == "" {
 		return ports.ReviewInvocation{}, errors.Errorf("reviewer prompt data directory is required")
 	}

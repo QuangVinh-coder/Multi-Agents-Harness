@@ -321,7 +321,7 @@ func (o *StudioDAGOrchestrator) RunPhase5BlackBoxRedTeam(
 	return &rtRes, resolved, finalRev, nil
 }
 
-// RunPhase6ReleaseDistill optionally runs isolated integration merge and distills all resolved QA/Red-Team
+// RunPhase6ReleaseDistill distills all resolved QA/Red-Team
 // defects into harness_experience_memories, mirrors .harness/experience/<guild_id>.md cards, and auto-enqueues
 // guild.pipeline_tooling (09) gate-promotion DAG tasks when hit_count >= 2.
 func (o *StudioDAGOrchestrator) RunPhase6ReleaseDistill(
@@ -346,6 +346,8 @@ func (o *StudioDAGOrchestrator) RunPhase6ReleaseDistill(
 	}
 
 	finalRev := currentRevision
+	// WARNING: the daemon never sets ReleaseMergeFn, so nothing is merged here. Do not set it to commit or to
+	// merge: the tasks already work together in the user's folder, and only the user commits there.
 	if req.ReleaseMergeFn != nil {
 		mergedRev, mergeErr := req.ReleaseMergeFn(ctx, req.ProjectID, req.BatchID, currentRevision, snap.Nodes)
 		if mergeErr != nil {

@@ -16,13 +16,14 @@ import (
 
 	"github.com/google/uuid"
 
-	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
+	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/backgroundtasks"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver/codexproto"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/commanddetail"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/writefolders"
 )
 
 // eventBuffer bounds the normalized event stream. Deltas are dropped when a
@@ -73,7 +74,11 @@ type conversation struct {
 	// launchMode is the permission mode the thread started or resumed with;
 	// a turn without its own approval setting runs under it.
 	launchMode ports.PermissionMode
-	events     chan ports.ChatEvent
+	// isConfined says that this is a worker which may change files only in
+	// writeFolders, whatever its permission mode is.
+	isConfined   bool
+	writeFolders writefolders.Folders
+	events       chan ports.ChatEvent
 	// Effective defaults returned when Codex opened or resumed this thread.
 	threadModel, threadEffort string
 	// Guarded by sendMu: whether the last turn put the thread on the fast tier
@@ -170,12 +175,17 @@ var _ ports.ChatCompactor = (*conversation)(nil)
 var _ ports.ChatMCPReloader = (*conversation)(nil)
 
 type conversationInit struct {
+	// ownerSession is the session that the process works for. The launch check
+	// confines the process like it.
+	ownerSession    domain.SessionID
 	providerScopeID string
 	codexHome       string
 	readOnly        bool
 	reviewerRole    string
 	disableNetwork  bool
 	launchMode      ports.PermissionMode
+	isConfined      bool
+	writeFolders    writefolders.Folders
 }
 
 func newConversation(proc *process, log *slog.Logger, init conversationInit) *conversation {
@@ -191,6 +201,8 @@ func newConversation(proc *process, log *slog.Logger, init conversationInit) *co
 		reviewerRole:    init.reviewerRole,
 		disableNetwork:  init.disableNetwork,
 		launchMode:      init.launchMode,
+		isConfined:      init.isConfined,
+		writeFolders:    init.writeFolders,
 	}
 	c.backgroundOutput.MaxDeltas = codexMaxOutputDeltas
 	c.conn = newConnAt(proc.stdin, proc.stdout, log, c.handleServerRequest, proc.nextRequestID)
@@ -529,6 +541,7 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 		params["clientUserMessageId"] = msg.ClientMessageID
 	}
 	applyTurnSettings(params, msg.Settings, c.readOnly, c.disableNetwork)
+	c.confineTurn(params)
 	// A service tier sticks to the thread once set, so leaving the fast tier
 	// has to be said: an explicit null returns the thread to its default.
 	if msg.Settings.Fast {
@@ -1065,6 +1078,12 @@ func (c *conversation) handleServerRequest(ctx context.Context, req serverReques
 				"role", c.reviewerRole, "server", tool.ServerName, "tool", toolName)
 			return tool.reply(ports.ChatDecision{ID: "cancel"}), nil
 		}
+		decisions, _, _, _ := parseApproval(req.Method, req.Params)
+		return declineReadOnlyApproval(decisions), nil
+	}
+	if c.isConfined && tool == nil {
+		// Codex asks this only to run something without the sandbox. Nobody may
+		// allow that for a worker, so nobody is asked.
 		decisions, _, _, _ := parseApproval(req.Method, req.Params)
 		return declineReadOnlyApproval(decisions), nil
 	}

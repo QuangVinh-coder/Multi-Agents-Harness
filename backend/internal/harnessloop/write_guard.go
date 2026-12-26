@@ -149,7 +149,7 @@ func collectWorktreeDiffClassification(
 		if cachedOut, cErr := runGitCommand(ctx, wt, "diff", "--cached", "--name-status", "-z", "-M", base); cErr == nil {
 			recordStatus(cachedOut, false)
 		}
-		if untrackedOut, uErr := runGitCommand(ctx, wt, "ls-files", "--others", "--exclude-standard", "-z"); uErr == nil {
+		if untrackedOut, uErr := listNewFiles(ctx, wt); uErr == nil {
 			for _, raw := range bytes.Split(untrackedOut, []byte{0}) {
 				if len(raw) == 0 {
 					continue

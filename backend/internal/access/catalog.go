@@ -185,6 +185,7 @@ var catalog = []Action{
 	{ID: "harness.dag.run", Level: LevelOperate, Method: http.MethodPost, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}/run", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.dag.run.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-dag/{batchId}/run", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.task-undo.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-task-undos", Project: ProjectParam, Key: "projectId"},
+	{ID: "harness.workplace.get", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-workplace", Project: ProjectParam, Key: "projectId"},
 	{ID: "harness.project-evidence.list", Level: LevelRead, Method: http.MethodGet, Path: "/api/v1/projects/{projectId}/harness-evidence", Project: ProjectParam, Key: "projectId"},
 	onSession("harness.evidence.list", LevelRead, http.MethodGet, "/harness-evidence"),
 	onSession("harness.evidence.register", LevelOperate, http.MethodPost, "/harness-evidence"),

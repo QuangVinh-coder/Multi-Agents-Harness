@@ -36,8 +36,6 @@ export interface HarnessUnifiedRunPopoverProps {
 	selectedSessionIds: string[];
 	onToggleSession: (sessionId: string, checked: boolean) => void;
 	onClearSelectedSessions: () => void;
-	selectedIntegrationId: string;
-	onIntegrationChange: (sessionId: string) => void;
 	roleRows: Array<{ label: string; value: string }>;
 	heldLeases: HardwareMutexPillSummary[];
 	isActive: boolean;
@@ -57,10 +55,8 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 		brief, onBriefChange, batchIdInput, onBatchIdInputChange, maxParallelInput, onMaxParallelInputChange,
 		maxRepairInput, onMaxRepairInputChange, maxTokenBudgetInput,
 		onMaxTokenBudgetInputChange, quarantineOnStuck, onQuarantineOnStuckChange, eligibleSessions,
-		selectedSessionIds, onToggleSession, onClearSelectedSessions, selectedIntegrationId,
-		onIntegrationChange, roleRows, heldLeases, isActive, isSubmitting, errorMessage, onStart } = props;
+		selectedSessionIds, onToggleSession, onClearSelectedSessions, roleRows, heldLeases, isActive, isSubmitting, errorMessage, onStart } = props;
 	const packSelectId = useId();
-	const integrationSelectId = useId();
 	const briefInputId = useId();
 	const batchInputId = useId();
 
@@ -205,52 +201,22 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 									) : null}
 								</div>
 								<div className="max-h-24 space-y-1 overflow-y-auto">
-									{eligibleSessions
-										.filter((s) => s.id !== selectedIntegrationId)
-										.map((session) => (
-											<label
-												key={session.id}
-												className="flex items-center gap-2 text-xs text-foreground"
-											>
-												<input
-													type="checkbox"
-													checked={selectedSessionIds.includes(session.id)}
-													onChange={(e) => onToggleSession(session.id, e.target.checked)}
-												/>
-												<span className="truncate">{session.title?.trim() || session.id}</span>
-											</label>
-										))}
+									{eligibleSessions.map((session) => (
+										<label
+											key={session.id}
+											className="flex items-center gap-2 text-xs text-foreground"
+										>
+											<input
+												type="checkbox"
+												checked={selectedSessionIds.includes(session.id)}
+												onChange={(event) => onToggleSession(session.id, event.target.checked)}
+											/>
+											<span className="truncate">{session.title?.trim() || session.id}</span>
+										</label>
+									))}
 								</div>
 							</fieldset>
 						) : null}
-
-						<div className="space-y-1">
-							<label
-								htmlFor={integrationSelectId}
-								className="block text-[11px] font-medium text-muted-foreground"
-							>
-								Task tích hợp cuối
-							</label>
-							<select
-								id={integrationSelectId}
-								data-testid="harness-unified-integration-select"
-								value={selectedIntegrationId}
-								disabled={isSubmitting}
-								onChange={(e) => onIntegrationChange(e.target.value)}
-								className="h-7 w-full rounded-(--radius-control) border border-border bg-background px-2 text-xs text-foreground"
-							>
-								<option value="">Không chọn</option>
-								{eligibleSessions.map((session) => (
-									<option
-										key={session.id}
-										value={session.id}
-										disabled={selectedSessionIds.includes(session.id)}
-									>
-										{session.title?.trim() || session.id}
-									</option>
-								))}
-							</select>
-						</div>
 					</div>
 				) : (
 					<div className="space-y-2 border-t border-border pt-2">

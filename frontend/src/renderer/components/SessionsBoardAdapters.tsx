@@ -60,6 +60,8 @@ import { EASE_OUT, MOTION_S } from "@/lib/motion";
 import {
 	applyHarnessGrantToSession,
 	effectiveReviewStage,
+	folderWaitOf,
+	folderWaitText,
 	formatBlockedWithEvidenceDisplayStatus,
 	formatHarnessQaFailStatus,
 	formatHarnessReviewBlocker,
@@ -72,7 +74,9 @@ import {
 	harnessStudioDagSnapshotQueryKey,
 	isBlockedWithEvidenceDisplayStatus,
 	isHarnessBlockerDisplayStatus,
+	placeOfSession,
 	qaFailReason,
+	useHarnessWorkplace,
 	type HarnessDagNode,
 	type HarnessGrant,
 	type HarnessReviewSnapshot,
@@ -80,6 +84,7 @@ import {
 } from "../lib/harness-grant-api";
 import { StudioQuarantinedBadge } from "./HarnessStudioSharedBadges";
 import { HarnessGrantBadge } from "./HarnessGrantPanel";
+import { HarnessCardPlaceLabel } from "./HarnessPlaceLabel";
 
 function isWaitingOnTaskDisplayStatus(displayStatus?: string): boolean {
 	return Boolean(
@@ -309,6 +314,15 @@ export function toBoardSessionPresentation(
 	harnessGrant?: HarnessGrant,
 	harnessReview?: HarnessReviewSnapshot,
 ): BoardSessionPresentation {
+	const waitsForWriter = folderWaitOf(session);
+	const folderWaitStatus = waitsForWriter
+		? {
+				className: "text-status-idle",
+				indicatorClassName: "bg-status-idle",
+				label: folderWaitText(waitsForWriter),
+				tone: "var(--color-status-idle)",
+			}
+		: undefined;
 	const provisioningStatus =
 		session.provisionState === "provisioning"
 			? {
@@ -346,7 +360,7 @@ export function toBoardSessionPresentation(
 		provider: session.provider,
 		status: session.status,
 		statusReadiness: session.statusReadiness,
-		statusPresentation: provisioningStatus ?? failedStartStatus ?? importStatus ?? harnessCardStatusPresentation(harnessGrant, harnessReview, session.displayStatus, session.activity?.state),
+		statusPresentation: folderWaitStatus ?? provisioningStatus ?? failedStartStatus ?? importStatus ?? harnessCardStatusPresentation(harnessGrant, harnessReview, session.displayStatus, session.activity?.state),
 		title: session.title,
 		trackerIssue: issue,
 		updatedAt: session.updatedAt,
@@ -591,6 +605,11 @@ function DesktopSessionCard({
 		useSessionScmSummary(session.id, live, session.hostId).data?.prs,
 	);
 	const termination = useTerminateSessionState(session.id, session.hostId, live);
+	const isLivingLocalTask = live && !session.hostId && !session.isTerminated && session.kind === "worker";
+	const workplace = useHarnessWorkplace(session.workspaceId, isLivingLocalTask).data;
+	const branchPresentation = sessionBranchPresentation(session);
+	const place = placeOfSession(session, workplace);
+	const placeLabel = place ? <HarnessCardPlaceLabel place={place} /> : undefined;
 	// The card links PRs by their browser URL; the PR view keys them by the session's PR URL.
 	const openPRFor = onOpenPR
 		? (href: string) => {
@@ -664,7 +683,7 @@ function DesktopSessionCard({
 				) : undefined
 			}
 			branchAction={branchAction}
-			branchLabel={sessionBranchPresentation(session).naming ? <BranchNamingLabel /> : undefined}
+			branchLabel={branchPresentation.naming ? <BranchNamingLabel /> : placeLabel}
 			branchIcon={<GitBranch aria-hidden="true" className="size-icon-2xs shrink-0" />}
 			compact={compact}
 			error={termination.error ?? undefined}

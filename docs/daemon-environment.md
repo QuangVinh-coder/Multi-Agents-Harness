@@ -46,6 +46,12 @@ An AppImage mounts under a new `/tmp/.mount_*` path on every launch, so a
 daemon running from one pins, and gives Codex and Auggie hooks,
 `<data dir>/runtime/ao-current/ao` instead: a link it moves to its own mount at
 every start, so sessions that outlive an app restart still reach the app.
+A daemon whose file has another name, such as the `ao-spike.exe` that
+`scripts/dev-harness.ps1` starts, keeps its program in the same folder under the
+name `ao` (a link; on Windows a copy, `ao.exe`), because the hooks of Claude Code
+and Antigravity call the bare `ao` before each write. It does not start when it
+cannot do that, and no worker starts later when `ao` in its session would not be
+this daemon's program.
 When the install directory contains other executable tools, AO creates an
 `ao` shim under its resolved absolute data directory instead of promoting those
 sibling tools. Windows provides both command-shell and Git Bash compatible

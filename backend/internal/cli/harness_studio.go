@@ -207,7 +207,7 @@ func newHarnessStudioPolicyCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	setCmd.Flags().StringVar(&autonomyMode, "autonomy-mode", "", "MANUAL_GRANTS or ZERO_TOUCH_DEV_LEASE")
-	setCmd.Flags().StringVar(&workspaceMode, "workspace-mode", "", "WORKTREE or IN_PLACE_BRANCH_LEASE")
+	setCmd.Flags().StringVar(&workspaceMode, "workspace-mode", "", "Stored value of older versions (WORKTREE or IN_PLACE_BRANCH_LEASE). It no longer decides where a task works: tasks work in the project folder")
 	setCmd.Flags().StringVar(&verificationProfile, "verification-profile", "", "generic, web, go-daemon, or unity-3d-studio")
 	setCmd.Flags().BoolVar(&jsonSet, "json", false, "Output as JSON")
 

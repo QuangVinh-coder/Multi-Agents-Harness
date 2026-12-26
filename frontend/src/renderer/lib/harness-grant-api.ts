@@ -6,6 +6,7 @@ export * from "./harness-api-client";
 export * from "./harness-status-projection";
 export * from "./harness-unified-types";
 export * from "./harness-unified-api";
+export * from "./harness-workplace";
 export * from "./harness-studio-types";
 export * from "./harness-studio-api";
 export * from "./harness-studio-evidence-api";

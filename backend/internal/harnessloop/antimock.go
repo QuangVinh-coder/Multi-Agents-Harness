@@ -299,7 +299,7 @@ func inspectWorktreeDiffForAntimock(
 
 	// Include untracked files when diffing working tree directly (TargetTreeSHA already includes untracked blobs).
 	if targetTree == "" {
-		untrackedOut, uErr := runGitCommand(ctx, wt, "ls-files", "--others", "--exclude-standard", "-z")
+		untrackedOut, uErr := listNewFiles(ctx, wt)
 		if uErr == nil {
 			seenTracked := make(map[string]struct{}, len(edits))
 			for _, e := range edits {

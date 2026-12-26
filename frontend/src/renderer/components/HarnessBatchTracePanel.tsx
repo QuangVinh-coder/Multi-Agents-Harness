@@ -3,6 +3,7 @@ import { Clock, Filter, RotateCcw, ShieldAlert, TriangleAlert } from "@/componen
 import {
 	useHarnessBatchTrace,
 	useHarnessUnifiedRunMutations,
+	useHarnessWorkplace,
 	type HarnessBatchTrace,
 	type HarnessBlockedCode,
 	type HarnessUnifiedRun,
@@ -24,6 +25,7 @@ import {
 	UnifiedRunModeBadge,
 	UnifiedRunStatusBadge,
 } from "./HarnessStudioSharedBadges";
+import { HarnessPlaceLabel } from "./HarnessPlaceLabel";
 import { HarnessTaskUndoCard } from "./HarnessTaskUndoCard";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -79,6 +81,7 @@ export function HarnessBatchTracePanel({
 	);
 	const { replay } = useHarnessUnifiedRunMutations(projectId);
 	const traces = traceQuery.data ?? [];
+	const workplace = useHarnessWorkplace(projectId).data;
 
 	const handleConfirmReplay = (trace: HarnessBatchTrace) => {
 		if (!activeBatchId) return;
@@ -123,6 +126,8 @@ export function HarnessBatchTracePanel({
 					<UnifiedRunStatusBadge status={run.status} pausedAtPhase={run.pausedAtPhase} />
 				</div>
 			) : null}
+
+			{workplace ? <HarnessPlaceLabel place={workplace} testId="trace-place" /> : null}
 
 			{showTaskUndos && activeBatchId ? (
 				<HarnessTaskUndoCard projectId={projectId} batchId={activeBatchId} run={run} />
@@ -216,6 +221,7 @@ export function HarnessBatchTracePanel({
 						const payloadLines = summarizeTracePayload(trace.payload);
 						const canReplay = isReplayableTrace(trace);
 						const isReplayingThis = replaySeq === trace.seq;
+						const copyOfTask = workplace?.copies.find((copy) => copy.sessionId === trace.sessionId);
 						const escapeCode =
 							typeof trace.payload?.code === "string"
 								? (trace.payload.code as HarnessBlockedCode)
@@ -274,6 +280,8 @@ export function HarnessBatchTracePanel({
 										) : null}
 									</div>
 								</div>
+
+								{copyOfTask ? <HarnessPlaceLabel place={copyOfTask} testId={`trace-place-${trace.seq}`} /> : null}
 
 								<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-muted-foreground">
 									{trace.phaseNo > 0 ? <span>Pha {trace.phaseNo}</span> : null}

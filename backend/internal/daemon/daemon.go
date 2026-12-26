@@ -106,7 +106,6 @@ import (
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/skillassets"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
-	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 	"github.com/aoagents/agent-orchestrator/backend/internal/terminal"
 	"github.com/aoagents/agent-orchestrator/backend/internal/webhook"
 )
@@ -332,6 +331,11 @@ func Run(buildVersion string) (retErr error) {
 	// launch, so sessions get a link under the data dir that follows it.
 	if err := agentlaunch.UseStableExecutable(cfg.DataDir, os.Getenv); err != nil {
 		log.Warn("link a stable ao for sessions of this AppImage", "err", err)
+	}
+	// WARNING: a daemon that cannot do this must not run. Its workers would find no "ao" to ask before they write, and could
+	// change files outside their folder.
+	if programError := agentlaunch.UseProgramNamedAO(cfg.DataDir); programError != nil {
+		return errors.Errorf("start the daemon: %w", programError)
 	}
 
 	// The app owns the user's "Share error events" choice and writes it to the
@@ -690,7 +694,7 @@ func Run(buildVersion string) (retErr error) {
 		return errors.Errorf("reviewer resolver: %w", err)
 	}
 	steps.done(stepChatSetup)
-	sessionSvc, reviewSvc, wiredSessMgr, err := startSession(ctx, cfg, runtimeAdapter, store, lcStack.LCM, lcStack.ArtifactVersions, messenger, telemetrySink, notificationWriter, agents, agentSvc, managedPreview, browserLifecycle, browserAuthority, chatLauncher{svc: chatSvc, persistentHostReconcileDone: persistentHostsReconciled}, reviewerChatsRecovered, settingsSvc, tracker, codexOperationGate, reviewers, reviewRefresher, log)
+	sessionSvc, reviewSvc, wiredSessMgr, err := startSession(ctx, cfg, runtimeAdapter, store, lcStack.LCM, lcStack.ArtifactVersions, messenger, telemetrySink, notificationWriter, agents, agentSvc, managedPreview, browserLifecycle, browserAuthority, chatLauncher{svc: chatSvc, turns: store, persistentHostReconcileDone: persistentHostsReconciled}, reviewerChatsRecovered, settingsSvc, tracker, codexOperationGate, reviewers, reviewRefresher, log)
 	if err != nil {
 		stop()
 		lcStack.Stop()
@@ -698,6 +702,14 @@ func Run(buildVersion string) (retErr error) {
 			log.Error("cdc pipeline shutdown", "err", cdcErr)
 		}
 		return errors.Errorf("wire session service: %w", err)
+	}
+	if connectError := connectLaunchCheck(chatDrivers, wiredSessMgr); connectError != nil {
+		stop()
+		lcStack.Stop()
+		if stopError := cdcPipe.Stop(); stopError != nil {
+			log.Error("cdc pipeline shutdown", "err", stopError)
+		}
+		return errors.Errorf("connect the write check of chats: %w", connectError)
 	}
 	lcStack.StartActivityObserver(wiredSessMgr.SessionRuntimeEnv)
 	// The runtime reaper also observes reviewers serving an in-progress review
@@ -919,14 +931,11 @@ func Run(buildVersion string) (retErr error) {
 	if settingsSvc != nil {
 		sessionSvc.SetDefaultPermissionModeResolver(settingsSvc.DefaultPermissionMode)
 	}
-	if checker, ok := sessMgr.(interface {
-		SetInPlacePolicyChecker(func(context.Context, domain.ProjectID) bool)
-	}); ok {
-		checker.SetInPlacePolicyChecker(func(policyCtx context.Context, projectID domain.ProjectID) bool {
-			pol, pErr := store.GetHarnessProjectPolicy(policyCtx, projectID)
-			return pErr == nil && strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
-		})
+	folderSessions, keepsFolderTurns := sessMgr.(projectFolderSessions)
+	if !keepsFolderTurns {
+		return errors.New("wire project folders: the session manager cannot keep a task inside the lock of its folder")
 	}
+	wireProjectFolder(folderSessions, sessionSvc, chatSvc, store, log)
 	go projectSvc.WarmCanonicalRepos(ctx)
 	reportSessions, ok := sessMgr.(reportSemanticSession)
 	if !ok {
@@ -1309,6 +1318,11 @@ func Run(buildVersion string) (retErr error) {
 		}
 		return errors.Errorf("reconcile sessions on boot: %w", reconcileErr)
 	}
+	// WARNING: this comes before the listener. A new task that arrived first would get the folder although a worker from
+	// before the restart still writes there.
+	if folderError := folderSessions.ResumeFolderTurns(ctx); folderError != nil {
+		log.Warn("harness: could not give every worker its project folder back", "error", folderError)
+	}
 	steps.done(stepStartupReconcile)
 	var (
 		harnessBaseURLMu sync.RWMutex
@@ -1340,6 +1354,7 @@ func Run(buildVersion string) (retErr error) {
 	harnessReviewerLauncher := reviewcore.NewLauncher(reviewers, runtimeAdapter, cfg.DataDir,
 		reviewcore.WithRunFilePath(cfg.RunFilePath),
 		reviewcore.WithAgentAuth(reviewerAgentAuth{readiness: agentSvc}),
+		reviewcore.WithWorkplaceSentence(reviewerWorkplaceSentence(store)),
 		reviewcore.WithReviewerChat(chatLauncher{
 			svc:                         chatSvc,
 			persistentHostReconcileDone: persistentHostsReconciled,
@@ -1385,9 +1400,6 @@ func Run(buildVersion string) (retErr error) {
 		Coordinator:           harnessCoord,
 		Runner:                studioDAGDefaults.batchRunner,
 		RollbackNodeChangesFn: buildHarnessScopedRollbackFn(store, log),
-		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req harnessloop.InitialExecRequest) error {
-			return buildHarnessMergeBranchesFn(store, log, harnessMergeResolution{request: req, runExecutor: harnessCoord.DefaultInitialExecFn})(ctx, projectID, readyWorktrees)
-		},
 	}
 	fullAutoSvc := buildHarnessFullAutoService(store, fullAutoCompat)
 	reviewStarts := ownerReviewStarts{Coordinator: harnessCoord, store: store, tasks: studioDAGRunner}
@@ -1806,6 +1818,9 @@ func Run(buildVersion string) (retErr error) {
 				sentryobs.CaptureBackground(ctx, reconcileErr, "lifecycle", "reconcile", map[string]string{"reason": "runtime"})
 			}
 			restore.done(stepRuntime)
+			if folderError := folderSessions.ResumeFolderWaits(ctx); folderError != nil {
+				log.Warn("harness: not every task that waited for the project folder waits again", "error", folderError)
+			}
 			if harnessSnapErr == nil {
 				if _, harnessRecErr := harnessCoord.ReconcileCapturedRuns(ctx, preBootHarnessRuns); harnessRecErr != nil {
 					log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)

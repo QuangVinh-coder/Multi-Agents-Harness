@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/appfiles"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -247,6 +248,10 @@ func (m *WorkspaceLeaseManager) Acquire(ctx context.Context, req AcquireWorkspac
 			ExpiresAt:         active.ExpiresAt.UTC().Format(time.RFC3339),
 		}
 		leaseFilePath := filepath.Join(absRoot, filepath.FromSlash(HarnessLeaseRelPath))
+		hideError := appfiles.HideLeaseFile(ctx, absRoot)
+		if hideError != nil {
+			return nil, hideError
+		}
 		if err := writeSignedHarnessLeaseFile(leaseFilePath, payload); err != nil {
 			return nil, err
 		}

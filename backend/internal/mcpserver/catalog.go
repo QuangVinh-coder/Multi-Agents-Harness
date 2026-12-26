@@ -592,7 +592,10 @@ var catalog = []catalogTool{
 
 	{
 		name: "session_spawn", title: "Start a session", act: true,
-		desc: "Starts a new session with its own worktree and sends it the prompt. It returns as soon as the session exists; " +
+		desc: "Starts a new session and sends it the prompt. A worker works directly in the project folder, on the checked-out branch, " +
+			"and sees its uncommitted files; while another task or run writes there it waits and then starts by itself. On main, master, or " +
+			"another protected branch it is refused. With branch or baseBranch, and in a project with several repositories, it gets its own worktree instead. " +
+			"It returns as soon as the session exists; " +
 			"call session_wait, then session_read, to get the result. The new session knows only the prompt: write a complete brief. " +
 			"Pass requestId, so that a retry of this call does not start a second session. " +
 			"The project, agent and model default to this session's project and that project's settings. " +
@@ -605,8 +608,8 @@ var catalog = []catalogTool{
 			"model":       stringProp("Model id from agent_models."),
 			"effort":      stringProp("Reasoning effort, when the agent has one."),
 			"mode":        enumProp("Interface. Defaults to the project's setting.", "chat", "tui"),
-			"branch":      stringProp("Branch name for the session."),
-			"baseBranch":  stringProp("Branch to start from. Defaults to the project's default branch."),
+			"branch":      stringProp("Gives the session its own worktree on this branch. Leave it out to work in the project folder."),
+			"baseBranch":  stringProp("Gives the session its own worktree, started from this branch. Leave it out to work in the project folder."),
 			"displayName": stringProp("Name shown in the sidebar."),
 			"readOnly":    map[string]any{"type": "boolean", "description": "When true, pins adapter-enforced read-only workspace confinement (READ_ONLY audit worker)."},
 			"scope":       stringProp("Harness Assignment Grant AllowedFiles glob scope (e.g. Assets/Scripts/** or READ_ONLY)."),

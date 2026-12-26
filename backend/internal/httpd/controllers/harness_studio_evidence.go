@@ -237,12 +237,10 @@ func (c *HarnessStudioController) registerSessionEvidence(w http.ResponseWriter,
 	runID := strings.TrimSpace(in.RunID)
 	verifiedRev := strings.TrimSpace(in.VerifiedRevision)
 	guildID := strings.TrimSpace(in.GuildID)
-	var grantWorkspaceMode string
 	if grant, gErr := c.Store.GetHarnessGrant(r.Context(), sid); gErr == nil {
 		if guildID == "" {
 			guildID = strings.TrimSpace(grant.GuildID)
 		}
-		grantWorkspaceMode = strings.TrimSpace(grant.WorkspaceMode)
 	}
 	var snapRevision string
 	if snap, snapErr := c.Store.GetHarnessReviewSnapshot(r.Context(), sid); snapErr == nil {
@@ -256,10 +254,9 @@ func (c *HarnessStudioController) registerSessionEvidence(w http.ResponseWriter,
 	}
 	if verifiedRev == "" {
 		pol, _ := c.Store.GetHarnessProjectPolicy(r.Context(), sess.ProjectID)
-		workspaceMode := firstNonEmptyTrimmed(grantWorkspaceMode, pol.WorkspaceMode, store.HarnessWorkspaceModeWorktree)
-		revWorktree := c.resolveEvidenceRevisionWorkspace(r.Context(), sess, workspaceMode)
+		revWorktree, isProjectFolder := c.folderOfEvidence(r.Context(), sess, resolvedPath)
 		if revWorktree != "" {
-			ignoreGlobs := effectiveEvidenceIgnoreGlobs(pol, workspaceMode)
+			ignoreGlobs := effectiveEvidenceIgnoreGlobs(pol, isProjectFolder)
 			if rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(r.Context(), revWorktree, ignoreGlobs); revErr == nil && strings.TrimSpace(rev) != "" {
 				verifiedRev = strings.TrimSpace(rev)
 			}

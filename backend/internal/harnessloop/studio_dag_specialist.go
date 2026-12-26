@@ -98,7 +98,8 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	if err != nil {
 		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, err.Error()), err
 	}
-	task, err := snapshots.enterFolder(ctx, wsRoot, req.ShouldStopFn, stopWait)
+	writer := FolderWriter{SessionID: sessionID, BatchID: req.BatchID, Name: firstNonEmptyStr(specCtx.Node.Title, specCtx.Node.ID)}
+	task, err := o.enterNodeFolder(ctx, snapshots, req, writer, wsRoot, stopWait)
 	if err == nil {
 		if err = o.waitForReviews(ctx, task.folder, req.ShouldStopFn, waitTimeout); err != nil {
 			task.leave()
@@ -184,13 +185,6 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	// Path A: Delegate to Coordinator.TriggerReview when wired and no custom SpecialistExecFn override is set.
 	if o.Coordinator != nil && req.SpecialistExecFn == nil && sessionID != "" {
 		return o.executeSpecialistNodePathA(ctx, req, policy, activePack, contract, specCtx, sessionID, wsRoot, baseTreeSHA, lease, task, report)
-	}
-	if prepare, pErr := quickIntegration(ctx, o.Store, req, specCtx.Node, task); pErr != nil {
-		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, pErr.Error()), pErr
-	} else if prepare != nil {
-		if mErr := prepare(ctx, InitialExecRequest{SessionID: sessionID, WorktreePath: wsRoot}); mErr != nil {
-			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, mErr.Error()), mErr
-		}
 	}
 
 	// Path B: Direct SpecialistExecFn -> Hinge 1 (Protected Paths) -> AllowedFiles -> Hinge 5 (Slice Limits) -> LINT_TEST -> Holdout -> AntimockGate -> GuildQA.

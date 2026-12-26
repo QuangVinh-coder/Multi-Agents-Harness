@@ -5,6 +5,7 @@ import type {
 	HarnessProjectPolicy,
 	HarnessUnifiedRunMode,
 	HarnessUnifiedRunPreset,
+	HarnessWorkplace,
 	ProjectHarnessPacksResponse,
 } from "../../lib/harness-grant-api";
 import type { WorkspaceSession } from "../../types/workspace";
@@ -20,7 +21,7 @@ export interface OrchestratorUnifiedRunConfigPopoverProps {
 	packsData?: ProjectHarnessPacksResponse;
 	projectId?: string;
 	projectPolicy?: HarnessProjectPolicy;
-	disableModeSwitch?: boolean;
+	workplace?: HarnessWorkplace;
 	onOrchestratorRestarted?: (newSessionId: string) => void;
 	onRefreshProjectPolicy?: () => void;
 	isPolicyFetching?: boolean;
@@ -40,8 +41,6 @@ export interface OrchestratorUnifiedRunConfigPopoverProps {
 	selectedSessionIds: string[];
 	onToggleSession: (sessionId: string, checked: boolean) => void;
 	onClearSelectedSessions: () => void;
-	selectedIntegrationId: string;
-	onIntegrationChange: (sessionId: string) => void;
 	roleRows: Array<{ label: string; value: string }>;
 	heldLeases: HardwareMutexPillSummary[];
 	isSubmitting: boolean;
@@ -59,7 +58,7 @@ export function OrchestratorUnifiedRunConfigPopover({
 	packsData,
 	projectId,
 	projectPolicy,
-	disableModeSwitch = false,
+	workplace,
 	onOrchestratorRestarted,
 	onRefreshProjectPolicy,
 	isPolicyFetching = false,
@@ -79,14 +78,11 @@ export function OrchestratorUnifiedRunConfigPopover({
 	selectedSessionIds,
 	onToggleSession,
 	onClearSelectedSessions,
-	selectedIntegrationId,
-	onIntegrationChange,
 	roleRows,
 	heldLeases,
 	isSubmitting,
 }: OrchestratorUnifiedRunConfigPopoverProps) {
 	const packSelectId = useId();
-	const integrationSelectId = useId();
 	const batchInputId = useId();
 	const maxParallelId = useId();
 
@@ -99,7 +95,7 @@ export function OrchestratorUnifiedRunConfigPopover({
 		<PopoverContent
 			align="end"
 			side="top"
-			className="w-96 p-3"
+			className="max-h-(--radix-popover-content-available-height) w-96 overflow-y-auto p-3"
 			data-testid="orchestrator-unified-config-popover"
 		>
 			<div className="flex flex-col gap-2.5 text-xs">
@@ -118,11 +114,11 @@ export function OrchestratorUnifiedRunConfigPopover({
 						className="space-y-1.5 rounded-(--radius-control) border border-border/80 bg-surface/60 p-2"
 						data-testid="orchestrator-unified-workspace-section"
 					>
-						<div className="text-[11px] font-medium text-foreground">Không gian làm việc</div>
+						<div className="text-[11px] font-medium text-foreground">Nơi làm việc của task</div>
 						<HarnessWorkspaceDetailsBlock
 							policy={projectPolicy}
+							workplace={workplace}
 							projectId={projectId}
-							disableModeSwitch={disableModeSwitch}
 							restartSource="restart"
 							onOrchestratorRestarted={onOrchestratorRestarted}
 							onRefresh={onRefreshProjectPolicy}
@@ -194,21 +190,19 @@ export function OrchestratorUnifiedRunConfigPopover({
 									) : null}
 								</div>
 								<div className="max-h-24 space-y-1 overflow-y-auto">
-									{eligibleSessions
-										.filter((session) => session.id !== selectedIntegrationId)
-										.map((session) => (
-											<label
-												key={session.id}
-												className="flex items-center gap-2 text-xs text-foreground"
-											>
-												<input
-													type="checkbox"
-													checked={selectedSessionIds.includes(session.id)}
-													onChange={(event) => onToggleSession(session.id, event.target.checked)}
-												/>
-												<span className="truncate">{session.title?.trim() || session.id}</span>
-											</label>
-										))}
+									{eligibleSessions.map((session) => (
+										<label
+											key={session.id}
+											className="flex items-center gap-2 text-xs text-foreground"
+										>
+											<input
+												type="checkbox"
+												checked={selectedSessionIds.includes(session.id)}
+												onChange={(event) => onToggleSession(session.id, event.target.checked)}
+											/>
+											<span className="truncate">{session.title?.trim() || session.id}</span>
+										</label>
+									))}
 								</div>
 							</fieldset>
 						) : (
@@ -216,34 +210,6 @@ export function OrchestratorUnifiedRunConfigPopover({
 								Chưa có task worker nào đã duyệt Grant đủ điều kiện.
 							</p>
 						)}
-
-						<div className="space-y-1">
-							<label
-								htmlFor={integrationSelectId}
-								className="block text-[11px] font-medium text-muted-foreground"
-							>
-								Task tích hợp cuối
-							</label>
-							<select
-								id={integrationSelectId}
-								data-testid="orchestrator-unified-integration-select"
-								value={selectedIntegrationId}
-								disabled={isSubmitting}
-								onChange={(event) => onIntegrationChange(event.target.value)}
-								className="h-7 w-full rounded-(--radius-control) border border-border bg-background px-2 text-xs text-foreground"
-							>
-								<option value="">Không chọn</option>
-								{eligibleSessions.map((session) => (
-									<option
-										key={session.id}
-										value={session.id}
-										disabled={selectedSessionIds.includes(session.id)}
-									>
-										{session.title?.trim() || session.id}
-									</option>
-								))}
-							</select>
-						</div>
 					</div>
 				) : (
 					<div className="space-y-2 border-t border-border pt-2">

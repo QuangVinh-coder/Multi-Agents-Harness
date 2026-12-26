@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/appfiles"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -359,6 +360,10 @@ func (e *ExperienceEngine) MirrorGuildMarkdownCard(ctx context.Context, projectI
 		return "", fmt.Errorf("create experience directory %s: %w", expDir, err)
 	}
 	cardPath := filepath.Join(expDir, gid+".md")
+	hideError := appfiles.HideFile(ctx, filepath.Clean(ws), cardPath)
+	if hideError != nil {
+		return "", hideError
+	}
 	tmpFile, err := os.CreateTemp(expDir, gid+".*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("create temp experience card: %w", err)

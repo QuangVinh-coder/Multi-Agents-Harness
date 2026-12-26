@@ -322,7 +322,8 @@ var PermissionModesStrictestFirst = []PermissionMode{
 	PermissionModeDefault, PermissionModeAcceptEdits, PermissionModeAuto, PermissionModeBypassPermissions,
 }
 
-// SkillsOf returns the session whose shared skills a provider gets.
+// SkillsOf returns the session that a provider process works for: it gets the shared skills of this session, and it may write
+// only where this session may.
 func SkillsOf(sessionID, skillSessionID domain.SessionID) domain.SessionID {
 	if skillSessionID != "" {
 		return skillSessionID
@@ -384,9 +385,13 @@ type ChatStartConfig struct {
 	// access alongside WorkspacePath. Workspace projects use this for child repo
 	// worktrees; it is not a replacement for AO's worktree ownership.
 	AdditionalDirectories []string
-	// SkillSessionID is the session whose shared skills the provider gets, when
-	// that is not SessionID: a side conversation runs in a provider host of its
-	// own but uses its session's skills. Empty means SessionID.
+	// SkillSessionID is the session that the provider works for, when that is
+	// not SessionID: a side conversation runs in a provider host of its own but
+	// uses its session's skills. Empty means SessionID.
+	//
+	// WARNING: a host of its own that works in the folder of a session has to
+	// name that session here. The check of its writes is looked up by this id;
+	// without a known session no agent starts, unless it is read-only.
 	SkillSessionID domain.SessionID
 	// MCPServers are client-supplied tool servers for this provider conversation.
 	// User/provider configuration still loads normally; these are additive.

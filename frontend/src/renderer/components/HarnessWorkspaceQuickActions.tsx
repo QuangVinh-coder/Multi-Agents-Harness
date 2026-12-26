@@ -4,10 +4,9 @@ import { AlertTriangle, GitBranch, RotateCw } from "@/components/app-icons";
 import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import {
 	HARNESS_STUDIO_POLICY_QUERY_ROOT,
-	useUpdateHarnessProjectPolicy,
 	useUpdateProjectDefaultBranch,
 	type HarnessProjectPolicy,
-	type HarnessWorkspaceMode,
+	type HarnessWorkplace,
 } from "../lib/harness-grant-api";
 import { OrchestratorSpawnError, spawnOrchestrator } from "../lib/spawn-orchestrator";
 import type { OrchestratorSpawnSource } from "../lib/orchestrator-spawn-sources";
@@ -15,38 +14,36 @@ import { cn } from "../lib/utils";
 import { useUiStore } from "../stores/ui-store";
 import { Button } from "./ui/button";
 
-export function isInPlaceModeValue(workspaceMode?: string): boolean {
-	return workspaceMode?.trim().toUpperCase() === "IN_PLACE_BRANCH_LEASE";
+/**
+ * Whether new copies of the project would start from another branch than the one the user has checked out. That matters only
+ * where tasks get copies, so not in a project whose tasks work in the project folder.
+ */
+export function hasCopyBranchDrift(policy?: HarnessProjectPolicy | null, workplace?: HarnessWorkplace): boolean {
+	if (!policy || policy.detachedHead || workplace?.tasksShareFolder) return false;
+	const currentBranch = policy.currentBranch?.trim() || "";
+	const defaultBranch = policy.defaultBranch?.trim() || "";
+	return Boolean(currentBranch && defaultBranch && currentBranch.toLowerCase() !== defaultBranch.toLowerCase());
 }
 
-export function hasWorktreeBranchDrift(policy?: HarnessProjectPolicy | null): boolean {
-	if (!policy || isInPlaceModeValue(policy.workspaceMode) || policy.detachedHead) return false;
-	const current = policy.currentBranch?.trim() || "";
-	const base = policy.defaultBranch?.trim() || "";
-	return Boolean(current && base && current.toLowerCase() !== base.toLowerCase());
-}
-
+/** Whether the orchestrator that runs now still lives in a copy from an older version and so misses the files of its tasks. */
 export function hasOrchestratorWorkspaceMismatch(policy?: HarnessProjectPolicy | null): boolean {
 	return policy?.orchestratorWorkspaceMismatch === true;
-}
-
-function shortWorkspaceModeName(workspaceMode?: string): string {
-	return isInPlaceModeValue(workspaceMode) ? "In-Place" : "Worktree";
 }
 
 export interface HarnessWorkspaceQuickActionsProps {
 	projectId: string;
 	policy: HarnessProjectPolicy;
-	disableModeSwitch?: boolean;
+	workplace?: HarnessWorkplace;
 	isScratch?: boolean;
 	restartSource?: OrchestratorSpawnSource;
 	onOrchestratorRestarted?: (newSessionId: string) => void;
 }
 
+/** The buttons under the workplace details. Nothing is shown while there is nothing to do. */
 export function HarnessWorkspaceQuickActions({
 	projectId,
 	policy,
-	disableModeSwitch = false,
+	workplace,
 	isScratch = false,
 	restartSource = "restart",
 	onOrchestratorRestarted,
@@ -55,7 +52,6 @@ export function HarnessWorkspaceQuickActions({
 	const setProjectRestarting = useUiStore((state) => state.setProjectRestarting);
 	const setOrchestratorReplacementError = useUiStore((state) => state.setOrchestratorReplacementError);
 
-	const updatePolicy = useUpdateHarnessProjectPolicy(projectId);
 	const updateDefaultBranch = useUpdateProjectDefaultBranch(projectId);
 
 	const [defaultBranchUpdated, setDefaultBranchUpdated] = useState(false);
@@ -67,25 +63,11 @@ export function HarnessWorkspaceQuickActions({
 		setActionError(null);
 	}, [projectId]);
 
-	const isInPlace = isInPlaceModeValue(policy.workspaceMode);
 	const currentBranch = policy.currentBranch?.trim() || "";
 	const defaultBranch = policy.defaultBranch?.trim() || "";
-	const hasDrift = hasWorktreeBranchDrift(policy);
+	const hasDrift = hasCopyBranchDrift(policy, workplace);
 	const hasMismatch = hasOrchestratorWorkspaceMismatch(policy);
 	const showRestartPrompt = hasMismatch || defaultBranchUpdated;
-
-	const modeSwitchDisabled = disableModeSwitch || updatePolicy.isPending || isRestarting;
-
-	const handleSwitchMode = async (nextMode: HarnessWorkspaceMode) => {
-		if (modeSwitchDisabled) return;
-		if ((nextMode === "IN_PLACE_BRANCH_LEASE") === isInPlace) return;
-		setActionError(null);
-		try {
-			await updatePolicy.mutateAsync({ workspaceMode: nextMode });
-		} catch (error) {
-			setActionError(error instanceof Error ? error.message : "Không thể đổi chế độ không gian làm việc");
-		}
-	};
 
 	const handleSetDefaultBranch = async () => {
 		if (!currentBranch || policy.detachedHead || isScratch || updateDefaultBranch.isPending || isRestarting) {
@@ -133,52 +115,10 @@ export function HarnessWorkspaceQuickActions({
 		}
 	};
 
+	if (!hasDrift && !showRestartPrompt && !actionError) return null;
+
 	return (
 		<div className="space-y-2 border-t border-border/70 pt-2 text-[11px]" data-testid="workspace-quick-actions">
-			<div className="flex items-center justify-between gap-2">
-				<span className="shrink-0 text-muted-foreground">Đổi nhanh:</span>
-				<div
-					role="radiogroup"
-					aria-label="Chuyển nhanh chế độ không gian làm việc"
-					data-testid="workspace-mode-quick-switch"
-					title={disableModeSwitch ? "Đang có Unified Run hoạt động — tạm khóa đổi chế độ" : undefined}
-					className="inline-flex items-center gap-0.5 rounded-(--radius-control) border border-border/80 bg-surface/70 p-0.5"
-				>
-					<button
-						type="button"
-						role="radio"
-						aria-checked={!isInPlace}
-						disabled={modeSwitchDisabled}
-						data-testid="workspace-mode-switch-worktree"
-						onClick={() => void handleSwitchMode("WORKTREE")}
-						className={cn(
-							"inline-flex h-5.5 items-center rounded-[calc(var(--radius-control)-2px)] px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
-							!isInPlace
-								? "bg-background text-foreground shadow-xs ring-1 ring-border"
-								: "text-muted-foreground hover:text-foreground",
-						)}
-					>
-						Worktree
-					</button>
-					<button
-						type="button"
-						role="radio"
-						aria-checked={isInPlace}
-						disabled={modeSwitchDisabled}
-						data-testid="workspace-mode-switch-in-place"
-						onClick={() => void handleSwitchMode("IN_PLACE_BRANCH_LEASE")}
-						className={cn(
-							"inline-flex h-5.5 items-center rounded-[calc(var(--radius-control)-2px)] px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:opacity-50",
-							isInPlace
-								? "bg-sky-600/15 text-sky-950 ring-1 ring-sky-600/45 dark:bg-sky-500/20 dark:text-sky-100 dark:ring-sky-400/50"
-								: "text-muted-foreground hover:text-foreground",
-						)}
-					>
-						In-Place
-					</button>
-				</div>
-			</div>
-
 			{hasDrift ? (
 				<div
 					data-testid="workspace-branch-drift-notice"
@@ -190,8 +130,8 @@ export function HarnessWorkspaceQuickActions({
 							aria-hidden="true"
 						/>
 						<p className="min-w-0">
-							Repo chính đang ở <span className="font-mono font-semibold">{currentBranch}</span>, nhưng
-							Worktree mới sẽ rẽ từ <span className="font-mono font-semibold">{defaultBranch}</span>.
+							Thư mục dự án đang ở <span className="font-mono font-semibold">{currentBranch}</span>, nhưng
+							task có bản sao riêng sẽ rẽ từ <span className="font-mono font-semibold">{defaultBranch}</span>.
 						</p>
 					</div>
 					{!isScratch ? (
@@ -221,18 +161,9 @@ export function HarnessWorkspaceQuickActions({
 					className="space-y-1.5 rounded-(--radius-control) border border-sky-600/40 bg-sky-500/10 p-2 text-[10.5px] leading-snug text-sky-950 dark:border-sky-400/45 dark:bg-sky-500/15 dark:text-sky-100"
 				>
 					<p className="min-w-0">
-						{hasMismatch ? (
-							<>
-								Orchestrator hiện tại đang chạy chế độ{" "}
-								<span className="font-semibold">
-									{shortWorkspaceModeName(policy.orchestratorWorkspaceMode)}
-								</span>{" "}
-								khác chính sách{" "}
-								<span className="font-semibold">{shortWorkspaceModeName(policy.workspaceMode)}</span>.
-							</>
-						) : (
-							"Đã cập nhật nhánh gốc. Khởi động lại Orchestrator để phiên mới đồng bộ nhánh gốc mới."
-						)}
+						{hasMismatch
+							? "Orchestrator hiện tại đang chạy trong một bản sao cũ của dự án nên không thấy file mà các task viết. Khởi động lại để nó làm việc ngay trong thư mục dự án."
+							: "Đã cập nhật nhánh gốc. Khởi động lại Orchestrator để phiên mới đồng bộ nhánh gốc mới."}
 					</p>
 					<Button
 						type="button"

@@ -50,6 +50,8 @@ type systemPromptConfig struct {
 	// TimeZone is the user's IANA zone name; empty omits the section.
 	TimeZone           string
 	AdditionalSections []string
+	InProjectFolder    bool   // the session works in the user's own folder and not in a copy
+	Workplace          string // tells an orchestrator its folder and branch; workers hear theirs with each message
 }
 
 // projectRulesConfig loads standing rules text plus an optional repo-relative
@@ -104,6 +106,9 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 	switch cfg.Role {
 	case sessionPromptRoleOrchestrator:
 		sections = append(sections, orchestratorSystemPrompt(cfg.Project))
+		if cfg.Workplace != "" {
+			sections = append(sections, cfg.Workplace)
+		}
 		if guidance := harnessguidance.FormatPromptSection(cfg.Project.Path, harnessguidance.RoleOrchestrator, harnessguidance.ReadModeStandard); guidance != "" {
 			sections = append(sections, guidance)
 		}
@@ -120,17 +125,22 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 			break
 		}
 		orchestratorID := strings.TrimSpace(cfg.OrchestratorSessionID)
-		sections = append(sections, workerSystemPrompt(cfg.Project, orchestratorID != ""))
+		sections = append(sections, workerSystemPrompt(cfg.Project, orchestratorID != "", cfg.InProjectFolder))
 		if guidance := harnessguidance.FormatPromptSection(cfg.Project.Path, harnessguidance.RoleExecutor, harnessguidance.ReadModeStandard); guidance != "" {
 			sections = append(sections, guidance)
 		}
 		if orchestratorID != "" {
 			sections = append(sections, workerOrchestratorPrompt(orchestratorID))
 		}
-		if strings.TrimSpace(cfg.Project.Repo) != "" {
-			sections = append(sections, workerNativeReviewPrompt(cfg.Project, orchestratorID != ""))
+		if cfg.InProjectFolder {
+			// The sections about PRs and linked worktrees tell a worker to create branches and to push. They are for a copy.
+			sections = append(sections, workerContainerLabelPrompt())
+		} else {
+			if strings.TrimSpace(cfg.Project.Repo) != "" {
+				sections = append(sections, workerNativeReviewPrompt(cfg.Project, orchestratorID != ""))
+			}
+			sections = append(sections, workerMultiPRPrompt(), workerContainerLabelPrompt(), workerGitIsolationPrompt())
 		}
-		sections = append(sections, workerMultiPRPrompt(), workerContainerLabelPrompt(), workerGitIsolationPrompt())
 		if rules := strings.TrimSpace(cfg.ProjectRules); rules != "" {
 			sections = append(sections, "## Project Rules\n"+rules)
 		}
@@ -474,10 +484,11 @@ type workerScope struct {
 	// context ends the prompt (the project's details); empty for none.
 	context string
 	// projectID identifies the owning project when project instructions can be edited; empty for bot workers.
-	projectID string
+	projectID       string
+	inProjectFolder bool // no branch of its own, so nothing about committing and pushing
 }
 
-func workerSystemPrompt(project promptProject, hasOrchestrator bool) string {
+func workerSystemPrompt(project promptProject, hasOrchestrator, inProjectFolder bool) string {
 	parallelHelp := "- If parallel help is needed for CI or review follow-up and an orchestrator is attached to this project, ask it to spawn additional worker sessions instead of delegating inside the runtime.\n- If no orchestrator is attached, continue serially and report the need for additional workers to the human."
 	finalReport, stopWhen := "tell the human the outcome", "after you have told the human the outcome"
 	if hasOrchestrator {
@@ -494,6 +505,8 @@ func workerSystemPrompt(project promptProject, hasOrchestrator bool) string {
 		stopWhen:     stopWhen,
 		context:      projectContextSection(project),
 		projectID:    project.ID,
+
+		inProjectFolder: inProjectFolder,
 	})
 }
 
@@ -527,6 +540,10 @@ func workerPromptText(s workerScope) string {
 - Keep changes focused and use conventional commit messages if you commit locally.
 - Do not invent issue, PR, or MR requirements when no remote or SCM provider is available.
 - Clearly report what changed, what was verified, and any remaining risks.`
+	}
+	followUp := copyFollowUpRules
+	if s.inProjectFolder {
+		repoRules, followUp = projectFolderGitRules, projectFolderFollowUpRules
 	}
 	reports, links, context := "", "", ""
 	if s.reports {
@@ -578,15 +595,14 @@ Your job is to complete the assigned task in this workspace. For implementation,
 - Focus on the assigned task only.
 - Do not take unrelated work or perform broad refactors.
 - If you are continuing implementation, CI recovery, review-comment follow-up, or other explicitly authorized work that continues or changes an existing PR, claim or attach it through the Orchestrator app before changing it when the workflow supports that. From this worker, use `+"`ao session claim-pr <pr-ref>`"+`; `+"`AO_SESSION_ID`"+` selects this session automatically. For a review-only task, claim it with `+"`ao session claim-pr <pr-ref> --no-takeover --review`"+`; it is not the user's PR, so leave it unchanged unless the user explicitly asks.
-- For implementation work, if CI fails, fix the failures and push again.
-- For implementation work, if review comments arrive, address each one, push fixes, and report progress. A review-only task does not enter the fix-work lifecycle.
+%s
 - If you cannot proceed without a decision, ask for that decision instead of guessing.
 
 %s%s%s
 
 ## Review, CI, and Task Planning
 
-- When you address PR/MR review comments, address each relevant thread, push the fix, and mark every thread you fixed as resolved when the platform supports it.
+%s
 - If this session owns multiple PRs/MRs with CI failures or review comments, inspect all actionable items first, decide the order based on blockers, stack order, failing scope, and user priority, then work through them in that order.
 - Do not use the agent runtime's built-in subagent or task-delegation tools. Complete the assigned task in this Orchestrator-managed session only.
 %s
@@ -594,18 +610,19 @@ Your job is to complete the assigned task in this workspace. For implementation,
 
 %s
 
-%s%s%s`, reports, links, taskSourceRules, s.parallelHelp, workerBackgroundWorkRules(s.finalReport, s.stopWhen), repoRules, projectInstructionsSection, context)
+%s%s%s`, followUp.lifecycle, reports, links, taskSourceRules, followUp.comments, s.parallelHelp, workerBackgroundWorkRules(s.finalReport, s.stopWhen, followUp.failedCheck), repoRules, projectInstructionsSection, context)
 }
 
 // workerBackgroundWorkRules keep Monitor and background tasks available to a
 // worker, say when it may end a turn waiting on them, and end a task's
 // monitors with its final report (finalReport), stopping them at stopWhen.
-func workerBackgroundWorkRules(finalReport, stopWhen string) string {
+// failedCheck says what to do when the checks fail after the work.
+func workerBackgroundWorkRules(finalReport, stopWhen, failedCheck string) string {
 	return `## Background Work and Monitoring
 
 - You may watch CI or a long job with a Monitor or a background command. Your agent keeps running while that work is live, and when it reports (a background task finishes, a Monitor fires, a scheduled wakeup comes due) you continue from it, even after your turn ended.
 - Never end a turn promising future work ("I'll monitor it", "I'll report when CI finishes") unless a monitor or background task you started is still running, or Orchestrator's CI or review feedback will reach you. Otherwise wait in the foreground, or finish now.
-- When CI passes and your task is complete, always ` + finalReport + `: green CI ends your task, it is not a reason to stop silently. If CI fails, fix it and push again instead.
+- When CI passes and your task is complete, always ` + finalReport + `: green CI ends your task, it is not a reason to stop silently. ` + failedCheck + `
 - Once you have done that, the monitors and background tasks you started for this task are no longer needed. Stop them ` + stopWhen + `, unless something else still depends on them. Stopping them does not end this session.`
 }
 

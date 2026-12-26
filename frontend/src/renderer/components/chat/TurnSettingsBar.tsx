@@ -73,9 +73,9 @@ const AGY_APPROVAL_COPY: Record<ApprovalMode, { label: string; description?: str
 	"bypass-permissions": { label: "Auto-approve" },
 };
 
-// Codex has three distinct permission profiles. Its default is already full
-// access in AO's isolated worktree posture, so expose it as that rather than a
-// fourth, ambiguous "default" option.
+// Codex has three distinct permission profiles. By default it already works
+// without asking, a worker inside the folder of its session, so expose it as
+// full access rather than a fourth, ambiguous "default" option.
 const CODEX_APPROVAL_COPY: Record<ApprovalMode, { label: string; description: string }> = {
 	default: { label: "Full access", description: "Edits files and runs commands without asking" },
 	"accept-edits": { label: "Ask for approval", description: "Asks before edits and commands that need it" },

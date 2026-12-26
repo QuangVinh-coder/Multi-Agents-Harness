@@ -1007,6 +1007,11 @@ func (m *sideManager) restore(ctx context.Context, side domain.SideConversation)
 	})
 	if err != nil {
 		m.service.log.Warn("side restore failed", "side", side.ID, "error", err)
+		if m.ctx.Err() == nil {
+			fail = func() {
+				m.recordOpenFailure(side, errors.Errorf("side provider could not resume; retry the connection: %w", err))
+			}
+		}
 		return
 	}
 	if err := m.reconcileRestoredTurns(ctx, side, conv); err != nil {

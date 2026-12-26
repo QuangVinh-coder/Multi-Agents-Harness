@@ -17,6 +17,7 @@ import (
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
 func syncHarnessBlockerFromReport(store *sqlite.Store, rec domain.ReportRecord, log *slog.Logger) {
@@ -136,9 +137,10 @@ func (c *harnessExecutorReadOnlyChecker) CheckExecutorReadOnly(ctx context.Conte
 
 // buildHarnessInitialExecFn returns the function that gives a worker its first message about a task and comes back when the
 // worker's turn has ended. It refuses without an approved Grant, waits for a turn that is still open, and wakes a stopped
-// session. The message opens with the files of an earlier attempt that the Harness took back, if there was one; then follow
-// the scope, the task's own instructions, and what the checks will look for. The same function asks a worker to resolve
-// merge conflicts or to inspect a project without writing. Without a session service there is nobody to tell: it returns nil.
+// session. The message opens with the files of an earlier attempt that the Harness took back, if there was one, and with the
+// folder and branch the worker stands in now; then follow the scope, the task's own instructions, and what the checks will
+// look for. The same function asks a worker to inspect a project without writing. Without a session service there is nobody
+// to tell: it returns nil.
 func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc controllers.SessionService, chatSvc *chatsvc.Service, log *slog.Logger) func(ctx context.Context, req harnessloop.InitialExecRequest) error {
 	if sessionSvc == nil {
 		return nil
@@ -199,10 +201,12 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 		}
 		var b strings.Builder
 		writeUndoNotice(&b, req.UndoneAttempt)
-		if len(req.MergeConflictFiles) > 0 {
-			fmt.Fprintf(&b, "Resolve the current Git merge in this integration worktree. Edit only these existing conflicted files: %q.\n", req.MergeConflictFiles)
-			b.WriteString("Preserve the intended behavior of both branches. Leave any conflict you cannot resolve confidently in place. Do not stage, commit, abort, change branches, or edit other files. Stop when done so Harness can check the result. The task description below is context for resolving the conflicts.\n")
-		} else if readOnlyAudit {
+		audience := workplace.NewWorker
+		if readOnlyAudit {
+			audience = workplace.Reader
+		}
+		writeWorkerWorkplace(ctx, &b, store, req.SessionID, req.WorktreePath, audience)
+		if readOnlyAudit {
 			b.WriteString("Run this task in READ-ONLY audit mode (scope: READ_ONLY, adapter-enforced read-only sandbox).\n")
 			b.WriteString("The adapter sandbox blocks all workspace file writes. Follow the task instructions literally and report the actual command/tool results.\n")
 		} else {
@@ -229,9 +233,7 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 			req.AllowedMCPServers, req.RequiredEvidenceKinds, req.LeaseEnvVars,
 			req.StudioInjectedPrompt, readOnlyAudit,
 		)
-		if len(req.MergeConflictFiles) > 0 {
-			b.WriteString("Stop after resolving the listed conflicts. Harness runs lint, tests and independent QA.")
-		} else if readOnlyAudit {
+		if readOnlyAudit {
 			b.WriteString("Complete the read-only inspection/verification, report findings via `ao report --done --note \"<summary>\"` (or `ao report --needs-input --note \"<reason>\"` if blocked), and stop.")
 		} else {
 			b.WriteString("Verify required connectors are available in this session before editing; if any required connector is missing or unauthenticated, report it via `ao report --needs-input --note \"<reason>\"` and stop.\n")
@@ -311,6 +313,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 
 		var b strings.Builder
 		fmt.Fprintf(&b, "Harness %s failed on revision %s.\n", req.Stage, req.Revision)
+		writeWorkerWorkplace(ctx, &b, store, req.SessionID, req.WorktreePath, workplace.ReturningWorker)
 		if req.Summary != "" {
 			fmt.Fprintf(&b, "Summary: %s\n", req.Summary)
 		}

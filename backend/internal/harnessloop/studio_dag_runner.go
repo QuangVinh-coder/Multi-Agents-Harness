@@ -75,6 +75,9 @@ type activeStudioBatchRun struct {
 type StudioDAGBatchRunner struct {
 	Orchestrator *StudioDAGOrchestrator
 	NowFn        func() time.Time
+	// RefuseBranchFn returns why no run may write in the project folder now, for example because "main" is checked out there.
+	// WARNING: the daemon has to set it. Without it a run writes on whatever branch is checked out.
+	RefuseBranchFn func(requestContext context.Context, project domain.ProjectRecord) error
 
 	mu          sync.Mutex
 	runs        map[string]*activeStudioBatchRun

@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HarnessWorkspaceContextBadge } from "./HarnessWorkspaceContextBadge";
 import { HarnessWorkspaceQuickActions } from "./HarnessWorkspaceQuickActions";
-import type { HarnessProjectPolicy } from "../lib/harness-grant-api";
+import type { HarnessProjectPolicy, HarnessWorkplace } from "../lib/harness-grant-api";
 import { useUiStore } from "../stores/ui-store";
 
 const spawnOrchestratorMock = vi.fn();
@@ -68,13 +68,18 @@ function basePolicy(overrides?: Partial<HarnessProjectPolicy>): HarnessProjectPo
 	};
 }
 
+/** A project with one repository: its tasks work in the project folder, so no copy can start from another branch. */
+const sharedFolder: HarnessWorkplace = {
+	projectId: "proj-1", folder: "D:/Multi-Agents-Harness", tasksShareFolder: true, branch: "Vinh_dev", branchState: "named",
+	uncommittedFiles: 0, filesCounted: true, sentence: "You work directly in the project folder.", waiting: [], copies: [],
+};
+
 describe("HarnessWorkspaceQuickActions & Drift/Mismatch UX", () => {
 	const origES = globalThis.EventSource;
 	const origFetch = globalThis.fetch;
 
 	let policyPutPayloads: Record<string, unknown>[];
 	let projectPutPayloads: Record<string, unknown>[];
-	let failNextPolicyPut: string | null;
 	let mockProjectDetail: Record<string, unknown>;
 
 	function renderWithQuery(ui: React.ReactElement) {
@@ -91,7 +96,6 @@ describe("HarnessWorkspaceQuickActions & Drift/Mismatch UX", () => {
 		spawnOrchestratorMock.mockReset();
 		policyPutPayloads = [];
 		projectPutPayloads = [];
-		failNextPolicyPut = null;
 		mockProjectDetail = {
 			status: "ok",
 			project: {
@@ -114,11 +118,6 @@ describe("HarnessWorkspaceQuickActions & Drift/Mismatch UX", () => {
 			if (url.endsWith("/api/v1/projects/proj-1/harness-policy") && method === "PUT") {
 				const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
 				policyPutPayloads.push(body);
-				if (failNextPolicyPut) {
-					const message = failNextPolicyPut;
-					failNextPolicyPut = null;
-					return jsonResp({ error: { message } }, 409);
-				}
 				const nextMode = String(body.workspaceMode ?? "WORKTREE");
 				return jsonResp(
 					basePolicy({
@@ -146,42 +145,29 @@ describe("HarnessWorkspaceQuickActions & Drift/Mismatch UX", () => {
 		globalThis.fetch = origFetch;
 	});
 
-	it("switches Worktree <-> In-Place sending ONLY { workspaceMode }, surfaces inline errors, and respects disableModeSwitch", async () => {
+	it("offers no switch between copies and the project folder, whatever the old setting says, and surfaces inline errors", async () => {
+		spawnOrchestratorMock.mockRejectedValue(new Error("Orchestrator still stops"));
 		const { rerender, qc } = renderWithQuery(
-			<HarnessWorkspaceQuickActions projectId="proj-1" policy={basePolicy()} />,
+			<HarnessWorkspaceQuickActions projectId="proj-1" policy={basePolicy({ currentBranch: "main" })} />,
 		);
+		expect(screen.queryByTestId("workspace-quick-actions")).not.toBeInTheDocument();
 
-		const worktreeBtn = screen.getByTestId("workspace-mode-switch-worktree");
-		const inPlaceBtn = screen.getByTestId("workspace-mode-switch-in-place");
-		expect(worktreeBtn).toHaveAttribute("aria-checked", "true");
-		expect(inPlaceBtn).toHaveAttribute("aria-checked", "false");
+		for (const workspaceMode of ["WORKTREE", "IN_PLACE_BRANCH_LEASE"]) {
+			rerender(
+				<QueryClientProvider client={qc}>
+					<HarnessWorkspaceQuickActions
+						projectId="proj-1"
+						policy={basePolicy({ workspaceMode, orchestratorWorkspaceMismatch: true })}
+					/>
+				</QueryClientProvider>,
+			);
+			expect(screen.getByTestId("workspace-restart-orchestrator-btn")).toBeEnabled();
+			expect(screen.queryAllByRole("radio")).toEqual([]);
+		}
 
-		fireEvent.click(inPlaceBtn);
-		await waitFor(() => {
-			expect(policyPutPayloads).toEqual([{ workspaceMode: "IN_PLACE_BRANCH_LEASE" }]);
-		});
-
-		failNextPolicyPut = "Policy locked during active lease";
-		rerender(
-			<QueryClientProvider client={qc}>
-				<HarnessWorkspaceQuickActions
-					projectId="proj-1"
-					policy={basePolicy({ workspaceMode: "IN_PLACE_BRANCH_LEASE" })}
-				/>
-			</QueryClientProvider>,
-		);
-		fireEvent.click(screen.getByTestId("workspace-mode-switch-worktree"));
-		expect(await screen.findByTestId("workspace-quick-action-error")).toHaveTextContent(
-			"Policy locked during active lease",
-		);
-
-		rerender(
-			<QueryClientProvider client={qc}>
-				<HarnessWorkspaceQuickActions projectId="proj-1" policy={basePolicy()} disableModeSwitch />
-			</QueryClientProvider>,
-		);
-		expect(screen.getByTestId("workspace-mode-switch-worktree")).toBeDisabled();
-		expect(screen.getByTestId("workspace-mode-switch-in-place")).toBeDisabled();
+		fireEvent.click(screen.getByTestId("workspace-restart-orchestrator-btn"));
+		expect(await screen.findByTestId("workspace-quick-action-error")).toHaveTextContent("Orchestrator still stops");
+		expect(policyPutPayloads).toEqual([]);
 	});
 
 	it("shows Worktree branch drift notice, updates defaultBranch preserving full config, and prompts Orchestrator restart", async () => {
@@ -230,8 +216,8 @@ describe("HarnessWorkspaceQuickActions & Drift/Mismatch UX", () => {
 		const { invalidateSpy } = renderWithQuery(
 			<HarnessWorkspaceContextBadge
 				projectId="proj-1"
+				workplace={sharedFolder}
 				policy={basePolicy({
-					workspaceMode: "IN_PLACE_BRANCH_LEASE",
 					currentBranch: "Vinh_dev",
 					defaultBranch: "main",
 					orchestratorWorkspaceMode: "WORKTREE",
@@ -250,8 +236,8 @@ describe("HarnessWorkspaceQuickActions & Drift/Mismatch UX", () => {
 		fireEvent.click(pill);
 		expect(screen.queryByTestId("workspace-branch-drift-notice")).not.toBeInTheDocument();
 		const restartNotice = await screen.findByTestId("workspace-restart-orchestrator-notice");
-		expect(restartNotice).toHaveTextContent("Worktree");
-		expect(restartNotice).toHaveTextContent("In-Place");
+		expect(restartNotice).toHaveTextContent("đang chạy trong một bản sao cũ của dự án");
+		expect(restartNotice).toHaveTextContent("làm việc ngay trong thư mục dự án");
 
 		fireEvent.click(screen.getByTestId("workspace-restart-orchestrator-btn"));
 

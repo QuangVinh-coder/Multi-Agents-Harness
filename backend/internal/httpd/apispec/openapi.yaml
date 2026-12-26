@@ -10895,6 +10895,57 @@ paths:
         project)
       tags:
       - harness
+  /api/v1/projects/{projectId}/harness-workplace:
+    get:
+      operationId: getProjectHarnessWorkplace
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ControllersHarnessWorkplaceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: 'Read from Git where the tasks of a project work now: folder, checked-out
+        branch, uncommitted files, the sentence the AI gets, and who writes there
+        (this computer only; an AI reads its own project)'
+      tags:
+      - harness
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -28579,6 +28630,91 @@ components:
       - sessionId
       - displayName
       type: object
+    ControllersHarnessFolderWriterDTO:
+      properties:
+        batchId:
+          type: string
+        name:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - name
+      type: object
+    ControllersHarnessTaskCopyDTO:
+      properties:
+        branch:
+          type: string
+        branchState:
+          enum:
+          - named
+          - detached
+          - unreadable
+          type: string
+        commit:
+          type: string
+        folder:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - sessionId
+      - folder
+      - branchState
+      type: object
+    ControllersHarnessWorkplaceResponse:
+      properties:
+        branch:
+          type: string
+        branchState:
+          enum:
+          - named
+          - detached
+          - unreadable
+          type: string
+        commit:
+          description: Short name of the checked-out commit when no branch is checked
+            out.
+          type: string
+        copies:
+          items:
+            $ref: '#/components/schemas/ControllersHarnessTaskCopyDTO'
+          type: array
+        filesCounted:
+          description: False when Git could not count the files; uncommittedFiles
+            says nothing then.
+          type: boolean
+        folder:
+          type: string
+        projectId:
+          type: string
+        refusal:
+          type: string
+        sentence:
+          type: string
+        tasksShareFolder:
+          description: True when tasks work directly in the folder, one after another.
+            False for a project made of several repositories, where every task gets
+            a copy.
+          type: boolean
+        uncommittedFiles:
+          type: integer
+        waiting:
+          items:
+            $ref: '#/components/schemas/ControllersHarnessFolderWriterDTO'
+          type: array
+        working:
+          $ref: '#/components/schemas/ControllersHarnessFolderWriterDTO'
+      required:
+      - projectId
+      - folder
+      - tasksShareFolder
+      - branchState
+      - uncommittedFiles
+      - filesCounted
+      - waiting
+      - copies
+      type: object
     ControllersInterruptConversationRequest:
       properties:
         turnId:
@@ -32667,6 +32803,10 @@ components:
           type: integer
         updatedAt:
           format: date-time
+          type: string
+        waitingFor:
+          description: Name of the task or run that writes in the project folder while
+            this run waits for it. Empty when this run does not wait.
           type: string
       required:
       - batchId
@@ -37117,6 +37257,8 @@ components:
       type: object
     SessionProvisionStep:
       properties:
+        detail:
+          type: string
         endedAt:
           format: date-time
           type:
@@ -37124,6 +37266,7 @@ components:
           - string
         id:
           enum:
+          - folder
           - fetch
           - worktree
           - setup
@@ -38652,6 +38795,8 @@ components:
           format: double
           type: number
         integrationSessionId:
+          description: Not used any more. A start that names one is refused, because
+            all tasks work in the project folder and there is nothing to merge.
           type: string
         mode:
           type: string
@@ -38674,6 +38819,8 @@ components:
           format: double
           type: number
         integrationSessionId:
+          description: Not used any more. A start that names one is refused, because
+            all tasks work in the project folder and there is nothing to merge.
           type: string
         lintCmd:
           type: string

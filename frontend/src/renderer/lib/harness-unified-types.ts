@@ -35,6 +35,11 @@ export const HARNESS_TASK_UNDOS_QUERY_ROOT = ["harness", "task-undos"] as const;
 export const harnessTaskUndosQueryKey = (projectId: string, batchId: string) =>
 	["harness", "task-undos", projectId, batchId] as const;
 
+/** Refreshing this key reads again where the tasks of every project on the screen work. */
+export const HARNESS_WORKPLACE_QUERY_ROOT = ["harness", "workplace"] as const;
+/** Where the tasks of one project work now. */
+export const harnessWorkplaceQueryKey = (projectId: string) => ["harness", "workplace", projectId] as const;
+
 export type HarnessSliceEnforcement = "warn" | "enforce" | (string & {});
 
 export interface HarnessPackDetectSpec {
@@ -186,6 +191,8 @@ export interface HarnessUnifiedRun {
 	blockedNodes: string[];
 	runningNodes?: string[];
 	pendingNodes?: string[];
+	/** Who writes in the project folder while this run waits for it. Undefined when the run does not wait. */
+	waitingFor?: string;
 	startedAt: string;
 	stoppedAt?: string;
 	finishedAt?: string;
@@ -248,7 +255,7 @@ export interface EscapeHatchDetails {
 }
 
 const enc = encodeURIComponent;
-/** The daemon's addresses for packs, runs, their timeline, and undone tasks. */
+/** The daemon's addresses for packs, runs, their timeline, undone tasks, and the workplace. */
 export const HARNESS_V2_ROUTES = {
 	builtinPacks: "/api/v1/harness/packs",
 	projectPacks: (projectId: string) => `/api/v1/projects/${enc(projectId)}/harness-packs`,
@@ -264,6 +271,7 @@ export const HARNESS_V2_ROUTES = {
 		`/api/v1/projects/${enc(projectId)}/harness-runs/${enc(batchId)}/replay`,
 	taskUndos: (projectId: string, batchId: string) =>
 		`/api/v1/projects/${enc(projectId)}/harness-task-undos?batchId=${enc(batchId)}`,
+	workplace: (projectId: string) => `/api/v1/projects/${enc(projectId)}/harness-workplace`,
 	restoreTask: (projectId: string, batchId: string, nodeId: string) =>
 		`/api/v1/projects/${enc(projectId)}/harness-runs/${enc(batchId)}/nodes/${enc(nodeId)}/restore`,
 	batchTrace: (projectId: string, batchId: string, filter?: HarnessBatchTraceFilter) => {

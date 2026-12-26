@@ -26,8 +26,8 @@ type QuickModeSessionStore interface {
 
 // PlanQuickModeNodes ensures Phase 3 DAG nodes exist for a Unified Quick Mode batch.
 // When no nodes exist yet, it auto-synthesizes Phase 3 nodes from selected/eligible Grant-approved
-// sessions, chaining DependsOnNodeIDs sequentially for sessions sharing the same worktree so distinct
-// worktrees run in parallel while shared worktrees strictly serialize.
+// sessions. They work one after another, in the order of SeqOrder, because they share the project folder. None depends on
+// another: when one is rejected and undone, the next ones still get their turn.
 func PlanQuickModeNodes(
 	ctx context.Context,
 	st StudioDAGStore,
@@ -64,15 +64,14 @@ func PlanQuickModeNodes(
 		return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: store does not support quick-mode session discovery", store.ErrFullAutoNoEligibleTasks)
 	}
 
-	integrationID := domain.SessionID(strings.TrimSpace(string(req.IntegrationSessionID)))
 	if req.SessionIDs != nil && len(req.SessionIDs) == 0 {
 		return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: select at least one source task", store.ErrFullAutoNoEligibleTasks)
 	}
 	selected := make(map[domain.SessionID]struct{}, len(req.SessionIDs))
 	for _, raw := range req.SessionIDs {
 		sid := domain.SessionID(strings.TrimSpace(string(raw)))
-		if sid == "" || sid == integrationID {
-			return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: select valid source tasks distinct from integration session", store.ErrFullAutoNoEligibleTasks)
+		if sid == "" {
+			return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: a chosen task has no id", store.ErrFullAutoNoEligibleTasks)
 		}
 		selected[sid] = struct{}{}
 	}
@@ -86,16 +85,16 @@ func PlanQuickModeNodes(
 
 	type plannedSession struct {
 		grant        store.HarnessGrant
+		name         string
 		worktreePath string
 		wtKey        string
 	}
 	var regular []plannedSession
-	var integration *plannedSession
 	queued := make(map[domain.SessionID]struct{}, len(selected))
 
 	for _, g := range grants {
 		if len(selected) > 0 {
-			if _, inc := selected[g.SessionID]; !inc && g.SessionID != integrationID {
+			if _, inc := selected[g.SessionID]; !inc {
 				continue
 			}
 		}
@@ -114,15 +113,10 @@ func PlanQuickModeNodes(
 		if rErr != nil {
 			return store.HarnessProductionDAGSnapshot{}, rErr
 		}
-		if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass && g.SessionID != integrationID && integrationID == "" {
+		if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
 			continue
 		}
-		ps := plannedSession{grant: g, worktreePath: wt, wtKey: worktreeQueueKey(wt)}
-		if g.SessionID == integrationID {
-			integration = &ps
-			continue
-		}
-		regular = append(regular, ps)
+		regular = append(regular, plannedSession{grant: g, name: taskName(sess), worktreePath: wt, wtKey: worktreeQueueKey(wt)})
 		queued[g.SessionID] = struct{}{}
 	}
 
@@ -139,9 +133,6 @@ func PlanQuickModeNodes(
 	if len(regular) == 0 {
 		return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: no eligible approved sessions found for quick mode", store.ErrFullAutoNoEligibleTasks)
 	}
-	if integrationID != "" && integration == nil {
-		return store.HarnessProductionDAGSnapshot{}, fmt.Errorf("%w: integration session %s is not eligible", store.ErrFullAutoNoEligibleTasks, integrationID)
-	}
 
 	sort.Slice(regular, func(i, j int) bool {
 		if regular[i].wtKey != regular[j].wtKey {
@@ -151,19 +142,10 @@ func PlanQuickModeNodes(
 	})
 
 	defaultGuild := defaultQuickModeGuildID(pack)
-	lastNodeByWT := make(map[string]string)
-	var allRegularNodeIDs []string
-	nodes := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(regular)+1)
+	nodes := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(regular))
 
 	for i, ps := range regular {
 		nodeID := fmt.Sprintf("%s-q3-%s", req.BatchID, string(ps.grant.SessionID))
-		var deps []string
-		if prevID, exists := lastNodeByWT[ps.wtKey]; exists {
-			deps = []string{prevID}
-		}
-		lastNodeByWT[ps.wtKey] = nodeID
-		allRegularNodeIDs = append(allRegularNodeIDs, nodeID)
-
 		gid := strings.TrimSpace(ps.grant.GuildID)
 		if resolved, _, ok := ResolveGuildIDForPack(pack, gid); ok {
 			gid = resolved
@@ -182,9 +164,8 @@ func PlanQuickModeNodes(
 			PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
 			PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
 			GuildID:           gid,
-			Title:             fmt.Sprintf("Quick Task %s", ps.grant.SessionID),
+			Title:             ps.name,
 			TaskPrompt:        firstNonEmptyStr(req.Brief, "Execute approved session task within Grant AllowedFiles scope"),
-			DependsOnNodeIDs:  deps,
 			AllowedFilesScope: scope,
 			Status:            store.HarnessDAGNodePending,
 			HandoffPayload: map[string]any{
@@ -194,41 +175,6 @@ func PlanQuickModeNodes(
 				"isIntegration": false,
 			},
 			SeqOrder: i + 1,
-		})
-	}
-
-	if integration != nil {
-		intNodeID := fmt.Sprintf("%s-q3-int-%s", req.BatchID, string(integration.grant.SessionID))
-		gid := strings.TrimSpace(integration.grant.GuildID)
-		if resolved, _, ok := ResolveGuildIDForPack(pack, gid); ok {
-			gid = resolved
-		} else {
-			gid = defaultGuild
-		}
-		scope := strings.TrimSpace(integration.grant.Scope)
-		if scope == "" {
-			scope = "src/**"
-		}
-		nodes = append(nodes, store.UpsertHarnessProductionDAGNodeInput{
-			ID:                intNodeID,
-			BatchID:           req.BatchID,
-			ProjectID:         req.ProjectID,
-			SessionID:         integration.grant.SessionID,
-			PhaseNo:           store.HarnessDAGPhaseNoSpecialistExec,
-			PhaseKind:         store.HarnessDAGPhaseSpecialistExec,
-			GuildID:           gid,
-			Title:             fmt.Sprintf("Quick Integration %s", integration.grant.SessionID),
-			TaskPrompt:        "Merge verified source worktrees and run integration QA",
-			DependsOnNodeIDs:  allRegularNodeIDs,
-			AllowedFilesScope: scope,
-			Status:            store.HarnessDAGNodePending,
-			HandoffPayload: map[string]any{
-				"worktreePath":  integration.worktreePath,
-				"worktreeKey":   integration.wtKey,
-				"quickMode":     true,
-				"isIntegration": true,
-			},
-			SeqOrder: len(nodes) + 1,
 		})
 	}
 
@@ -249,6 +195,8 @@ func defaultQuickModeGuildID(pack *packs.DomainPack) string {
 	return store.HarnessGuildGameplayUI
 }
 
+// isQuickIntegrationNode recognises the last task of a run that an older version planned, when the copies of a run were
+// merged. New runs have none; the screen still shows old ones.
 func isQuickIntegrationNode(n store.HarnessProductionDAGNode) bool {
 	if n.HandoffPayload == nil {
 		return false

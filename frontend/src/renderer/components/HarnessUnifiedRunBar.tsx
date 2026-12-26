@@ -5,6 +5,7 @@ import {
 	effectiveReviewStage,
 	isHarnessUnifiedRunActive,
 	summarizeHardwareMutexLeases,
+	useHarnessWorkplace,
 	useHarnessGrants,
 	useHarnessProjectPolicy,
 	useHarnessResourceLeases,
@@ -51,7 +52,6 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 	const [maxTokenBudgetInput, setMaxTokenBudgetInput] = useState("0");
 	const [quarantineOnStuck, setQuarantineOnStuck] = useState(true);
 	const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
-	const [integrationSessionId, setIntegrationSessionId] = useState("");
 	const [nowMs, setNowMs] = useState(() => Date.now());
 
 	const packsQuery = useProjectHarnessPacks(projectId, Boolean(projectId));
@@ -62,10 +62,10 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 	const grantsQuery = useHarnessGrants(Boolean(projectId));
 	const leasesQuery = useHarnessResourceLeases(projectId, Boolean(projectId));
 	const policyQuery = useHarnessProjectPolicy(projectId, Boolean(projectId));
+	const workplaceQuery = useHarnessWorkplace(projectId, Boolean(projectId));
 
 	useEffect(() => {
 		setSelectedSessionIds([]);
-		setIntegrationSessionId("");
 		setSelectedTraceBatchId("");
 		setPackId("");
 	}, [projectId]);
@@ -122,13 +122,10 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		[grantApprovedWorkers, harnessReviews],
 	);
 
-	const selectedIntegrationId = eligibleSessions.some((s) => s.id === integrationSessionId)
-		? integrationSessionId
-		: "";
 	const effectiveSelectedSessionIds = useMemo(() => {
-		const eligibleIds = new Set(eligibleSessions.map((s) => s.id));
-		return selectedSessionIds.filter((id) => eligibleIds.has(id) && id !== selectedIntegrationId);
-	}, [eligibleSessions, selectedSessionIds, selectedIntegrationId]);
+		const eligibleIds = new Set(eligibleSessions.map((session) => session.id));
+		return selectedSessionIds.filter((sessionId) => eligibleIds.has(sessionId));
+	}, [eligibleSessions, selectedSessionIds]);
 
 	const leases = leasesQuery.data ?? [];
 	const leaseNowMs = useLeaseExpiryNow(leases);
@@ -161,7 +158,6 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		};
 		if (preset === "quick") {
 			if (effectiveSelectedSessionIds.length > 0) payload.sessionIds = effectiveSelectedSessionIds;
-			if (selectedIntegrationId) payload.integrationSessionId = selectedIntegrationId;
 		} else {
 			if (brief.trim()) payload.brief = brief.trim();
 			if (batchIdInput.trim()) payload.batchId = batchIdInput.trim();
@@ -179,7 +175,6 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 			onSuccess: (created) => {
 				setPopoverOpen(false);
 				setSelectedSessionIds([]);
-				setIntegrationSessionId("");
 				setSelectedTraceBatchId(created.batchId);
 			},
 		});
@@ -213,13 +208,16 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 						</span>
 					) : null}
 
-					{policyQuery.data ? (
+					{policyQuery.data && !workplaceQuery.isPending ? (
 						<HarnessWorkspaceContextBadge
 							policy={policyQuery.data}
+							workplace={workplaceQuery.data}
 							projectId={projectId}
-							disableModeSwitch={isActive}
 							restartSource="board"
-							onRefresh={() => void policyQuery.refetch()}
+							onRefresh={() => {
+								void policyQuery.refetch();
+								void workplaceQuery.refetch();
+							}}
 							isRefreshing={policyQuery.isFetching}
 							testId="harness-unified-workspace-context-badge"
 							side="bottom"
@@ -354,8 +352,6 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 						)
 					}
 					onClearSelectedSessions={() => setSelectedSessionIds([])}
-					selectedIntegrationId={selectedIntegrationId}
-					onIntegrationChange={setIntegrationSessionId}
 					roleRows={roleRows}
 					heldLeases={heldLeases}
 					isActive={isActive}

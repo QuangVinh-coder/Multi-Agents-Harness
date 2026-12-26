@@ -191,7 +191,7 @@ func ListWorktreeChangedFilesWithOptions(ctx context.Context, worktreePath, base
 	}
 
 	// Untracked / new files.
-	untrackedOut, err := runGitCommand(ctx, worktreePath, "ls-files", "--others", "--exclude-standard", "-z")
+	untrackedOut, err := listNewFiles(ctx, worktreePath)
 	if err != nil {
 		return nil, fmt.Errorf("git ls-files untracked: %w", err)
 	}

@@ -42,6 +42,12 @@ type ProjectRecord struct {
 	Config ProjectConfig
 }
 
+// TasksShareFolder reports whether the tasks of this project work in the one folder that the user added. A project made of
+// several repositories gives each task a copy instead, and a project without a repository has no folder that tasks share.
+func (project ProjectRecord) TasksShareFolder() bool {
+	return project.Kind.WithDefault() == ProjectKindSingleRepo && strings.TrimSpace(project.Path) != ""
+}
+
 // GitStatus tracks whether a workspace child is a usable git repository
 // (ready) or still needs `git init` (needs_init).
 type GitStatus string

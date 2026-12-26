@@ -6,16 +6,57 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/appfiles"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
-// SetInPlacePolicyChecker late-binds a lookup reporting whether projectID uses
-// IN_PLACE_BRANCH_LEASE so retried Orchestrator starts preserve in-place mode.
+// SetInPlacePolicyChecker late-binds a lookup that reports whether the tasks of a project share the project folder, so that
+// an Orchestrator whose start is tried again gets that folder once more.
 func (m *Manager) SetInPlacePolicyChecker(check func(ctx context.Context, projectID domain.ProjectID) bool) {
 	m.inPlacePolicyChecker = check
+}
+
+// existingTaskFolder returns the folder of a task that works in the project folder. That folder is there before the task
+// starts, so its row names it from the beginning: the user can look at the files while the task waits, and a start that is
+// tried again knows where the task belongs. It is empty for a copy, which does not exist yet.
+func existingTaskFolder(config ports.SpawnConfig, project domain.ProjectRecord) string {
+	if config.Kind != domain.KindWorker || !config.InPlaceWorkspace || !project.TasksShareFolder() {
+		return ""
+	}
+	return filepath.Clean(strings.TrimSpace(project.Path))
+}
+
+// forgetExistingTaskFolder takes the project folder off the row of a task that failed before its agent existed. The store
+// deletes only rows without a folder, because a row with one usually has files that somebody may still need.
+func (manager *Manager) forgetExistingTaskFolder(requestContext context.Context, sessionID domain.SessionID) {
+	session, found, readError := manager.store.GetSession(requestContext, sessionID)
+	if readError != nil || !found || session.Metadata.RuntimeHandleID != "" || session.Metadata.ProviderConversationID != "" {
+		return
+	}
+	if !manager.isPrimaryProjectWorkspace(requestContext, session.ProjectID, session.Metadata.WorkspacePath) {
+		return
+	}
+	session.Metadata.WorkspacePath, session.Metadata.WorkspaceRepoPath, session.Metadata.Branch = "", "", ""
+	if updateError := manager.store.UpdateSession(requestContext, session); updateError != nil {
+		manager.logger.Warn("spawn rollback: could not take the project folder off the row", "sessionID", sessionID, "error", updateError)
+	}
+}
+
+// attachmentsForFolder names the files of a task after its session when it shares the folder with other tasks. All of them
+// lie in one directory there, and the second "attachment-1.png" would replace the first.
+func attachmentsForFolder(config ports.SpawnConfig, sessionID domain.SessionID) []ports.SpawnAttachment {
+	if !config.InPlaceWorkspace {
+		return config.Attachments
+	}
+	named := make([]ports.SpawnAttachment, 0, len(config.Attachments))
+	for _, attachment := range config.Attachments {
+		attachment.Owner = string(sessionID)
+		named = append(named, attachment)
+	}
+	return named
 }
 
 func sameCanonicalPath(a, b string) bool {
@@ -103,47 +144,5 @@ func (m *Manager) addWorkspaceExclude(ctx context.Context, projectID domain.Proj
 	if !m.isPrimaryProjectWorkspace(ctx, projectID, ws.Path) {
 		return m.workspace.AddExclude(ctx, ws, patterns...)
 	}
-	cleanPath := filepath.Clean(strings.TrimSpace(ws.Path))
-	if cleanPath == "" {
-		return nil
-	}
-	out, err := aoprocess.CommandContext(ctx, "git", "-C", cleanPath, "rev-parse", "--git-common-dir").Output()
-	if err != nil {
-		return nil
-	}
-	gitDir := strings.TrimSpace(string(out))
-	if gitDir == "" {
-		return nil
-	}
-	if !filepath.IsAbs(gitDir) {
-		gitDir = filepath.Join(cleanPath, gitDir)
-	}
-	infoDir := filepath.Join(gitDir, "info")
-	if err := os.MkdirAll(infoDir, 0o750); err != nil {
-		return errors.Errorf("primary workspace exclude create info dir: %w", err)
-	}
-	excludePath := filepath.Join(infoDir, "exclude")
-	existing, _ := os.ReadFile(excludePath)
-	var toAdd []string
-	for _, p := range patterns {
-		if strings.TrimSpace(p) != "" && !strings.Contains(string(existing), p) {
-			toAdd = append(toAdd, p)
-		}
-	}
-	if len(toAdd) == 0 {
-		return nil
-	}
-	f, err := os.OpenFile(excludePath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
-		return errors.Errorf("primary workspace exclude open: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	prefix := ""
-	if len(existing) > 0 && !strings.HasSuffix(string(existing), "\n") {
-		prefix = "\n"
-	}
-	if _, err := f.WriteString(prefix + strings.Join(toAdd, "\n") + "\n"); err != nil {
-		return errors.Errorf("primary workspace exclude write: %w", err)
-	}
-	return nil
+	return appfiles.Hide(ctx, ws.Path, patterns...)
 }

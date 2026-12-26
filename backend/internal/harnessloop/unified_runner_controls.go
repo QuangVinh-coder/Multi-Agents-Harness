@@ -53,6 +53,10 @@ func (r *StudioDAGBatchRunner) ContinueBatchRunWithRequest(ctx context.Context, 
 	}
 
 	req := r.resolveUnifiedRequest(curState.HarnessUnifiedRun, overrideReq)
+	refusal := r.refuseUnsuitableRun(ctx, curState.ProjectID, req)
+	if refusal != nil {
+		return curState, refusal
+	}
 	statusRunning, zeroPause := store.HarnessUnifiedStatusRunning, 0
 	runRec := curState.HarnessUnifiedRun
 	runRec.Status, runRec.CurrentPhase, runRec.PausedAtPhase = statusRunning, nextPhase, 0
@@ -158,6 +162,10 @@ func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUni
 	}
 	if curState.Status == store.HarnessUnifiedStatusRunning || curState.Status == store.HarnessUnifiedStatusStopping {
 		return curState, ErrStudioDAGBatchBusy
+	}
+	refusal := r.refuseUnsuitableRun(ctx, curState.ProjectID, r.resolveUnifiedRequest(curState.HarnessUnifiedRun, req.BaseRequest))
+	if refusal != nil {
+		return curState, refusal
 	}
 
 	dagSnap, err := r.Orchestrator.Store.GetHarnessProductionDAGSnapshot(ctx, curState.ProjectID, bid)

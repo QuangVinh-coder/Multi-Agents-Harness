@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -74,11 +73,11 @@ func TestUnifiedQuickCompat_SelectedTasksAndCTOLockedExclusion(t *testing.T) {
 	require.ErrorContains(t, err, string(d))
 	_, err = compat.Start(ctx, StartFullAutoInput{ProjectID: pid, SessionIDs: []domain.SessionID{}})
 	require.ErrorIs(t, err, store.ErrFullAutoNoEligibleTasks)
-	_, err = compat.Start(ctx, StartFullAutoInput{ProjectID: pid, IntegrationSessionID: a, SessionIDs: []domain.SessionID{a}})
-	require.ErrorIs(t, err, store.ErrFullAutoNoEligibleTasks)
+	_, err = compat.Start(ctx, StartFullAutoInput{ProjectID: pid, IntegrationSessionID: d, SessionIDs: []domain.SessionID{a}})
+	require.ErrorIs(t, err, ErrIntegrationSessionGone)
 }
 
-func TestUnifiedQuickCompat_SharedWorktreeHandoff_ParallelWorktrees_AndAutoFix(t *testing.T) {
+func TestUnifiedQuickCompat_OneFolderHandoff_OneAfterAnother_AndAutoFix(t *testing.T) {
 	ctx := context.Background()
 	s := sqlitetest.MustOpen(t)
 	_, err := s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4", Effort: "high"})
@@ -86,25 +85,21 @@ func TestUnifiedQuickCompat_SharedWorktreeHandoff_ParallelWorktrees_AndAutoFix(t
 	_, err = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex", Effort: "medium"})
 	require.NoError(t, err)
 
-	wt1, wt2, wtInt := initTestWorktree(t), initTestWorktree(t), initTestWorktree(t)
+	wt1 := initTestWorktree(t)
 	base1, _, err := ComputeWorktreeRevision(ctx, wt1)
-	require.NoError(t, err)
-	base2, _, err := ComputeWorktreeRevision(ctx, wt2)
-	require.NoError(t, err)
-	baseInt, _, err := ComputeWorktreeRevision(ctx, wtInt)
 	require.NoError(t, err)
 
 	pid := "proj-quick-compat-handoff"
 	s1 := seedFullAutoSession(t, s, pid, "sess-fa-1", wt1, "a.txt,a_helper.txt", base1)
 	s2 := seedFullAutoSession(t, s, pid, "sess-fa-2", wt1, "b.txt", base1)
-	s3 := seedFullAutoSession(t, s, pid, "sess-fa-3", wt2, "c.txt", base2)
-	sInt := seedFullAutoSession(t, s, pid, "sess-fa-int", wtInt, "e2e.txt", baseInt)
+	s3 := seedFullAutoSession(t, s, pid, "sess-fa-3", wt1, "c.txt", base1)
 
-	var s1QACount, s1FixCount atomic.Int32
-	var mergedWTs []string
+	var s1QACount, s1FixCount, workersNow, mostWorkers atomic.Int32
 	coord := &Coordinator{
 		Store: s,
 		DefaultInitialExecFn: func(ctx context.Context, req InitialExecRequest) error {
+			mostWorkers.Store(max(mostWorkers.Load(), workersNow.Add(1)))
+			defer workersNow.Add(-1)
 			switch req.SessionID {
 			case s1:
 				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("draft-v1\n"), 0o644)
@@ -115,8 +110,6 @@ func TestUnifiedQuickCompat_SharedWorktreeHandoff_ParallelWorktrees_AndAutoFix(t
 				return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-ok\n"), 0o644)
 			case s3:
 				return os.WriteFile(filepath.Join(req.WorktreePath, "c.txt"), []byte("c-ok\n"), 0o644)
-			case sInt:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "e2e.txt"), []byte("e2e-ok\n"), 0o644)
 			}
 			return nil
 		},
@@ -139,27 +132,21 @@ func TestUnifiedQuickCompat_SharedWorktreeHandoff_ParallelWorktrees_AndAutoFix(t
 		},
 	}
 
-	compat := &UnifiedFullAutoCompat{
-		Store: s, Coordinator: coord,
-		MergeBranchesFn: func(_ context.Context, _ domain.ProjectID, ready []string, _ InitialExecRequest) error {
-			mergedWTs = append([]string(nil), ready...)
-			return nil
-		},
-	}
+	compat := &UnifiedFullAutoCompat{Store: s, Coordinator: coord}
 	snap, err := compat.Start(ctx, StartFullAutoInput{
-		ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone, IntegrationSessionID: sInt,
+		ProjectID: domain.ProjectID(pid), Mode: store.FullAutoModeUntilDone,
 	})
 	require.NoError(t, err)
-	require.Equal(t, 4, snap.Run.TotalCount)
+	require.Equal(t, 3, snap.Run.TotalCount)
 	compat.Wait()
 
 	finalSnap, err := compat.GetLatest(ctx, domain.ProjectID(pid))
 	require.NoError(t, err)
 	require.Equal(t, store.FullAutoStatusCompleted, finalSnap.Run.Status, "items=%+v", finalSnap.Items)
-	require.Equal(t, 4, finalSnap.Run.DoneCount, "items=%+v", finalSnap.Items)
+	require.Equal(t, 3, finalSnap.Run.DoneCount, "items=%+v", finalSnap.Items)
 	require.Equal(t, 0, finalSnap.Run.BlockedCount)
 	require.EqualValues(t, 1, s1FixCount.Load())
-	require.ElementsMatch(t, []string{wt1, wt2}, mergedWTs)
+	require.EqualValues(t, 1, mostWorkers.Load(), "the tasks of a run share one folder and work one after another")
 
 	g2, err := s.GetHarnessGrant(ctx, s2)
 	require.NoError(t, err)
@@ -248,7 +235,7 @@ func TestUnifiedQuickCompat_ReadOnlyGuard_DeadlineCutoff_AndResumeFromLint(t *te
 	require.EqualValues(t, 1, qaCount.Load())
 }
 
-func TestUnifiedQuickCompat_OutOfTurnEditBlocksIntegration_AndHandoffRaces(t *testing.T) {
+func TestUnifiedQuickCompat_TaskInCopyRefused_AndHandoffRaces(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("edit between QA_PASS and handoff marks STALE and preserves user disk edits", func(t *testing.T) {
@@ -265,9 +252,13 @@ func TestUnifiedQuickCompat_OutOfTurnEditBlocksIntegration_AndHandoffRaces(t *te
 			DefaultInitialExecFn: func(_ context.Context, req InitialExecRequest) error {
 				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("qa-approved-v1\n"), 0o644)
 			},
-			RunLintFn:       func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) { return LintTestResult{Passed: true}, nil },
-			RunAntimockFn:   func(context.Context, AntimockInput) (AntimockResult, error) { return AntimockResult{Passed: true}, nil },
-			DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) { return QAResult{Status: store.HarnessRoundStatusPass}, nil },
+			RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			RunAntimockFn: func(context.Context, AntimockInput) (AntimockResult, error) { return AntimockResult{Passed: true}, nil },
+			DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass}, nil
+			},
 		}
 		resSnap, err := coord.TriggerReview(ctx, TriggerReviewInput{SessionID: sid, WorktreePath: wt, RequireInitialExec: true})
 		require.NoError(t, err)
@@ -285,73 +276,50 @@ func TestUnifiedQuickCompat_OutOfTurnEditBlocksIntegration_AndHandoffRaces(t *te
 		require.Equal(t, "user-concurrent-edit\n", string(diskA))
 	})
 
-	t.Run("out-of-turn edit on completed source worktree blocks integration merge", func(t *testing.T) {
+	t.Run("a task in a copy and an integration session are refused before anything starts", func(t *testing.T) {
 		s := sqlitetest.MustOpen(t)
 		_, _ = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4"})
 		_, _ = s.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex"})
-		wt1, wt2, wtInt := initTestWorktree(t), initTestWorktree(t), initTestWorktree(t)
-		b1, _, _ := ComputeWorktreeRevision(ctx, wt1)
-		b2, _, _ := ComputeWorktreeRevision(ctx, wt2)
-		bInt, _, _ := ComputeWorktreeRevision(ctx, wtInt)
-		pid := domain.ProjectID("proj-stale-merge")
-		s1 := seedFullAutoSession(t, s, string(pid), "sess-sm-1", wt1, "a.txt", b1)
-		s2 := seedFullAutoSession(t, s, string(pid), "sess-sm-2", wt2, "b.txt", b2)
-		sInt := seedFullAutoSession(t, s, string(pid), "sess-sm-int", wtInt, "e2e.txt", bInt)
+		projectFolder, copyFolder := initTestWorktree(t), initTestWorktree(t)
+		copyBase, _, _ := ComputeWorktreeRevision(ctx, copyFolder)
+		projectBase, _, _ := ComputeWorktreeRevision(ctx, projectFolder)
+		pid := domain.ProjectID("proj-copy-refused")
+		inCopy := seedFullAutoSession(t, s, string(pid), "sess-in-copy", copyFolder, "b.txt", copyBase)
+		inProject := seedFullAutoSession(t, s, string(pid), "sess-in-project", projectFolder, "a.txt", projectBase)
 
-		s1Done := make(chan struct{})
-		releaseS2 := make(chan struct{})
-		var once sync.Once
-		var mergeCalled atomic.Bool
+		var workerTurns atomic.Int32
 		coord := &Coordinator{
 			Store: s,
 			DefaultInitialExecFn: func(_ context.Context, req InitialExecRequest) error {
-				switch req.SessionID {
-				case s1:
-					return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("a-ok\n"), 0o644)
-				case s2:
-					return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-ok\n"), 0o644)
-				}
-				return nil
+				workerTurns.Add(1)
+				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("a-ok\n"), 0o644)
 			},
-			RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) { return LintTestResult{Passed: true}, nil },
-			DefaultAutoQAFn: func(_ context.Context, req QARequest) (QAResult, error) {
-				if req.SessionID == s2 {
-					<-releaseS2
-				}
+			RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) {
 				return QAResult{Status: store.HarnessRoundStatusPass}, nil
 			},
 		}
-		compat := &UnifiedFullAutoCompat{
-			Store: s, Coordinator: coord,
-			MergeBranchesFn: func(context.Context, domain.ProjectID, []string, InitialExecRequest) error {
-				mergeCalled.Store(true)
-				return nil
-			},
-		}
-		_, err := compat.Start(ctx, StartFullAutoInput{ProjectID: pid, IntegrationSessionID: sInt})
+		compat := &UnifiedFullAutoCompat{Store: s, Coordinator: coord}
+		_, err := compat.Start(ctx, StartFullAutoInput{ProjectID: pid, SessionIDs: []domain.SessionID{inProject, inCopy}})
+		require.ErrorIs(t, err, ErrTaskLivesInCopy)
+		require.ErrorContains(t, err, string(inCopy))
+		require.NotContains(t, err.Error(), string(inProject))
+		_, err = compat.Start(ctx, StartFullAutoInput{ProjectID: pid, SessionIDs: []domain.SessionID{inProject}, IntegrationSessionID: inCopy})
+		require.ErrorIs(t, err, ErrIntegrationSessionGone)
+		runs, err := s.ListHarnessUnifiedRuns(ctx, pid, 10)
 		require.NoError(t, err)
-		require.Eventually(t, func() bool {
-			snap, gErr := compat.GetLatest(ctx, pid)
-			if gErr != nil {
-				return false
-			}
-			for _, it := range snap.Items {
-				if it.SessionID == s1 && it.Status == store.FullAutoItemDone {
-					once.Do(func() { close(s1Done) })
-					return true
-				}
-			}
-			return false
-		}, 10*time.Second, 20*time.Millisecond)
-		<-s1Done
-		require.NoError(t, os.WriteFile(filepath.Join(wt1, "a.txt"), []byte("tampered\n"), 0o644))
-		close(releaseS2)
-		compat.Wait()
+		require.Empty(t, runs, "a refused run leaves nothing behind")
+		require.Zero(t, workerTurns.Load())
+		require.DirExists(t, copyFolder)
 
-		require.False(t, mergeCalled.Load(), "MergeBranchesFn must NOT run when completed worktree drifted")
-		s1Rev, err := s.GetHarnessReviewSnapshot(ctx, s1)
+		_, err = compat.Start(ctx, StartFullAutoInput{ProjectID: pid, SessionIDs: []domain.SessionID{inProject}})
 		require.NoError(t, err)
-		require.Equal(t, store.HarnessReviewStatusStale, s1Rev.State.ReviewStatus)
+		compat.Wait()
+		accepted, err := compat.GetLatest(ctx, pid)
+		require.NoError(t, err)
+		require.Equal(t, 1, accepted.Run.DoneCount, "items=%+v", accepted.Items)
 	})
 }
 
@@ -412,8 +380,12 @@ func TestUnifiedQuickCompat_UnboundedAutoApproveRejected_AndUnityIgnoreGlobs(t *
 				})
 				return regErr
 			},
-			RunLintFn:       func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) { return LintTestResult{Passed: true}, nil },
-			DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) { return QAResult{Status: store.HarnessRoundStatusPass}, nil },
+			RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true}, nil
+			},
+			DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) {
+				return QAResult{Status: store.HarnessRoundStatusPass}, nil
+			},
 		},
 	}
 	_, err = compat.Start(ctx, StartFullAutoInput{ProjectID: pid})
@@ -448,8 +420,12 @@ func TestUnifiedQuickCompat_ConcurrentWorktreeAtomicLockAndSubmitQARealAppGuard(
 			}
 			return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("ok\n"), 0o644)
 		},
-		RunLintFn:       func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) { return LintTestResult{Passed: true}, nil },
-		DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) { return QAResult{Status: store.HarnessRoundStatusPass}, nil },
+		RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (LintTestResult, error) {
+			return LintTestResult{Passed: true}, nil
+		},
+		DefaultAutoQAFn: func(context.Context, QARequest) (QAResult, error) {
+			return QAResult{Status: store.HarnessRoundStatusPass}, nil
+		},
 	}
 	errCh := make(chan error, 1)
 	go func() {

@@ -48,11 +48,11 @@ func (t *TaskSnapshots) enterFolder(ctx context.Context, root string, shouldStop
 	if err != nil {
 		return nil, err
 	}
-	unlock, err := t.lockFolder(ctx, folder, shouldStop, stopWait)
-	if err != nil {
-		return nil, err
+	turn, waitError := t.waitForFolderTurn(ctx, folder, FolderWriter{}, folderWait{shouldStop: shouldStop, stopWait: stopWait})
+	if waitError != nil {
+		return nil, waitError
 	}
-	return &folderTask{snapshots: t, folder: folder, unlock: unlock}, nil
+	return &folderTask{snapshots: t, folder: folder, unlock: turn.Release}, nil
 }
 
 func (f *folderTask) leave() { f.unlock() }
@@ -80,7 +80,7 @@ func (f *folderTask) begin(ctx context.Context, in taskStart) error {
 		}
 		if keep {
 			f.rec, f.restored = last, last.Status == taskRestored
-			last.Status, last.EndState = taskRunning, ""
+			last.Status, last.EndState, last.EndTree = taskRunning, "", ""
 			last.ProjectID, last.GrantKey = in.projectID, in.grantKey
 			if !last.hasNode(in.batchID, in.nodeID) {
 				last.Nodes = append(last.Nodes, taskNodeRef{in.batchID, in.nodeID})
@@ -186,43 +186,6 @@ func (t *TaskSnapshots) newRecord(ctx context.Context, folder string, spec folde
 	return rec, t.saveRecord(rec)
 }
 
-// noteMerge remembers where the merge left HEAD.
-func (f *folderTask) noteMerge(ctx context.Context) error {
-	head, err := snapshotGit(ctx, f.folder, nil, "rev-parse", "HEAD")
-	if err != nil {
-		return err
-	}
-	f.rec.MergeHead = strings.TrimSpace(string(head))
-	return f.snapshots.saveRecord(f.rec)
-}
-
-// takeOldMergeBack readies the integration copy for a new merge after a rejected attempt was undone. The undo put the files
-// and the staging area back but never moves HEAD, so the copy looks changed against the old merge. Its branch goes
-// back to where it was, unless anything else happened in the copy, such as a commit of the AI.
-func (f *folderTask) takeOldMergeBack(ctx context.Context) error {
-	if !f.again || f.before.MergeHead == "" {
-		return nil
-	}
-	was, err := f.before.start()
-	if err != nil {
-		return err
-	}
-	now, err := f.rec.start()
-	if err != nil {
-		return err
-	}
-	if now.Git.Head != f.before.MergeHead || now.Git.Branch != was.Git.Branch {
-		return nil
-	}
-	same := *now
-	same.Git.Head = was.Git.Head
-	if same.state() != was.state() {
-		return nil
-	}
-	_, err = snapshotGit(ctx, f.folder, nil, "update-ref", "-m", "harness: the merge of a rejected attempt is taken back", "HEAD", was.Git.Head, now.Git.Head)
-	return err
-}
-
 // stateNow reads the folder the way the task's own snapshot was read.
 func (t *TaskSnapshots) stateNow(ctx context.Context, rec *taskRecord) (string, error) {
 	start, err := rec.start()
@@ -249,6 +212,10 @@ func (f *folderTask) end(ctx context.Context) {
 func (f *folderTask) endTurn(ctx context.Context, status string) {
 	// Without a readable state the next start takes a new snapshot, which never costs an older file.
 	f.rec.EndState, _ = f.snapshots.stateNow(ctx, f.rec)
+	f.rec.EndTree = ""
+	if tree, captureError := captureWorktreeSnapshotWithOptions(ctx, f.folder, f.rec.IgnoreGlobs); captureError == nil {
+		f.rec.EndTree = tree.TreeSHA
+	}
 	f.rec.Status = status
 	_ = f.snapshots.saveRecord(f.rec)
 }

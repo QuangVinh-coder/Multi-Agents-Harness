@@ -25,7 +25,6 @@ import (
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
-	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 	"github.com/aoagents/agent-orchestrator/backend/internal/telemetrymeta"
 )
 
@@ -330,6 +329,8 @@ type Service struct {
 	harnessRoleResolver           func(ctx context.Context, projectID, sessionID, role string) (provider, model, effort string, ok bool)
 	harnessGuildResolver          func(ctx context.Context, projectID, sessionID, guildID string) (provider, model, effort string, ok bool)
 	defaultPermissionModeResolver func(ctx context.Context) domain.PermissionMode
+	// workBranchCheck says why no task may write in the project folder now.
+	workBranchCheck WorkBranchCheck
 }
 
 // SetStatusObserver registers a callback for every derived display status.
@@ -710,8 +711,9 @@ func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		if err != nil {
 			return domain.Session{}, 0, 0, err
 		}
-		if cfg.Kind == domain.KindOrchestrator && !cfg.InPlaceWorkspace && s.isInPlaceProjectPolicy(ctx, project) {
-			cfg.InPlaceWorkspace = true
+		placeError := s.placeInFolder(ctx, &cfg, project)
+		if placeError != nil {
+			return domain.Session{}, 0, 0, placeError
 		}
 		s.applyHarnessRoleDefaults(ctx, &cfg)
 		needsHarness := cfg.Harness == "" && roleHarness(project, cfg.Kind) == ""
@@ -1277,7 +1279,7 @@ func (s *Service) activeOrchestrators(ctx context.Context, projectID domain.Proj
 	return s.List(ctx, ListFilter{ProjectID: projectID, Active: &active, OrchestratorOnly: true})
 }
 
-const orchestratorRetireNotice = "AO is replacing this project orchestrator. Stop coordinating new work now; a fresh orchestrator will take over in a new workspace."
+const orchestratorRetireNotice = "AO is replacing this project orchestrator. Stop coordinating new work now; a fresh orchestrator will take over."
 
 func (s *Service) sendRetireNotice(ctx context.Context, id domain.SessionID) error {
 	if err := s.manager.Send(ctx, id, orchestratorRetireNotice, nil); err != nil {
@@ -1302,7 +1304,7 @@ func (s *Service) verifyOrchestratorReplacement(ctx context.Context, project dom
 	if expected != "" && !strings.EqualFold(strings.TrimSpace(string(sess.Harness)), strings.TrimSpace(string(expected))) {
 		return orchestratorReplacementUnverified("new session %s uses harness %q, want %q", sess.ID, sess.Harness, expected)
 	}
-	if s.isInPlaceProjectPolicy(ctx, project) || sameWorkspacePath(sess.Metadata.WorkspacePath, project.Path) {
+	if project.TasksShareFolder() {
 		if wsPath := strings.TrimSpace(sess.Metadata.WorkspacePath); wsPath != "" && !sameWorkspacePath(wsPath, project.Path) {
 			return orchestratorReplacementUnverified("new session %s uses workspace %q, want %q", sess.ID, wsPath, project.Path)
 		}
@@ -1314,25 +1316,6 @@ func (s *Service) verifyOrchestratorReplacement(ctx context.Context, project dom
 		return orchestratorReplacementUnverified("new session %s uses branch %q, want %q", sess.ID, branch, expectedBranch)
 	}
 	return nil
-}
-
-type harnessProjectPolicyStore interface {
-	GetHarnessProjectPolicy(ctx context.Context, projectID domain.ProjectID) (sqlitestore.HarnessProjectPolicy, error)
-}
-
-func (s *Service) isInPlaceProjectPolicy(ctx context.Context, project domain.ProjectRecord) bool {
-	if s == nil || s.store == nil || project.Kind.WithDefault() != domain.ProjectKindSingleRepo || strings.TrimSpace(project.Path) == "" {
-		return false
-	}
-	policyStore, ok := s.store.(harnessProjectPolicyStore)
-	if !ok {
-		return false
-	}
-	pol, err := policyStore.GetHarnessProjectPolicy(ctx, domain.ProjectID(project.ID))
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
 }
 
 func sameWorkspacePath(a, b string) bool {
@@ -2665,6 +2648,9 @@ func toSpawnAPIError(err error) error {
 	}
 	var already *apierr.Error
 	if errors.As(err, &already) {
+		return already
+	}
+	if errors.As(toWorkBranchError(err), &already) {
 		return already
 	}
 	if mapped := toAPIError(err); !errors.Is(mapped, err) {

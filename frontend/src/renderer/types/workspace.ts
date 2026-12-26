@@ -101,10 +101,13 @@ export type SessionMode = "chat" | "tui";
 
 /** One stage of an asynchronous Chat start. */
 export type SessionProvisionStep = {
-	id: "fetch" | "worktree" | "setup" | "agent";
+	/** "folder" is the wait until nobody else writes in the project folder. */
+	id: "folder" | "fetch" | "worktree" | "setup" | "agent";
 	status: "pending" | "running" | "done";
 	startedAt?: string;
 	endedAt?: string;
+	/** For "folder": the name of the task or run that works there now. */
+	detail?: string;
 };
 
 /** The daemon's observed branch facts. `unpushed` equals `commits` until the branch reaches its remote. */

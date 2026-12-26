@@ -22,6 +22,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	projectsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/project"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
 // HarnessStudioStore defines the SQLite persistence surface required by HarnessStudioController.
@@ -354,12 +355,12 @@ func enrichHarnessPolicyResponse(
 			resp.DefaultBranch = strings.TrimSpace(res.Branch)
 		}
 	}
-	branch, gitErr := harnessloop.ResolveCurrentGitBranch(gitCtx, resp.WorkspacePath)
-	switch {
-	case gitErr == nil:
-		resp.CurrentBranch = branch
-		resp.CurrentBranchProtected = harnessloop.IsProtectedBranch(branch, pol.ProtectedBranches)
-	case stderrors.Is(gitErr, harnessloop.ErrDetachedHeadLease):
+	place := workplace.ReadBranch(gitCtx, resp.WorkspacePath, resp.WorkspacePath)
+	if place.BranchState == workplace.BranchNamed {
+		resp.CurrentBranch = place.Branch
+		resp.CurrentBranchProtected = harnessloop.IsProtectedBranch(place.Branch, pol.ProtectedBranches)
+	}
+	if place.BranchState == workplace.BranchDetached {
 		resp.DetachedHead = true
 		resp.CurrentBranchProtected = true
 	}
@@ -374,11 +375,10 @@ func enrichHarnessPolicyResponse(
 					} else {
 						resp.OrchestratorWorkspaceMode = store.HarnessWorkspaceModeWorktree
 					}
-					effectiveMode := strings.ToUpper(strings.TrimSpace(pol.WorkspaceMode))
-					if effectiveMode == "" {
-						effectiveMode = store.HarnessWorkspaceModeWorktree
-					}
-					resp.OrchestratorWorkspaceMismatch = !strings.EqualFold(resp.OrchestratorWorkspaceMode, effectiveMode)
+					// An orchestrator that an older version started in a copy does not see the files of the tasks. The screen
+					// then offers to restart it. A project with several repositories keeps its copies.
+					resp.OrchestratorWorkspaceMismatch = proj.TasksShareFolder() &&
+						resp.OrchestratorWorkspaceMode != store.HarnessWorkspaceModeInPlaceBranchLease
 				}
 			}
 		}
@@ -686,6 +686,9 @@ func (c *HarnessStudioController) handleUpsertStudioGuild(w http.ResponseWriter,
 }
 
 func writeHarnessStudioError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeWorkplaceRefusal(w, r, err) {
+		return
+	}
 	switch {
 	case stderrors.Is(err, store.ErrHarnessStudioGuildNotFound),
 		stderrors.Is(err, store.ErrHarnessQualityContractNotFound),

@@ -286,9 +286,8 @@ describe("OrchestratorUnifiedRunComposer", () => {
 
 		fireEvent.click(screen.getByTestId("orchestrator-unified-config-trigger"));
 		fireEvent.click(await screen.findByRole("checkbox", { name: "Worker One" }));
-		fireEvent.change(screen.getByTestId("orchestrator-unified-integration-select"), {
-			target: { value: "sess-int" },
-		});
+		expect(screen.getByRole("checkbox", { name: "Final Integration" })).toBeEnabled();
+		expect(screen.queryByTestId("orchestrator-unified-integration-select")).not.toBeInTheDocument();
 
 		const submitBtn = screen.getByTestId("orchestrator-unified-submit-btn");
 		expect(submitBtn).not.toBeDisabled();
@@ -300,7 +299,6 @@ describe("OrchestratorUnifiedRunComposer", () => {
 				runMode: "step",
 				rootSessionId: "orch-1",
 				sessionIds: ["sess-w1"],
-				integrationSessionId: "sess-int",
 			});
 		});
 		expect(onSendSpy).not.toHaveBeenCalled();

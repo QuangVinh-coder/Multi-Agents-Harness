@@ -63,7 +63,7 @@ type StartHarnessUnifiedRunRequest struct {
 	Brief                string             `json:"brief,omitempty"`
 	RootSessionID        domain.SessionID   `json:"rootSessionId,omitempty"`
 	SessionIDs           []domain.SessionID `json:"sessionIds,omitempty"`
-	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty"`
+	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty" description:"Not used any more. A start that names one is refused, because all tasks work in the project folder and there is nothing to merge."`
 	DurationHours        float64            `json:"durationHours,omitempty"`
 	MaxParallel          int                `json:"maxParallel,omitempty"`
 	MaxRepairIterations  int                `json:"maxRepairIterations,omitempty"`
@@ -100,6 +100,7 @@ type HarnessUnifiedRunDTO struct {
 	BlockedNodes         []string           `json:"blockedNodes"`
 	RunningNodes         []string           `json:"runningNodes,omitempty"`
 	PendingNodes         []string           `json:"pendingNodes,omitempty"`
+	WaitingFor           string             `json:"waitingFor,omitempty" description:"Name of the task or run that writes in the project folder while this run waits for it. Empty when this run does not wait."`
 	StartedAt            time.Time          `json:"startedAt"`
 	StoppedAt            *time.Time         `json:"stoppedAt,omitempty"`
 	FinishedAt           *time.Time         `json:"finishedAt,omitempty"`

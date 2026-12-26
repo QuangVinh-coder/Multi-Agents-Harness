@@ -77,6 +77,8 @@ export function HarnessStudioPolicySection({
 	]);
 
 	const isZeroTouch = policy?.autonomyMode === "ZERO_TOUCH_DEV_LEASE";
+	// An old setting that nothing reads any more to choose a folder. It is sent back unchanged, because a save writes the row
+	// as a whole.
 	const workspaceMode: HarnessWorkspaceMode = policy?.workspaceMode ?? "WORKTREE";
 	const verificationProfile: HarnessVerificationProfile = policy?.verificationProfile ?? "generic";
 	const protectedBranches = policy?.protectedBranches?.length
@@ -116,17 +118,6 @@ export function HarnessStudioPolicySection({
 			projectId,
 			autonomyMode: checked ? "ZERO_TOUCH_DEV_LEASE" : "MANUAL_GRANTS",
 			workspaceMode: checked ? "IN_PLACE_BRANCH_LEASE" : workspaceMode,
-			verificationProfile,
-			protectedBranches,
-		});
-	};
-
-	const handleWorkspaceModeChange = (nextWorkspaceMode: string) => {
-		setV2Saved(false);
-		updatePolicy.mutate({
-			projectId,
-			autonomyMode: policy?.autonomyMode ?? "MANUAL_GRANTS",
-			workspaceMode: nextWorkspaceMode as HarnessWorkspaceMode,
 			verificationProfile,
 			protectedBranches,
 		});
@@ -239,8 +230,7 @@ export function HarnessStudioPolicySection({
 							>
 								<ShieldCheck className="size-3.5 shrink-0" aria-hidden="true" />
 								<span>
-									Đang bật <code className="font-mono">ZERO_TOUCH_DEV_LEASE</code> +{" "}
-									<code className="font-mono">{workspaceMode}</code> (khóa nhánh{" "}
+									Đang bật <code className="font-mono">ZERO_TOUCH_DEV_LEASE</code> (khóa nhánh{" "}
 									<code className="font-mono">{protectedBranches.join(", ")}</code>).
 								</span>
 							</span>
@@ -253,28 +243,13 @@ export function HarnessStudioPolicySection({
 						)
 					}
 				>
-					<div className="flex flex-wrap items-center justify-end gap-2">
-						<SettingsOptionMenu
-							aria-label="Chế độ Workspace Studio"
-							value={workspaceMode}
-							disabled={busy}
-							options={[
-								{ value: "WORKTREE", label: "Worktree cô lập (WORKTREE)" },
-								{
-									value: "IN_PLACE_BRANCH_LEASE",
-									label: "Trực tiếp nhánh dev (IN_PLACE_BRANCH_LEASE)",
-								},
-							]}
-							onChange={handleWorkspaceModeChange}
-						/>
-						<Switch
-							aria-label="Zero-Touch Autonomy Lease (nhánh dev)"
-							data-testid="studio-zero-touch-switch"
-							checked={isZeroTouch}
-							disabled={busy}
-							onCheckedChange={handleToggleZeroTouch}
-						/>
-					</div>
+					<Switch
+						aria-label="Zero-Touch Autonomy Lease (nhánh dev)"
+						data-testid="studio-zero-touch-switch"
+						checked={isZeroTouch}
+						disabled={busy}
+						onCheckedChange={handleToggleZeroTouch}
+					/>
 				</SettingsRow>
 
 				<SettingsRow

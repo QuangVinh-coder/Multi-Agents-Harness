@@ -39,11 +39,25 @@ func (s ownerReviewStarts) TriggerReview(ctx context.Context, in harnessloop.Tri
 }
 
 // start gives an undone task to its worker first and a restored one to the checks; every other review begins as always.
+//
+// WARNING: a rejected review gives the task back to its worker, who then writes. So a review works under the one lock of the
+// folder, like a run and like the first turn of a new task. Started beside that lock, it would mix two tasks in one folder.
 func (s ownerReviewStarts) start(ctx context.Context, in harnessloop.TriggerReviewInput) (sqlitestore.HarnessReviewSnapshot, error) {
-	if snap, handled, err := s.tasks.startReview(ctx, in, askingSession(ctx)); handled {
+	askedBy := askingSession(ctx)
+	if snap, handled, err := s.tasks.startReview(ctx, in, askedBy); handled {
 		return snap, err
 	}
-	return s.Coordinator.TriggerReview(ctx, in)
+	if s.tasks == nil || s.tasks.defaults.batchRunner == nil {
+		return s.Coordinator.TriggerReview(ctx, in)
+	}
+	var reviewed sqlitestore.HarnessReviewSnapshot
+	workerMayBeAsking := askedBy == "" || askedBy == in.SessionID
+	reviewError := s.tasks.defaults.batchRunner.ReviewInFolderTurn(ctx, in.SessionID, workerMayBeAsking, func() error {
+		var triggerError error
+		reviewed, triggerError = s.Coordinator.TriggerReview(ctx, in)
+		return triggerError
+	})
+	return reviewed, reviewError
 }
 
 // ConcernedByUndo reports whether earlier check results of the session say nothing about its folder any more, because an

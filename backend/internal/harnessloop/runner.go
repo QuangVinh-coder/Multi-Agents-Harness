@@ -89,6 +89,10 @@ func captureWorktreeSnapshotWithOptions(ctx context.Context, worktreePath string
 	if _, err := runGitCommandWithEnv(ctx, worktreePath, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, fmt.Errorf("git add -A: %w", err)
 	}
+	addError := addHiddenAppFiles(ctx, worktreePath, env)
+	if addError != nil {
+		return worktreeSnapshot{}, addError
+	}
 	if len(ignoreGlobs) > 0 {
 		diffOut, diffErr := runGitCommandWithEnv(ctx, worktreePath, env, "diff-index", "--cached", "--name-only", "-z", headSHA)
 		if diffErr != nil {

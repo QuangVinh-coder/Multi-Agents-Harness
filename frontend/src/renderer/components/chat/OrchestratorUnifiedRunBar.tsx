@@ -144,11 +144,11 @@ export function OrchestratorUnifiedRunBar({
 					</div>
 				) : null}
 
-				{controller.projectPolicy ? (
+				{controller.projectPolicy && controller.place ? (
 					<HarnessWorkspaceContextBadge
 						policy={controller.projectPolicy}
+						workplace={controller.workplace}
 						projectId={controller.projectId || undefined}
-						disableModeSwitch={controller.isActive}
 						restartSource="restart"
 						onOrchestratorRestarted={onOrchestratorRestarted}
 						onRefresh={controller.refetchProjectPolicy}
@@ -185,7 +185,7 @@ export function OrchestratorUnifiedRunBar({
 							packsData={controller.packsData}
 							projectId={controller.projectId || undefined}
 							projectPolicy={controller.projectPolicy}
-							disableModeSwitch={controller.isActive}
+							workplace={controller.workplace}
 							onOrchestratorRestarted={onOrchestratorRestarted}
 							onRefreshProjectPolicy={controller.refetchProjectPolicy}
 							isPolicyFetching={controller.isPolicyFetching}
@@ -205,8 +205,6 @@ export function OrchestratorUnifiedRunBar({
 							selectedSessionIds={controller.selectedSessionIds}
 							onToggleSession={controller.toggleSession}
 							onClearSelectedSessions={controller.clearSelectedSessions}
-							selectedIntegrationId={controller.selectedIntegrationId}
-							onIntegrationChange={controller.setIntegrationSessionId}
 							roleRows={controller.roleRows}
 							heldLeases={controller.heldLeases}
 							isSubmitting={isSubmitting}

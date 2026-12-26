@@ -100,9 +100,8 @@ type SpawnConfig struct {
 	// GuildID optionally binds this worker session to one of the 12 Studio Guilds (01..12)
 	// so Guild-specific provider/model/effort routing applies at spawn time.
 	GuildID string
-	// InPlaceWorkspace runs the session directly on the project's primary directory
-	// (used under IN_PLACE_BRANCH_LEASE on a verified non-protected dev branch)
-	// instead of creating a separate git worktree.
+	// InPlaceWorkspace runs the session directly in the project folder, on the branch that is checked out there, instead of
+	// in a separate Git worktree. The session service sets it for every task that needs no copy of its own.
 	InPlaceWorkspace bool
 	// DeferInitialTurn persists Prompt metadata for later Harness execution without
 	// immediately sending an opening turn during Spawn (prevents duplicate prompts).
@@ -220,4 +219,7 @@ type SpawnAttachment struct {
 	Ext    string
 	Data   []byte
 	Upload string
+	// Owner makes the name of the file on disk unique among all tasks that share one folder. It is empty in a copy, where
+	// the task is alone.
+	Owner string
 }

@@ -277,7 +277,9 @@ func (p sessionForkPlan) prepare(ctx context.Context, target ports.ForkTarget) (
 		// A separate host id, so the temporary fork host never collides with
 		// the fork's own controller.
 		SessionID: domain.SessionID("fork-" + string(target.SessionID)),
-		DataDir:   target.DataDir, WorkspacePath: target.WorkspacePath, Env: target.Env,
+		// The process belongs to the new session: it gets the skills and the write check of that session.
+		SkillSessionID: target.SessionID,
+		DataDir:        target.DataDir, WorkspacePath: target.WorkspacePath, Env: target.Env,
 		Model: p.model, Effort: p.effort, Permissions: p.permissions,
 	}
 	if forker, ok := p.driver.(ports.ChatWorkspaceForker); ok {

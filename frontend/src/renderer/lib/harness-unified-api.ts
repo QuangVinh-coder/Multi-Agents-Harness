@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { harnessFetch } from "./harness-http";
 import { useHarnessEventsSubscription } from "./harness-sse-sync";
+import { withWorkplaceRefusal } from "./harness-workplace";
 import { harnessFetchOptional, parseJsonRecord } from "./harness-studio-api";
 import { HARNESS_DAG_QUERY_ROOT, HARNESS_LEASES_QUERY_ROOT } from "./harness-studio-types";
 import {
@@ -16,6 +17,7 @@ import {
 } from "./harness-types";
 import {
 	HARNESS_TASK_UNDOS_QUERY_ROOT,
+	HARNESS_WORKPLACE_QUERY_ROOT,
 	HARNESS_V2_ROUTES,
 	harnessBatchTraceFilteredQueryKey,
 	harnessBuiltinPacksQueryKey,
@@ -75,6 +77,7 @@ function normalizeUnifiedRun(raw: Record<string, unknown>): HarnessUnifiedRun {
 		blockedNodes: asStringArray(raw.blockedNodes),
 		...(Array.isArray(raw.runningNodes) ? { runningNodes: asStringArray(raw.runningNodes) } : {}),
 		...(Array.isArray(raw.pendingNodes) ? { pendingNodes: asStringArray(raw.pendingNodes) } : {}),
+		...(typeof raw.waitingFor === "string" && raw.waitingFor ? { waitingFor: raw.waitingFor } : {}),
 		startedAt: typeof raw.startedAt === "string" ? raw.startedAt : "",
 		...(typeof raw.stoppedAt === "string" && raw.stoppedAt ? { stoppedAt: raw.stoppedAt } : {}),
 		...(typeof raw.finishedAt === "string" && raw.finishedAt ? { finishedAt: raw.finishedAt } : {}),
@@ -224,10 +227,12 @@ export async function startHarnessUnifiedRun(
 	projectId: string,
 	payload: StartHarnessUnifiedRunPayload,
 ): Promise<HarnessUnifiedRun> {
-	const raw = await harnessFetch<Record<string, unknown>>(HARNESS_V2_ROUTES.projectRuns(projectId), {
-		method: "POST",
-		body: JSON.stringify(payload),
-	});
+	const raw = await withWorkplaceRefusal(
+		harnessFetch<Record<string, unknown>>(HARNESS_V2_ROUTES.projectRuns(projectId), {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	);
 	return normalizeUnifiedRun(raw);
 }
 
@@ -235,9 +240,8 @@ export async function continueHarnessUnifiedRun(
 	projectId: string,
 	batchId: string,
 ): Promise<HarnessUnifiedRun> {
-	const raw = await harnessFetch<Record<string, unknown>>(
-		HARNESS_V2_ROUTES.continueRun(projectId, batchId),
-		{ method: "POST" },
+	const raw = await withWorkplaceRefusal(
+		harnessFetch<Record<string, unknown>>(HARNESS_V2_ROUTES.continueRun(projectId, batchId), { method: "POST" }),
 	);
 	return normalizeUnifiedRun(raw);
 }
@@ -258,12 +262,11 @@ export async function replayHarnessUnifiedRun(
 	batchId: string,
 	payload: ReplayHarnessUnifiedRunPayload,
 ): Promise<HarnessUnifiedRun> {
-	const raw = await harnessFetch<Record<string, unknown>>(
-		HARNESS_V2_ROUTES.replayRun(projectId, batchId),
-		{
+	const raw = await withWorkplaceRefusal(
+		harnessFetch<Record<string, unknown>>(HARNESS_V2_ROUTES.replayRun(projectId, batchId), {
 			method: "POST",
 			body: JSON.stringify(payload),
-		},
+		}),
 	);
 	return normalizeUnifiedRun(raw);
 }
@@ -292,6 +295,7 @@ export function useHarnessUnifiedRunMutations(projectId: string) {
 			queryClient.invalidateQueries({ queryKey: HARNESS_UNIFIED_RUNS_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_BATCH_TRACE_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_TASK_UNDOS_QUERY_ROOT }),
+			queryClient.invalidateQueries({ queryKey: HARNESS_WORKPLACE_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_DAG_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_LEASES_QUERY_ROOT }),
 			queryClient.invalidateQueries({ queryKey: HARNESS_FULL_AUTO_QUERY_ROOT }),

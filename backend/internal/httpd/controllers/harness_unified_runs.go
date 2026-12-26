@@ -80,6 +80,7 @@ func (c *HarnessUnifiedRunsController) Register(r chi.Router) {
 	r.Post("/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/restore", c.restoreTask)
 	r.Post("/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/undo", c.undoTaskAgain)
 	r.Get("/projects/{projectId}/harness-task-undos", c.listTaskUndos)
+	r.Get("/projects/{projectId}/harness-workplace", c.getWorkplace)
 }
 
 func requireOwnerLoopbackOnly(w http.ResponseWriter, r *http.Request, actionDesc string) bool {
@@ -421,6 +422,7 @@ func toHarnessUnifiedRunDTO(st harnessloop.UnifiedRunState) HarnessUnifiedRunDTO
 		BlockedNodes:         blocked,
 		RunningNodes:         st.RunningNodes,
 		PendingNodes:         st.PendingNodes,
+		WaitingFor:           st.WaitingFor,
 		StartedAt:            st.StartedAt,
 		StoppedAt:            st.StoppedAt,
 		FinishedAt:           st.FinishedAt,

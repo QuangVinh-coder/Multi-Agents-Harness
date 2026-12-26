@@ -2,7 +2,6 @@ package harnessloop
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -131,12 +130,15 @@ func (o *StudioDAGOrchestrator) beginNodeTask(
 			return "", err
 		}
 	}
-	if req.quick && isQuickIntegrationNode(node) {
-		return "", nil // the accepted work is merged in first; the Grant's base decides, as before
-	}
 	tree := task.rec.BaseTreeSHA
 	if grant.SessionID == "" {
 		return tree, nil
+	}
+	// A task of the board has done its first turn before any run took it over. Its files are in the folder already, together
+	// with those of other tasks, and the checks have to look at its own.
+	ownWorkBase, baseError := o.compareWithOwnWork(ctx, task.snapshots, task.folder, sessionID, task.rec, policy, policy.IgnoreGlobs)
+	if baseError != nil || ownWorkBase != "" {
+		return ownWorkBase, baseError
 	}
 	if strings.TrimSpace(grant.BaseRevision) != "" && o.startCountsAsTasksOwn(ctx, task, grant, diffOpts) {
 		// As before: the session's own changes since its Grant belong to the task, also those of earlier turns.
@@ -311,64 +313,18 @@ func stopAfterNextTurn(shouldStop func() bool) func() bool {
 	return func() bool { return asked.Swap(true) && shouldStop() }
 }
 
-// nodeFolderKey names the folder a node will work in, as far as that is known before it starts.
-func nodeFolderKey(ctx context.Context, st StudioDAGStore, req StudioDAGRunRequest, policy store.HarnessProjectPolicy, n store.HarnessProductionDAGNode) string {
-	inPlace := strings.EqualFold(policy.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)
-	if !inPlace && n.SessionID == "" && (req.EnsureNodeSessionFn != nil || req.ResolveNodeWorkspaceFn != nil) {
-		return "node:" + n.ID // it gets a copy of its own
-	}
-	return worktreeQueueKey(quickNodeWorktreePath(ctx, st, n, req.WorkspaceRoot))
-}
-
-// oneTaskPerFolder picks the next tasks to run side by side: never two in the same folder.
-func oneTaskPerFolder(ctx context.Context, st StudioDAGStore, req StudioDAGRunRequest, policy store.HarnessProjectPolicy, ready []store.HarnessProductionDAGNode, most int) []store.HarnessProductionDAGNode {
+// oneTaskPerFolder picks the next tasks to run side by side: never two in the same folder. The tasks of a run share the
+// project folder, so they come one after another.
+func oneTaskPerFolder(requestContext context.Context, taskStore StudioDAGStore, request StudioDAGRunRequest, ready []store.HarnessProductionDAGNode, most int) []store.HarnessProductionDAGNode {
 	taken := map[string]bool{}
 	var wave []store.HarnessProductionDAGNode
-	for _, n := range ready {
-		if key := nodeFolderKey(ctx, st, req, policy, n); !taken[key] && len(wave) < most {
-			taken[key] = true
-			wave = append(wave, n)
-		}
-	}
-	return wave
-}
-
-// quickIntegration prepares the last node of a Quick run, which merges the accepted folders into the copy of the integration
-// session. Without that choice nothing is ever merged.
-func quickIntegration(ctx context.Context, st StudioDAGStore, req StudioDAGRunRequest, node store.HarnessProductionDAGNode, task *folderTask) (func(context.Context, InitialExecRequest) error, error) {
-	if !req.quick || !isQuickIntegrationNode(node) {
-		return nil, nil
-	}
-	snap, err := st.GetHarnessProductionDAGSnapshot(ctx, req.ProjectID, req.BatchID)
-	if err != nil {
-		return nil, err
-	}
-	folders := map[string]string{}
-	for _, n := range snap.Nodes {
-		if n.PhaseNo != store.HarnessDAGPhaseNoSpecialistExec || isQuickIntegrationNode(n) {
+	for _, node := range ready {
+		folder := worktreeQueueKey(quickNodeWorktreePath(requestContext, taskStore, node, request.WorkspaceRoot))
+		if taken[folder] || len(wave) >= most {
 			continue
 		}
-		switch strings.ToUpper(strings.TrimSpace(n.Status)) {
-		case store.HarnessDAGNodeDone, store.HarnessDAGNodeSkipped:
-			if wt := quickNodeWorktreePath(ctx, st, n, req.WorkspaceRoot); wt != "" && n.HandoffRevision != "" {
-				folders[worktreeQueueKey(wt)] = wt
-			}
-		case store.HarnessDAGNodeBlocked:
-			return nil, errors.New(FormatStructuredBlocker(BlockerStepMerge, "prerequisite quick-mode tasks blocked; skipping integration", "Resolve blocked tasks and replay integration", BlockerActorOwner))
-		}
+		taken[folder] = true
+		wave = append(wave, node)
 	}
-	if req.mergeBranchesFn == nil {
-		return nil, nil
-	}
-	ready := make([]string, 0, len(folders))
-	for _, wt := range folders {
-		ready = append(ready, wt)
-	}
-	sort.Strings(ready)
-	return func(ctx context.Context, exec InitialExecRequest) error {
-		if err := task.takeOldMergeBack(ctx); err != nil {
-			return err
-		}
-		return errors.Join(req.mergeBranchesFn(ctx, req.ProjectID, ready, exec), task.noteMerge(ctx))
-	}, nil
+	return wave
 }

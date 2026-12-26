@@ -261,7 +261,7 @@ describe("HarnessUnifiedRunBar", () => {
 		globalThis.fetch = origFetch;
 	});
 
-	it("submits preset=quick x runMode=step with selected sessionIds and integrationSessionId and hides Run Mode / mode badge", async () => {
+	it("submits preset=quick x runMode=step with selected sessionIds, offers no integration task, and hides Run Mode / mode badge", async () => {
 		renderBar();
 		expect(await screen.findByTestId("harness-unified-pack-badge")).toHaveTextContent("web-fullstack");
 
@@ -272,9 +272,8 @@ describe("HarnessUnifiedRunBar", () => {
 		expect(screen.queryByTestId("harness-unified-overnight-options")).not.toBeInTheDocument();
 
 		fireEvent.click(await screen.findByRole("checkbox", { name: "Feature A" }));
-		fireEvent.change(screen.getByTestId("harness-unified-integration-select"), {
-			target: { value: "sess-int" },
-		});
+		expect(screen.getByRole("checkbox", { name: "Integration" })).toBeEnabled();
+		expect(screen.queryByTestId("harness-unified-integration-select")).not.toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("harness-unified-start-btn"));
 
 		await waitFor(() => {
@@ -282,7 +281,6 @@ describe("HarnessUnifiedRunBar", () => {
 				preset: "quick",
 				runMode: "step",
 				sessionIds: ["sess-w1"],
-				integrationSessionId: "sess-int",
 			});
 		});
 		expect(await screen.findByTestId("harness-unified-run-active")).toBeInTheDocument();

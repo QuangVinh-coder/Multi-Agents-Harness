@@ -46,15 +46,13 @@ func testFourPolarRolesV2() store.HarnessFourPolarRoles {
 	}
 }
 
-func TestUnifiedRunner_QuickPreset_SelectedSessionsSharedWorktreeSerializationAndIntegration(t *testing.T) {
+func TestUnifiedRunner_QuickPreset_SelectedSessionsOneAfterAnotherInOneFolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := sqlitetest.MustOpen(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
 	wtA := initV2TestRepo(t, "feat-a", map[string]string{"src/base.txt": "base\n"})
-	wtB := initV2TestRepo(t, "feat-b", map[string]string{"src/base.txt": "base\n"})
-	wtInt := initV2TestRepo(t, "integration", map[string]string{"src/base.txt": "base\n"})
 
 	pid := domain.ProjectID("proj-unified-quick")
 	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{ID: string(pid), Path: wtA, RegisteredAt: now}))
@@ -66,26 +64,17 @@ func TestUnifiedRunner_QuickPreset_SelectedSessionsSharedWorktreeSerializationAn
 
 	revA, _, err := ComputeWorktreeRevision(ctx, wtA)
 	require.NoError(t, err)
-	revB, _, err := ComputeWorktreeRevision(ctx, wtB)
-	require.NoError(t, err)
-	revInt, _, err := ComputeWorktreeRevision(ctx, wtInt)
-	require.NoError(t, err)
 
-	// s1 and s2 share wtA (MUST serialize); s3 uses wtB (runs concurrently with wtA); sInt merges after all.
+	// All three tasks live in the project folder, so each one starts from what the one before it left there.
 	s1 := createV2SessionWithGrant(t, st, pid, "Quick A1", "feat-a", wtA, "src/**", revA, false)
 	s2 := createV2SessionWithGrant(t, st, pid, "Quick A2", "feat-a", wtA, "src/**", revA, false)
-	s3 := createV2SessionWithGrant(t, st, pid, "Quick B1", "feat-b", wtB, "src/**", revB, false)
-	sInt := createV2SessionWithGrant(t, st, pid, "Quick Int", "integration", wtInt, "src/**", revInt, false)
+	s3 := createV2SessionWithGrant(t, st, pid, "Quick A3", "feat-a", wtA, "src/**", revA, false)
 
 	var (
-		activeWTA     atomic.Int32
-		maxActiveWTA  atomic.Int32
-		activeTotal   atomic.Int32
-		maxActiveTot  atomic.Int32
-		mergeCalled   atomic.Bool
-		mergedWTCount atomic.Int32
-		orderMu       sync.Mutex
-		order         []domain.SessionID
+		activeTotal  atomic.Int32
+		maxActiveTot atomic.Int32
+		orderMu      sync.Mutex
+		order        []domain.SessionID
 	)
 	updateMax := func(target *atomic.Int32, cur int32) {
 		for {
@@ -109,34 +98,27 @@ func TestUnifiedRunner_QuickPreset_SelectedSessionsSharedWorktreeSerializationAn
 	require.NoError(t, err)
 
 	_, err = orch.StartUnifiedRun(ctx, UnifiedRunRequest{
-		ProjectID:            pid,
-		BatchID:              "batch-quick-1",
-		PackID:               packs.PackIDGeneric,
-		Preset:               store.HarnessUnifiedPresetQuick,
-		RunMode:              store.HarnessUnifiedRunModeUnattended,
-		SessionIDs:           []domain.SessionID{s1.ID, s2.ID, s3.ID},
-		IntegrationSessionID: sInt.ID,
-		MaxParallel:          2,
+		ProjectID:     pid,
+		BatchID:       "batch-quick-1",
+		PackID:        packs.PackIDGeneric,
+		Preset:        store.HarnessUnifiedPresetQuick,
+		RunMode:       store.HarnessUnifiedRunModeUnattended,
+		WorkspaceRoot: wtA,
+		SessionIDs:    []domain.SessionID{s1.ID, s2.ID, s3.ID},
+		MaxParallel:   2,
 		InitialExecFn: func(_ context.Context, req InitialExecRequest) error {
 			tot := activeTotal.Add(1)
 			updateMax(&maxActiveTot, tot)
 			defer activeTotal.Add(-1)
 
-			if worktreeQueueKey(req.WorktreePath) == worktreeQueueKey(wtA) {
-				curA := activeWTA.Add(1)
-				updateMax(&maxActiveWTA, curA)
-				defer activeWTA.Add(-1)
-			}
 			time.Sleep(120 * time.Millisecond)
 			orderMu.Lock()
+			for _, earlier := range order {
+				require.FileExists(t, filepath.Join(req.WorktreePath, "src", string(earlier)+".txt"))
+			}
 			order = append(order, req.SessionID)
 			orderMu.Unlock()
 			return os.WriteFile(filepath.Join(req.WorktreePath, "src", string(req.SessionID)+".txt"), []byte("done-"+string(req.SessionID)+"\n"), 0o644)
-		},
-		MergeBranchesFn: func(_ context.Context, _ domain.ProjectID, readyWorktrees []string, _ InitialExecRequest) error {
-			mergeCalled.Store(true)
-			mergedWTCount.Store(int32(len(readyWorktrees)))
-			return nil
 		},
 	})
 	require.NoError(t, err)
@@ -147,12 +129,8 @@ func TestUnifiedRunner_QuickPreset_SelectedSessionsSharedWorktreeSerializationAn
 	require.NoError(t, err)
 	require.Equal(t, store.HarnessUnifiedStatusCompleted, finalState.Status, "err=%q", finalState.ErrorMessage)
 	require.Equal(t, store.HarnessDAGPhaseNoSpecialistExec, finalState.CompletedPhase)
-	require.Equal(t, int32(1), maxActiveWTA.Load(), "shared worktree wtA MUST serialize strictly")
-	require.GreaterOrEqual(t, maxActiveTot.Load(), int32(2), "distinct worktrees wtA & wtB MUST run in parallel")
-	require.True(t, mergeCalled.Load(), "integration session MUST invoke MergeBranchesFn")
-	require.Equal(t, int32(2), mergedWTCount.Load(), "both wtA and wtB must be passed to integration merge")
-	require.Len(t, order, 4)
-	require.Equal(t, sInt.ID, order[len(order)-1], "integration session MUST execute last")
+	require.Equal(t, int32(1), maxActiveTot.Load(), "tasks of one run MUST work one after another, also when two at a time were asked for")
+	require.ElementsMatch(t, []domain.SessionID{s1.ID, s2.ID, s3.ID}, order)
 }
 
 func TestUnifiedRunner_StandardStepMode_AndFullStudio6Phases(t *testing.T) {

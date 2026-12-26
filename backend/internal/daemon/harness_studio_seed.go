@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -238,6 +237,7 @@ func buildHarnessStudioDAGDefaults(
 		return harnessStudioDAGDefaults{}, err
 	}
 	runner := harnessloop.NewStudioDAGBatchRunner(orch)
+	runner.RefuseBranchFn = refuseProjectBranch(store)
 	orch.BatchRunner = runner
 	return harnessStudioDAGDefaults{
 		orchestrator:    orch,
@@ -247,76 +247,6 @@ func buildHarnessStudioDAGDefaults(
 		integratedUATFn: buildHarnessIntegratedUATFnWithReviewer(store, launcher, roChecker, agentTokens, baseURLFn, dataDir...),
 		redTeamFn:       buildHarnessRedTeamHackerFn(store, launcher, roChecker, agentTokens, baseURLFn),
 	}, nil
-}
-
-func verifyStudioDAGProtectedBranches(
-	ctx context.Context,
-	store *sqlite.Store,
-	policy sqlitestore.HarnessProjectPolicy,
-	workspaceRoot string,
-	rootSID domain.SessionID,
-	nodes []sqlitestore.HarnessProductionDAGNode,
-) error {
-	checked := map[string]bool{}
-	checkDir := func(ws string) error {
-		clean := strings.TrimSpace(ws)
-		if clean == "" {
-			return nil
-		}
-		clean = filepath.Clean(clean)
-		if checked[clean] {
-			return nil
-		}
-		checked[clean] = true
-		branch, err := harnessloop.ResolveCurrentGitBranch(ctx, clean)
-		if err != nil {
-			return nil
-		}
-		if harnessloop.IsProtectedBranch(branch, policy.ProtectedBranches) {
-			return fmt.Errorf("%w: Studio DAG execution refused on protected branch %q (%s)",
-				sqlitestore.ErrHarnessProtectedBranchLease, branch, clean)
-		}
-		return nil
-	}
-
-	inPlace := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) ||
-		strings.EqualFold(strings.TrimSpace(policy.AutonomyMode), sqlitestore.HarnessAutonomyZeroTouchDevLease)
-	if inPlace {
-		if err := checkDir(workspaceRoot); err != nil {
-			return err
-		}
-	}
-
-	phase3Count := 0
-	for _, n := range nodes {
-		if n.PhaseNo != sqlitestore.HarnessDAGPhaseNoSpecialistExec {
-			continue
-		}
-		phase3Count++
-		nodeWS := workspaceRoot
-		if store != nil && n.SessionID != "" {
-			if sess, ok, err := store.GetSession(ctx, n.SessionID); err == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
-				nodeWS = sess.Metadata.WorkspacePath
-			}
-		}
-		if err := checkDir(nodeWS); err != nil {
-			return err
-		}
-	}
-
-	if phase3Count == 0 {
-		if store != nil && rootSID != "" {
-			if sess, ok, err := store.GetSession(ctx, rootSID); err == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
-				if err := checkDir(sess.Metadata.WorkspacePath); err != nil {
-					return err
-				}
-			}
-		}
-		if err := checkDir(workspaceRoot); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func resolveStudioFourPolarRoles(

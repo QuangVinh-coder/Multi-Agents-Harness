@@ -8,6 +8,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
 // StudioReviewStore is an optional extension of ReviewStore implemented by *store.Store
@@ -169,6 +170,7 @@ type studioRuntimeContext struct {
 	BatchID                      string
 	PackID                       string
 	ProjectRoot                  string
+	InProjectFolder              bool // the task shares its folder with older files of the user and with the other tasks
 	ActivePack                   *packs.DomainPack
 	AutonomyMode                 string
 	WorkspaceMode                string
@@ -263,6 +265,7 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 	}); ok && strings.TrimSpace(projectID) != "" {
 		if proj, found, pErr := projReader.GetProject(ctx, projectID); pErr == nil && found && strings.TrimSpace(proj.Path) != "" {
 			rc.ProjectRoot = strings.TrimSpace(proj.Path)
+			rc.InProjectFolder = workplace.SameFolder(worktreePath, proj.Path)
 		}
 	}
 
@@ -276,6 +279,9 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 			rc.AutonomyMode = pol.AutonomyMode
 			if strings.TrimSpace(grant.WorkspaceMode) == "" {
 				rc.WorkspaceMode = pol.WorkspaceMode
+			}
+			if rc.InProjectFolder {
+				rc.WorkspaceMode = leaseModeInProjectFolder(ctx, worktreePath, rc.WorkspaceMode, pol)
 			}
 			rc.ProtectedBranches = pol.ProtectedBranches
 			if strings.TrimSpace(in.VerificationProfile) == "" {
@@ -422,7 +428,7 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 		}
 	}
 
-	if rc.BaseTreeSHA == "" && (strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(rc.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)) {
+	if rc.BaseTreeSHA == "" && (rc.InProjectFolder || strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(rc.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)) {
 		if leaseSt, ok := c.Store.(WorkspaceLeaseStore); ok {
 			if leases, lErr := leaseSt.ListAllActiveHarnessResourceLeases(ctx); lErr == nil {
 				for _, l := range leases {

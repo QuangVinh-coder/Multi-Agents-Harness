@@ -181,6 +181,10 @@ func isLANControlBlockedPath(path string) bool {
 		if strings.HasSuffix(rest, "/harness-task-undos") || strings.Contains(rest, "/harness-task-undos/") {
 			return true
 		}
+		// The workplace names folders of this computer, so it is closed to other devices for the same reason.
+		if strings.HasSuffix(rest, "/harness-workplace") {
+			return true
+		}
 	}
 	for _, prefix := range lanControlBlockedPrefixes {
 		trimmed := prefix

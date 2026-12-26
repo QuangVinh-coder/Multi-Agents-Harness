@@ -53,10 +53,10 @@ type TaskSnapshots struct {
 	LockedFileWait time.Duration
 	Now            func() time.Time
 
-	mu          sync.Mutex
-	folderLocks map[string]chan struct{}
-	lastCleanup time.Time
-	placing     sync.Mutex
+	mu           sync.Mutex
+	folderQueues map[string]*folderQueue
+	lastCleanup  time.Time
+	placing      sync.Mutex
 	// inUse is held for reading while files are stored that no record names yet, and for writing by the clean-up.
 	inUse sync.RWMutex
 	// recordFiles is held for writing while a record.json is replaced or removed. The Owner's screen reads the records at
@@ -80,9 +80,12 @@ type taskRecord struct {
 	BaseTreeSHA  string           `json:"baseTreeSha,omitempty"`
 	IgnoreGlobs  []string         `json:"ignoreGlobs,omitempty"`
 	// EndState is the folder as the task's last turn left it; empty while a turn runs or after the daemon died in one.
-	EndState     string `json:"endState,omitempty"`
+	EndState string `json:"endState,omitempty"`
+	// EndTree is the Git tree of the folder at that moment. Compared with BaseTreeSHA it tells later which files the task
+	// wrote. Records of older versions do not have it.
+	EndTree      string `json:"endTree,omitempty"`
 	RestoredFrom int    `json:"restoredFrom,omitempty"`
-	// MergeHead is the commit the accepted work of other folders was merged into before the integration task began to write.
+	// MergeHead was written by older versions, which merged the copies of a run. It stays so that their records can be read.
 	MergeHead string          `json:"mergeHead,omitempty"`
 	Undo      *TaskUndoReport `json:"undo,omitempty"`
 	// Reason is why this attempt was rejected, for the Owner and the orchestrator who ask later.
@@ -141,7 +144,6 @@ func OpenTaskSnapshots(dir string) *TaskSnapshots {
 	created := &TaskSnapshots{
 		Dir: filepath.Clean(dir), MaxFileBytes: defaultSnapshotMaxFileBytes, MaxTotalBytes: defaultSnapshotMaxTotalBytes,
 		Keep: defaultSnapshotKeep, LockedFileWait: defaultLockedFileWait, Now: func() time.Time { return time.Now().UTC() },
-		folderLocks: map[string]chan struct{}{},
 	}
 	shared, _ := taskSnapshotsByDir.LoadOrStore(foldName(created.Dir), created)
 	return shared.(*TaskSnapshots)
@@ -183,49 +185,6 @@ func canonicalFolder(root string) (string, error) {
 		return "", fmt.Errorf("%w: %v", ErrWorktreeMissing, err)
 	}
 	return filepath.Clean(real), nil
-}
-
-func (t *TaskSnapshots) folderLock(folder string) chan struct{} {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	key := foldName(folder)
-	if t.folderLocks[key] == nil {
-		t.folderLocks[key] = make(chan struct{}, 1)
-	}
-	return t.folderLocks[key]
-}
-
-func (t *TaskSnapshots) tryLockFolder(folder string) (func(), bool) {
-	lock := t.folderLock(folder)
-	select {
-	case lock <- struct{}{}:
-		return func() { <-lock }, true
-	default:
-		return nil, false
-	}
-}
-
-// lockFolder waits until no other task works in the folder, or until stopWait after a stop was asked for.
-func (t *TaskSnapshots) lockFolder(ctx context.Context, folder string, shouldStop func() bool, stopWait time.Duration) (func(), error) {
-	var stopped time.Time
-	poll := time.NewTicker(100 * time.Millisecond)
-	defer poll.Stop()
-	for {
-		if unlock, ok := t.tryLockFolder(folder); ok {
-			return unlock, nil
-		}
-		if stopped.IsZero() && shouldStop != nil && shouldStop() {
-			stopped = time.Now()
-		}
-		if !stopped.IsZero() && time.Since(stopped) >= stopWait {
-			return nil, ErrCutoffReached
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-poll.C:
-		}
-	}
 }
 
 func (t *TaskSnapshots) folderDir(folder string) string {

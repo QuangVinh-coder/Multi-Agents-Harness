@@ -13,7 +13,7 @@ ao spawn [flags]
 
 | Flag | Meaning | Default / Required |
 |---|---|---|
-| `--branch string` | Branch for the session worktree | `orchestrator/<session-id>/root` |
+| `--branch string` | Give the task its own branch, and with it its own copy of the project (a Git worktree) | None: the task works in the project folder, on the branch checked out there |
 | `--claim-pr string` | Claim an existing PR. For review-only work, add `--no-takeover --review` | - |
 | `--kind string` | Session role: `worker` or `orchestrator` | `worker` |
 | `--harness string` | Agent harness override (see list below); omit by default so the daemon applies Harness Role Routing (`Settings → Phân vai`) for `EXECUTOR` / `ORCHESTRATOR` | Harness Role Routing (`Grant → Task → Project → App`), fallback to project `worker.agent` |
@@ -35,6 +35,15 @@ ao spawn [flags]
 | `--skip-agent-check` | Skip CLI readiness warnings; the daemon still validates launch readiness | - |
 | `--tracker-provider string` | Issue tracker provider: `github` | `github` |
 
+## Where the task works
+
+A task works directly in the project folder, on the branch that the user has checked out, and sees the uncommitted files there. It leaves its changes as uncommitted files: it does not commit, push, or create branches.
+
+- **One writer at a time.** While another task or a Harness run writes in the folder, the new task waits. `ao spawn` answers at once, the task's card says for whom it waits, and it starts by itself. A `--read-only` task does not wait. A worker that spawns a task and then waits for its result with `ao session wait` waits in vain while its own turn is open, because the new task waits for that turn: end the turn instead.
+- **Only on a work branch.** On `main`, `master`, a protected branch, or a detached `HEAD` a task that writes is refused, and the answer names the branch. Tell the user to check out a work branch; do not switch it yourself.
+- **A copy instead.** A task with `--branch`, `--base`, or `--issue`, an automation, a fork, and every session of a project with several repositories gets its own Git worktree. It does not see uncommitted files of the project folder and does not wait. A Harness run refuses such a task.
+- **Writes outside.** A worker may write only inside its folder, its own artifact and evidence folders, and the system temp folder.
+
 `--agent` is an alias for `--harness`.
 
 Available harnesses: `claude-code`, `codex`, `agy`. Check `ao agent ls --refresh` for readiness on the installed build.
@@ -45,12 +54,12 @@ For **12-Guild Studio** workflows (see [commands/harness-studio.md](harness-stud
 
 ```bash
 # Spawn a worker for issue 142 in the agent-orchestrator project
-ao spawn --project agent-orchestrator --issue 142 --name "fix-session-leak" --prompt "Fix the session leak described in issue 142. Branch off upstream/main."
+ao spawn --project agent-orchestrator --issue 142 --name "fix-session-leak" --prompt "Fix the session leak described in issue 142."
 ```
 
 ```bash
-# Spawn a worker to continue implementation on an existing PR
-ao spawn --project agent-orchestrator --name "continue-pr-88" --claim-pr 88 --prompt "Continue implementation on PR 88."
+# Spawn a worker to continue implementation on an existing PR, in its own copy so that the project folder keeps its branch
+ao spawn --project agent-orchestrator --name "continue-pr-88" --branch continue-pr-88 --claim-pr 88 --prompt "Continue implementation on PR 88."
 ```
 
 ```bash

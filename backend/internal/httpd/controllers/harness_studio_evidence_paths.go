@@ -11,15 +11,18 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
-func effectiveEvidenceIgnoreGlobs(pol store.HarnessProjectPolicy, workspaceMode string) []string {
-	globs := append([]string(nil), pol.IgnoreGlobs...)
-	if strings.EqualFold(strings.TrimSpace(pol.VerificationProfile), store.HarnessVerificationProfileUnity3DStudio) && len(globs) == 0 {
+// effectiveEvidenceIgnoreGlobs returns the files that do not count for the revision of a folder. The app itself writes the
+// lease file into the project folder, so there it is one of them.
+func effectiveEvidenceIgnoreGlobs(policy store.HarnessProjectPolicy, isProjectFolder bool) []string {
+	globs := append([]string(nil), policy.IgnoreGlobs...)
+	if strings.EqualFold(strings.TrimSpace(policy.VerificationProfile), store.HarnessVerificationProfileUnity3DStudio) && len(globs) == 0 {
 		defIgnore, _, _ := store.Unity3DStudioProfileDefaults()
 		globs = append(globs, defIgnore...)
 	}
-	if strings.EqualFold(strings.TrimSpace(workspaceMode), store.HarnessWorkspaceModeInPlaceBranchLease) {
+	if isProjectFolder {
 		if !harnessloop.MatchesAnyIgnoreGlob(harnessloop.HarnessLeaseRelPath, globs) {
 			globs = append(globs, "Library/AntigravityBridgeV2/**")
 		}
@@ -27,18 +30,18 @@ func effectiveEvidenceIgnoreGlobs(pol store.HarnessProjectPolicy, workspaceMode 
 	return globs
 }
 
-func (c *HarnessStudioController) resolveEvidenceProjectPath(ctx context.Context, projectID domain.ProjectID) string {
+func (controller *HarnessStudioController) resolveEvidenceProjectPath(ctx context.Context, projectID domain.ProjectID) string {
 	if projectID == "" {
 		return ""
 	}
-	if c.Projects != nil {
-		if proj, err := c.Projects.Get(ctx, projectID); err == nil && proj.Project != nil {
+	if controller.Projects != nil {
+		if proj, err := controller.Projects.Get(ctx, projectID); err == nil && proj.Project != nil {
 			if trimmed := strings.TrimSpace(proj.Project.Path); trimmed != "" {
 				return trimmed
 			}
 		}
 	}
-	if projReader, ok := c.Store.(interface {
+	if projReader, ok := controller.Store.(interface {
 		GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
 	}); ok {
 		if proj, found, err := projReader.GetProject(ctx, string(projectID)); err == nil && found {
@@ -50,19 +53,32 @@ func (c *HarnessStudioController) resolveEvidenceProjectPath(ctx context.Context
 	return ""
 }
 
-func (c *HarnessStudioController) resolveEvidenceRevisionWorkspace(ctx context.Context, sess domain.SessionRecord, workspaceMode string) string {
-	projPath := c.resolveEvidenceProjectPath(ctx, sess.ProjectID)
-	sessPath := strings.TrimSpace(sess.Metadata.WorkspacePath)
-	if strings.EqualFold(strings.TrimSpace(workspaceMode), store.HarnessWorkspaceModeInPlaceBranchLease) && projPath != "" {
-		return projPath
+// folderOfEvidence returns the folder whose state a piece of evidence proves, and whether that is the project folder: the one
+// in which the file lies. A file outside both, in the evidence folder of the session, speaks for the folder of the session.
+func (controller *HarnessStudioController) folderOfEvidence(
+	requestContext context.Context, session domain.SessionRecord, evidenceFile string,
+) (folder string, isProjectFolder bool) {
+	projectFolder := controller.resolveEvidenceProjectPath(requestContext, session.ProjectID)
+	folder = strings.TrimSpace(session.Metadata.WorkspacePath)
+	if projectFolder == "" {
+		return folder, false
 	}
-	if sessPath != "" {
-		return sessPath
+	liesOnlyInProject := !isFileBelow(evidenceFile, folder) && isFileBelow(evidenceFile, projectFolder)
+	if folder == "" || liesOnlyInProject {
+		return projectFolder, true
 	}
-	return projPath
+	return folder, workplace.SameFolder(folder, projectFolder)
 }
 
-func (c *HarnessStudioController) resolveEvidenceAllowedRoots(r *http.Request, sess domain.SessionRecord) []string {
+func isFileBelow(file, folder string) bool {
+	if folder == "" {
+		return false
+	}
+	relative, relativeError := filepath.Rel(folder, file)
+	return relativeError == nil && filepath.IsLocal(relative)
+}
+
+func (controller *HarnessStudioController) resolveEvidenceAllowedRoots(r *http.Request, sess domain.SessionRecord) []string {
 	var roots []string
 	addRoot := func(raw string) {
 		trimmed := strings.TrimSpace(raw)
@@ -82,12 +98,12 @@ func (c *HarnessStudioController) resolveEvidenceAllowedRoots(r *http.Request, s
 		roots = append(roots, clean)
 	}
 	addRoot(sess.Metadata.WorkspacePath)
-	if c.Projects != nil && sess.ProjectID != "" {
-		if proj, err := c.Projects.Get(r.Context(), sess.ProjectID); err == nil && proj.Project != nil {
+	if controller.Projects != nil && sess.ProjectID != "" {
+		if proj, err := controller.Projects.Get(r.Context(), sess.ProjectID); err == nil && proj.Project != nil {
 			addRoot(proj.Project.Path)
 		}
 	}
-	if projReader, ok := c.Store.(interface {
+	if projReader, ok := controller.Store.(interface {
 		GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
 	}); ok && sess.ProjectID != "" {
 		if proj, found, err := projReader.GetProject(r.Context(), string(sess.ProjectID)); err == nil && found {
@@ -97,7 +113,7 @@ func (c *HarnessStudioController) resolveEvidenceAllowedRoots(r *http.Request, s
 	return roots
 }
 
-func (c *HarnessStudioController) appendIndependentQAEvidenceRoots(roots []string, sid domain.SessionID) []string {
+func (controller *HarnessStudioController) appendIndependentQAEvidenceRoots(roots []string, sid domain.SessionID) []string {
 	add := func(raw string) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
@@ -115,7 +131,7 @@ func (c *HarnessStudioController) appendIndependentQAEvidenceRoots(roots []strin
 		}
 		roots = append(roots, clean)
 	}
-	for _, base := range []string{strings.TrimSpace(c.DataDir), strings.TrimSpace(os.Getenv("AO_DATA_DIR"))} {
+	for _, base := range []string{strings.TrimSpace(controller.DataDir), strings.TrimSpace(os.Getenv("AO_DATA_DIR"))} {
 		if base == "" {
 			continue
 		}

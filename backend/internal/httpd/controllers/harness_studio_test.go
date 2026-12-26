@@ -1246,7 +1246,7 @@ func TestHarnessStudioController_ProjectPolicyAutoDefaultBranchAndOrchestratorMi
 	require.Empty(t, initial.OrchestratorWorkspaceMode)
 	require.False(t, initial.OrchestratorWorkspaceMismatch)
 
-	// 2. Active Orchestrator running in a separate worktree matches WORKTREE policy (mismatch=false).
+	// 2. An active Orchestrator in a copy is a mismatch, although the old setting still says WORKTREE: its tasks work in the project folder.
 	separateWorktree := t.TempDir()
 	orchWT, err := st.CreateSession(ctx, domain.SessionRecord{
 		ProjectID: pid,
@@ -1261,9 +1261,9 @@ func TestHarnessStudioController_ProjectPolicyAutoDefaultBranchAndOrchestratorMi
 
 	withWTOrch := doPolicy(http.MethodGet, nil)
 	require.Equal(t, store.HarnessWorkspaceModeWorktree, withWTOrch.OrchestratorWorkspaceMode)
-	require.False(t, withWTOrch.OrchestratorWorkspaceMismatch)
+	require.True(t, withWTOrch.OrchestratorWorkspaceMismatch)
 
-	// 3. Switching policy to IN_PLACE_BRANCH_LEASE immediately flags orchestratorWorkspaceMismatch=true.
+	// 3. The stored setting can still be written, and it changes nothing about that.
 	afterSwitchToInPlace := doPolicy(http.MethodPut, map[string]any{
 		"workspaceMode": store.HarnessWorkspaceModeInPlaceBranchLease,
 	})
@@ -1289,12 +1289,13 @@ func TestHarnessStudioController_ProjectPolicyAutoDefaultBranchAndOrchestratorMi
 	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, afterRestart.OrchestratorWorkspaceMode)
 	require.False(t, afterRestart.OrchestratorWorkspaceMismatch)
 
-	// 5. Switching policy back to WORKTREE flags mismatch=true again while Orchestrator is still In-Place.
+	// 5. Writing WORKTREE again does not make the Orchestrator in the project folder a mismatch.
 	afterSwitchBack := doPolicy(http.MethodPut, map[string]any{
 		"workspaceMode": store.HarnessWorkspaceModeWorktree,
 	})
+	require.Equal(t, store.HarnessWorkspaceModeWorktree, afterSwitchBack.WorkspaceMode)
 	require.Equal(t, store.HarnessWorkspaceModeInPlaceBranchLease, afterSwitchBack.OrchestratorWorkspaceMode)
-	require.True(t, afterSwitchBack.OrchestratorWorkspaceMismatch)
+	require.False(t, afterSwitchBack.OrchestratorWorkspaceMismatch)
 }
 
 type briefErrUnifiedSvc struct {

@@ -90,6 +90,21 @@ func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 		}
 	}
 
+	folderTurn, folderErr := r.takeUnifiedRunFolder(ctx, entry, req, runRec, shouldStop)
+	if errors.Is(folderErr, ErrCutoffReached) {
+		stoppedStatus, atBoundary := checkBoundary()
+		if !atBoundary {
+			stoppedStatus = store.HarnessUnifiedStatusStopped
+		}
+		r.finishUnifiedRun(ctx, entry, runRec, stoppedStatus, runRec.FinalRevision, "", nil)
+		return
+	}
+	if folderErr != nil {
+		r.finishUnifiedRun(ctx, entry, runRec, store.HarnessUnifiedStatusFailed, runRec.FinalRevision, folderErr.Error(), nil)
+		return
+	}
+	defer folderTurn.Release()
+
 	res := StudioDAGRunResult{ProjectID: pid, BatchID: bid, Policy: policy, FourPolarRoles: roles, FinalRevision: runRec.FinalRevision}
 	var baselineRev string
 	if strings.TrimSpace(req.WorkspaceRoot) != "" {
@@ -121,6 +136,7 @@ func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 		})
 		phaseStart := time.Now()
 		dagReq := req.toStudioDAGRequest(shouldStop)
+		dagReq.folderTurn, dagReq.runName = folderTurn, runName(runRec.Preset, req.Brief)
 		var phaseErr error
 
 		switch phaseNo {
@@ -306,6 +322,7 @@ func (r *StudioDAGBatchRunner) policyForRun(ctx context.Context, projectID domai
 			policy.SliceEnforcement = p.Verification.SliceLimits.Enforcement
 		}
 	}
+	policy.WorkspaceMode = r.Orchestrator.leaseModeInRun(ctx, projectID, req.WorkspaceRoot, policy)
 	policy.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
 	return policy, activePack, nil
 }

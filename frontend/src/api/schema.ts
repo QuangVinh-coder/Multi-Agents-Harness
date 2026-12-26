@@ -3702,6 +3702,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{projectId}/harness-workplace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read from Git where the tasks of a project work now: folder, checked-out branch, uncommitted files, the sentence the AI gets, and who writes there (this computer only; an AI reads its own project) */
+        get: operations["getProjectHarnessWorkplace"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/clone": {
         parameters: {
             query?: never;
@@ -9535,6 +9552,38 @@ export interface components {
             /** @description Web address that opens the new session in the Orchestrator app on a computer or phone, or offers to install it. */
             url?: string;
         };
+        ControllersHarnessFolderWriterDTO: {
+            batchId?: string;
+            name: string;
+            sessionId?: string;
+        };
+        ControllersHarnessTaskCopyDTO: {
+            branch?: string;
+            /** @enum {string} */
+            branchState: "named" | "detached" | "unreadable";
+            commit?: string;
+            folder: string;
+            sessionId: string;
+        };
+        ControllersHarnessWorkplaceResponse: {
+            branch?: string;
+            /** @enum {string} */
+            branchState: "named" | "detached" | "unreadable";
+            /** @description Short name of the checked-out commit when no branch is checked out. */
+            commit?: string;
+            copies: components["schemas"]["ControllersHarnessTaskCopyDTO"][];
+            /** @description False when Git could not count the files; uncommittedFiles says nothing then. */
+            filesCounted: boolean;
+            folder: string;
+            projectId: string;
+            refusal?: string;
+            sentence?: string;
+            /** @description True when tasks work directly in the folder, one after another. False for a project made of several repositories, where every task gets a copy. */
+            tasksShareFolder: boolean;
+            uncommittedFiles: number;
+            waiting: components["schemas"]["ControllersHarnessFolderWriterDTO"][];
+            working?: components["schemas"]["ControllersHarnessFolderWriterDTO"];
+        };
         ControllersInterruptConversationRequest: {
             turnId?: string;
         };
@@ -11124,6 +11173,8 @@ export interface components {
             totalNodes: number;
             /** Format: date-time */
             updatedAt: string;
+            /** @description Name of the task or run that writes in the project folder while this run waits for it. Empty when this run does not wait. */
+            waitingFor?: string;
         };
         HarnessloopTaskUndoStatus: {
             batchId: string;
@@ -12849,10 +12900,11 @@ export interface components {
             source?: "workspace" | "artifact";
         };
         SessionProvisionStep: {
+            detail?: string;
             /** Format: date-time */
             endedAt?: null | string;
             /** @enum {string} */
-            id: "fetch" | "worktree" | "setup" | "agent";
+            id: "folder" | "fetch" | "worktree" | "setup" | "agent";
             /** Format: date-time */
             startedAt?: null | string;
             /** @enum {string} */
@@ -13487,6 +13539,7 @@ export interface components {
         StartFullAutoRequest: {
             /** Format: double */
             durationHours?: number;
+            /** @description Not used any more. A start that names one is refused, because all tasks work in the project folder and there is nothing to merge. */
             integrationSessionId?: string;
             mode: string;
             /** @description Limit this batch to these approved source sessions. Omit to use all eligible sessions in the project. */
@@ -13497,6 +13550,7 @@ export interface components {
             brief?: string;
             /** Format: double */
             durationHours?: number;
+            /** @description Not used any more. A start that names one is refused, because all tasks work in the project folder and there is nothing to merge. */
             integrationSessionId?: string;
             lintCmd?: string;
             maxParallel?: number;
@@ -28525,6 +28579,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ControllersListHarnessTaskUndosResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    getProjectHarnessWorkplace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControllersHarnessWorkplaceResponse"];
                 };
             };
             /** @description Bad Request */

@@ -48,15 +48,6 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, st.sid)
 		return true, outSnap, outErr
 	}
-	if st.in.PrepareIntegrationFn != nil {
-		if pErr := st.in.PrepareIntegrationFn(ctx, execReq); pErr != nil && !errors.Is(pErr, ErrCutoffReached) {
-			return markBlocked(FormatStructuredBlocker(BlockerStepMerge, fmt.Sprintf("Auto-merge before integration test failed: %v", pErr), "Resolve integration merge blocker or clean target worktree and resume", BlockerActorOwner))
-		} else if errors.Is(pErr, ErrCutoffReached) || (st.in.ShouldStopFn != nil && st.in.ShouldStopFn()) {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
-			return true, updatedSnap, ErrCutoffReached
-		}
-	}
 	if !willRunInitialExec {
 		return false, store.HarnessReviewSnapshot{}, nil
 	}

@@ -81,7 +81,6 @@ type UnifiedRunRequest struct {
 	RedTeamRepairFn           func(ctx context.Context, order GuildRedTeamRepairOrder) (newRevision string, err error)
 	PersistRedTeamPoCDir      string
 	ReleaseMergeFn            func(ctx context.Context, projectID domain.ProjectID, batchID, finalRevision string, nodes []store.HarnessProductionDAGNode) (mergedRevision string, err error)
-	MergeBranchesFn           func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error
 	RollbackNodeChangesFn     func(ctx context.Context, req NodeRollbackRequest) error
 	FallbackCandidates        []store.HarnessRoleEndpoint
 	ExcludedProvidersOrModels []store.HarnessRoleEndpoint
@@ -114,6 +113,7 @@ type UnifiedRunState struct {
 	RunningNodes     []string            `json:"runningNodes,omitempty"`
 	PendingNodes     []string            `json:"pendingNodes,omitempty"`
 	Result           *StudioDAGRunResult `json:"result,omitempty"`
+	WaitingFor       string              `json:"waitingFor,omitempty"` // who writes in the project folder while the run waits for it
 }
 
 type activeUnifiedBatchRun struct {
@@ -138,7 +138,7 @@ func (r UnifiedRunRequest) toStudioDAGRequest(shouldStop func() bool) StudioDAGR
 		QuarantineOnStuck:            r.QuarantineOnStuck, DisableQuarantine: r.DisableQuarantine,
 		RollbackNodeChangesFn: r.RollbackNodeChangesFn, FallbackCandidates: r.FallbackCandidates,
 		ExcludedProvidersOrModels: r.ExcludedProvidersOrModels,
-		InitialNodes: r.InitialNodes, IntakePlannerFn: r.IntakePlannerFn,
+		InitialNodes:              r.InitialNodes, IntakePlannerFn: r.IntakePlannerFn,
 		QualityContract: r.QualityContract, SpecQAFn: r.SpecQAFn,
 		ResolveNodeWorkspaceFn: r.ResolveNodeWorkspaceFn, EnsureNodeSessionFn: r.EnsureNodeSessionFn,
 		SpecialistExecFn: r.SpecialistExecFn, InitialExecFn: r.InitialExecFn,
@@ -151,7 +151,7 @@ func (r UnifiedRunRequest) toStudioDAGRequest(shouldStop func() bool) StudioDAGR
 		PersistRedTeamPoCDir: r.PersistRedTeamPoCDir, ReleaseMergeFn: r.ReleaseMergeFn,
 		AdditionalDefects: r.AdditionalDefects, ExperienceTopK: r.ExperienceTopK,
 		CheckInteractiveFn: r.CheckInteractiveFn,
-		quick:              strings.EqualFold(strings.TrimSpace(r.Preset), store.HarnessUnifiedPresetQuick), mergeBranchesFn: r.MergeBranchesFn,
+		quick:              strings.EqualFold(strings.TrimSpace(r.Preset), store.HarnessUnifiedPresetQuick),
 	}
 }
 
@@ -232,6 +232,10 @@ func (r *StudioDAGBatchRunner) StartUnifiedRun(ctx context.Context, req UnifiedR
 		batchID = "unified-batch-" + uuid.NewString()
 	}
 	req.ProjectID, req.BatchID, req.Preset, req.RunMode = pid, batchID, preset, runMode
+	refusal := r.refuseUnsuitableRun(ctx, pid, req)
+	if refusal != nil {
+		return UnifiedRunState{}, refusal
+	}
 
 	now := r.now().Truncate(time.Millisecond)
 	var deadlineAt *time.Time

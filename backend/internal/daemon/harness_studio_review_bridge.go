@@ -57,20 +57,15 @@ func buildHarnessSpecQAFn(
 		}
 
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
+		// The contract is written for the project folder: the tasks work there and the later phases test it. An orchestrator
+		// from an older version may still live in a copy, where the uncommitted files of the project are missing.
 		var workspacePath string
-		if strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) {
-			if proj, found, err := store.GetProject(ctx, string(inv.ProjectID)); err == nil && found {
-				workspacePath = strings.TrimSpace(proj.Path)
-			}
+		if project, found, readError := store.GetProject(ctx, string(inv.ProjectID)); readError == nil && found {
+			workspacePath = strings.TrimSpace(project.Path)
 		}
 		if workspacePath == "" && inv.RootSessionID != "" {
 			if sess, found, err := store.GetSession(ctx, inv.RootSessionID); err == nil && found {
 				workspacePath = strings.TrimSpace(sess.Metadata.WorkspacePath)
-			}
-		}
-		if workspacePath == "" {
-			if proj, found, err := store.GetProject(ctx, string(inv.ProjectID)); err == nil && found {
-				workspacePath = strings.TrimSpace(proj.Path)
 			}
 		}
 		baseRev := "HEAD"

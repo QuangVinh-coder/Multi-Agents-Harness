@@ -2,7 +2,6 @@ package harnessloop
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -20,18 +19,16 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 	pol store.HarnessProjectPolicy,
 	activePack *packs.DomainPack,
 	sessionIDs []domain.SessionID,
-	integrationID domain.SessionID,
 	quarantine bool,
 ) ([]store.UpsertHarnessProductionDAGNodeInput, error) {
-	intID := domain.SessionID(strings.TrimSpace(string(integrationID)))
 	if sessionIDs != nil && len(sessionIDs) == 0 {
 		return nil, fmt.Errorf("%w: select at least one source task", store.ErrFullAutoNoEligibleTasks)
 	}
 	selected := make(map[domain.SessionID]struct{}, len(sessionIDs))
 	for _, raw := range sessionIDs {
 		sid := domain.SessionID(strings.TrimSpace(string(raw)))
-		if sid == "" || sid == intID {
-			return nil, fmt.Errorf("%w: select valid source tasks distinct from integration session", store.ErrFullAutoNoEligibleTasks)
+		if sid == "" {
+			return nil, fmt.Errorf("%w: a chosen task has no id", store.ErrFullAutoNoEligibleTasks)
 		}
 		selected[sid] = struct{}{}
 	}
@@ -42,22 +39,19 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 	if err != nil {
 		return nil, err
 	}
-	ignoreGlobs := ensureInPlaceLeaseIgnoreGlobs(pol.WorkspaceMode, pol.IgnoreGlobs)
 
 	type planned struct {
-		grant        store.HarnessGrant
-		wt           string
-		wtKey        string
-		alreadyReady bool
-		readyRev     string
+		grant store.HarnessGrant
+		name  string
+		wt    string
+		wtKey string
 	}
 	var regular []planned
-	var integration *planned
 	queued := make(map[domain.SessionID]struct{}, len(selected))
 
 	for _, g := range grants {
 		if len(selected) > 0 {
-			if _, ok := selected[g.SessionID]; !ok && g.SessionID != intID {
+			if _, ok := selected[g.SessionID]; !ok {
 				continue
 			}
 		}
@@ -82,23 +76,10 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 			}
 			continue
 		}
-		if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass && g.SessionID != intID && intID == "" {
+		if revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
 			continue
 		}
-		p := planned{grant: g, wt: wt, wtKey: worktreeQueueKey(wt)}
-		if g.SessionID != intID && intID != "" && revSnap.State.ReviewStatus == store.HarnessReviewStatusQAPass {
-			if rev := strings.TrimSpace(revSnap.State.CurrentRevision); rev != "" {
-				if curRev, _, cErr := ComputeWorktreeRevisionWithOptions(ctx, wt, ignoreGlobs); cErr == nil && curRev == rev {
-					p.alreadyReady = true
-					p.readyRev = rev
-				}
-			}
-		}
-		if g.SessionID == intID {
-			integration = &p
-			continue
-		}
-		regular = append(regular, p)
+		regular = append(regular, planned{grant: g, name: taskName(sess), wt: wt, wtKey: worktreeQueueKey(wt)})
 		queued[g.SessionID] = struct{}{}
 	}
 
@@ -115,9 +96,6 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 	if len(regular) == 0 {
 		return nil, fmt.Errorf("%w: no eligible approved sessions found", store.ErrFullAutoNoEligibleTasks)
 	}
-	if intID != "" && integration == nil {
-		return nil, fmt.Errorf("%w: integration session %s is not eligible", store.ErrFullAutoNoEligibleTasks, intID)
-	}
 
 	sort.Slice(regular, func(i, j int) bool {
 		if regular[i].wtKey != regular[j].wtKey {
@@ -128,8 +106,7 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 
 	defaultGuild := defaultQuickModeGuildID(activePack)
 	lastByWT := make(map[string]string)
-	var allRegularIDs []string
-	nodes := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(regular)+1)
+	nodes := make([]store.UpsertHarnessProductionDAGNodeInput, 0, len(regular))
 	for i, p := range regular {
 		nodeID := fmt.Sprintf("%s-q3-%s", batchID, string(p.grant.SessionID))
 		var deps []string
@@ -142,93 +119,22 @@ func (m *UnifiedFullAutoCompat) prepareQuickCompatNodes(
 			}
 		}
 		lastByWT[p.wtKey] = nodeID
-		allRegularIDs = append(allRegularIDs, nodeID)
 		gid := defaultGuild
 		if resolved, _, ok := ResolveGuildIDForPack(activePack, p.grant.GuildID); ok {
 			gid = resolved
 		}
-		status := store.HarnessDAGNodePending
-		if p.alreadyReady {
-			status = store.HarnessDAGNodeDone
-		}
 		nodes = append(nodes, store.UpsertHarnessProductionDAGNodeInput{
 			ID: nodeID, BatchID: batchID, ProjectID: projectID, SessionID: p.grant.SessionID,
 			PhaseNo: store.HarnessDAGPhaseNoSpecialistExec, PhaseKind: store.HarnessDAGPhaseSpecialistExec,
-			GuildID: gid, Title: fmt.Sprintf("Quick Task %s", p.grant.SessionID),
-			TaskPrompt: "Execute approved session task within Grant AllowedFiles scope",
+			GuildID: gid, Title: p.name,
+			TaskPrompt:       "Execute approved session task within Grant AllowedFiles scope",
 			DependsOnNodeIDs: deps, AllowedFilesScope: firstNonEmptyStr(p.grant.Scope, "src/**"),
-			Status: status, HandoffRevision: p.readyRev,
+			Status:         store.HarnessDAGNodePending,
 			HandoffPayload: map[string]any{"worktreePath": p.wt, "worktreeKey": p.wtKey, "quickMode": true, "isIntegration": false},
 			SeqOrder:       i + 1,
 		})
 	}
-	if integration != nil {
-		intNodeID := fmt.Sprintf("%s-q3-int-%s", batchID, string(integration.grant.SessionID))
-		gid := defaultGuild
-		if resolved, _, ok := ResolveGuildIDForPack(activePack, integration.grant.GuildID); ok {
-			gid = resolved
-		}
-		nodes = append(nodes, store.UpsertHarnessProductionDAGNodeInput{
-			ID: intNodeID, BatchID: batchID, ProjectID: projectID, SessionID: integration.grant.SessionID,
-			PhaseNo: store.HarnessDAGPhaseNoSpecialistExec, PhaseKind: store.HarnessDAGPhaseSpecialistExec,
-			GuildID: gid, Title: fmt.Sprintf("Quick Integration %s", integration.grant.SessionID),
-			TaskPrompt: "Merge verified source worktrees and run integration QA",
-			DependsOnNodeIDs: allRegularIDs, AllowedFilesScope: firstNonEmptyStr(integration.grant.Scope, "src/**"),
-			Status: store.HarnessDAGNodePending,
-			HandoffPayload: map[string]any{"worktreePath": integration.wt, "worktreeKey": integration.wtKey, "quickMode": true, "isIntegration": true},
-			SeqOrder: len(nodes) + 1,
-		})
-	}
 	return nodes, nil
-}
-
-func (m *UnifiedFullAutoCompat) wrapMergeBranchesFn(
-	batchID string,
-	pol store.HarnessProjectPolicy,
-) func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error {
-	if m.MergeBranchesFn == nil {
-		return nil
-	}
-	ignoreGlobs := ensureInPlaceLeaseIgnoreGlobs(pol.WorkspaceMode, pol.IgnoreGlobs)
-	return func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, req InitialExecRequest) error {
-		snap, err := m.Store.GetHarnessProductionDAGSnapshot(ctx, projectID, batchID)
-		if err == nil {
-			// Track ONLY the latest DONE node per worktree: on shared worktrees, earlier DONE nodes
-			// are legitimately advanced by their successor's verified work.
-			latestByWT := make(map[string]store.HarnessProductionDAGNode)
-			wtPathByKey := make(map[string]string)
-			for _, n := range snap.Nodes {
-				if isQuickIntegrationNode(n) || n.Status != store.HarnessDAGNodeDone || n.SessionID == "" {
-					continue
-				}
-				wt := quickNodeWorktreePath(ctx, m.Store, n, "")
-				expectedRev := strings.TrimSpace(n.HandoffRevision)
-				if wt == "" || expectedRev == "" {
-					continue
-				}
-				wtKey := worktreeQueueKey(wt)
-				prev, exists := latestByWT[wtKey]
-				if !exists || n.SeqOrder > prev.SeqOrder || (n.SeqOrder == prev.SeqOrder && n.UpdatedAt.After(prev.UpdatedAt)) {
-					latestByWT[wtKey] = n
-					wtPathByKey[wtKey] = wt
-				}
-			}
-			for wtKey, n := range latestByWT {
-				wt := wtPathByKey[wtKey]
-				expectedRev := strings.TrimSpace(n.HandoffRevision)
-				curRev, _, rErr := ComputeWorktreeRevisionWithOptions(ctx, wt, ignoreGlobs)
-				if rErr != nil || curRev != expectedRev {
-					reason := "worktree modified out-of-turn after QA_PASS before integration merge"
-					_, _ = m.Store.MarkStale(ctx, n.SessionID, curRev, reason)
-					_, _ = m.Store.UpdateHarnessProductionDAGNodeState(ctx, store.UpdateHarnessProductionDAGNodeStateInput{
-						NodeID: n.ID, Status: store.HarnessDAGNodeBlocked, BlockReason: &reason,
-					})
-					return errors.New(reason)
-				}
-			}
-		}
-		return m.MergeBranchesFn(ctx, projectID, readyWorktrees, req)
-	}
 }
 
 func (m *UnifiedFullAutoCompat) findLatestQuickBatchID(ctx context.Context, projectID domain.ProjectID) string {

@@ -3,6 +3,7 @@ import { useWorkspaceQuery } from "./useWorkspaceQuery";
 import {
 	effectiveReviewStage,
 	isHarnessUnifiedRunActive,
+	placeOfPolicy,
 	summarizeHardwareMutexLeases,
 	useHarnessGrants,
 	useHarnessProjectPolicy,
@@ -10,6 +11,7 @@ import {
 	useHarnessReviews,
 	useHarnessRoleConfigs,
 	useHarnessUnifiedRunMutations,
+	useHarnessWorkplace,
 	useProjectHarnessPacks,
 	useProjectHarnessUnifiedRuns,
 	type HarnessUnifiedRun,
@@ -51,7 +53,6 @@ export function useHarnessUnifiedRunController({
 	const [maxTokenBudgetInput, setMaxTokenBudgetInput] = useState("0");
 	const [quarantineOnStuck, setQuarantineOnStuck] = useState(true);
 	const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
-	const [integrationSessionId, setIntegrationSessionId] = useState("");
 	const [nowMs, setNowMs] = useState(() => Date.now());
 
 	const packsQuery = useProjectHarnessPacks(effectiveProjectId, active);
@@ -62,14 +63,20 @@ export function useHarnessUnifiedRunController({
 	const grantsQuery = useHarnessGrants(active);
 	const leasesQuery = useHarnessResourceLeases(effectiveProjectId, active);
 	const policyQuery = useHarnessProjectPolicy(effectiveProjectId, active);
+	const workplaceQuery = useHarnessWorkplace(effectiveProjectId, active);
 	const refetchPolicy = policyQuery.refetch;
+	const refetchWorkplace = workplaceQuery.refetch;
 	const refetchProjectPolicy = useCallback(() => {
 		void refetchPolicy();
-	}, [refetchPolicy]);
+		void refetchWorkplace();
+	}, [refetchPolicy, refetchWorkplace]);
+	// While the first answer is on its way nothing is shown, so that the screen never names a wrong folder or branch.
+	const place =
+		workplaceQuery.data ??
+		(policyQuery.data && !workplaceQuery.isPending ? placeOfPolicy(policyQuery.data) : undefined);
 
 	useEffect(() => {
 		setSelectedSessionIds([]);
-		setIntegrationSessionId("");
 		setSelectedTraceBatchId("");
 		setPackId("");
 		setBatchIdInput("");
@@ -127,14 +134,10 @@ export function useHarnessUnifiedRunController({
 		[grantApprovedWorkers, harnessReviews],
 	);
 
-	const selectedIntegrationId = eligibleSessions.some((session) => session.id === integrationSessionId)
-		? integrationSessionId
-		: "";
-
 	const effectiveSelectedSessionIds = useMemo(() => {
 		const eligibleIds = new Set(eligibleSessions.map((session) => session.id));
-		return selectedSessionIds.filter((id) => eligibleIds.has(id) && id !== selectedIntegrationId);
-	}, [eligibleSessions, selectedSessionIds, selectedIntegrationId]);
+		return selectedSessionIds.filter((sessionId) => eligibleIds.has(sessionId));
+	}, [eligibleSessions, selectedSessionIds]);
 
 	const toggleSession = useCallback((sessionId: string, checked: boolean) => {
 		setSelectedSessionIds((prev) =>
@@ -184,7 +187,6 @@ export function useHarnessUnifiedRunController({
 			};
 			if (preset === "quick") {
 				if (effectiveSelectedSessionIds.length > 0) payload.sessionIds = effectiveSelectedSessionIds;
-				if (selectedIntegrationId) payload.integrationSessionId = selectedIntegrationId;
 			} else {
 				if (brief?.trim()) payload.brief = brief.trim();
 				if (batchIdInput.trim()) payload.batchId = batchIdInput.trim();
@@ -200,7 +202,6 @@ export function useHarnessUnifiedRunController({
 			}
 			const created = await start.mutateAsync(payload);
 			setSelectedSessionIds([]);
-			setIntegrationSessionId("");
 			setSelectedTraceBatchId(created.batchId);
 			return created;
 		},
@@ -213,7 +214,6 @@ export function useHarnessUnifiedRunController({
 			packId,
 			quarantineOnStuck,
 			rootSessionId,
-			selectedIntegrationId,
 			start,
 		],
 	);
@@ -224,6 +224,8 @@ export function useHarnessUnifiedRunController({
 		projectPolicy: policyQuery.data,
 		refetchProjectPolicy,
 		isPolicyFetching: policyQuery.isFetching,
+		workplace: workplaceQuery.data,
+		place,
 		runs,
 		activeRun,
 		latestRun,
@@ -235,8 +237,6 @@ export function useHarnessUnifiedRunController({
 		selectedSessionIds: effectiveSelectedSessionIds,
 		toggleSession,
 		clearSelectedSessions,
-		selectedIntegrationId,
-		setIntegrationSessionId,
 		heldLeases,
 		roleRows,
 		activePackId,

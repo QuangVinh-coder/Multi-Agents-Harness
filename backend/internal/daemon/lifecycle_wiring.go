@@ -18,6 +18,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/gitworktree"
 	workspacerouter "github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/router"
 	scratchworkspace "github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/scratch"
+	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/artifactversions"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/deliverytelemetry"
@@ -403,6 +404,7 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 		ReconcileWorkers:    startupReconcileWorkers,
 		CodexOperationGate:  codexOperationGate,
 		TerminateOnPRMerge:  cfg.TerminateOnPRMerge,
+		RequireWriteCheck:   agentlaunch.HasProgramNamedAO(),
 	})
 	mgr.SetAgentReadiness(agentReadiness)
 	scmProvider := newMultiSCMProvider(log)
@@ -770,7 +772,9 @@ func (r projectRepoResolver) RepoPath(projectID domain.ProjectID) (string, error
 // depends on the other's; this is the one place that knows both, which keeps the
 // translation in the wiring rather than in either domain.
 type chatLauncher struct {
-	svc                         *chatsvc.Service
+	svc *chatsvc.Service
+	// turns answers how far a turn of a chat is; nil for a launcher that only serves reviewers.
+	turns                       *sqlite.Store
 	persistentHostReconcileDone <-chan struct{}
 	reviewMCPServers            func(ctx context.Context, cfg reviewcore.ReviewerChatStart) []ports.ChatMCPServerConfig
 }

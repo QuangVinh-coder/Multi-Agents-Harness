@@ -324,12 +324,16 @@ func (r *StudioDAGBatchRunner) runTaskOutsideARun(ctx context.Context, in Review
 	if err := r.refuseActiveFolder(ctx, node.ProjectID, folder); err != nil {
 		return err
 	}
+	branchRefusal := r.refuseFolderBranch(ctx, node.ProjectID, folder)
+	if branchRefusal != nil {
+		return branchRefusal
+	}
 	policy, _, err := r.policyForRun(ctx, node.ProjectID, req)
 	if err != nil {
 		return err
 	}
 	dagReq := req.toStudioDAGRequest(nil)
-	dagReq.reviewStart = &in.Review
+	dagReq.reviewStart, dagReq.joinOwnTurn = &in.Review, workersTurnIsOpen
 	dagReq.QuarantineOnStuck, dagReq.DisableQuarantine = true, false
 	if workersTurnIsOpen {
 		// WARNING: the worker's own turn is open. A repair turn would wait for that turn to end, and an undo would take files

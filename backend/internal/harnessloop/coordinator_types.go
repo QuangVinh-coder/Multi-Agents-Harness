@@ -97,7 +97,6 @@ type InitialExecRequest struct {
 	ExecutorProvider      string
 	ExecutorModel         string
 	ExecutorEffort        string
-	MergeConflictFiles    []string
 	ShouldStop            func() bool
 	// UndoneAttempt is set when the Harness has taken an earlier attempt at this task back. The message to the worker says
 	// so before anything else, or the worker believes its work is still in the folder and does nothing.
@@ -259,7 +258,6 @@ type TriggerReviewInput struct {
 	ExcludedProvidersOrModels    []store.HarnessRoleEndpoint
 	ShouldStopFn                 func() bool
 	InitialExecFn                func(ctx context.Context, req InitialExecRequest) error
-	PrepareIntegrationFn         func(ctx context.Context, req InitialExecRequest) error
 	AutoFixFn                    func(ctx context.Context, req FixRequest) error
 	AutoFixFreshSessionFn        func(ctx context.Context, req FreshSessionFixRequest) error
 	AutoQAFn                     func(ctx context.Context, req QARequest) (QAResult, error)

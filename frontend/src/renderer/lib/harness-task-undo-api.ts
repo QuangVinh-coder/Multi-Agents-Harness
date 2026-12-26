@@ -13,13 +13,11 @@ export type HarnessTaskRef = Pick<HarnessTaskUndo, "projectId" | "batchId" | "no
 
 /** The daemon said no to a Restore. `files` are the names it gave as the reason. */
 export class HarnessTaskRefusal extends HarnessHttpError {
-	readonly code: string;
 	readonly files: string[];
 
 	constructor(message: string, status: number, code: string, files: string[]) {
-		super(message, status);
+		super(message, status, code);
 		this.name = "HarnessTaskRefusal";
-		this.code = code;
 		this.files = files;
 	}
 }

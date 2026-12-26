@@ -34,9 +34,12 @@ type agyMatcherGroup struct {
 }
 
 type agyNamedHook struct {
-	PreInvocation []agyHookEntry    `json:"PreInvocation"`
-	PostToolUse   []agyMatcherGroup `json:"PostToolUse"`
-	Stop          []agyHookEntry    `json:"Stop"`
+	PreInvocation []agyHookEntry `json:"PreInvocation"`
+	// PreToolUse asks the app before each tool, so that a worker cannot write
+	// outside its folder. Antigravity itself does not ask in the terminal.
+	PreToolUse  []agyMatcherGroup `json:"PreToolUse"`
+	PostToolUse []agyMatcherGroup `json:"PostToolUse"`
+	Stop        []agyHookEntry    `json:"Stop"`
 }
 
 // GetAgentHooks installs AO's named hook in the current AGY workspace hook
@@ -135,6 +138,10 @@ func managedAgyHook() agyNamedHook {
 	}
 	return agyNamedHook{
 		PreInvocation: []agyHookEntry{entry("pre-invocation")},
+		PreToolUse: []agyMatcherGroup{{
+			Matcher: &matcher,
+			Hooks:   []agyHookEntry{entry("pre-tool-use")},
+		}},
 		PostToolUse: []agyMatcherGroup{{
 			Matcher: &matcher,
 			Hooks:   []agyHookEntry{entry("post-tool-use")},

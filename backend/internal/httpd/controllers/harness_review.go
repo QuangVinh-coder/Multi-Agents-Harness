@@ -420,6 +420,9 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 // writeHarnessReviewError answers a refused or failed review request. The code tells the app, the "ao" command, and the AI
 // tools what stands in the way; the message says it in words, and locked or changed files are named.
 func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeWorkplaceRefusal(w, r, err) {
+		return
+	}
 	switch {
 	case stderrors.Is(err, harnessloop.ErrWorkerTurnFirst):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_WORKER_TURN_FIRST", err.Error(), nil)

@@ -235,6 +235,10 @@ func sendSessionPromptWithResume(ctx context.Context, sessionSvc controllers.Ses
 	if err := ensureExecutorSessionConfig(ctx, sessionSvc, sid, target, log); err != nil {
 		return err
 	}
+	checkError := renewWriteCheck(ctx, sessionSvc, sid)
+	if checkError != nil {
+		return checkError
+	}
 	err := sessionSvc.Send(ctx, sid, prompt, nil)
 	if err == nil {
 		return nil

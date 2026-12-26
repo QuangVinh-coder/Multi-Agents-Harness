@@ -48,6 +48,10 @@ func (t *TaskSnapshots) CleanUp() error {
 	if err := t.dropHalfSnapshots(); err != nil {
 		return err
 	}
+	dropError := t.dropOldTurns()
+	if dropError != nil {
+		return dropError
+	}
 	return filepath.WalkDir(filepath.Join(t.Dir, "objects"), func(path string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) || (err == nil && d.IsDir()) {
 			return nil

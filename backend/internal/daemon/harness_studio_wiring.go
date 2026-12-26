@@ -140,6 +140,10 @@ func resolveProjectStudioPolicy(ctx context.Context, store *sqlite.Store, projec
 	if err != nil {
 		return sqlitestore.DefaultHarnessProjectPolicy(projectID)
 	}
+	project, found, readError := store.GetProject(ctx, string(projectID))
+	if readError == nil && found && project.Kind.WithDefault() == domain.ProjectKindSingleRepo {
+		pol.WorkspaceMode = harnessloop.LeaseModeIn(ctx, project, project.Path, pol)
+	}
 	return pol
 }
 

@@ -97,7 +97,7 @@ func TestSpawnOrchestrator_InPlaceBranchLeasePolicyAndReplacementVerification(t 
 		t.Fatalf("upsert project: %v", err)
 	}
 
-	// 1. Default WORKTREE policy keeps InPlaceWorkspace=false.
+	// 1. The stored setting still says WORKTREE by default, and the Orchestrator works in the project folder all the same.
 	var captured ports.SpawnConfig
 	cmd := &fakeCommander{}
 	cmd.spawnFunc = func(cfg ports.SpawnConfig) domain.SessionRecord {
@@ -128,10 +128,10 @@ func TestSpawnOrchestrator_InPlaceBranchLeasePolicyAndReplacementVerification(t 
 	}
 	svc := NewWithDeps(Deps{Manager: cmd, Store: st, DataDir: t.TempDir()})
 	if _, err := svc.SpawnOrchestrator(ctx, pid, false, domain.SessionModeChat, ""); err != nil {
-		t.Fatalf("default WORKTREE SpawnOrchestrator: %v", err)
+		t.Fatalf("SpawnOrchestrator without a stored setting: %v", err)
 	}
-	if captured.InPlaceWorkspace {
-		t.Fatalf("expected default WORKTREE policy to leave InPlaceWorkspace=false")
+	if !captured.InPlaceWorkspace {
+		t.Fatalf("the Orchestrator got a copy of the project")
 	}
 
 	// 2. Enable IN_PLACE_BRANCH_LEASE policy: SpawnOrchestrator(clean=true) enables InPlaceWorkspace=true,
@@ -187,7 +187,7 @@ func TestSpawnOrchestrator_InPlaceBranchLeasePolicyAndReplacementVerification(t 
 		})
 	}
 
-	// 4. Manual KindWorker Spawn must NOT be auto-forced into InPlaceWorkspace under IN_PLACE_BRANCH_LEASE.
+	// 4. A worker works in the project folder too; one that names its own branch gets a copy for it.
 	captured = ports.SpawnConfig{}
 	if _, _, _, err := svc.Spawn(ctx, ports.SpawnConfig{
 		ProjectID: pid,
@@ -197,7 +197,20 @@ func TestSpawnOrchestrator_InPlaceBranchLeasePolicyAndReplacementVerification(t 
 	}); err != nil {
 		t.Fatalf("manual worker Spawn: %v", err)
 	}
+	if !captured.InPlaceWorkspace {
+		t.Fatalf("the worker got a copy of the project")
+	}
+	captured = ports.SpawnConfig{}
+	if _, _, _, err := svc.Spawn(ctx, ports.SpawnConfig{
+		ProjectID: pid,
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessCodex,
+		Prompt:    "Manual worker task",
+		Branch:    "feature/own-branch",
+	}); err != nil {
+		t.Fatalf("worker Spawn with its own branch: %v", err)
+	}
 	if captured.InPlaceWorkspace {
-		t.Fatalf("manual KindWorker spawn must keep InPlaceWorkspace=false")
+		t.Fatalf("a worker with its own branch must not work in the project folder")
 	}
 }

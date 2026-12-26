@@ -35,10 +35,6 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 	task *folderTask,
 	report StudioNodeExecutionReport,
 ) (StudioNodeExecutionReport, error) {
-	prepareIntegration, intErr := quickIntegration(ctx, o.Store, req, specCtx.Node, task)
-	if intErr != nil {
-		return o.markNodeBlocked(ctx, specCtx.Node.ID, report, intErr.Error()), nil
-	}
 	packID := req.PackID
 	if packID == "" && activePack != nil {
 		packID = activePack.ID
@@ -64,8 +60,7 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 		ExcludedProvidersOrModels: req.ExcludedProvidersOrModels, ShouldStopFn: req.ShouldStopFn,
 		InitialExecFn: req.InitialExecFn, AutoFixFn: req.AutoFixFn, AutoFixFreshSessionFn: req.AutoFixFreshSessionFn,
 		AutoQAFn: req.AutoQAFn, AutoCTOFn: req.AutoCTOFn, CheckInteractiveFn: req.CheckInteractiveFn,
-		PrepareIntegrationFn: prepareIntegration,
-		UndoneAttempt:        o.undoneAttemptOf(ctx, task),
+		UndoneAttempt: o.undoneAttemptOf(ctx, task),
 	}
 	if asked := req.reviewStart; asked != nil {
 		trigger.ExecutorProvider, trigger.ExecutorModel = asked.ExecutorProvider, asked.ExecutorModel

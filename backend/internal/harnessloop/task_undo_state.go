@@ -93,7 +93,7 @@ func restoredVersion(recs []*taskRecord, latest *taskRecord) *taskRecord {
 }
 
 // atWork reports whether somebody holds the folder right now: a task, an undo or a Restore.
-func (t *TaskSnapshots) atWork(folder string) bool { return len(t.folderLock(folder)) > 0 }
+func (snapshots *TaskSnapshots) atWork(folder string) bool { return snapshots.writerIn(folder) != nil }
 
 // undoStateOf says how the latest start of a task stands; "" means that there is nothing to say about an undo. The second
 // result is the record that holds the lists: the undone attempt or the Restore. Recs are the records of the same folder.

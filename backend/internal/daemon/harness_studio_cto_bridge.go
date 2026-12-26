@@ -21,6 +21,7 @@ import (
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
 // =========================================================================
@@ -208,6 +209,16 @@ func buildHarnessAutoFixFreshSessionFn(
 			if live, lErr := sessionSvc.Get(ctx, req.SessionID); lErr == nil && strings.TrimSpace(string(live.Harness)) != "" {
 				curHarness = strings.TrimSpace(string(live.Harness))
 			}
+		}
+
+		var workplaceText strings.Builder
+		writeWorkerWorkplace(ctx, &workplaceText, store, req.SessionID, worktreePath, workplace.ReturningWorker)
+		prompt = workplaceText.String() + prompt
+		// This is for the vendor that the worker has now. When that agent is still running, a message below can reach it without
+		// a new start. The next vendor is checked when its process starts.
+		checkError := renewWriteCheck(ctx, sessionSvc, req.SessionID)
+		if checkError != nil {
+			return checkError
 		}
 
 		runNonce := cmp.Or(strings.TrimSpace(req.RunID), uuid.NewString())

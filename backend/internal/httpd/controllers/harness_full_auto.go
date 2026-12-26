@@ -47,7 +47,7 @@ type StartFullAutoRequest struct {
 	Mode                 string             `json:"mode"`
 	DurationHours        float64            `json:"durationHours,omitempty"`
 	SessionIDs           []domain.SessionID `json:"sessionIds,omitempty" description:"Limit this batch to these approved source sessions. Omit to use all eligible sessions in the project."`
-	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty"`
+	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty" description:"Not used any more. A start that names one is refused, because all tasks work in the project folder and there is nothing to merge."`
 }
 
 // FullAutoRunDTO represents the project-level Full Auto batch state.
@@ -189,7 +189,13 @@ func (c *HarnessFullAutoController) stopFullAuto(w http.ResponseWriter, r *http.
 	envelope.WriteJSON(w, http.StatusOK, toFullAutoSnapshotDTO(snap))
 }
 
+// writeFullAutoError answers a Full Auto request that was refused or has failed. Each reason that the caller can do something
+// about has its own code. A start that is refused because of the place where its tasks would work gets the same code as every
+// other kind of run.
 func writeFullAutoError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeWorkplaceRefusal(w, r, err) {
+		return
+	}
 	switch {
 	case stderrors.Is(err, store.ErrFullAutoBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_FULL_AUTO_BUSY", err.Error(), nil)

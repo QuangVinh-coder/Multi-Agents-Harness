@@ -260,6 +260,7 @@ func addTrackedBuildFiles(root string, spec folderSpec, entries []folderEntry, t
 // markNameOnly decides which files are known by name only: secrets, and what Git ignores outside of the task's scope.
 func markNameOnly(ctx context.Context, root string, spec folderSpec, entries []folderEntry, tracked map[string]string) {
 	ignored := findIgnored(ctx, root, entries, tracked)
+	seeHiddenAppFiles(ctx, root, ignored)
 	for i := range entries {
 		e := &entries[i]
 		if e.Kind != entryFile || e.Why != "" {

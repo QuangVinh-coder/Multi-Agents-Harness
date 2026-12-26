@@ -16,7 +16,10 @@ import {
 	type HarnessApprovalStatus, type HarnessFullAutoItem, type HarnessFullAutoRun,
 	type HarnessFullAutoSnapshot, type HarnessGrant, type HarnessReviewSnapshot, type HarnessReviewState,
 } from "./harness-types";
-import { HARNESS_PACKS_QUERY_ROOT, HARNESS_TASK_UNDOS_QUERY_ROOT, type HarnessBatchTrace, type HarnessUnifiedRun } from "./harness-unified-types";
+import {
+	HARNESS_PACKS_QUERY_ROOT, HARNESS_TASK_UNDOS_QUERY_ROOT, HARNESS_WORKPLACE_QUERY_ROOT,
+	type HarnessBatchTrace, type HarnessUnifiedRun,
+} from "./harness-unified-types";
 import {
 	HARNESS_CONTRACTS_QUERY_ROOT, HARNESS_DAG_QUERY_ROOT, HARNESS_EVIDENCE_QUERY_ROOT,
 	HARNESS_LEASES_QUERY_ROOT, HARNESS_MEMORIES_QUERY_ROOT,
@@ -42,6 +45,7 @@ const SIMPLE_INVALIDATION_QUERY_KEYS = {
 	batchTrace: HARNESS_BATCH_TRACE_QUERY_ROOT,
 	taskUndos: HARNESS_TASK_UNDOS_QUERY_ROOT,
 	packs: HARNESS_PACKS_QUERY_ROOT,
+	workplace: HARNESS_WORKPLACE_QUERY_ROOT,
 } as const;
 
 type SimpleInvalidationKey = keyof typeof SIMPLE_INVALIDATION_QUERY_KEYS;
@@ -406,6 +410,8 @@ function handleHarnessEvent(event: Event, isNamedEvent: boolean) {
 		evidence: isEvidence, leases: isLease || isDag || isUnifiedRun,
 		memories: effectiveType.includes("memory"), unifiedRuns: isUnifiedRun || isDag, batchTrace: isTrace,
 		taskUndos: isTrace || isDag || isUnifiedRun || isReview,
+		// Not for every line of the trace: each reading makes Git look through the whole project folder.
+		workplace: isUnifiedRun || isLease || isPolicy,
 	});
 }
 

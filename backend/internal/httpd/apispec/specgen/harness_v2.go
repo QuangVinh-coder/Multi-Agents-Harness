@@ -113,6 +113,13 @@ func harnessV2Operations() []operation {
 				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusNotImplemented)...),
 		},
 		{
+			method: http.MethodGet, path: "/api/v1/projects/{projectId}/harness-workplace", id: "getProjectHarnessWorkplace", tag: "harness",
+			summary:    "Read from Git where the tasks of a project work now: folder, checked-out branch, uncommitted files, the sentence the AI gets, and who writes there (this computer only; an AI reads its own project)",
+			pathParams: []any{controllers.ProjectPathParam{}},
+			resps: append([]respUnit{{http.StatusOK, controllers.HarnessWorkplaceResponse{}}},
+				errs(http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusNotImplemented)...),
+		},
+		{
 			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/harness-review/report-blocked", id: "reportSessionHarnessBlocked", tag: "harness",
 			summary:    "Submit a Hinge 4 structured escape-hatch blocker report with on-disk evidence (zero fail-counter penalty)",
 			pathParams: sid,

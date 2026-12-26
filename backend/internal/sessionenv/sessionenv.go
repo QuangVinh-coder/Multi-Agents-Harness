@@ -21,6 +21,7 @@ var SessionVars = []string{
 	"AO_PROJECT_ID",
 	EnvBotID,
 	"AO_ISSUE_ID",
+	"AO_WRITE_FOLDERS",
 	"AO_RUNTIME_LAUNCH_ID",
 	"AO_SUPERVISED_PROCESS",
 	"AO_DATA_DIR",

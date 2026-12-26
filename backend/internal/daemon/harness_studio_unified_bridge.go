@@ -24,6 +24,7 @@ var (
 	_ controllers.HarnessUnifiedRunService = (*harnessStudioDAGService)(nil)
 	_ controllers.HarnessTaskUndoService   = (*harnessStudioDAGService)(nil)
 	_ controllers.HarnessTaskUndoReader    = (*harnessStudioDAGService)(nil)
+	_ controllers.HarnessWorkplaceReader   = (*harnessStudioDAGService)(nil)
 )
 
 // StartUnifiedRun validates, wires daemon callbacks, and launches a V2 Unified DAG Engine run.
@@ -425,12 +426,6 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		return harnessloop.UnifiedRunRequest{}, harnessloop.ErrStudioDAGBatchBusy
 	}
 
-	if preset != sqlitestore.HarnessUnifiedPresetQuick || strings.EqualFold(policy.WorkspaceMode, sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) {
-		if err := verifyStudioDAGProtectedBranches(ctx, s.store, policy, workspaceRoot, rootSID, existingSnap.Nodes); err != nil {
-			return harnessloop.UnifiedRunRequest{}, err
-		}
-	}
-
 	var rolesPtr *sqlitestore.HarnessFourPolarRoles
 	if preset != sqlitestore.HarnessUnifiedPresetQuick {
 		roles, rErr := resolveStudioFourPolarRoles(ctx, s.store, s.coord.ReadOnlyChecker, s.agentCatalog, pid, rootSID)
@@ -503,7 +498,7 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 			return s.coord.CheckInteractiveFn(cCtx, rootSID)
 		}
 	}
-	inPlaceMode := strings.EqualFold(strings.TrimSpace(policy.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease)
+	tasksHaveCopies := proj.Kind.WithDefault() == domain.ProjectKindWorkspace
 
 	return harnessloop.UnifiedRunRequest{
 		ProjectID:                    pid,
@@ -531,10 +526,8 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		QualityContract:              lockedContractPtr,
 		SpecQAFn:                     s.defaults.specQAFn,
 		ResolveNodeWorkspaceFn: func(rCtx context.Context, node sqlitestore.HarnessProductionDAGNode) (string, error) {
-			if inPlaceMode && workspaceRoot != "" {
-				return workspaceRoot, nil
-			}
-			if node.SessionID != "" {
+			// All tasks of a run share the project folder. Only a project made of several repositories has a copy per task.
+			if tasksHaveCopies && node.SessionID != "" {
 				if sess, ok, sErr := s.store.GetSession(rCtx, node.SessionID); sErr == nil && ok && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
 					return strings.TrimSpace(sess.Metadata.WorkspacePath), nil
 				}
@@ -553,10 +546,6 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		RunRedTeamHackerFn:    redTeamHackerFn,
 		RedTeamRepairFn:       s.buildRedTeamRepairFn(pid, batchID, workspaceRoot),
 		PersistRedTeamPoCDir:  persistPoCDir,
-		ReleaseMergeFn:        buildStudioReleaseMergeFn(s.store, s.dataDir, policy, workspaceRoot, s.log),
-		MergeBranchesFn: func(mCtx context.Context, projID domain.ProjectID, readyWorktrees []string, execReq harnessloop.InitialExecRequest) error {
-			return buildHarnessMergeBranchesFn(s.store, s.log, harnessMergeResolution{request: execReq, runExecutor: s.coord.DefaultInitialExecFn})(mCtx, projID, readyWorktrees)
-		},
-		CheckInteractiveFn: checkInteractive,
+		CheckInteractiveFn:    checkInteractive,
 	}, nil
 }
