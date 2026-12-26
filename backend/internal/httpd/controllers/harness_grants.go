@@ -4,13 +4,16 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -48,18 +51,6 @@ func (c *HarnessGrantsController) Register(r chi.Router) {
 	r.Post("/sessions/{sessionId}/harness-grant/mark-running", c.markRunning)
 }
 
-type harnessGrantUpsertRequest struct {
-	Scope     string `json:"scope"`
-	Role      string `json:"role"`
-	Model     string `json:"model"`
-	OwnerOLID string `json:"ownerOlId"`
-	Phase     string `json:"phase"`
-}
-
-type harnessGrantDecisionRequest struct {
-	Note string `json:"note"`
-}
-
 func (c *HarnessGrantsController) list(w http.ResponseWriter, r *http.Request) {
 	if c.Svc == nil {
 		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/harness/grants")
@@ -73,7 +64,7 @@ func (c *HarnessGrantsController) list(w http.ResponseWriter, r *http.Request) {
 	if grants == nil {
 		grants = []store.HarnessGrant{}
 	}
-	envelope.WriteJSON(w, http.StatusOK, map[string]any{"grants": grants})
+	envelope.WriteJSON(w, http.StatusOK, ListHarnessGrantsResponse{Grants: grants})
 }
 
 func (c *HarnessGrantsController) get(w http.ResponseWriter, r *http.Request) {
@@ -89,6 +80,21 @@ func (c *HarnessGrantsController) get(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusOK, g)
 }
 
+type harnessGrantUpsertWire struct {
+	Scope                           string  `json:"scope"`
+	Role                            string  `json:"role"`
+	Model                           string  `json:"model"`
+	OwnerOLID                       string  `json:"ownerOlId"`
+	Phase                           string  `json:"phase"`
+	GuildID                         *string `json:"guildId"`
+	ClearGuildID                    bool    `json:"clearGuildId"`
+	DAGNodeID                       string  `json:"dagNodeId"`
+	QualityContractID               string  `json:"qualityContractId"`
+	WorkspaceMode                   string  `json:"workspaceMode"`
+	AutonomyLeaseID                 string  `json:"autonomyLeaseId"`
+	AllowProtectedVerificationWrite *bool   `json:"allowProtectedVerificationWrite"`
+}
+
 func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request) {
 	if c.Svc == nil {
 		apispec.NotImplemented(w, r, http.MethodPut, "/api/v1/sessions/{sessionId}/harness-grant")
@@ -98,18 +104,46 @@ func (c *HarnessGrantsController) upsert(w http.ResponseWriter, r *http.Request)
 		writeFromAgent(w, r)
 		return
 	}
-	var in harnessGrantUpsertRequest
+	var in harnessGrantUpsertWire
 	if err := decodeJSON(r, &in); err != nil {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
 	}
+	allowProtectedWrite := false
+	if in.AllowProtectedVerificationWrite != nil {
+		// Locked Owner Security Decision #6: unlocking protected verification writes on a session
+		// grant is strictly Owner loopback-only (403 on LAN or any agent/token caller).
+		if *in.AllowProtectedVerificationWrite {
+			if requestscope.IsLAN(r.Context()) || access.CallerFrom(r.Context()).Kind != access.CallerUser {
+				envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_PROTECTED_WRITE_OWNER_LOOPBACK_ONLY",
+					"allowProtectedVerificationWrite can only be enabled by the Owner over loopback", nil)
+				return
+			}
+			allowProtectedWrite = true
+		}
+	}
+	guildID := ""
+	clearGuildID := in.ClearGuildID
+	if in.GuildID != nil {
+		guildID = strings.TrimSpace(*in.GuildID)
+		if guildID == "" {
+			clearGuildID = true
+		}
+	}
 	g, err := c.Svc.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
-		SessionID: sessionID(r),
-		Scope:     in.Scope,
-		Role:      in.Role,
-		Model:     in.Model,
-		OwnerOLID: in.OwnerOLID,
-		Phase:     in.Phase,
+		SessionID:                       sessionID(r),
+		Scope:                           in.Scope,
+		Role:                            in.Role,
+		Model:                           in.Model,
+		OwnerOLID:                       in.OwnerOLID,
+		Phase:                           in.Phase,
+		GuildID:                         guildID,
+		ClearGuildID:                    clearGuildID,
+		DAGNodeID:                       in.DAGNodeID,
+		QualityContractID:               in.QualityContractID,
+		WorkspaceMode:                   in.WorkspaceMode,
+		AutonomyLeaseID:                 in.AutonomyLeaseID,
+		AllowProtectedVerificationWrite: allowProtectedWrite,
 	})
 	if err != nil {
 		writeHarnessGrantError(w, r, err)
@@ -127,7 +161,7 @@ func (c *HarnessGrantsController) approve(w http.ResponseWriter, r *http.Request
 		writeFromAgent(w, r)
 		return
 	}
-	var in harnessGrantDecisionRequest
+	var in HarnessGrantDecisionRequest
 	if r.ContentLength > 0 {
 		if err := decodeJSON(r, &in); err != nil {
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
@@ -154,7 +188,7 @@ func (c *HarnessGrantsController) reject(w http.ResponseWriter, r *http.Request)
 		writeFromAgent(w, r)
 		return
 	}
-	var in harnessGrantDecisionRequest
+	var in HarnessGrantDecisionRequest
 	if r.ContentLength > 0 {
 		if err := decodeJSON(r, &in); err != nil {
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
@@ -188,6 +222,8 @@ func writeHarnessGrantError(w http.ResponseWriter, r *http.Request, err error) {
 		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "HARNESS_GRANT_NOT_FOUND", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessGrantIncomplete):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_GRANT_INCOMPLETE", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessGrantScopeUnbounded):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_GRANT_SCOPE_UNBOUNDED", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessGrantInvalidTransition):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_GRANT_INVALID_TRANSITION", err.Error(), nil)
 	default:

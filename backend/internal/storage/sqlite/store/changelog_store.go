@@ -14,8 +14,15 @@ import (
 )
 
 const (
-	ChangeLogEventHarnessGrantUpdated  = "harness_grant_updated"
-	ChangeLogEventHarnessReviewUpdated = "harness_review_updated"
+	ChangeLogEventHarnessGrantUpdated      = "harness_grant_updated"
+	ChangeLogEventHarnessReviewUpdated     = "harness_review_updated"
+	ChangeLogEventHarnessDAGUpdated        = "harness_dag_updated"
+	ChangeLogEventHarnessContractUpdated   = "harness_contract_updated"
+	ChangeLogEventHarnessEvidenceUpdated   = "harness_evidence_updated"
+	ChangeLogEventHarnessLeaseUpdated      = "harness_lease_updated"
+	ChangeLogEventHarnessMemoryUpdated     = "harness_memory_updated"
+	ChangeLogEventHarnessUnifiedRunUpdated = "harness_unified_run_updated"
+	ChangeLogEventHarnessTraceAppended     = "harness_trace_appended"
 )
 
 // EventsAfter implements cdc.Source over the SQLite change_log table.
@@ -106,12 +113,34 @@ func (s *Store) InsertHarnessChangeLog(ctx context.Context, sessionID, eventType
 	return seq, nil
 }
 
+// InsertProjectHarnessChangeLog inserts a project/batch/mutex-scoped harness CDC event (session_id = NULL) into change_log.
+func (s *Store) InsertProjectHarnessChangeLog(ctx context.Context, projectID, eventType string, payload any) (int64, error) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writeDB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, errors.Errorf("begin insert project harness change_log tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	seq, err := insertProjectHarnessChangeLogTx(ctx, tx, projectID, eventType, payload, now)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, errors.Errorf("commit insert project harness change_log: %w", err)
+	}
+	return seq, nil
+}
+
 func insertHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, sessionID, eventType string, payload any, createdAt time.Time) (int64, error) {
 	sid := strings.TrimSpace(sessionID)
 	if sid == "" {
 		return 0, nil
 	}
-	var projectID string
+	var projectID sql.NullString
 	if err := tx.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id = ?`, sid).Scan(&projectID); err != nil {
 		if stderrors.Is(err, sql.ErrNoRows) {
 			return 0, nil
@@ -122,13 +151,54 @@ func insertHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, sessionID, eventT
 	if err != nil {
 		return 0, errors.Errorf("marshal %s payload: %w", eventType, err)
 	}
+	var projArg any
+	if projectID.Valid && strings.TrimSpace(projectID.String) != "" {
+		projArg = strings.TrimSpace(projectID.String)
+	}
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO change_log (project_id, session_id, event_type, payload, created_at)
 		VALUES (?, ?, ?, ?, ?)
-	`, projectID, sid, eventType, string(payloadBytes), createdAt.UTC())
+	`, projArg, sid, eventType, string(payloadBytes), createdAt.UTC())
 	if err != nil {
 		return 0, errors.Errorf("insert change_log %s: %w", eventType, err)
 	}
 	seq, _ := res.LastInsertId()
 	return seq, nil
+}
+
+func insertProjectHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, projectID, eventType string, payload any, createdAt time.Time) (int64, error) {
+	pid := strings.TrimSpace(projectID)
+	if pid == "" {
+		return 0, nil
+	}
+	var projArg any
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM projects WHERE id = ?`, pid).Scan(&exists); err == nil {
+		projArg = pid
+	} else if !stderrors.Is(err, sql.ErrNoRows) {
+		return 0, errors.Errorf("check project_id %s for change_log: %w", pid, err)
+	}
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return 0, errors.Errorf("marshal %s payload: %w", eventType, err)
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO change_log (project_id, session_id, event_type, payload, created_at)
+		VALUES (?, NULL, ?, ?, ?)
+	`, projArg, eventType, string(payloadBytes), createdAt.UTC())
+	if err != nil {
+		return 0, errors.Errorf("insert change_log %s: %w", eventType, err)
+	}
+	seq, _ := res.LastInsertId()
+	return seq, nil
+}
+
+func insertSessionOrProjectHarnessChangeLogTx(ctx context.Context, tx *sql.Tx, projectID, sessionID, eventType string, payload any, createdAt time.Time) (int64, error) {
+	if sid := strings.TrimSpace(sessionID); sid != "" {
+		seq, err := insertHarnessChangeLogTx(ctx, tx, sid, eventType, payload, createdAt)
+		if err != nil || seq > 0 {
+			return seq, err
+		}
+	}
+	return insertProjectHarnessChangeLogTx(ctx, tx, projectID, eventType, payload, createdAt)
 }

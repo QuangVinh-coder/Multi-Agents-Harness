@@ -2,11 +2,9 @@ package controllers
 
 import (
 	"context"
-	"encoding/json"
 	stderrors "errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -16,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
@@ -24,6 +23,22 @@ import (
 type HarnessReviewCoordinator interface {
 	TriggerReview(ctx context.Context, in harnessloop.TriggerReviewInput) (store.HarnessReviewSnapshot, error)
 	SubmitQA(ctx context.Context, in harnessloop.SubmitQAInput) (store.HarnessReviewSnapshot, error)
+}
+
+// undoAwareReviews tells whether an undo or a Restore came after a session's last check results.
+type undoAwareReviews interface {
+	ConcernedByUndo(ctx context.Context, sessionID domain.SessionID) (bool, error)
+}
+
+// oldResultsCount reports whether earlier check results of the session may answer a new review request. After an undo or a
+// Restore they may not: they are about other files than those in the folder now.
+func (c *HarnessReviewController) oldResultsCount(ctx context.Context, sessionID domain.SessionID) bool {
+	reviews, ok := c.Coordinator.(undoAwareReviews)
+	if !ok {
+		return true
+	}
+	concerned, err := reviews.ConcernedByUndo(ctx, sessionID)
+	return err == nil && !concerned
 }
 
 // HarnessReviewController exposes M2 role config and review loop endpoints.
@@ -42,115 +57,7 @@ func (c *HarnessReviewController) Register(r chi.Router) {
 	r.Get("/sessions/{sessionId}/harness-review", c.getReview)
 	r.Post("/sessions/{sessionId}/harness-review/run", c.runReview)
 	r.Post("/sessions/{sessionId}/harness-review/qa-submit", c.submitQA)
-}
-
-type roleFallbackDTO struct {
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Effort   string `json:"effort,omitempty"`
-}
-
-type roleConfigDTO struct {
-	ScopeType string            `json:"scopeType"`
-	ScopeID   string            `json:"scopeId"`
-	Role      string            `json:"role"`
-	Provider  string            `json:"provider"`
-	Model     string            `json:"model"`
-	Effort    string            `json:"effort"`
-	Fallbacks []roleFallbackDTO `json:"fallbacks"`
-	UpdatedAt time.Time         `json:"updatedAt"`
-}
-
-type upsertRoleConfigRequest struct {
-	ScopeType string          `json:"scopeType"`
-	ScopeID   string          `json:"scopeId"`
-	Role      string          `json:"role"`
-	Provider  string          `json:"provider"`
-	Model     string          `json:"model"`
-	Effort    string          `json:"effort"`
-	Fallbacks json.RawMessage `json:"fallbacks"`
-}
-
-type runReviewRequest struct {
-	ExecutorProvider string `json:"executorProvider"`
-	ExecutorModel    string `json:"executorModel"`
-	ReviewerProvider string `json:"reviewerProvider"`
-	ReviewerModel    string `json:"reviewerModel"`
-	Scope            string `json:"scope"`
-	OwnerOLID        string `json:"ownerOlId"`
-	ReadOnly         bool   `json:"readOnly"`
-}
-
-type reviewFindingDTO struct {
-	ACID        string `json:"acId"`
-	Evidence    string `json:"evidence"`
-	Scope       string `json:"scope"`
-	Severity    string `json:"severity,omitempty"`
-	Message     string `json:"message,omitempty"`
-	ID          string `json:"id,omitempty"`
-	Tier        string `json:"tier,omitempty"`
-	File        string `json:"file,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
-}
-
-type submitQARequest struct {
-	RunID            string             `json:"runId"`
-	QARoundID        string             `json:"qaRoundId"`
-	ExpectedRevision string             `json:"expectedRevision"`
-	Status           string             `json:"status"`
-	Summary          string             `json:"summary"`
-	Findings         []reviewFindingDTO `json:"findings"`
-}
-
-type reviewStateDTO struct {
-	SessionID          domain.SessionID `json:"sessionId"`
-	ActiveRunID        string           `json:"activeRunId"`
-	ActiveQARoundID    string           `json:"activeQaRoundId,omitempty"`
-	ActivePID          int              `json:"activePid"`
-	ActivePIDStartedAt *time.Time       `json:"activePidStartedAt,omitempty"`
-	ActiveStage        string           `json:"activeStage"`
-	ReviewStatus       string           `json:"reviewStatus,omitempty"`
-	LintAttempts       int              `json:"lintAttempts"`
-	QAFailCount        int              `json:"qaFailCount"`
-	CurrentRevision    string           `json:"currentRevision"`
-	LastLintDigest     string           `json:"lastLintDigest"`
-	LintCmd            string           `json:"lintCmd"`
-	TestCmd            string           `json:"testCmd"`
-	EscalationLocked   bool             `json:"escalationLocked"`
-	StaleReason        string           `json:"staleReason,omitempty"`
-	StaleAt            *time.Time       `json:"staleAt,omitempty"`
-	NeedsYouReason     string           `json:"needsYouReason,omitempty"`
-	ViolatingFiles     []string         `json:"violatingFiles,omitempty"`
-	UpdatedAt          time.Time        `json:"updatedAt"`
-	ExecutorProvider   string           `json:"executorProvider,omitempty"`
-	ExecutorModel      string           `json:"executorModel,omitempty"`
-	ReviewerProvider   string           `json:"reviewerProvider,omitempty"`
-	ReviewerModel      string           `json:"reviewerModel,omitempty"`
-}
-
-type reviewRoundDTO struct {
-	ID               string             `json:"id"`
-	SessionID        domain.SessionID   `json:"sessionId"`
-	RunID            string             `json:"runId"`
-	Stage            string             `json:"stage"`
-	RoundNo          int                `json:"roundNo"`
-	Revision         string             `json:"revision"`
-	Status           string             `json:"status"`
-	ExecutorProvider string             `json:"executorProvider"`
-	ExecutorModel    string             `json:"executorModel"`
-	ReviewerProvider string             `json:"reviewerProvider"`
-	ReviewerModel    string             `json:"reviewerModel"`
-	Summary          string             `json:"summary"`
-	Findings         []reviewFindingDTO `json:"findings"`
-	LintOutput       string             `json:"lintOutput,omitempty"`
-	StartedAt        time.Time          `json:"startedAt"`
-	FinishedAt       *time.Time         `json:"finishedAt,omitempty"`
-}
-
-type reviewSnapshotDTO struct {
-	State  reviewStateDTO   `json:"state"`
-	Rounds []reviewRoundDTO `json:"rounds"`
+	r.Post("/sessions/{sessionId}/harness-review/report-blocked", c.reportBlocked)
 }
 
 func (c *HarnessReviewController) listRoleConfigs(w http.ResponseWriter, r *http.Request) {
@@ -165,11 +72,11 @@ func (c *HarnessReviewController) listRoleConfigs(w http.ResponseWriter, r *http
 		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "HARNESS_ROLE_CONFIGS_UNREADABLE", err.Error(), nil)
 		return
 	}
-	dtos := make([]roleConfigDTO, 0, len(cfgs))
+	dtos := make([]HarnessRoleConfigDTO, 0, len(cfgs))
 	for _, cfg := range cfgs {
 		dtos = append(dtos, toRoleConfigDTO(cfg))
 	}
-	envelope.WriteJSON(w, http.StatusOK, map[string]any{"configs": dtos})
+	envelope.WriteJSON(w, http.StatusOK, ListHarnessRoleConfigsResponse{Configs: dtos})
 }
 
 func (c *HarnessReviewController) upsertRoleConfig(w http.ResponseWriter, r *http.Request) {
@@ -218,15 +125,15 @@ func (c *HarnessReviewController) listReviews(w http.ResponseWriter, r *http.Req
 		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "HARNESS_REVIEWS_UNREADABLE", err.Error(), nil)
 		return
 	}
-	reviews := make([]reviewSnapshotDTO, 0, len(grants))
+	reviews := make([]HarnessReviewSnapshotDTO, 0, len(grants))
 	for _, g := range grants {
 		snap, snapErr := c.Store.GetHarnessReviewSnapshot(r.Context(), g.SessionID)
 		if snapErr != nil {
 			continue
 		}
-		reviews = append(reviews, toReviewSnapshotDTO(snap))
+		reviews = append(reviews, c.snapshotDTOWithEvidence(r.Context(), snap))
 	}
-	envelope.WriteJSON(w, http.StatusOK, map[string]any{"reviews": reviews})
+	envelope.WriteJSON(w, http.StatusOK, ListHarnessReviewsResponse{Reviews: reviews})
 }
 
 func (c *HarnessReviewController) getReview(w http.ResponseWriter, r *http.Request) {
@@ -239,15 +146,28 @@ func (c *HarnessReviewController) getReview(w http.ResponseWriter, r *http.Reque
 		writeHarnessReviewError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, toReviewSnapshotDTO(snap))
+	envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), snap))
 }
 
+// runReview answers "check this worker's task" from the app, the orchestrator's tool, and the "ao" command, on this computer
+// only. The review goes on when the caller hangs up, and the answer comes when it has ended.
+//
+// It needs an approved Grant. A missing one is created from the request. Under the Zero-Touch policy a start by the Owner or
+// by the project's orchestrator also approves it, and that approval belongs to this very start: when the start is refused,
+// the daemon does not try again by itself after a restart. In every other case the Owner has to approve first (409). The
+// models locked in the Grant count more than the ones in the request.
+//
+// An AI that asks again for files that are checked already gets the old result, unless an undo or a Restore came after it.
 func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Request) {
 	if c.Coordinator == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/sessions/{sessionId}/harness-review/run")
 		return
 	}
-	var in runReviewRequest
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Harness review control routes are loopback-only", nil)
+		return
+	}
+	var in RunHarnessReviewRequest
 	if r.ContentLength > 0 {
 		if err := decodeJSON(r, &in); err != nil {
 			envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
@@ -256,6 +176,21 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 	}
 	sid := sessionID(r)
 	if c.Store != nil {
+		var sessProjectID domain.ProjectID
+		if sess, found, sErr := c.Store.GetSession(r.Context(), sid); sErr == nil && found {
+			sessProjectID = sess.ProjectID
+		}
+		zeroTouchAllowed := !fromAgent(r) || isZeroTouchProjectOrchestrator(r.Context(), r, c.Store, sessProjectID)
+		var zeroTouchPolicy store.HarnessProjectPolicy
+		var hasZeroTouchPolicy bool
+		if studioSt, ok := c.Store.(harnessloop.StudioReviewStore); ok && sessProjectID != "" {
+			if pol, pErr := studioSt.GetHarnessProjectPolicy(r.Context(), sessProjectID); pErr == nil &&
+				strings.EqualFold(pol.AutonomyMode, store.HarnessAutonomyZeroTouchDevLease) && zeroTouchAllowed {
+				zeroTouchPolicy = pol
+				hasZeroTouchPolicy = true
+			}
+		}
+
 		grant, gErr := c.Store.GetHarnessGrant(r.Context(), sid)
 		if gErr != nil {
 			if stderrors.Is(gErr, store.ErrHarnessGrantNotFound) {
@@ -263,15 +198,22 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 					UpsertHarnessGrant(context.Context, store.UpsertHarnessGrantInput) (store.HarnessGrant, error)
 				}); ok {
 					execModel := ""
-					if cfgs, lErr := c.Store.ListRoleConfigs(r.Context(), "", ""); lErr == nil {
-						for _, cfg := range cfgs {
-							if cfg.Role == "EXECUTOR" && strings.TrimSpace(cfg.Model) != "" {
-								if cfg.ScopeType == "TASK" && cfg.ScopeID == string(sid) {
-									execModel = cfg.Model
-									break
-								}
-								if cfg.ScopeType == "PROJECT" || execModel == "" {
-									execModel = cfg.Model
+					if sessProjectID != "" {
+						if resolvedCfg, rErr := c.Store.ResolveRoleConfig(r.Context(), string(sessProjectID), string(sid), "EXECUTOR"); rErr == nil && strings.TrimSpace(resolvedCfg.Model) != "" {
+							execModel = strings.TrimSpace(resolvedCfg.Model)
+						}
+					}
+					if execModel == "" {
+						if cfgs, lErr := c.Store.ListRoleConfigs(r.Context(), "", ""); lErr == nil {
+							for _, cfg := range cfgs {
+								if cfg.Role == "EXECUTOR" && strings.TrimSpace(cfg.Model) != "" {
+									if cfg.ScopeType == store.HarnessRoleScopeSession && cfg.ScopeID == string(sid) {
+										execModel = cfg.Model
+										break
+									}
+									if (cfg.ScopeType == store.HarnessRoleScopeProject && cfg.ScopeID == string(sessProjectID)) || execModel == "" {
+										execModel = cfg.Model
+									}
 								}
 							}
 						}
@@ -283,21 +225,70 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 					if scope == "" && in.ReadOnly {
 						scope = "READ_ONLY"
 					}
-					if _, uErr := seeder.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
-						SessionID: sid,
-						Scope:     scope,
-						Role:      "EXECUTOR",
-						Model:     execModel,
-						OwnerOLID: strings.TrimSpace(in.OwnerOLID),
-						Phase:     "PHASE_2",
-					}); uErr == nil {
-						writeHarnessReviewError(w, r, store.ErrHarnessGrantNotApproved)
-						return
+					seededGrant, uErr := seeder.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
+						SessionID:         sid,
+						Scope:             scope,
+						Role:              "EXECUTOR",
+						Model:             execModel,
+						OwnerOLID:         strings.TrimSpace(in.OwnerOLID),
+						Phase:             "PHASE_2",
+						GuildID:           strings.TrimSpace(in.GuildID),
+						DAGNodeID:         strings.TrimSpace(in.DAGNodeID),
+						QualityContractID: strings.TrimSpace(in.QualityContractID),
+					})
+					if uErr == nil {
+						if hasZeroTouchPolicy {
+							if autoApprover, aOK := c.Store.(interface {
+								AutoApproveGrantForZeroTouchLease(ctx context.Context, sessionID domain.SessionID, dagNodeID, guildID, qualityContractID, workspaceMode, autonomyLeaseID string) (store.HarnessGrant, bool, error)
+							}); aOK {
+								approvedGrant, _, autoErr := autoApprover.AutoApproveGrantForZeroTouchLease(
+									r.Context(),
+									sid,
+									firstNonEmptyTrimmed(in.DAGNodeID, seededGrant.DAGNodeID),
+									firstNonEmptyTrimmed(in.GuildID, seededGrant.GuildID),
+									firstNonEmptyTrimmed(in.QualityContractID, seededGrant.QualityContractID),
+									zeroTouchPolicy.WorkspaceMode,
+									"OL-AUTO-ZERO-TOUCH-"+string(sessProjectID),
+								)
+								if autoErr != nil {
+									writeHarnessReviewError(w, r, autoErr)
+									return
+								}
+								grant = approvedGrant
+								gErr = nil
+							}
+						}
+						if gErr != nil {
+							writeHarnessReviewError(w, r, store.ErrHarnessGrantNotApproved)
+							return
+						}
 					}
 				}
 			}
-			writeHarnessReviewError(w, r, gErr)
-			return
+			if gErr != nil {
+				writeHarnessReviewError(w, r, gErr)
+				return
+			}
+		}
+		if grant.ApprovalStatus == store.HarnessGrantPending && hasZeroTouchPolicy {
+			if autoApprover, aOK := c.Store.(interface {
+				AutoApproveGrantForZeroTouchLease(ctx context.Context, sessionID domain.SessionID, dagNodeID, guildID, qualityContractID, workspaceMode, autonomyLeaseID string) (store.HarnessGrant, bool, error)
+			}); aOK {
+				approvedGrant, _, autoErr := autoApprover.AutoApproveGrantForZeroTouchLease(
+					r.Context(),
+					sid,
+					firstNonEmptyTrimmed(in.DAGNodeID, grant.DAGNodeID),
+					firstNonEmptyTrimmed(in.GuildID, grant.GuildID),
+					firstNonEmptyTrimmed(in.QualityContractID, grant.QualityContractID),
+					zeroTouchPolicy.WorkspaceMode,
+					"OL-AUTO-ZERO-TOUCH-"+string(sessProjectID),
+				)
+				if autoErr != nil {
+					writeHarnessReviewError(w, r, autoErr)
+					return
+				}
+				grant = approvedGrant
+			}
 		}
 		if err := grant.ValidateApprovedForRun(); err != nil {
 			writeHarnessReviewError(w, r, err)
@@ -319,7 +310,7 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 				in.ReviewerModel = qaCfg.Model
 			}
 		}
-		if fromAgent(r) {
+		if fromAgent(r) && c.oldResultsCount(r.Context(), sid) {
 			if checker, ok := c.Store.(interface {
 				HasPostApprovalRoundOnRevision(context.Context, domain.SessionID, string) (bool, error)
 			}); ok {
@@ -330,7 +321,7 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 					}
 					if strings.TrimSpace(existingSnap.State.ActiveRunID) == "" && checkRev != "" {
 						if ran, err := checker.HasPostApprovalRoundOnRevision(r.Context(), sid, checkRev); err == nil && ran {
-							envelope.WriteJSON(w, http.StatusOK, toReviewSnapshotDTO(existingSnap))
+							envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), existingSnap))
 							return
 						}
 					}
@@ -339,18 +330,21 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	snap, err := c.Coordinator.TriggerReview(context.WithoutCancel(r.Context()), harnessloop.TriggerReviewInput{
-		SessionID:        sid,
-		ExecutorProvider: in.ExecutorProvider,
-		ExecutorModel:    in.ExecutorModel,
-		ReviewerProvider: in.ReviewerProvider,
-		ReviewerModel:    in.ReviewerModel,
+		SessionID:         sid,
+		ExecutorProvider:  in.ExecutorProvider,
+		ExecutorModel:     in.ExecutorModel,
+		ReviewerProvider:  in.ReviewerProvider,
+		ReviewerModel:     in.ReviewerModel,
+		GuildID:           strings.TrimSpace(in.GuildID),
+		DAGNodeID:         strings.TrimSpace(in.DAGNodeID),
+		QualityContractID: strings.TrimSpace(in.QualityContractID),
 		CoalesceDuplicate: fromAgent(r),
 	})
 	if err != nil {
 		writeHarnessReviewError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, toReviewSnapshotDTO(snap))
+	envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), snap))
 }
 
 func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Request) {
@@ -364,19 +358,19 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	sid := sessionID(r)
-	caller := access.CallerFrom(r.Context())
-	if caller.Kind == access.CallerSession {
+	callerInfo := access.CallerFrom(r.Context())
+	if callerInfo.Kind == access.CallerSession {
 		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_FORBIDDEN", "Executor sessions cannot submit QA verdicts", nil)
 		return
 	}
-	if caller.Kind == access.CallerToken {
-		if caller.Grant == nil || caller.Grant.Harness == nil {
-			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_SCOPE_MISMATCH", "QA submission requires a scoped QA token bound to session, run, and revision", nil)
+	if callerInfo.Kind == access.CallerToken {
+		if callerInfo.Grant == nil || callerInfo.Grant.Harness == nil || callerInfo.Grant.Harness.EffectiveRole() != access.HarnessRoleQAVerifier {
+			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_SCOPE_MISMATCH", "QA submission requires a QA_VERIFIER scoped token bound to session, run, and revision", nil)
 			return
 		}
-		if caller.Grant.Harness.SessionID == "" || caller.Grant.Harness.SessionID != string(sid) ||
-			caller.Grant.Harness.RunID == "" || strings.TrimSpace(in.RunID) == "" || caller.Grant.Harness.RunID != strings.TrimSpace(in.RunID) ||
-			caller.Grant.Harness.Revision == "" || strings.TrimSpace(in.ExpectedRevision) == "" || caller.Grant.Harness.Revision != strings.TrimSpace(in.ExpectedRevision) {
+		if callerInfo.Grant.Harness.SessionID == "" || callerInfo.Grant.Harness.SessionID != string(sid) ||
+			callerInfo.Grant.Harness.RunID == "" || strings.TrimSpace(in.RunID) == "" || callerInfo.Grant.Harness.RunID != strings.TrimSpace(in.RunID) ||
+			callerInfo.Grant.Harness.Revision == "" || strings.TrimSpace(in.ExpectedRevision) == "" || callerInfo.Grant.Harness.Revision != strings.TrimSpace(in.ExpectedRevision) {
 			envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "HARNESS_QA_SCOPE_MISMATCH", "QA token scope does not match session, runId, or expectedRevision", nil)
 			return
 		}
@@ -405,30 +399,7 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 	}
 	findings := make([]store.HarnessReviewFinding, 0, len(in.Findings))
 	for _, f := range in.Findings {
-		id := strings.TrimSpace(f.ACID)
-		if id == "" {
-			id = strings.TrimSpace(f.ID)
-		}
-		file := strings.TrimSpace(f.Scope)
-		if file == "" {
-			file = strings.TrimSpace(f.File)
-		}
-		desc := strings.TrimSpace(f.Evidence)
-		if desc == "" {
-			desc = strings.TrimSpace(f.Description)
-		}
-		title := strings.TrimSpace(f.Message)
-		if title == "" {
-			title = strings.TrimSpace(f.Title)
-		}
-		findings = append(findings, store.HarnessReviewFinding{
-			ID:          id,
-			Severity:    strings.TrimSpace(f.Severity),
-			Tier:        strings.TrimSpace(f.Tier),
-			File:        file,
-			Title:       title,
-			Description: desc,
-		})
+		findings = append(findings, f.toStoreFinding())
 	}
 	snap, err := c.Coordinator.SubmitQA(r.Context(), harnessloop.SubmitQAInput{
 		SessionID:        sessionID(r),
@@ -443,11 +414,20 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 		writeHarnessReviewError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, toReviewSnapshotDTO(snap))
+	envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), snap))
 }
 
+// writeHarnessReviewError answers a refused or failed review request. The code tells the app, the "ao" command, and the AI
+// tools what stands in the way; the message says it in words, and locked or changed files are named.
 func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeWorkplaceRefusal(w, r, err) {
+		return
+	}
 	switch {
+	case stderrors.Is(err, harnessloop.ErrWorkerTurnFirst):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_WORKER_TURN_FIRST", err.Error(), nil)
+	case isTaskUndoError(err):
+		writeTaskUndoError(w, r, err)
 	case stderrors.Is(err, store.ErrHarnessRunBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
 	case stderrors.Is(err, store.ErrWorktreeBlockedOrBusy):
@@ -460,6 +440,16 @@ func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_ESCALATION_LOCKED", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessRoleSameModel):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_ROLE_INDEPENDENCE_VIOLATION", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessGrantScopeUnbounded):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_GRANT_SCOPE_UNBOUNDED", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessProtectedBranchLease):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_PROTECTED_BRANCH_LEASE", err.Error(), nil)
+	case stderrors.Is(err, store.ErrHarnessResourceLeaseBusy):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RESOURCE_LEASE_BUSY", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrAntimockRejected):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_ANTIMOCK_REJECTED", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrQualityContractRequired):
+		envelope.WriteAPIError(w, r, http.StatusPreconditionFailed, "validation", "HARNESS_QUALITY_CONTRACT_REQUIRED", err.Error(), nil)
 	case stderrors.Is(err, harnessloop.ErrSessionNotFound):
 		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "SESSION_NOT_FOUND", err.Error(), nil)
 	case stderrors.Is(err, harnessloop.ErrWorktreeMissing):
@@ -474,176 +464,5 @@ func writeHarnessReviewError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_GRANT_REQUIRED", err.Error(), nil)
 	default:
 		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "HARNESS_REVIEW_FAILED", err.Error(), nil)
-	}
-}
-
-func parseFallbacks(raw json.RawMessage) ([]string, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" || trimmed == "null" {
-		return nil, nil
-	}
-	var asStrings []string
-	if err := json.Unmarshal(raw, &asStrings); err == nil {
-		return asStrings, nil
-	}
-	var asObjs []roleFallbackDTO
-	if err := json.Unmarshal(raw, &asObjs); err == nil {
-		out := make([]string, 0, len(asObjs))
-		for _, o := range asObjs {
-			entry := strings.TrimSpace(o.Provider)
-			if m := strings.TrimSpace(o.Model); m != "" {
-				if entry != "" {
-					entry += "/" + m
-				} else {
-					entry = m
-				}
-			}
-			if e := strings.TrimSpace(o.Effort); e != "" {
-				entry += ":" + e
-			}
-			if entry != "" {
-				out = append(out, entry)
-			}
-		}
-		return out, nil
-	}
-	return nil, stderrors.New("fallbacks must be a string array or role fallback array")
-}
-
-func toRoleConfigDTO(cfg store.HarnessRoleConfig) roleConfigDTO {
-	fallbacks := make([]roleFallbackDTO, 0, len(cfg.Fallbacks))
-	for _, raw := range cfg.Fallbacks {
-		parts := strings.SplitN(raw, ":", 2)
-		effort := ""
-		if len(parts) == 2 {
-			effort = parts[1]
-		}
-		pm := strings.SplitN(parts[0], "/", 2)
-		if len(pm) == 2 {
-			fallbacks = append(fallbacks, roleFallbackDTO{Provider: pm[0], Model: pm[1], Effort: effort})
-		} else {
-			fallbacks = append(fallbacks, roleFallbackDTO{Model: pm[0], Effort: effort})
-		}
-	}
-	return roleConfigDTO{
-		ScopeType: cfg.ScopeType,
-		ScopeID:   cfg.ScopeID,
-		Role:      cfg.Role,
-		Provider:  cfg.Provider,
-		Model:     cfg.Model,
-		Effort:    cfg.Effort,
-		Fallbacks: fallbacks,
-		UpdatedAt: cfg.UpdatedAt,
-	}
-}
-
-func toReviewSnapshotDTO(snap store.HarnessReviewSnapshot) reviewSnapshotDTO {
-	rounds := make([]reviewRoundDTO, 0, len(snap.Rounds))
-	for _, rnd := range snap.Rounds {
-		findings := make([]reviewFindingDTO, 0, len(rnd.Findings))
-		for _, f := range rnd.Findings {
-			findings = append(findings, reviewFindingDTO{
-				ACID:        f.ID,
-				Evidence:    f.Description,
-				Scope:       f.File,
-				Severity:    f.Severity,
-				Message:     f.Title,
-				ID:          f.ID,
-				Tier:        f.Tier,
-				File:        f.File,
-				Title:       f.Title,
-				Description: f.Description,
-			})
-		}
-		rounds = append(rounds, reviewRoundDTO{
-			ID:               rnd.ID,
-			SessionID:        rnd.SessionID,
-			RunID:            rnd.RunID,
-			Stage:            mapStageForUI(rnd.Stage, rnd.Status, "", false),
-			RoundNo:          rnd.RoundNo,
-			Revision:         rnd.Revision,
-			Status:           rnd.Status,
-			ExecutorProvider: rnd.ExecutorProvider,
-			ExecutorModel:    rnd.ExecutorModel,
-			ReviewerProvider: rnd.ReviewerProvider,
-			ReviewerModel:    rnd.ReviewerModel,
-			Summary:          rnd.Summary,
-			Findings:         findings,
-			LintOutput:       rnd.LintOutput,
-			StartedAt:        rnd.StartedAt,
-			FinishedAt:       rnd.FinishedAt,
-		})
-	}
-
-	var latestStatus string
-	var execProv, execMod, revProv, revMod string
-	if n := len(snap.Rounds); n > 0 {
-		last := snap.Rounds[n-1]
-		latestStatus = last.Status
-		execProv = last.ExecutorProvider
-		execMod = last.ExecutorModel
-		revProv = last.ReviewerProvider
-		revMod = last.ReviewerModel
-	}
-
-	return reviewSnapshotDTO{
-		State: reviewStateDTO{
-			SessionID:          snap.State.SessionID,
-			ActiveRunID:        snap.State.ActiveRunID,
-			ActiveQARoundID:    snap.State.ActiveQARoundID,
-			ActivePID:          snap.State.ActivePID,
-			ActivePIDStartedAt: snap.State.ActivePIDStartedAt,
-			ActiveStage:        mapStageForUI(snap.State.ActiveStage, latestStatus, snap.State.ReviewStatus, snap.State.EscalationLocked),
-			ReviewStatus:       snap.State.ReviewStatus,
-			LintAttempts:       snap.State.LintAttempts,
-			QAFailCount:        snap.State.QAFailCount,
-			CurrentRevision:    snap.State.CurrentRevision,
-			LastLintDigest:     snap.State.LastLintDigest,
-			LintCmd:            snap.State.LintCmd,
-			TestCmd:            snap.State.TestCmd,
-			EscalationLocked:   snap.State.EscalationLocked,
-			StaleReason:        snap.State.StaleReason,
-			StaleAt:            snap.State.StaleAt,
-			NeedsYouReason:     snap.State.NeedsYouReason,
-			ViolatingFiles:     snap.State.ViolatingFiles,
-			UpdatedAt:          snap.State.UpdatedAt,
-			ExecutorProvider:   execProv,
-			ExecutorModel:      execMod,
-			ReviewerProvider:   revProv,
-			ReviewerModel:      revMod,
-		},
-		Rounds: rounds,
-	}
-}
-
-func mapStageForUI(stage, latestStatus, reviewStatus string, escalationLocked bool) string {
-	switch strings.ToUpper(strings.TrimSpace(stage)) {
-	case store.HarnessStageLint:
-		return "LINT_TEST"
-	case store.HarnessStageQA:
-		return "QA_REVIEW"
-	case store.HarnessStageFix:
-		return "EXECUTOR_FIX"
-	case store.HarnessStageIdle, "":
-		if rs := strings.ToUpper(strings.TrimSpace(reviewStatus)); rs != "" {
-			return rs
-		}
-		if escalationLocked {
-			return "CTO_ARBITRATION"
-		}
-		switch strings.ToUpper(strings.TrimSpace(latestStatus)) {
-		case store.HarnessRoundStatusPass:
-			return "QA_PASS"
-		case store.HarnessRoundStatusQAFail:
-			return "QA_FAIL"
-		case store.HarnessRoundStatusLintFail:
-			return "EXECUTOR_FIX"
-		case store.HarnessRoundStatusInterrupted:
-			return "INTERRUPTED"
-		default:
-			return "IDLE"
-		}
-	default:
-		return stage
 	}
 }

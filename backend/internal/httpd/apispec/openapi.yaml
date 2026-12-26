@@ -6146,6 +6146,58 @@ paths:
         transport the whole definition'
       tags:
       - connectors
+  /api/v1/connectors/{connectorId}/approve-trust:
+    post:
+      operationId: approveConnectorTrust
+      parameters:
+      - description: Connector ID or key.
+        in: path
+        name: connectorId
+        required: true
+        schema:
+          description: Connector ID or key.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorEnvelope'
+          description: OK
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Approve a connector's current configuration fingerprint and enable
+        it (Owner loopback-only)
+      tags:
+      - connectors
   /api/v1/connectors/{connectorId}/connect:
     post:
       operationId: startConnectorSignIn
@@ -7235,6 +7287,117 @@ paths:
                 $ref: '#/components/schemas/APIError'
           description: Not Implemented
       summary: List Harness Assignment Grants across sessions
+      tags:
+      - harness
+  /api/v1/harness/guilds:
+    get:
+      operationId: listHarnessStudioGuilds
+      parameters:
+      - description: Optional scope type filter (APP, PROJECT, SESSION).
+        in: query
+        name: scopeType
+        schema:
+          description: Optional scope type filter (APP, PROJECT, SESSION).
+          type: string
+      - description: Optional scope identifier filter.
+        in: query
+        name: scopeId
+        schema:
+          description: Optional scope identifier filter.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessStudioGuildsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List the 12 Studio Guild configurations (01..12)
+      tags:
+      - harness
+    put:
+      operationId: upsertHarnessStudioGuild
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertHarnessStudioGuildRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessStudioGuildDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Create or override a Studio Guild configuration (Owner only)
+      tags:
+      - harness
+  /api/v1/harness/packs:
+    get:
+      operationId: listHarnessPacks
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessPacksResponse'
+          description: OK
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List embedded V2 declarative Domain Packs
       tags:
       - harness
   /api/v1/harness/reviews:
@@ -8956,6 +9119,718 @@ paths:
       summary: Speculatively create the next task's worktree
       tags:
       - projects
+  /api/v1/projects/{projectId}/harness-contracts:
+    get:
+      operationId: listProjectHarnessQualityContracts
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Optional production batch id filter.
+        in: query
+        name: batchId
+        schema:
+          description: Optional production batch id filter.
+          type: string
+      - description: Optional session id filter.
+        in: query
+        name: sessionId
+        schema:
+          description: Optional session id filter.
+          type: string
+      - description: Optional quality contract id filter.
+        in: query
+        name: contractId
+        schema:
+          description: Optional quality contract id filter.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessQualityContractsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List locked Shift-Left Quality Contracts for a project
+      tags:
+      - harness
+    post:
+      operationId: upsertProjectHarnessQualityContract
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertHarnessQualityContractRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessQualityContractResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Lock or update a Shift-Left Quality Contract for a project
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-dag:
+    get:
+      operationId: getProjectHarnessDAGLatest
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Optional batch id (defaults to latest).
+        in: query
+        name: batchId
+        schema:
+          description: Optional batch id (defaults to latest).
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessProductionDAGSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the 6-Phase Studio Production DAG snapshot and active leases for
+        a project
+      tags:
+      - harness
+    post:
+      operationId: upsertProjectHarnessDAG
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertHarnessDAGRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessProductionDAGSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Create or update 6-Phase Studio Production DAG nodes for a project
+        batch
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-dag/{batchId}:
+    get:
+      operationId: getProjectHarnessDAG
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessProductionDAGSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the 6-Phase Studio Production DAG snapshot and active leases for
+        a project batch
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-dag/{batchId}/run:
+    get:
+      operationId: getProjectHarnessDAGRun
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessStudioDAGBatchRunDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the live or completed 6-Phase Studio Production DAG batch run status
+      tags:
+      - harness
+    post:
+      operationId: runProjectHarnessDAG
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RunHarnessStudioDAGRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessStudioDAGBatchRunDTO'
+          description: OK
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessStudioDAGBatchRunDTO'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Trigger an asynchronous 6-Phase Studio Production DAG batch run across
+        the 12 Studio Guilds
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-evidence:
+    get:
+      operationId: listProjectHarnessEvidence
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Optional session id filter.
+        in: query
+        name: sessionId
+        schema:
+          description: Optional session id filter.
+          type: string
+      - description: Optional run id filter.
+        in: query
+        name: runId
+        schema:
+          description: Optional run id filter.
+          type: string
+      - description: Optional verified git/worktree revision filter.
+        in: query
+        name: verifiedRevision
+        schema:
+          description: Optional verified git/worktree revision filter.
+          type: string
+      - description: Optional maximum artifacts to return.
+        in: query
+        name: limit
+        schema:
+          description: Optional maximum artifacts to return.
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessEvidenceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List SHA-256-verified multimodal evidence artifacts for a project
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-evidence/{evidenceId}/raw:
+    get:
+      operationId: getProjectHarnessEvidenceRaw
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Evidence artifact identifier.
+        in: path
+        name: evidenceId
+        required: true
+        schema:
+          description: Evidence artifact identifier.
+          type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Stream a confined project multimodal evidence artifact file (loopback
+        only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-experience:
+    get:
+      operationId: listProjectHarnessExperience
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Optional Studio Guild id filter (or all).
+        in: query
+        name: guildId
+        schema:
+          description: Optional Studio Guild id filter (or all).
+          type: string
+      - description: Optional maximum memories to return.
+        in: query
+        name: limit
+        schema:
+          description: Optional maximum memories to return.
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessExperienceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List distilled Defect-to-Experience memories for a project
+      tags:
+      - harness
+    post:
+      operationId: upsertProjectHarnessExperience
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertHarnessExperienceRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpsertHarnessExperienceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Create or update a distilled Defect-to-Experience memory for a project
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-experience/{guildId}:
+    get:
+      operationId: listProjectHarnessExperienceByGuild
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: guildId
+        required: true
+        schema:
+          type: string
+      - description: Optional Studio Guild id filter (or all).
+        in: query
+        name: guildId
+        schema:
+          description: Optional Studio Guild id filter (or all).
+          type: string
+      - description: Optional maximum memories to return.
+        in: query
+        name: limit
+        schema:
+          description: Optional maximum memories to return.
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessExperienceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List distilled Defect-to-Experience memories for a project and Studio
+        Guild
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-experience/seed:
+    post:
+      operationId: seedProjectHarnessExperience
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SeedHarnessExperienceRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeedHarnessExperienceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Bulk-seed operational pitfalls Experience Memories into a project
+      tags:
+      - harness
   /api/v1/projects/{projectId}/harness-full-auto:
     get:
       operationId: getHarnessFullAuto
@@ -9123,6 +9998,954 @@ paths:
         turn boundary
       tags:
       - projects
+  /api/v1/projects/{projectId}/harness-guilds:
+    get:
+      operationId: listProjectHarnessStudioGuilds
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Optional session id to resolve session-tier overrides.
+        in: query
+        name: sessionId
+        schema:
+          description: Optional session id to resolve session-tier overrides.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessStudioGuildsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List effective 12 Studio Guild configurations for a project
+      tags:
+      - harness
+    put:
+      operationId: upsertProjectHarnessStudioGuild
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertHarnessStudioGuildRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessStudioGuildDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Create or override a project-scoped Studio Guild configuration (Owner
+        only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-leases:
+    get:
+      operationId: listProjectHarnessResourceLeases
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessResourceLeasesResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List active hardware and branch resource leases for a project
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-packs:
+    get:
+      operationId: getProjectHarnessPacks
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectHarnessPacksResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List effective V2 Domain Packs (including project .agents/packs/*.yaml
+        overrides), auto-detected pack, and resolved commands
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-policy:
+    get:
+      operationId: getHarnessProjectPolicy
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessProjectPolicyResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the Studio autonomy, workspace lease, and verification profile
+        policy for a project
+      tags:
+      - harness
+    put:
+      operationId: putHarnessProjectPolicy
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateHarnessProjectPolicyRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessProjectPolicyResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Update the Studio autonomy, workspace lease, and verification profile
+        policy for a project (Owner only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs:
+    get:
+      operationId: listProjectHarnessUnifiedRuns
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - description: Maximum number of runs to return (default 50).
+        in: query
+        name: limit
+        schema:
+          description: Maximum number of runs to return (default 50).
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessUnifiedRunsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List V2 Unified DAG Engine runs for a project
+      tags:
+      - harness
+    post:
+      operationId: startProjectHarnessUnifiedRun
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartHarnessUnifiedRunRequest'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: OK
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "412":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Precondition Failed
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: 'Start a V2 Unified DAG Engine run (preset: quick | standard | full-studio,
+        runMode: step | unattended)'
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}:
+    get:
+      operationId: getProjectHarnessUnifiedRun
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get durable and live state for one V2 Unified DAG Engine run
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/continue:
+    post:
+      operationId: continueProjectHarnessUnifiedRun
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Resume a step-mode Unified Run paused in AWAITING_STEP_APPROVAL (Owner
+        loopback only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/restore:
+    post:
+      operationId: restoreProjectHarnessTask
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: nodeId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreHarnessTaskResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Put the rejected version of an undone task back; refuses and names
+        the files that changed after the undo (Owner loopback only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/nodes/{nodeId}/undo:
+    post:
+      operationId: undoProjectHarnessTaskAgain
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: nodeId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UndoHarnessTaskResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Go on with the undo of a rejected task that a locked file had stopped
+        (Owner loopback only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/replay:
+    post:
+      operationId: replayProjectHarnessUnifiedRun
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayHarnessUnifiedRunRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: OK
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Replay a Unified Run from a failed/quarantined node or phase while
+        preserving upstream DONE nodes and locked QualityContract (Owner loopback
+        only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/stop:
+    post:
+      operationId: stopProjectHarnessUnifiedRun
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Request a clean turn-boundary stop for a V2 Unified Run (Owner loopback
+        only)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-runs/{batchId}/trace:
+    get:
+      operationId: getProjectHarnessUnifiedRunTrace
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: path
+        name: batchId
+        required: true
+        schema:
+          type: string
+      - description: Optional DAG node id filter.
+        in: query
+        name: nodeId
+        schema:
+          description: Optional DAG node id filter.
+          type: string
+      - description: Optional phase number filter (1..6).
+        in: query
+        name: phaseNo
+        schema:
+          description: Optional phase number filter (1..6).
+          type: integer
+      - description: Optional trace stepKind filter.
+        in: query
+        name: stepKind
+        schema:
+          description: Optional trace stepKind filter.
+          type: string
+      - description: Return entries strictly after this sequence number.
+        in: query
+        name: afterSeq
+        schema:
+          description: Return entries strictly after this sequence number.
+          format: int64
+          type: integer
+      - description: Maximum trace entries to return (default 200).
+        in: query
+        name: limit
+        schema:
+          description: Maximum trace entries to return (default 200).
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessBatchTraceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Query append-only execution trace entries for a V2 Unified Run
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-task-undos:
+    get:
+      operationId: listProjectHarnessTaskUndos
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      - in: query
+        name: batchId
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ControllersListHarnessTaskUndosResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List the undone, restored and half-finished tasks of a project or of
+        one run, with names of files only (this computer only; an AI reads its own
+        project)
+      tags:
+      - harness
+  /api/v1/projects/{projectId}/harness-workplace:
+    get:
+      operationId: getProjectHarnessWorkplace
+      parameters:
+      - in: path
+        name: projectId
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ControllersHarnessWorkplaceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: 'Read from Git where the tasks of a project work now: folder, checked-out
+        branch, uncommitted files, the sentence the AI gets, and who writes there
+        (this computer only; an AI reads its own project)'
+      tags:
+      - harness
   /api/v1/projects/clone:
     post:
       operationId: cloneProject
@@ -15423,6 +17246,241 @@ paths:
       summary: Report whether a session can be forked
       tags:
       - sessions
+  /api/v1/sessions/{sessionId}/harness-contract:
+    get:
+      operationId: getSessionHarnessQualityContract
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessQualityContractResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Get the locked Quality Contract bound to a session
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-evidence:
+    get:
+      operationId: listSessionHarnessEvidence
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      - description: Optional session id filter.
+        in: query
+        name: sessionId
+        schema:
+          description: Optional session id filter.
+          type: string
+      - description: Optional run id filter.
+        in: query
+        name: runId
+        schema:
+          description: Optional run id filter.
+          type: string
+      - description: Optional verified git/worktree revision filter.
+        in: query
+        name: verifiedRevision
+        schema:
+          description: Optional verified git/worktree revision filter.
+          type: string
+      - description: Optional maximum artifacts to return.
+        in: query
+        name: limit
+        schema:
+          description: Optional maximum artifacts to return.
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListHarnessEvidenceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: List SHA-256-verified multimodal evidence artifacts for a session
+      tags:
+      - harness
+    post:
+      operationId: registerSessionHarnessEvidence
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterHarnessEvidenceRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RegisterHarnessEvidenceResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Register a SHA-256-verified multimodal evidence artifact for a session
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-evidence/{evidenceId}/raw:
+    get:
+      operationId: getSessionHarnessEvidenceRaw
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      - description: Evidence artifact identifier.
+        in: path
+        name: evidenceId
+        required: true
+        schema:
+          description: Evidence artifact identifier.
+          type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Stream a confined session multimodal evidence artifact file (loopback
+        only)
+      tags:
+      - harness
   /api/v1/sessions/{sessionId}/harness-grant:
     get:
       operationId: getSessionHarnessGrant
@@ -15768,6 +17826,69 @@ paths:
       summary: Get the Harness review loop snapshot for a session
       tags:
       - harness
+  /api/v1/sessions/{sessionId}/harness-review/contract-submit:
+    post:
+      operationId: submitSessionHarnessContract
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitHarnessContractRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitHarnessContractResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Submit and lock a Phase 2 Shift-Left Quality Contract as SPEC_QA
+      tags:
+      - harness
   /api/v1/sessions/{sessionId}/harness-review/qa-submit:
     post:
       operationId: submitSessionHarnessQA
@@ -15835,6 +17956,134 @@ paths:
                 $ref: '#/components/schemas/APIError'
           description: Not Implemented
       summary: Submit an independent QA verdict for an active Harness review run
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-review/redteam-submit:
+    post:
+      operationId: submitSessionHarnessRedTeam
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitHarnessRedTeamRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Submit a Phase 5 Black-Box Red-Team verdict with reproducible PoC findings
+        as RED_TEAM
+      tags:
+      - harness
+  /api/v1/sessions/{sessionId}/harness-review/report-blocked:
+    post:
+      operationId: reportSessionHarnessBlocked
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportHarnessBlockedRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Submit a Hinge 4 structured escape-hatch blocker report with on-disk
+        evidence (zero fail-counter penalty)
       tags:
       - harness
   /api/v1/sessions/{sessionId}/harness-review/run:
@@ -26145,6 +28394,10 @@ components:
         signedIn:
           description: Whether a sign-in token is stored.
           type: boolean
+        sourcePath:
+          description: Project MCP config file this connector was discovered from
+            (for example <project>/.agents/mcp_config.json).
+          type: string
         status:
           enum:
           - unchecked
@@ -26163,6 +28416,17 @@ components:
           - http
           - stdio
           type: string
+        trustStatus:
+          description: Owner trust approval state for executing this connector.
+          enum:
+          - trusted
+          - pending_approval
+          - changed_reapproval_required
+          type: string
+        trusted:
+          description: Whether the connector's current configuration matches an Owner-approved
+            fingerprint.
+          type: boolean
         updatedAt:
           format: date-time
           type: string
@@ -26182,6 +28446,8 @@ components:
       - enabled
       - status
       - tools
+      - trustStatus
+      - trusted
       - createdAt
       - updatedAt
       type: object
@@ -26364,6 +28630,91 @@ components:
       - sessionId
       - displayName
       type: object
+    ControllersHarnessFolderWriterDTO:
+      properties:
+        batchId:
+          type: string
+        name:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - name
+      type: object
+    ControllersHarnessTaskCopyDTO:
+      properties:
+        branch:
+          type: string
+        branchState:
+          enum:
+          - named
+          - detached
+          - unreadable
+          type: string
+        commit:
+          type: string
+        folder:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - sessionId
+      - folder
+      - branchState
+      type: object
+    ControllersHarnessWorkplaceResponse:
+      properties:
+        branch:
+          type: string
+        branchState:
+          enum:
+          - named
+          - detached
+          - unreadable
+          type: string
+        commit:
+          description: Short name of the checked-out commit when no branch is checked
+            out.
+          type: string
+        copies:
+          items:
+            $ref: '#/components/schemas/ControllersHarnessTaskCopyDTO'
+          type: array
+        filesCounted:
+          description: False when Git could not count the files; uncommittedFiles
+            says nothing then.
+          type: boolean
+        folder:
+          type: string
+        projectId:
+          type: string
+        refusal:
+          type: string
+        sentence:
+          type: string
+        tasksShareFolder:
+          description: True when tasks work directly in the folder, one after another.
+            False for a project made of several repositories, where every task gets
+            a copy.
+          type: boolean
+        uncommittedFiles:
+          type: integer
+        waiting:
+          items:
+            $ref: '#/components/schemas/ControllersHarnessFolderWriterDTO'
+          type: array
+        working:
+          $ref: '#/components/schemas/ControllersHarnessFolderWriterDTO'
+      required:
+      - projectId
+      - folder
+      - tasksShareFolder
+      - branchState
+      - uncommittedFiles
+      - filesCounted
+      - waiting
+      - copies
+      type: object
     ControllersInterruptConversationRequest:
       properties:
         turnId:
@@ -26424,6 +28775,18 @@ components:
           type: string
         deleteArtifacts:
           type: boolean
+      type: object
+    ControllersListHarnessTaskUndosResponse:
+      properties:
+        projectId:
+          type: string
+        tasks:
+          items:
+            $ref: '#/components/schemas/HarnessloopTaskUndoStatus'
+          type: array
+      required:
+      - projectId
+      - tasks
       type: object
     ControllersListKeptArtifactsResponse:
       properties:
@@ -28395,6 +30758,9 @@ components:
           - string
         fastMode:
           type: boolean
+        guildId:
+          maxLength: 128
+          type: string
         mode:
           enum:
           - tui
@@ -29107,6 +31473,129 @@ components:
       - repoPath
       - approvedActions
       type: object
+    HarnessAcceptanceCriterion:
+      properties:
+        antiMockRule:
+          type: string
+        description:
+          type: string
+        guildId:
+          type: string
+        id:
+          type: string
+        mandatory:
+          type: boolean
+        requiredEvidenceKind:
+          type: string
+        status:
+          type: string
+        title:
+          type: string
+        verificationMethod:
+          type: string
+      required:
+      - id
+      - title
+      - mandatory
+      type: object
+    HarnessBatchTrace:
+      properties:
+        actorRole:
+          type: string
+        batchId:
+          type: string
+        createdAt:
+          format: date-time
+          type: string
+        durationMs:
+          format: int64
+          type: integer
+        id:
+          type: string
+        model:
+          type: string
+        nodeId:
+          type: string
+        payload:
+          additionalProperties: {}
+          type: object
+        payloadJson:
+          type: string
+        phaseNo:
+          type: integer
+        projectId:
+          type: string
+        provider:
+          type: string
+        revision:
+          type: string
+        roundId:
+          type: string
+        runId:
+          type: string
+        seq:
+          format: int64
+          type: integer
+        sessionId:
+          type: string
+        status:
+          type: string
+        stepKind:
+          type: string
+      required:
+      - seq
+      - id
+      - projectId
+      - batchId
+      - phaseNo
+      - stepKind
+      - status
+      - durationMs
+      - createdAt
+      type: object
+    HarnessDAGNodeInputDTO:
+      properties:
+        allowedFilesScope:
+          type: string
+        blockReason:
+          type: string
+        checkpointRevision:
+          type: string
+        dependsOnNodeIds:
+          items:
+            type: string
+          type: array
+        guildId:
+          type: string
+        handoffPayload:
+          additionalProperties: {}
+          type: object
+        handoffRevision:
+          type: string
+        id:
+          type: string
+        phaseKind:
+          type: string
+        phaseNo:
+          type: integer
+        requiredMutexKeys:
+          items:
+            type: string
+          type: array
+        seqOrder:
+          type: integer
+        sessionId:
+          type: string
+        status:
+          type: string
+        taskPrompt:
+          type: string
+        title:
+          type: string
+      required:
+      - guildId
+      - title
+      type: object
     HarnessDefault:
       properties:
         disabledModels:
@@ -29115,11 +31604,115 @@ components:
           maxItems: 20000
           type: array
       type: object
+    HarnessEvidenceArtifact:
+      properties:
+        acId:
+          type: string
+        createdAt:
+          format: date-time
+          type: string
+        filePath:
+          type: string
+        guildId:
+          type: string
+        id:
+          type: string
+        kind:
+          type: string
+        metrics:
+          additionalProperties: {}
+          type: object
+        metricsJson:
+          type: string
+        mimeType:
+          type: string
+        producer:
+          type: string
+        projectId:
+          type: string
+        roundId:
+          type: string
+        runId:
+          type: string
+        sessionId:
+          type: string
+        sha256:
+          type: string
+        verifiedRevision:
+          type: string
+      required:
+      - id
+      - projectId
+      - sessionId
+      - runId
+      - kind
+      - producer
+      - filePath
+      - sha256
+      - verifiedRevision
+      - createdAt
+      type: object
+    HarnessExperienceMemory:
+      properties:
+        createdAt:
+          format: date-time
+          type: string
+        defectFingerprint:
+          type: string
+        guardrailRule:
+          type: string
+        guildId:
+          type: string
+        hitCount:
+          type: integer
+        id:
+          type: string
+        projectId:
+          type: string
+        promotedGateCmd:
+          type: string
+        reproCheck:
+          type: string
+        rootCause:
+          type: string
+        severity:
+          type: string
+        sourceRoundId:
+          type: string
+        sourceSessionId:
+          type: string
+        status:
+          type: string
+        symptom:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - id
+      - projectId
+      - guildId
+      - defectFingerprint
+      - severity
+      - symptom
+      - rootCause
+      - guardrailRule
+      - hitCount
+      - status
+      - createdAt
+      - updatedAt
+      type: object
     HarnessGrant:
       properties:
+        allowProtectedVerificationWrite:
+          type: boolean
         approvalStatus:
           type: string
+        autonomyLeaseId:
+          type: string
         baseRevision:
+          type: string
+        dagNodeId:
           type: string
         decidedAt:
           format: date-time
@@ -29127,6 +31720,8 @@ components:
           - "null"
           - string
         decisionNote:
+          type: string
+        guildId:
           type: string
         lockedRoleConfigs:
           additionalProperties:
@@ -29144,6 +31739,8 @@ components:
           type: string
         qaDispatchToken:
           type: string
+        qualityContractId:
+          type: string
         role:
           type: string
         scope:
@@ -29152,6 +31749,8 @@ components:
           type: string
         updatedAt:
           format: date-time
+          type: string
+        workspaceMode:
           type: string
       required:
       - sessionId
@@ -29172,15 +31771,31 @@ components:
       type: object
     HarnessGrantUpsertRequest:
       properties:
+        allowProtectedVerificationWrite:
+          description: Owner loopback-only explicit unlock for protected verification
+            files on this single session (default false; system globs remain immutable).
+          type:
+          - "null"
+          - boolean
+        autonomyLeaseId:
+          type: string
+        dagNodeId:
+          type: string
+        guildId:
+          type: string
         model:
           type: string
         ownerOlId:
           type: string
         phase:
           type: string
+        qualityContractId:
+          type: string
         role:
           type: string
         scope:
+          type: string
+        workspaceMode:
           type: string
       required:
       - scope
@@ -29189,23 +31804,548 @@ components:
       - ownerOlId
       - phase
       type: object
+    HarnessPackDefaultCommandsSpec:
+      properties:
+        fallbackRealAppCmd:
+          type: string
+        lintCmd:
+          type: string
+        lintScripts:
+          items:
+            type: string
+          type: array
+        realAppCmd:
+          type: string
+        realAppScripts:
+          items:
+            type: string
+          type: array
+        testCmd:
+          type: string
+        testScripts:
+          items:
+            type: string
+          type: array
+      type: object
+    HarnessPackDetectSpec:
+      properties:
+        allFiles:
+          items:
+            type: string
+          type: array
+        anyFiles:
+          items:
+            type: string
+          type: array
+        anyPackageJsonDeps:
+          items:
+            type: string
+          type: array
+        weight:
+          type: integer
+      required:
+      - weight
+      type: object
+    HarnessPackEvidenceKindSpec:
+      properties:
+        carryForwardInvalidatedByExts:
+          items:
+            type: string
+          type: array
+        id:
+          type: string
+        requireTrustedProducerLayer2:
+          type: boolean
+        visual:
+          type: boolean
+      required:
+      - id
+      - visual
+      - requireTrustedProducerLayer2
+      type: object
+    HarnessPackGuildSpec:
+      properties:
+        aliases:
+          items:
+            type: string
+          type: array
+        allowedMcpServers:
+          items:
+            type: string
+          type: array
+        allowedWriteGlobs:
+          items:
+            type: string
+          type: array
+        antiMockRules:
+          items:
+            type: string
+          type: array
+        defaultMutexKeys:
+          items:
+            type: string
+          type: array
+        defaultRoleTier:
+          type: string
+        departmentNo:
+          type: integer
+        displayName:
+          type: string
+        id:
+          type: string
+        requiredEvidenceKinds:
+          items:
+            type: string
+          type: array
+      required:
+      - id
+      - departmentNo
+      - displayName
+      - allowedWriteGlobs
+      - allowedMcpServers
+      - requiredEvidenceKinds
+      - defaultMutexKeys
+      - antiMockRules
+      type: object
+    HarnessPackRedTeamPolicySpec:
+      properties:
+        allowCodexLoopbackHttpProbe:
+          type: boolean
+        allowedMcpServers:
+          items:
+            type: string
+          type: array
+        mode:
+          type: string
+        promptRules:
+          items:
+            type: string
+          type: array
+      required:
+      - mode
+      - allowedMcpServers
+      - allowCodexLoopbackHttpProbe
+      - promptRules
+      type: object
+    HarnessPackSliceLimitsSpec:
+      properties:
+        enforcement:
+          type: string
+        maxDiffLines:
+          type: integer
+        maxFilesPerNode:
+          type: integer
+      required:
+      - maxFilesPerNode
+      - maxDiffLines
+      - enforcement
+      type: object
+    HarnessPackSummaryDTO:
+      properties:
+        apiVersion:
+          type: string
+        description:
+          type: string
+        detect:
+          $ref: '#/components/schemas/HarnessPackDetectSpec'
+        displayName:
+          type: string
+        guildCount:
+          type: integer
+        guilds:
+          items:
+            $ref: '#/components/schemas/HarnessPackGuildSpec'
+          type: array
+        id:
+          type: string
+        legacyVerificationProfile:
+          type: string
+        redTeamPolicy:
+          $ref: '#/components/schemas/HarnessPackRedTeamPolicySpec'
+        source:
+          type: string
+        verification:
+          $ref: '#/components/schemas/HarnessPackVerificationSpec'
+        workspace:
+          $ref: '#/components/schemas/HarnessPackWorkspaceSpec'
+      required:
+      - apiVersion
+      - id
+      - displayName
+      - legacyVerificationProfile
+      - guildCount
+      - detect
+      - workspace
+      - verification
+      - redTeamPolicy
+      - guilds
+      type: object
+    HarnessPackVerificationSpec:
+      properties:
+        antiPriorLinters:
+          items:
+            $ref: '#/components/schemas/PacksAntiPriorLinterSpec'
+          type: array
+        defaultCommands:
+          $ref: '#/components/schemas/HarnessPackDefaultCommandsSpec'
+        evidenceKinds:
+          items:
+            $ref: '#/components/schemas/HarnessPackEvidenceKindSpec'
+          type: array
+        protectedVerificationGlobs:
+          items:
+            type: string
+          type: array
+        sliceLimits:
+          $ref: '#/components/schemas/HarnessPackSliceLimitsSpec'
+      required:
+      - protectedVerificationGlobs
+      - defaultCommands
+      - evidenceKinds
+      - sliceLimits
+      type: object
+    HarnessPackWorkspaceSpec:
+      properties:
+        activeProcessNames:
+          items:
+            type: string
+          type: array
+        autoPairSidecarExts:
+          items:
+            type: string
+          type: array
+        defaultMode:
+          type: string
+        ignoreGlobs:
+          items:
+            type: string
+          type: array
+        protectedBranches:
+          items:
+            type: string
+          type: array
+      required:
+      - defaultMode
+      - protectedBranches
+      - ignoreGlobs
+      - autoPairSidecarExts
+      - activeProcessNames
+      type: object
+    HarnessProductionDAGNode:
+      properties:
+        allowedFilesScope:
+          type: string
+        batchId:
+          type: string
+        blockReason:
+          type: string
+        checkpointRevision:
+          type: string
+        dependsOnNodeIds:
+          items:
+            type: string
+          type: array
+        guildId:
+          type: string
+        handoffPayload:
+          additionalProperties: {}
+          type: object
+        handoffPayloadJson:
+          type: string
+        handoffRevision:
+          type: string
+        id:
+          type: string
+        phaseKind:
+          type: string
+        phaseNo:
+          type: integer
+        projectId:
+          type: string
+        requiredMutexKeys:
+          items:
+            type: string
+          type: array
+        seqOrder:
+          type: integer
+        sessionId:
+          type: string
+        status:
+          type: string
+        taskPrompt:
+          type: string
+        title:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - id
+      - batchId
+      - projectId
+      - phaseNo
+      - phaseKind
+      - guildId
+      - title
+      - taskPrompt
+      - dependsOnNodeIds
+      - allowedFilesScope
+      - requiredMutexKeys
+      - status
+      - seqOrder
+      - updatedAt
+      type: object
+    HarnessProductionDAGSnapshotDTO:
+      properties:
+        batchId:
+          type: string
+        batchRun:
+          $ref: '#/components/schemas/HarnessStudioDAGBatchRunDTO'
+        batchRunStatus:
+          type: string
+        blockedNodes:
+          items:
+            type: string
+          type: array
+        currentPhase:
+          type: integer
+        leases:
+          items:
+            $ref: '#/components/schemas/HarnessResourceLease'
+          type: array
+        nodes:
+          items:
+            $ref: '#/components/schemas/HarnessProductionDAGNode'
+          type: array
+        projectId:
+          type: string
+        quarantinedNodes:
+          items:
+            type: string
+          type: array
+      required:
+      - projectId
+      - batchId
+      - currentPhase
+      - nodes
+      - leases
+      type: object
+    HarnessProjectPolicyResponse:
+      properties:
+        activeProcessNames:
+          items:
+            type: string
+          type: array
+        autoPairSidecarExts:
+          items:
+            type: string
+          type: array
+        autonomyMode:
+          type: string
+        currentBranch:
+          type: string
+        currentBranchProtected:
+          type: boolean
+        defaultBranch:
+          type: string
+        detachedHead:
+          type: boolean
+        holdoutVerificationCmd:
+          type: string
+        holdoutVerificationDir:
+          type: string
+        ignoreGlobs:
+          items:
+            type: string
+          type: array
+        maxDiffLines:
+          type: integer
+        maxFilesPerNode:
+          type: integer
+        maxRedteamRounds:
+          type: integer
+        maxRepairIterations:
+          type: integer
+        orchestratorWorkspaceMismatch:
+          type: boolean
+        orchestratorWorkspaceMode:
+          type: string
+        packId:
+          type: string
+        projectId:
+          type: string
+        protectedBranches:
+          items:
+            type: string
+          type: array
+        protectedVerificationGlobs:
+          items:
+            type: string
+          type: array
+        sliceEnforcement:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+        verificationProfile:
+          type: string
+        workspaceMode:
+          type: string
+        workspacePath:
+          type: string
+      required:
+      - projectId
+      - autonomyMode
+      - workspaceMode
+      - protectedBranches
+      - verificationProfile
+      - ignoreGlobs
+      - autoPairSidecarExts
+      - activeProcessNames
+      - protectedVerificationGlobs
+      - maxFilesPerNode
+      - maxDiffLines
+      - sliceEnforcement
+      - maxRedteamRounds
+      - maxRepairIterations
+      - updatedAt
+      type: object
+    HarnessQualityContract:
+      properties:
+        acceptanceCriteria:
+          items:
+            $ref: '#/components/schemas/HarnessAcceptanceCriterion'
+          type: array
+        acceptanceCriteriaJson:
+          type: string
+        architectModel:
+          type: string
+        architectProvider:
+          type: string
+        batchId:
+          type: string
+        id:
+          type: string
+        interfaceContracts:
+          additionalProperties: {}
+          type: object
+        interfaceContractsJson:
+          type: string
+        lockedAt:
+          format: date-time
+          type: string
+        normalizedBrief:
+          type: string
+        projectId:
+          type: string
+        rootSessionId:
+          type: string
+        rubric:
+          additionalProperties: {}
+          type:
+          - object
+          - "null"
+        rubricJson:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - id
+      - projectId
+      - normalizedBrief
+      - acceptanceCriteria
+      - rubric
+      - architectProvider
+      - architectModel
+      - lockedAt
+      - updatedAt
+      type: object
+    HarnessQualityContractResponse:
+      properties:
+        contract:
+          anyOf:
+          - type: "null"
+          - $ref: '#/components/schemas/HarnessQualityContract'
+            type: object
+        projectId:
+          type: string
+      required:
+      - projectId
+      - contract
+      type: object
+    HarnessResourceLease:
+      properties:
+        acquiredAt:
+          format: date-time
+          type: string
+        branchName:
+          type: string
+        expiresAt:
+          format: date-time
+          type: string
+        holderPid:
+          type: integer
+        holderRunId:
+          type: string
+        holderSessionId:
+          type: string
+        leaseTokenHash:
+          type: string
+        preLeaseHeadSha:
+          type: string
+        preLeaseTreeSha:
+          type: string
+        projectId:
+          type: string
+        resourceKey:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - resourceKey
+      - projectId
+      - holderSessionId
+      - holderRunId
+      - holderPid
+      - acquiredAt
+      - expiresAt
+      - updatedAt
+      type: object
     HarnessReviewFindingDTO:
       properties:
         acId:
+          type: string
+        attackVector:
           type: string
         description:
           type: string
         evidence:
           type: string
+        evidenceArtifacts:
+          items:
+            type: string
+          type: array
         file:
+          type: string
+        guildId:
           type: string
         id:
           type: string
+        line:
+          type: integer
         message:
           type: string
+        pocSteps:
+          items:
+            type: string
+          type: array
         scope:
           type: string
         severity:
+          type: string
+        suggestion:
           type: string
         tier:
           type: string
@@ -29218,6 +32358,10 @@ components:
       type: object
     HarnessReviewRoundDTO:
       properties:
+        antiMockPassed:
+          type: boolean
+        attackSurfaceJson:
+          type: string
         executorModel:
           type: string
         executorProvider:
@@ -29231,13 +32375,19 @@ components:
           type:
           - "null"
           - string
+        guildId:
+          type: string
         id:
           type: string
         lintOutput:
           type: string
+        realAppVerifiedRevision:
+          type: string
         reviewerModel:
           type: string
         reviewerProvider:
+          type: string
+        reviewerRole:
           type: string
         revision:
           type: string
@@ -29286,6 +32436,8 @@ components:
       type: object
     HarnessReviewStateDTO:
       properties:
+        activeMutexKey:
+          type: string
         activePid:
           type: integer
         activePidStartedAt:
@@ -29299,10 +32451,16 @@ components:
           type: string
         activeStage:
           type: string
+        currentPhase:
+          type: integer
         currentRevision:
           type: string
         escalationLocked:
           type: boolean
+        evidenceArtifacts:
+          items:
+            $ref: '#/components/schemas/HarnessEvidenceArtifact'
+          type: array
         executorModel:
           type: string
         executorProvider:
@@ -29316,6 +32474,12 @@ components:
         needsYouReason:
           type: string
         qaFailCount:
+          type: integer
+        qualityContractId:
+          type: string
+        realAppVerifiedRevision:
+          type: string
+        redteamFailCount:
           type: integer
         reviewStatus:
           type: string
@@ -29428,6 +32592,306 @@ components:
       required:
       - provider
       - model
+      type: object
+    HarnessStudioDAGBatchRunDTO:
+      properties:
+        batchId:
+          type: string
+        blockedNodeIds:
+          items:
+            type: string
+          type: array
+        blockedNodes:
+          type: integer
+        completedPhase:
+          type: integer
+        currentPhase:
+          type: integer
+        doneNodeIds:
+          items:
+            type: string
+          type: array
+        doneNodes:
+          type: integer
+        error:
+          type: string
+        finalRevision:
+          type: string
+        finishedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        pendingNodeIds:
+          items:
+            type: string
+          type: array
+        projectId:
+          type: string
+        quarantinedNodeIds:
+          items:
+            type: string
+          type: array
+        quarantinedNodes:
+          type: integer
+        runningNodeIds:
+          items:
+            type: string
+          type: array
+        startedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        status:
+          type: string
+        totalNodes:
+          type: integer
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - batchId
+      - projectId
+      - status
+      - currentPhase
+      - totalNodes
+      - doneNodes
+      - quarantinedNodes
+      - blockedNodes
+      - updatedAt
+      type: object
+    HarnessStudioGuildDTO:
+      properties:
+        allowedMcpServers:
+          items:
+            type: string
+          type: array
+        allowedWriteGlobs:
+          items:
+            type: string
+          type: array
+        antiMockRules:
+          items:
+            type: string
+          type: array
+        defaultMutexKeys:
+          items:
+            type: string
+          type: array
+        departmentNo:
+          type: integer
+        displayName:
+          type: string
+        effort:
+          type: string
+        fallbacks:
+          items:
+            $ref: '#/components/schemas/HarnessRoleFallbackDTO'
+          type: array
+        guildId:
+          type: string
+        model:
+          type: string
+        provider:
+          type: string
+        requiredEvidenceKinds:
+          items:
+            type: string
+          type: array
+        scopeId:
+          type: string
+        scopeType:
+          type: string
+        updatedAt:
+          format: date-time
+          type: string
+      required:
+      - scopeType
+      - scopeId
+      - guildId
+      - departmentNo
+      - displayName
+      - allowedWriteGlobs
+      - allowedMcpServers
+      - requiredEvidenceKinds
+      - defaultMutexKeys
+      - antiMockRules
+      - provider
+      - model
+      - effort
+      - fallbacks
+      - updatedAt
+      type: object
+    HarnessUnifiedRunDTO:
+      properties:
+        batchId:
+          type: string
+        blockedNodes:
+          items:
+            type: string
+          type: array
+        completedPhase:
+          type: integer
+        currentPhase:
+          type: integer
+        deadlineAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        doneNodes:
+          items:
+            type: string
+          type: array
+        errorMessage:
+          type: string
+        finalRevision:
+          type: string
+        finishedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        integrationSessionId:
+          type: string
+        maxRepairIterations:
+          type: integer
+        maxTokenBudget:
+          type: integer
+        packId:
+          type: string
+        pausedAtPhase:
+          type: integer
+        pendingNodes:
+          items:
+            type: string
+          type: array
+        preset:
+          type: string
+        projectId:
+          type: string
+        quarantineOnStuck:
+          type: boolean
+        quarantinedNodes:
+          items:
+            type: string
+          type: array
+        runMode:
+          type: string
+        runningNodes:
+          items:
+            type: string
+          type: array
+        selectedSessionIds:
+          items:
+            type: string
+          type: array
+        startedAt:
+          format: date-time
+          type: string
+        status:
+          type: string
+        stoppedAt:
+          format: date-time
+          type:
+          - "null"
+          - string
+        tokensUsed:
+          type: integer
+        totalNodes:
+          type: integer
+        updatedAt:
+          format: date-time
+          type: string
+        waitingFor:
+          description: Name of the task or run that writes in the project folder while
+            this run waits for it. Empty when this run does not wait.
+          type: string
+      required:
+      - batchId
+      - projectId
+      - packId
+      - preset
+      - runMode
+      - status
+      - currentPhase
+      - completedPhase
+      - maxRepairIterations
+      - totalNodes
+      - doneNodes
+      - quarantinedNodes
+      - blockedNodes
+      - startedAt
+      - updatedAt
+      type: object
+    HarnessloopTaskUndoStatus:
+      properties:
+        batchId:
+          type: string
+        canRestore:
+          type: boolean
+        changedAt:
+          format: date-time
+          type: string
+        commitsLeftBehind:
+          items:
+            type: string
+          type: array
+        copiesExpired:
+          type: boolean
+        filesLeft:
+          items:
+            type: string
+          type: array
+        filesNotPutBack:
+          items:
+            type: string
+          type: array
+        filesPutBack:
+          items:
+            type: string
+          type: array
+        filesRemoved:
+          items:
+            type: string
+          type: array
+        filesUnfinished:
+          items:
+            type: string
+          type: array
+        nodeId:
+          type: string
+        projectId:
+          type: string
+        reason:
+          type: string
+        sessionId:
+          type: string
+        state:
+          enum:
+          - UNDONE
+          - UNDO_UNFINISHED
+          - RESTORED
+          - RESTORE_UNFINISHED
+          type: string
+        title:
+          type: string
+      required:
+      - projectId
+      - batchId
+      - nodeId
+      - title
+      - state
+      - changedAt
+      - filesRemoved
+      - filesPutBack
+      - filesNotPutBack
+      - filesLeft
+      - filesUnfinished
+      - commitsLeftBehind
+      - canRestore
+      - copiesExpired
       type: object
     IdentityResponse:
       properties:
@@ -29970,6 +33434,48 @@ components:
       - parent
       - entries
       type: object
+    ListHarnessBatchTraceResponse:
+      properties:
+        batchId:
+          type: string
+        projectId:
+          type: string
+        traces:
+          items:
+            $ref: '#/components/schemas/HarnessBatchTrace'
+          type: array
+      required:
+      - projectId
+      - batchId
+      - traces
+      type: object
+    ListHarnessEvidenceResponse:
+      properties:
+        artifacts:
+          items:
+            $ref: '#/components/schemas/HarnessEvidenceArtifact'
+          type: array
+        projectId:
+          type: string
+        sessionId:
+          type: string
+      required:
+      - artifacts
+      type: object
+    ListHarnessExperienceResponse:
+      properties:
+        guildId:
+          type: string
+        memories:
+          items:
+            $ref: '#/components/schemas/HarnessExperienceMemory'
+          type: array
+        projectId:
+          type: string
+      required:
+      - projectId
+      - memories
+      type: object
     ListHarnessGrantsResponse:
       properties:
         grants:
@@ -29978,6 +33484,41 @@ components:
           type: array
       required:
       - grants
+      type: object
+    ListHarnessPacksResponse:
+      properties:
+        packs:
+          items:
+            $ref: '#/components/schemas/HarnessPackSummaryDTO'
+          type: array
+      required:
+      - packs
+      type: object
+    ListHarnessQualityContractsResponse:
+      properties:
+        contract:
+          $ref: '#/components/schemas/HarnessQualityContract'
+        contracts:
+          items:
+            $ref: '#/components/schemas/HarnessQualityContract'
+          type: array
+        projectId:
+          type: string
+      required:
+      - projectId
+      - contracts
+      type: object
+    ListHarnessResourceLeasesResponse:
+      properties:
+        leases:
+          items:
+            $ref: '#/components/schemas/HarnessResourceLease'
+          type: array
+        projectId:
+          type: string
+      required:
+      - projectId
+      - leases
       type: object
     ListHarnessReviewsResponse:
       properties:
@@ -29996,6 +33537,29 @@ components:
           type: array
       required:
       - configs
+      type: object
+    ListHarnessStudioGuildsResponse:
+      properties:
+        guilds:
+          items:
+            $ref: '#/components/schemas/HarnessStudioGuildDTO'
+          type: array
+        projectId:
+          type: string
+      required:
+      - guilds
+      type: object
+    ListHarnessUnifiedRunsResponse:
+      properties:
+        projectId:
+          type: string
+        runs:
+          items:
+            $ref: '#/components/schemas/HarnessUnifiedRunDTO'
+          type: array
+      required:
+      - projectId
+      - runs
       type: object
     ListNotificationsResponse:
       properties:
@@ -30929,6 +34493,28 @@ components:
       - open
       - layers
       type: object
+    PacksAntiPriorLinterSpec:
+      properties:
+        description:
+          type: string
+        forbiddenPathGlobs:
+          items:
+            type: string
+          type: array
+        forbiddenRegex:
+          type: string
+        id:
+          type: string
+        pathGlobs:
+          items:
+            type: string
+          type: array
+        suggestion:
+          type: string
+      required:
+      - id
+      - description
+      type: object
     PostPRCommentRequest:
       properties:
         attachments:
@@ -31183,6 +34769,27 @@ components:
       required:
       - lintCmd
       - testCmd
+      type: object
+    ProjectHarnessPacksResponse:
+      properties:
+        activePackId:
+          type: string
+        detectedPackId:
+          type: string
+        packs:
+          items:
+            $ref: '#/components/schemas/HarnessPackSummaryDTO'
+          type: array
+        projectId:
+          type: string
+        resolvedCommands:
+          $ref: '#/components/schemas/ResolvedHarnessPackCommandsDTO'
+      required:
+      - projectId
+      - activePackId
+      - detectedPackId
+      - packs
+      - resolvedCommands
       type: object
     ProjectOrDegraded:
       oneOf:
@@ -31580,6 +35187,46 @@ components:
       - otherFiles
       - otherRootFiles
       type: object
+    RegisterHarnessEvidenceRequest:
+      properties:
+        acId:
+          type: string
+        filePath:
+          type: string
+        guildId:
+          type: string
+        id:
+          type: string
+        kind:
+          type: string
+        metrics:
+          additionalProperties: {}
+          type: object
+        mimeType:
+          type: string
+        producer:
+          description: Server-derived only; supplying a privileged producer (e.g.
+            harness_runner or mismatched independent_qa) is rejected with 403.
+          type: string
+        roundId:
+          type: string
+        runId:
+          type: string
+        sha256:
+          type: string
+        verifiedRevision:
+          type: string
+      required:
+      - kind
+      - filePath
+      type: object
+    RegisterHarnessEvidenceResponse:
+      properties:
+        artifact:
+          $ref: '#/components/schemas/HarnessEvidenceArtifact'
+      required:
+      - artifact
+      type: object
     RegisterPushDeviceRequest:
       properties:
         deviceName:
@@ -31851,6 +35498,21 @@ components:
       required:
       - repos
       type: object
+    ReplayHarnessUnifiedRunRequest:
+      properties:
+        fromNodeId:
+          type: string
+        fromPhase:
+          type: integer
+        note:
+          type: string
+        resetDownstream:
+          type: boolean
+        runMode:
+          type: string
+        wait:
+          type: boolean
+      type: object
     RepoGitStatus:
       properties:
         blockingErrors:
@@ -31901,6 +35563,35 @@ components:
           type: integer
       required:
       - attended
+      type: object
+    ReportHarnessBlockedRequest:
+      properties:
+        attemptedSteps:
+          items:
+            type: string
+          type: array
+        batchId:
+          type: string
+        code:
+          description: 'Escape hatch code: ENV_BLOCKED, SPEC_AMBIGUOUS, or NEEDS_CLARIFICATION.'
+          type: string
+        evidencePaths:
+          items:
+            type: string
+          type: array
+        missingPrerequisite:
+          type: string
+        nodeId:
+          type: string
+        phaseNo:
+          type: integer
+        runId:
+          type: string
+        summary:
+          type: string
+      required:
+      - code
+      - summary
       type: object
     ReportOutputRequest:
       properties:
@@ -32028,6 +35719,37 @@ components:
       required:
       - state
       type: object
+    ResolvedHarnessPackCommandsDTO:
+      properties:
+        detectedProfile:
+          type: string
+        detectedSource:
+          type: string
+        holdoutVerificationCmd:
+          type: string
+        lintCmd:
+          type: string
+        realAppTestCmd:
+          type: string
+        savedLintCmd:
+          type: string
+        savedRealAppTestCmd:
+          type: string
+        savedTestCmd:
+          type: string
+        suggestedLintCmd:
+          type: string
+        suggestedRealAppTestCmd:
+          type: string
+        suggestedTestCmd:
+          type: string
+        testCmd:
+          type: string
+      required:
+      - lintCmd
+      - testCmd
+      - realAppTestCmd
+      type: object
     RestoreArtifactVersionRequest:
       properties:
         path:
@@ -32041,6 +35763,26 @@ components:
       required:
       - path
       - version
+      type: object
+    RestoreHarnessTaskResponse:
+      properties:
+        batchId:
+          type: string
+        filesPutBack:
+          items:
+            type: string
+          type: array
+        filesRemoved:
+          items:
+            type: string
+          type: array
+        nodeId:
+          type: string
+      required:
+      - batchId
+      - nodeId
+      - filesPutBack
+      - filesRemoved
       type: object
     RestoreReviewResponse:
       properties:
@@ -32328,11 +36070,17 @@ components:
       type: object
     RunHarnessReviewRequest:
       properties:
+        dagNodeId:
+          type: string
         executorModel:
           type: string
         executorProvider:
           type: string
+        guildId:
+          type: string
         ownerOlId:
+          type: string
+        qualityContractId:
           type: string
         readOnly:
           type: boolean
@@ -32342,6 +36090,31 @@ components:
           type: string
         scope:
           type: string
+      type: object
+    RunHarnessStudioDAGRequest:
+      properties:
+        brief:
+          type: string
+        lintCmd:
+          type: string
+        maxParallel:
+          type: integer
+        packId:
+          type: string
+        preset:
+          type: string
+        quarantineOnStuck:
+          type:
+          - "null"
+          - boolean
+        rootSessionId:
+          type: string
+        runMode:
+          type: string
+        testCmd:
+          type: string
+        wait:
+          type: boolean
       type: object
     SaveMediaArtifactRequest:
       properties:
@@ -32393,6 +36166,64 @@ components:
       required:
       - path
       - name
+      type: object
+    SeedHarnessExperienceMemoryInput:
+      properties:
+        defectFingerprint:
+          type: string
+        guardrailRule:
+          type: string
+        guildId:
+          type: string
+        hitCount:
+          type: integer
+        id:
+          type: string
+        promotedGateCmd:
+          type: string
+        reproCheck:
+          type: string
+        rootCause:
+          type: string
+        severity:
+          type: string
+        status:
+          type: string
+        symptom:
+          type: string
+      required:
+      - id
+      - guildId
+      - defectFingerprint
+      - severity
+      - symptom
+      - rootCause
+      - guardrailRule
+      - reproCheck
+      - promotedGateCmd
+      - status
+      type: object
+    SeedHarnessExperienceRequest:
+      properties:
+        memories:
+          items:
+            $ref: '#/components/schemas/SeedHarnessExperienceMemoryInput'
+          type: array
+      type: object
+    SeedHarnessExperienceResponse:
+      properties:
+        memories:
+          items:
+            $ref: '#/components/schemas/HarnessExperienceMemory'
+          type: array
+        projectId:
+          type: string
+        seededCount:
+          type: integer
+      required:
+      - projectId
+      - seededCount
+      - memories
       type: object
     SendConversationMessageRequest:
       properties:
@@ -33426,6 +37257,8 @@ components:
       type: object
     SessionProvisionStep:
       properties:
+        detail:
+          type: string
         endedAt:
           format: date-time
           type:
@@ -33433,6 +37266,7 @@ components:
           - string
         id:
           enum:
+          - folder
           - fetch
           - worktree
           - setup
@@ -34712,6 +38546,9 @@ components:
           type: string
         fastMode:
           type: boolean
+        guildId:
+          maxLength: 128
+          type: string
         harness:
           enum:
           - claude-code
@@ -34958,6 +38795,8 @@ components:
           format: double
           type: number
         integrationSessionId:
+          description: Not used any more. A start that names one is refused, because
+            all tasks work in the project folder and there is nothing to merge.
           type: string
         mode:
           type: string
@@ -34969,6 +38808,50 @@ components:
           type: array
       required:
       - mode
+      type: object
+    StartHarnessUnifiedRunRequest:
+      properties:
+        batchId:
+          type: string
+        brief:
+          type: string
+        durationHours:
+          format: double
+          type: number
+        integrationSessionId:
+          description: Not used any more. A start that names one is refused, because
+            all tasks work in the project folder and there is nothing to merge.
+          type: string
+        lintCmd:
+          type: string
+        maxParallel:
+          type: integer
+        maxRepairIterations:
+          type: integer
+        maxTokenBudget:
+          type: integer
+        packId:
+          type: string
+        preset:
+          description: 'Execution preset: quick, standard, or full-studio.'
+          type: string
+        quarantineOnStuck:
+          type:
+          - "null"
+          - boolean
+        rootSessionId:
+          type: string
+        runMode:
+          description: 'Run cadence: step or unattended.'
+          type: string
+        sessionIds:
+          items:
+            type: string
+          type: array
+        testCmd:
+          type: string
+        wait:
+          type: boolean
       type: object
     StartPreviewServerRequest:
       properties:
@@ -35075,8 +38958,73 @@ components:
       required:
       - code
       type: object
+    SubmitHarnessContractRequest:
+      properties:
+        acceptanceCriteria:
+          items:
+            $ref: '#/components/schemas/HarnessAcceptanceCriterion'
+          type: array
+        architectModel:
+          type: string
+        architectProvider:
+          type: string
+        batchId:
+          type: string
+        expectedRevision:
+          type: string
+        id:
+          type: string
+        interfaceContracts:
+          additionalProperties: {}
+          type: object
+        normalizedBrief:
+          type: string
+        qaRoundId:
+          type: string
+        rubric:
+          additionalProperties: {}
+          type: object
+        runId:
+          type: string
+        summary:
+          type: string
+      required:
+      - normalizedBrief
+      - acceptanceCriteria
+      type: object
+    SubmitHarnessContractResponse:
+      properties:
+        contract:
+          $ref: '#/components/schemas/HarnessQualityContract'
+        review:
+          $ref: '#/components/schemas/HarnessReviewSnapshotDTO'
+      required:
+      - contract
+      type: object
     SubmitHarnessQARequest:
       properties:
+        expectedRevision:
+          type: string
+        findings:
+          items:
+            $ref: '#/components/schemas/HarnessReviewFindingDTO'
+          type: array
+        qaRoundId:
+          type: string
+        runId:
+          type: string
+        status:
+          type: string
+        summary:
+          type: string
+      required:
+      - status
+      - summary
+      type: object
+    SubmitHarnessRedTeamRequest:
+      properties:
+        attackSurfaceJson:
+          type: string
         expectedRevision:
           type: string
         findings:
@@ -35434,6 +39382,41 @@ components:
       required:
       - agents
       type: object
+    UndoHarnessTaskResponse:
+      properties:
+        batchId:
+          type: string
+        commitsLeftBehind:
+          items:
+            type: string
+          type: array
+        filesLeft:
+          items:
+            type: string
+          type: array
+        filesNotPutBack:
+          items:
+            type: string
+          type: array
+        filesPutBack:
+          items:
+            type: string
+          type: array
+        filesRemoved:
+          items:
+            type: string
+          type: array
+        nodeId:
+          type: string
+      required:
+      - batchId
+      - nodeId
+      - filesRemoved
+      - filesPutBack
+      - filesNotPutBack
+      - filesLeft
+      - commitsLeftBehind
+      type: object
     UnregisterPushDeviceResponse:
       properties:
         deleted:
@@ -35666,6 +39649,63 @@ components:
       required:
       - disabledModels
       type: object
+    UpdateHarnessProjectPolicyRequest:
+      properties:
+        activeProcessNames:
+          items:
+            type: string
+          type: array
+        autoPairSidecarExts:
+          items:
+            type: string
+          type: array
+        autonomyMode:
+          type: string
+        holdoutVerificationCmd:
+          type:
+          - "null"
+          - string
+        holdoutVerificationDir:
+          type:
+          - "null"
+          - string
+        ignoreGlobs:
+          items:
+            type: string
+          type: array
+        maxDiffLines:
+          type:
+          - "null"
+          - integer
+        maxFilesPerNode:
+          type:
+          - "null"
+          - integer
+        maxRedteamRounds:
+          type:
+          - "null"
+          - integer
+        maxRepairIterations:
+          type:
+          - "null"
+          - integer
+        packId:
+          type: string
+        protectedBranches:
+          items:
+            type: string
+          type: array
+        protectedVerificationGlobs:
+          items:
+            type: string
+          type: array
+        sliceEnforcement:
+          type: string
+        verificationProfile:
+          type: string
+        workspaceMode:
+          type: string
+      type: object
     UpdateMemoryFileRequest:
       properties:
         content:
@@ -35776,6 +39816,83 @@ components:
       - content
       - expectedFileFingerprint
       type: object
+    UpsertHarnessDAGRequest:
+      properties:
+        batchId:
+          type: string
+        nodes:
+          items:
+            $ref: '#/components/schemas/HarnessDAGNodeInputDTO'
+          type: array
+      required:
+      - nodes
+      type: object
+    UpsertHarnessExperienceRequest:
+      properties:
+        defectFingerprint:
+          type: string
+        guardrailRule:
+          type: string
+        guildId:
+          type: string
+        id:
+          type: string
+        promotedGateCmd:
+          type: string
+        reproCheck:
+          type: string
+        rootCause:
+          type: string
+        severity:
+          type: string
+        sourceRoundId:
+          type: string
+        sourceSessionId:
+          type: string
+        status:
+          type: string
+        symptom:
+          type: string
+      required:
+      - guildId
+      - symptom
+      - guardrailRule
+      type: object
+    UpsertHarnessExperienceResponse:
+      properties:
+        memory:
+          $ref: '#/components/schemas/HarnessExperienceMemory'
+      required:
+      - memory
+      type: object
+    UpsertHarnessQualityContractRequest:
+      properties:
+        acceptanceCriteria:
+          items:
+            $ref: '#/components/schemas/HarnessAcceptanceCriterion'
+          type: array
+        architectModel:
+          type: string
+        architectProvider:
+          type: string
+        batchId:
+          type: string
+        id:
+          type: string
+        interfaceContracts:
+          additionalProperties: {}
+          type: object
+        normalizedBrief:
+          type: string
+        rootSessionId:
+          type: string
+        rubric:
+          additionalProperties: {}
+          type: object
+      required:
+      - normalizedBrief
+      - acceptanceCriteria
+      type: object
     UpsertHarnessRoleConfigRequest:
       properties:
         effort:
@@ -35800,6 +39917,51 @@ components:
       - role
       - provider
       - model
+      type: object
+    UpsertHarnessStudioGuildRequest:
+      properties:
+        allowedMcpServers:
+          items:
+            type: string
+          type: array
+        allowedWriteGlobs:
+          items:
+            type: string
+          type: array
+        antiMockRules:
+          items:
+            type: string
+          type: array
+        defaultMutexKeys:
+          items:
+            type: string
+          type: array
+        departmentNo:
+          type: integer
+        displayName:
+          type: string
+        effort:
+          type: string
+        fallbacks:
+          items:
+            $ref: '#/components/schemas/HarnessRoleFallbackDTO'
+          type: array
+        guildId:
+          type: string
+        model:
+          type: string
+        provider:
+          type: string
+        requiredEvidenceKinds:
+          items:
+            type: string
+          type: array
+        scopeId:
+          type: string
+        scopeType:
+          type: string
+      required:
+      - guildId
       type: object
     UsageHookMetadata:
       properties:

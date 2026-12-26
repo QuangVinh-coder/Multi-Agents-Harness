@@ -116,7 +116,7 @@ function cancelTaskPreparation(token: string, hostId?: string): void {
 // A host deletes a preparation five minutes after it was made or last used
 // (the daemon's defaultTaskPreparationTTL; reading or staging its files counts
 // as use). A kept one is offered again for a minute less, so a send does not
-// race its expiry; a send that does only falls back to making its own worktree.
+// race its expiry; a send that does only prepares the task anew.
 const KEPT_PREPARATION_REUSE_MS = 4 * 60_000;
 
 // aliveAt: when the host last restarted this preparation's expiry, as far as

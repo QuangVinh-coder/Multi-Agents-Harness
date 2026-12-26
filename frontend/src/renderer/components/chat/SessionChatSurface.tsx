@@ -31,7 +31,8 @@ import { workspaceQueryKeyForHost } from "../../hooks/useWorkspaceQuery";
 import { useChatPermissionModes } from "../../hooks/useChatPermissionModes";
 import { useChatMessageFocus, useChatNavigationRequest } from "../../hooks/useChatMessageFocus";
 import { useChatModelChoices } from "../../hooks/useChatModelChoices";
-import { apiClient, apiErrorCode, apiErrorMessage } from "../../lib/api-client";
+import { apiClient, apiErrorCode, apiErrorMessage, hasTrustedApiBaseUrl } from "../../lib/api-client";
+import { fetchHarnessGrant, harnessGrantQueryKey, isReadOnlyAuditScope } from "../../lib/harness-grant-api";
 import { forgetLaunchSettings, forgetOpeningStart, LaunchSettingsBar, launchSettingsFor, openingStartFor } from "./LaunchSettingsBar";
 import { readChatSkills, rememberChatSettingsTemplate, rememberChatSkills } from "../../lib/chat-settings-template";
 import {
@@ -78,6 +79,7 @@ import type { BackgroundTask } from "../../hooks/useBackgroundTasks";
 import { useUiStore } from "../../stores/ui-store";
 import { useTranscriptTiming } from "../../lib/performance-telemetry";
 import { CONTINUE_STOPPED_TURN_PROMPT, ChatWorkspace, SENT_OUTSIDE_TRANSCRIPT, continuableTurnId, type ChatFindRequest } from "./ChatWorkspace";
+import { useOrchestratorUnifiedRunComposer } from "./useOrchestratorUnifiedRunComposer";
 import { startingConversationSnapshot } from "./OrchestratorStartingChat";
 import { hasProviderPermissionMode, withUltracode } from "./TurnSettingsBar";
 
@@ -154,6 +156,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	timelineStartWithOlder,
 	openDocked,
 	hideComposer,
+	unifiedRunProjectId,
+	onOrchestratorRestarted,
 }: {
 	/**
 	 * Keeps only the timeline items this returns true for, such as a bot's chat
@@ -176,6 +180,10 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	openDocked?: boolean;
 	/** Leaves the composer out, such as while a bot's setup questions are open. */
 	hideComposer?: boolean;
+	/** Opt-in local project ID enabling the Orchestrator 4-mode Unified Run composer controls. */
+	unifiedRunProjectId?: string;
+	/** Called when the Orchestrator session is restarted from the workspace quick-actions popover. */
+	onOrchestratorRestarted?: (newSessionId: string) => void;
 	/** The switch to the terminal view, for states without the tab strip and its menu, and its error. */
 	interfaceSwitch?: { control: ReactNode; errorNotice?: ReactNode };
 	sideChatContainer?: HTMLDivElement | null;
@@ -305,6 +313,13 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const launchSettings = launchSettingsFor(queryClient, session.id, hostId);
 	const openingStartedAt = openingStartFor(queryClient, session.id, hostId);
 	const projectPermissions = useRememberProjectPermissions(session.workspaceId, snapshot?.harness, hostId, session.kind);
+	const harnessGrantQuery = useQuery({
+		queryKey: harnessGrantQueryKey(session.id),
+		queryFn: () => fetchHarnessGrant(session.id).catch(() => null),
+		enabled: !hostId && session.kind !== "orchestrator" && hasTrustedApiBaseUrl(),
+		retry: false,
+	});
+	const isReadOnlyAudit = isReadOnlyAuditScope(harnessGrantQuery.data?.scope);
 	const {
 		acknowledgeAcceptedTurn,
 		acknowledgeLocalEcho,
@@ -481,11 +496,14 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const switchBlocked = (agentBusy && !queueHeldByFailure) || providerSwitch.isPending || Boolean(switchAwaitingSnapshot);
 	// A new pick for the same agent keeps the permission mode picked for it.
 	const choosePendingSwitch = useCallback((next: PendingAgentSwitch | undefined) => {
-		if (switchAwaitingSnapshot) return;
+		if (isReadOnlyAudit || switchAwaitingSnapshot) return;
 		setChosenSwitch((current) => next && current?.approvalMode && current.harness === next.harness && !next.approvalMode
 			? { ...next, approvalMode: current.approvalMode }
 			: next);
-	}, [switchAwaitingSnapshot]);
+	}, [isReadOnlyAudit, switchAwaitingSnapshot]);
+	useEffect(() => {
+		if (isReadOnlyAudit) setChosenSwitch(undefined);
+	}, [isReadOnlyAudit]);
 	// While the agent runs in a mode it needed (Pi only bypassed), a switch away goes back
 	// to the chat's own, which its switch marker keeps.
 	const chatPermissionMode = useMemo(() => {
@@ -502,10 +520,10 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	const accountSwitch = useSessionAccountSwitch(session, hostId ?? session.hostId);
 	const account = accountSwitch.choice;
 	const agentSwitch = useMemo(
-		() => currentHarness && !newWorkDisabled
+		() => currentHarness && !newWorkDisabled && !isReadOnlyAudit
 			? { projectId: session.workspaceId, hostId, pending: displayedSwitch, pendingPermissionModes, chatPermissionMode, onPendingChange: choosePendingSwitch, disabled: switchBlocked, ultracode, autoCompact, account }
 			: undefined,
-		[account, autoCompact, chatPermissionMode, choosePendingSwitch, currentHarness, displayedSwitch, hostId, newWorkDisabled, pendingPermissionModes, session.workspaceId, switchBlocked, ultracode],
+		[account, autoCompact, chatPermissionMode, choosePendingSwitch, currentHarness, displayedSwitch, hostId, isReadOnlyAudit, newWorkDisabled, pendingPermissionModes, session.workspaceId, switchBlocked, ultracode],
 	);
 	useEffect(() => {
 		if (acceptedLocalTurnObserved && pendingAcceptedTurnId) {
@@ -779,7 +797,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// sends in one request. Without a pick it is an ordinary send. `resumeTurnId` names the
 	// usage-limited turn being resumed, so the daemon hands its request to the new agent.
 	const sendThroughPick = async (message: Exclude<Parameters<typeof commands.send>[0], string>, resumeTurnId?: string) => {
-		if (!pendingSwitch) return sendWhenReady(message);
+		if (!pendingSwitch || isReadOnlyAudit) return sendWhenReady(message);
 		// The bar shows the mode the agent will start in only once its modes are known
 		// (Pi runs only with permissions bypassed); nothing goes before then.
 		// A check that failed says why, instead of asking to wait for one that is not coming.
@@ -953,9 +971,15 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 	// fade): they played when it was on screen.
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	useQuietReveal(surfaceRef);
+	const orchestratorUnifiedRun = useOrchestratorUnifiedRunComposer({
+		projectId: unifiedRunProjectId,
+		sessionId: session.id,
+		onOrchestratorRestarted,
+	});
 	const composerNotice = useMemo(
 		() => (
 			<>
+				{orchestratorUnifiedRun.statusStrip}
 				<SessionBackgroundTasks session={session} hostId={hostId} onOpenTask={openBackgroundTask} />
 				<SessionRestoreComposerRow key={`restore-row-${session.id}`} session={session} hostId={hostId} readOnly={newWorkDisabled || savedCopy} />
 				{interfaceSwitch?.errorNotice ?? (switchError ? (
@@ -974,6 +998,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 			</>
 		),
 		[
+			orchestratorUnifiedRun.statusStrip,
 			session,
 			hostId,
 			openBackgroundTask,
@@ -1012,7 +1037,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				<p className="max-w-sm text-center text-xs leading-relaxed text-muted-foreground">
 					The worktree is untouched. Open a shell from the inspector to work in it directly.
 				</p>
-				{interfaceSwitch?.control}
+				{!isReadOnlyAudit ? interfaceSwitch?.control : null}
 			</Centered>
 		);
 	}
@@ -1025,7 +1050,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 					{hostUnreachable && error ? t("remote.hostOffline") : error ?? "Could not load this conversation."}
 				</p>
 				{/* The terminal can still carry on from here. */}
-				{interfaceSwitch?.control}
+				{!isReadOnlyAudit ? interfaceSwitch?.control : null}
 			</Centered>
 		);
 	}
@@ -1156,6 +1181,8 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				commandError={commands.error}
 				agentSwitch={agentSwitch}
 				composerNotice={composerNotice}
+				composerModeBar={orchestratorUnifiedRun.modeBar}
+				composerSubmitOverride={orchestratorUnifiedRun.submitOverride}
 				onDecide={commands.resolve}
 				onResolveInput={commands.resolveInput}
 				onInterrupt={commands.interrupt}
@@ -1190,15 +1217,45 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				// A task started from the new chat page keeps its chips until the agent's own settings load.
 				draftSettings={launchSettings && (!settingsReady || settingsLoading) ? <LaunchSettingsBar {...launchSettings} /> : undefined}
 				models={models}
-				onChooseSettings={hasProviderMode ? undefined : commands.chooseSettings}
+				onChooseSettings={
+					hasProviderMode
+						? undefined
+						: isReadOnlyAudit
+							? (next) => {
+								const cur = snapshot?.settings;
+								if (
+									next.model === cur?.model &&
+									next.reasoningEffort === cur?.reasoningEffort &&
+									next.fastMode === cur?.fastMode &&
+									next.autoCompactWindow === cur?.autoCompactWindow
+								) {
+									return;
+								}
+								return commands.chooseSettings({
+									...next,
+									approvalMode: cur?.approvalMode,
+									planMode: cur?.planMode,
+								});
+							}
+							: commands.chooseSettings
+				}
+				readOnlySandbox={isReadOnlyAudit}
 				// A Scratchpad session has no project to remember a mode for.
-				onRememberPermissions={session.workspaceId === STANDALONE_WORKSPACE_ID || (can(renderSnapshot, "config_options") && !configOptions.loaded)
+				onRememberPermissions={isReadOnlyAudit || session.workspaceId === STANDALONE_WORKSPACE_ID || (can(renderSnapshot, "config_options") && !configOptions.loaded)
 					? undefined : projectPermissions.remember}
 				rememberPermissionsPending={projectPermissions.pending}
 				rememberPermissionsError={projectPermissions.error}
 				rememberedPermissionMode={projectPermissions.savedMode}
 				configOptions={offeredConfigOptions}
-				onChooseConfigOption={configOptions.setOption}
+				onChooseConfigOption={
+					isReadOnlyAudit
+						? (optionId, value) => {
+							const opt = offeredConfigOptions?.find((candidate) => candidate.id === optionId);
+							if (optionId === "mode" || opt?.category === "mode") return;
+							return configOptions.setOption(optionId, value);
+						}
+						: configOptions.setOption
+				}
 				configOptionPending={configOptions.pending || commands.choosingSettings}
 				configOptionError={controllerCatalogsEnabled ? configOptions.error : undefined}
 				onCompact={commands.compact}
@@ -1251,6 +1308,7 @@ export const SessionChatSurface = memo(function SessionChatSurface({
 				editQueuedTurnPendingTurnId={commands.editQueuedTurnPendingTurnId}
 			/>
 			</ForkSessionContext.Provider>
+			{orchestratorUnifiedRun.traceSheet}
 		</div>
 		</>
 	);

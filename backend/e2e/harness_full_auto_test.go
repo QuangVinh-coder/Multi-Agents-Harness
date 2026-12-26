@@ -4,18 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"log/slog"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
@@ -24,344 +25,439 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
-func initE2EWorktree(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	runGit := func(args ...string) {
-		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-		out, err := cmd.CombinedOutput()
-		require.NoError(t, err, "git %v failed: %s", args, string(out))
-	}
-	runGit("init")
-	runGit("config", "user.name", "Test")
-	runGit("config", "user.email", "test@example.com")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("init\n"), 0o644))
-	runGit("add", "README.md")
-	runGit("commit", "-m", "init")
-	return dir
+const (
+	// fullAutoProjectID also begins the ids of the tasks: the store calls them "shop-1", "shop-2", and so on.
+	fullAutoProjectID = domain.ProjectID("shop")
+	// workBranch is what the user has checked out. No task may write on main or master.
+	workBranch = "work"
+)
+
+// fullAutoProject is one project with the real store, the real engine, and the real HTTP routes. Only the AI and the lint
+// command are missing: functions of the test stand in for the worker, the repair, and the reviewer.
+type fullAutoProject struct {
+	folder      string
+	apiURL      string
+	store       *sqlite.Store
+	engine      *harnessloop.UnifiedFullAutoCompat
+	coordinator *harnessloop.Coordinator
+
+	turnsMutex sync.Mutex
+	// turns says what the AI did and in which folder, in order, for example "shop-1 was reviewed in the project folder".
+	turns []string
 }
 
-func TestE2E_FullAuto_HTTPAPI_ThroughCoordinatorAndStore(t *testing.T) {
-	ctx := context.Background()
-	st := sqlitetest.MustOpen(t)
-	broadcaster := cdc.NewBroadcaster()
+// newFullAutoProject serves a project whose workers finish at the first attempt and whose reviewer accepts everything.
+func newFullAutoProject(test *testing.T) *fullAutoProject {
+	test.Helper()
+	requestContext := context.Background()
+	project := &fullAutoProject{folder: test.TempDir(), store: sqlitetest.MustOpen(test)}
+	runGit(test, project.folder, "init")
+	runGit(test, project.folder, "checkout", "-b", workBranch)
+	runGit(test, project.folder, "config", "user.name", "Test")
+	runGit(test, project.folder, "config", "user.email", "test@example.com")
+	require.NoError(test, os.WriteFile(filepath.Join(project.folder, "README.md"), []byte("init\n"), 0o644))
+	runGit(test, project.folder, "add", "README.md")
+	runGit(test, project.folder, "commit", "-m", "init")
 
-	_, err := st.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
-		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4", Effort: "high",
-	})
-	require.NoError(t, err)
-	_, err = st.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
-		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex", Effort: "medium",
-	})
-	require.NoError(t, err)
-
-	wt1 := initE2EWorktree(t)
-	wt2 := initE2EWorktree(t)
-	base1, _, err := harnessloop.ComputeWorktreeRevision(ctx, wt1)
-	require.NoError(t, err)
-	base2, _, err := harnessloop.ComputeWorktreeRevision(ctx, wt2)
-	require.NoError(t, err)
-
-	pid := "proj-e2e-fa"
-	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{
-		ID:           pid,
-		Path:         wt1,
-		RegisteredAt: time.Now().UTC().Truncate(time.Second),
-	}))
-	require.NoError(t, st.SetProjectHarnessCommands(ctx, domain.ProjectID(pid), "echo lint-ok", "echo test-ok"))
-
-	seedSess := func(id, wt, scope, base string) domain.SessionID {
-		s, sErr := st.CreateSession(ctx, domain.SessionRecord{
-			ID:        domain.SessionID(id),
-			ProjectID: domain.ProjectID(pid),
-			Kind:      domain.KindWorker,
-			Harness:   domain.HarnessCodex,
-			CreatedAt: time.Now().UTC().Truncate(time.Second),
-			UpdatedAt: time.Now().UTC().Truncate(time.Second),
-			Metadata:  domain.SessionMetadata{WorkspacePath: wt},
-		})
-		require.NoError(t, sErr)
-		_, gErr := st.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
-			SessionID: s.ID, Scope: scope, Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-E2E-FA", Phase: store.HarnessPhase2, BaseRevision: base,
-		})
-		require.NoError(t, gErr)
-		_, aErr := st.ApproveHarnessGrant(ctx, s.ID, "OL-E2E-FA")
-		require.NoError(t, aErr)
-		return s.ID
+	for _, role := range []store.UpsertRoleConfigInput{
+		{ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4", Effort: "high"},
+		{ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex", Effort: "medium"},
+	} {
+		_, roleError := project.store.UpsertRoleConfig(requestContext, role)
+		require.NoError(test, roleError)
 	}
+	require.NoError(test, project.store.UpsertProject(requestContext, domain.ProjectRecord{
+		ID: string(fullAutoProjectID), Path: project.folder, RegisteredAt: time.Now().UTC().Truncate(time.Second),
+	}))
+	require.NoError(test, project.store.SetProjectHarnessCommands(requestContext, fullAutoProjectID, "echo lint-ok", "echo test-ok"))
 
-	s1 := seedSess("e2e-fa-1", wt1, "feat1.txt", base1)
-	s2 := seedSess("e2e-fa-2", wt2, "feat2.txt", base2)
-
-	coord := &harnessloop.Coordinator{
-		Store:       st,
-		Broadcaster: broadcaster,
-		CDCSource:   st,
-		DefaultInitialExecFn: func(ctx context.Context, req harnessloop.InitialExecRequest) error {
-			name := "feat1.txt"
-			if req.SessionID == s2 {
-				name = "feat2.txt"
-			}
-			return os.WriteFile(filepath.Join(req.WorktreePath, name), []byte("implemented\n"), 0o644)
+	broadcaster := cdc.NewBroadcaster()
+	project.coordinator = &harnessloop.Coordinator{
+		Store: project.store, Broadcaster: broadcaster, CDCSource: project.store,
+		DefaultInitialExecFn: func(_ context.Context, request harnessloop.InitialExecRequest) error {
+			return project.work(request, "implemented\n")
 		},
-		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (harnessloop.LintTestResult, error) {
+		RunLintFn: func(context.Context, string, string, string, time.Duration, func(int)) (harnessloop.LintTestResult, error) {
 			return harnessloop.LintTestResult{Passed: true, Output: "lint+test passed"}, nil
 		},
-		DefaultAutoQAFn: func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
-			return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "verified on real app"}, nil
+		DefaultAutoQAFn: func(_ context.Context, request harnessloop.QARequest) (harnessloop.QAResult, error) {
+			return project.accept(request), nil
 		},
 	}
-	mgr := &harnessloop.FullAutoManager{
-		Store:       st,
-		Coordinator: coord,
-	}
+	project.engine = &harnessloop.UnifiedFullAutoCompat{Store: project.store, Coordinator: project.coordinator}
 
-	api := httpd.NewAPI(config.Config{}, httpd.APIDeps{
-		CDC:                st,
-		Events:             broadcaster,
-		HarnessGrants:      st,
-		HarnessReviewStore: st,
-		HarnessReview:      coord,
-		HarnessFullAuto:    mgr,
-		HarnessEvents:      broadcaster,
-	})
-	_ = slog.Default()
 	router := chi.NewRouter()
-	api.Register(router)
-	srv := httptest.NewServer(router)
-	defer srv.Close()
-
-	// POST /api/v1/projects/{projectId}/harness-full-auto/start
-	resp, err := http.Post(srv.URL+"/api/v1/projects/"+pid+"/harness-full-auto/start", "application/json", bytes.NewBufferString(`{"mode":"until_done"}`))
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-
-	mgr.Wait()
-
-	// GET /api/v1/projects/{projectId}/harness-full-auto
-	getResp, err := http.Get(srv.URL + "/api/v1/projects/" + pid + "/harness-full-auto")
-	require.NoError(t, err)
-	defer getResp.Body.Close()
-	require.Equal(t, http.StatusOK, getResp.StatusCode)
-
-	var snap controllers.FullAutoSnapshotDTO
-	require.NoError(t, json.NewDecoder(getResp.Body).Decode(&snap))
-	require.NotNil(t, snap.Run)
-	require.Equal(t, store.FullAutoStatusCompleted, snap.Run.Status)
-	require.Equal(t, 2, snap.Run.DoneCount)
-	require.Equal(t, 0, snap.Run.BlockedCount)
-
-	// Verify both sessions stayed QA_PASS (NOT STALE after checkpoint!)
-	r1, err := st.GetHarnessReviewSnapshot(ctx, s1)
-	require.NoError(t, err)
-	require.Equal(t, store.HarnessReviewStatusQAPass, r1.State.ReviewStatus)
-	r2, err := st.GetHarnessReviewSnapshot(ctx, s2)
-	require.NoError(t, err)
-	require.Equal(t, store.HarnessReviewStatusQAPass, r2.State.ReviewStatus)
+	httpd.NewAPI(config.Config{}, httpd.APIDeps{
+		CDC: project.store, Events: broadcaster, HarnessGrants: project.store, HarnessReviewStore: project.store,
+		HarnessReview: project.coordinator, HarnessFullAuto: project.engine, HarnessEvents: broadcaster,
+	}).Register(router)
+	server := httptest.NewServer(router)
+	test.Cleanup(server.Close)
+	test.Cleanup(project.engine.Wait)
+	project.apiURL = server.URL + "/api/v1"
+	return project
 }
 
-func TestE2E_FullAuto_QAFailAutoFixPassAndOutOfTurnEditBlocksIntegration(t *testing.T) {
-	ctx := context.Background()
-	st := sqlitetest.MustOpen(t)
-	broadcaster := cdc.NewBroadcaster()
-
-	_, err := st.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
-		ScopeType: store.HarnessRoleScopeApp, Role: "EXECUTOR", Provider: "openai", Model: "gpt-5.4", Effort: "high",
+// addTask files a task that works in the folder and may write only the file "<task id>.txt". Its Grant still waits for the
+// user; a start of Full Auto approves the Grants of the tasks it takes.
+func (project *fullAutoProject) addTask(test *testing.T, name, folder string) domain.SessionID {
+	test.Helper()
+	requestContext := context.Background()
+	baseRevision, _, revisionError := harnessloop.ComputeWorktreeRevision(requestContext, folder)
+	require.NoError(test, revisionError)
+	now := time.Now().UTC().Truncate(time.Second)
+	session, createError := project.store.CreateSession(requestContext, domain.SessionRecord{
+		ProjectID: fullAutoProjectID, Kind: domain.KindWorker, Harness: domain.HarnessCodex, DisplayName: name,
+		CreatedAt: now, UpdatedAt: now, Metadata: domain.SessionMetadata{WorkspacePath: folder},
 	})
-	require.NoError(t, err)
-	_, err = st.UpsertRoleConfig(ctx, store.UpsertRoleConfigInput{
-		ScopeType: store.HarnessRoleScopeApp, Role: "TESTER", Provider: "codex", Model: "gpt-5.3-codex", Effort: "medium",
+	require.NoError(test, createError)
+	_, grantError := project.store.UpsertHarnessGrant(requestContext, store.UpsertHarnessGrantInput{
+		SessionID: session.ID, Scope: fileOfTask(session.ID), Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-E2E-FA",
+		Phase: store.HarnessPhase2, BaseRevision: baseRevision,
 	})
-	require.NoError(t, err)
+	require.NoError(test, grantError)
+	return session.ID
+}
 
-	seedSess := func(pid, id, wt, scope, base string) domain.SessionID {
-		s, sErr := st.CreateSession(ctx, domain.SessionRecord{
-			ID:        domain.SessionID(id),
-			ProjectID: domain.ProjectID(pid),
-			Kind:      domain.KindWorker,
-			Harness:   domain.HarnessCodex,
-			CreatedAt: time.Now().UTC().Truncate(time.Second),
-			UpdatedAt: time.Now().UTC().Truncate(time.Second),
-			Metadata:  domain.SessionMetadata{WorkspacePath: wt},
-		})
-		require.NoError(t, sErr)
-		_, gErr := st.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
-			SessionID: s.ID, Scope: scope, Role: "EXECUTOR", Model: "gpt-5.4", OwnerOLID: "OL-E2E-FA2", Phase: store.HarnessPhase2, BaseRevision: base,
-		})
-		require.NoError(t, gErr)
-		_, aErr := st.ApproveHarnessGrant(ctx, s.ID, "OL-E2E-FA2")
-		require.NoError(t, aErr)
-		return s.ID
+// approveTasks approves the Grants the way the user does before a run.
+func (project *fullAutoProject) approveTasks(test *testing.T, tasks ...domain.SessionID) {
+	test.Helper()
+	for _, task := range tasks {
+		_, approveError := project.store.ApproveHarnessGrant(context.Background(), task, "OL-E2E-FA")
+		require.NoError(test, approveError)
 	}
+}
 
-	wt1 := initE2EWorktree(t)
-	wt2 := initE2EWorktree(t)
-	wtInt := initE2EWorktree(t)
-	base1, _, err := harnessloop.ComputeWorktreeRevision(ctx, wt1)
-	require.NoError(t, err)
-	base2, _, err := harnessloop.ComputeWorktreeRevision(ctx, wt2)
-	require.NoError(t, err)
-	baseInt, _, err := harnessloop.ComputeWorktreeRevision(ctx, wtInt)
-	require.NoError(t, err)
+func fileOfTask(task domain.SessionID) string { return string(task) + ".txt" }
 
-	pid1 := "proj-e2e-fixloop"
-	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{ID: pid1, Path: wt1, RegisteredAt: time.Now().UTC().Truncate(time.Second)}))
-	require.NoError(t, st.SetProjectHarnessCommands(ctx, domain.ProjectID(pid1), "echo lint-ok", "echo test-ok"))
-
-	s1 := seedSess(pid1, "e2e-fl-1", wt1, "feat1.txt", base1)
-	s2 := seedSess(pid1, "e2e-fl-2", wt1, "feat2.txt", base1)
-	s3 := seedSess(pid1, "e2e-fl-3", wt2, "feat3.txt", base2)
-	sInt := seedSess(pid1, "e2e-fl-int", wtInt, "e2e.txt", baseInt)
-
-	// Project 2 seeds an out-of-turn edit after QA_PASS blocking MergeBranchesFn + integration.
-	wtA := initE2EWorktree(t)
-	wtB := initE2EWorktree(t)
-	wtInt2 := initE2EWorktree(t)
-	baseA, _, err := harnessloop.ComputeWorktreeRevision(ctx, wtA)
-	require.NoError(t, err)
-	baseB, _, err := harnessloop.ComputeWorktreeRevision(ctx, wtB)
-	require.NoError(t, err)
-	baseInt2, _, err := harnessloop.ComputeWorktreeRevision(ctx, wtInt2)
-	require.NoError(t, err)
-
-	pid2 := "proj-e2e-stale-gate"
-	require.NoError(t, st.UpsertProject(ctx, domain.ProjectRecord{ID: pid2, Path: wtA, RegisteredAt: time.Now().UTC().Truncate(time.Second)}))
-	require.NoError(t, st.SetProjectHarnessCommands(ctx, domain.ProjectID(pid2), "echo lint-ok", "echo test-ok"))
-
-	b1 := seedSess(pid2, "e2e-sg-1", wtA, "a.txt", baseA)
-	b2 := seedSess(pid2, "e2e-sg-2", wtB, "b.txt", baseB)
-	bInt := seedSess(pid2, "e2e-sg-int", wtInt2, "e2e.txt", baseInt2)
-
-	var s1QAAttempts atomic.Int32
-	var mergeCount1, mergeCount2 atomic.Int32
-	var b1DoneOnce sync.Once
-	b1DoneCh := make(chan struct{})
-	releaseB2 := make(chan struct{})
-
-	coord := &harnessloop.Coordinator{
-		Store:       st,
-		Broadcaster: broadcaster,
-		CDCSource:   st,
-		DefaultInitialExecFn: func(ctx context.Context, req harnessloop.InitialExecRequest) error {
-			switch req.SessionID {
-			case s1:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "feat1.txt"), []byte("v1-buggy\n"), 0o644)
-			case s2:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "feat2.txt"), []byte("feat2-ok\n"), 0o644)
-			case s3:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "feat3.txt"), []byte("feat3-ok\n"), 0o644)
-			case sInt, bInt:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "e2e.txt"), []byte("e2e-ok\n"), 0o644)
-			case b1:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "a.txt"), []byte("a-ok\n"), 0o644)
-			case b2:
-				return os.WriteFile(filepath.Join(req.WorktreePath, "b.txt"), []byte("b-ok\n"), 0o644)
-			}
-			return nil
-		},
-		RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (harnessloop.LintTestResult, error) {
-			return harnessloop.LintTestResult{Passed: true, Output: "ok"}, nil
-		},
-		DefaultAutoQAFn: func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
-			if req.SessionID == s1 && s1QAAttempts.Add(1) == 1 {
-				return harnessloop.QAResult{
-					Status:   store.HarnessRoundStatusQAFail,
-					Summary:  "fix feat1.txt",
-					Findings: []store.HarnessReviewFinding{{ID: "E2E-1", Tier: "TIER_B", File: "feat1.txt", Title: "Fix v1"}},
-				}, nil
-			}
-			if req.SessionID == b2 {
-				<-releaseB2
-			}
-			return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "ok"}, nil
-		},
-		DefaultAutoFixFn: func(ctx context.Context, req harnessloop.FixRequest) error {
-			return os.WriteFile(filepath.Join(req.WorktreePath, "feat1.txt"), []byte("v2-fixed\n"), 0o644)
-		},
+// noteTurn remembers a turn of the AI and the folder it was in.
+func (project *fullAutoProject) noteTurn(task domain.SessionID, did, folder string) {
+	place := "the project folder"
+	if filepath.Clean(folder) != filepath.Clean(project.folder) {
+		place = folder
 	}
+	project.turnsMutex.Lock()
+	defer project.turnsMutex.Unlock()
+	project.turns = append(project.turns, fmt.Sprintf("%s %s in %s", task, did, place))
+}
 
-	mgr := &harnessloop.FullAutoManager{
-		Store:       st,
-		Coordinator: coord,
-		MergeBranchesFn: func(ctx context.Context, projectID domain.ProjectID, readyWorktrees []string, _ harnessloop.InitialExecRequest) error {
-			if projectID == domain.ProjectID(pid1) {
-				mergeCount1.Add(1)
-				require.ElementsMatch(t, []string{wt1, wt2}, readyWorktrees)
-			} else if projectID == domain.ProjectID(pid2) {
-				mergeCount2.Add(1)
-			}
-			return nil
-		},
+// work is a worker's first turn: it looks for the files that other tasks left in its folder and writes its own file there.
+func (project *fullAutoProject) work(request harnessloop.InitialExecRequest, content string) error {
+	taskFiles, listError := filepath.Glob(filepath.Join(request.WorktreePath, "*.txt"))
+	if listError != nil {
+		return listError
 	}
+	found := []string{"found"}
+	for _, file := range taskFiles {
+		found = append(found, filepath.Base(file))
+	}
+	if len(taskFiles) == 0 {
+		found = append(found, "nothing")
+	}
+	project.noteTurn(request.SessionID, strings.Join(found, " ")+" and worked", request.WorktreePath)
+	return os.WriteFile(filepath.Join(request.WorktreePath, fileOfTask(request.SessionID)), []byte(content), 0o644)
+}
 
-	api := httpd.NewAPI(config.Config{}, httpd.APIDeps{
-		CDC: st, Events: broadcaster, HarnessGrants: st, HarnessReviewStore: st,
-		HarnessReview: coord, HarnessFullAuto: mgr, HarnessEvents: broadcaster,
-	})
-	router := chi.NewRouter()
-	api.Register(router)
-	srv := httptest.NewServer(router)
-	defer srv.Close()
+func (project *fullAutoProject) accept(request harnessloop.QARequest) harnessloop.QAResult {
+	project.noteTurn(request.SessionID, "was reviewed", request.WorktreePath)
+	return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "verified on real app"}
+}
 
-	// 1. Run pid1: QA_FAIL -> AutoFix -> lint -> QA_PASS -> shared-worktree handoff -> MergeBranchesFn -> integration DONE.
-	body1, _ := json.Marshal(controllers.StartFullAutoRequest{Mode: store.FullAutoModeUntilDone, IntegrationSessionID: sInt})
-	resp1, err := http.Post(srv.URL+"/api/v1/projects/"+pid1+"/harness-full-auto/start", "application/json", bytes.NewReader(body1))
-	require.NoError(t, err)
-	defer resp1.Body.Close()
-	require.Equal(t, http.StatusOK, resp1.StatusCode)
-	mgr.Wait()
+// call sends one request to the app and reads the JSON answer. It may be used outside the goroutine of the test.
+func (project *fullAutoProject) call(method, route string, body, answer any) (int, error) {
+	content, encodeError := json.Marshal(body)
+	if encodeError != nil {
+		return 0, encodeError
+	}
+	request, requestError := http.NewRequest(method, project.apiURL+route, bytes.NewReader(content))
+	if requestError != nil {
+		return 0, requestError
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, callError := http.DefaultClient.Do(request)
+	if callError != nil {
+		return 0, callError
+	}
+	defer response.Body.Close()
+	return response.StatusCode, json.NewDecoder(response.Body).Decode(answer)
+}
 
-	get1, err := http.Get(srv.URL + "/api/v1/projects/" + pid1 + "/harness-full-auto")
-	require.NoError(t, err)
-	defer get1.Body.Close()
-	var snap1 controllers.FullAutoSnapshotDTO
-	require.NoError(t, json.NewDecoder(get1.Body).Decode(&snap1))
-	require.Equal(t, store.FullAutoStatusCompleted, snap1.Run.Status)
-	require.Equal(t, 4, snap1.Run.DoneCount)
-	require.Equal(t, 0, snap1.Run.BlockedCount)
-	require.Equal(t, int32(1), mergeCount1.Load())
+const (
+	startAllRoute      = "/projects/" + string(fullAutoProjectID) + "/harness-full-auto/start"
+	startSelectedRoute = startAllRoute + "-selected"
+	latestRunRoute     = "/projects/" + string(fullAutoProjectID) + "/harness-full-auto"
+)
 
-	// 2. Run pid2: inject out-of-turn edit on wtA after b1 finishes DONE while b2 is still running -> blocks merge + integration!
-	body2, _ := json.Marshal(controllers.StartFullAutoRequest{Mode: store.FullAutoModeUntilDone, IntegrationSessionID: bInt})
-	resp2, err := http.Post(srv.URL+"/api/v1/projects/"+pid2+"/harness-full-auto/start", "application/json", bytes.NewReader(body2))
-	require.NoError(t, err)
-	defer resp2.Body.Close()
-	require.Equal(t, http.StatusOK, resp2.StatusCode)
+// runToTheEnd starts Full Auto, waits for its end, and returns the run as the app shows it then.
+func (project *fullAutoProject) runToTheEnd(test *testing.T, route string, start controllers.StartFullAutoRequest) controllers.FullAutoSnapshotDTO {
+	test.Helper()
+	start.Mode = store.FullAutoModeUntilDone
+	var started, ended controllers.FullAutoSnapshotDTO
+	status, startError := project.call(http.MethodPost, route, start, &started)
+	require.NoError(test, startError)
+	require.Equal(test, http.StatusOK, status)
+	project.engine.Wait()
+	status, readError := project.call(http.MethodGet, latestRunRoute, nil, &ended)
+	require.NoError(test, readError)
+	require.Equal(test, http.StatusOK, status)
+	require.NotNil(test, ended.Run)
+	require.Equal(test, store.FullAutoStatusCompleted, ended.Run.Status, "items=%+v", ended.Items)
+	return ended
+}
 
-	require.Eventually(t, func() bool {
-		cur, gErr := mgr.GetLatest(ctx, domain.ProjectID(pid2))
-		if gErr != nil {
-			return false
+// requireRefused sends a start that has to be refused for the reason of the code, checks that nothing of a run has begun, and
+// returns the answer.
+func (project *fullAutoProject) requireRefused(test *testing.T, route string, start controllers.StartFullAutoRequest, code string) envelope.APIError {
+	test.Helper()
+	start.Mode = store.FullAutoModeUntilDone
+	var refusal envelope.APIError
+	status, startError := project.call(http.MethodPost, route, start, &refusal)
+	require.NoError(test, startError)
+	project.engine.Wait()
+	assert.Equal(test, http.StatusConflict, status)
+	assert.Equal(test, code, refusal.Code, refusal.Message)
+
+	var latest controllers.FullAutoSnapshotDTO
+	status, readError := project.call(http.MethodGet, latestRunRoute, nil, &latest)
+	require.NoError(test, readError)
+	assert.Equal(test, http.StatusOK, status)
+	assert.Nil(test, latest.Run, "a refused start left a run")
+	assert.Empty(test, latest.Items, "a refused start left tasks of a run")
+	assert.Empty(test, project.turns, "a refused start gave the AI a turn")
+	grants, grantsError := project.store.ListHarnessGrants(context.Background())
+	require.NoError(test, grantsError)
+	require.NotEmpty(test, grants)
+	for _, grant := range grants {
+		assert.Equal(test, store.HarnessGrantPending, grant.ApprovalStatus, "a refused start approved the Grant of %s", grant.SessionID)
+	}
+	if test.Failed() {
+		test.FailNow()
+	}
+	return refusal
+}
+
+func (project *fullAutoProject) review(test *testing.T, task domain.SessionID) controllers.HarnessReviewSnapshotDTO {
+	test.Helper()
+	var review controllers.HarnessReviewSnapshotDTO
+	status, readError := project.call(http.MethodGet, "/sessions/"+string(task)+"/harness-review", nil, &review)
+	require.NoError(test, readError)
+	require.Equal(test, http.StatusOK, status)
+	return review
+}
+
+func (project *fullAutoProject) requireContent(test *testing.T, task domain.SessionID, want string) {
+	test.Helper()
+	content, readError := os.ReadFile(filepath.Join(project.folder, fileOfTask(task)))
+	require.NoError(test, readError, "the work of %s is not in the project folder", task)
+	require.Equal(test, want, string(content))
+}
+
+func runGit(test *testing.T, folder string, arguments ...string) string {
+	test.Helper()
+	output, gitError := exec.Command("git", append([]string{"-C", folder}, arguments...)...).CombinedOutput()
+	require.NoError(test, gitError, "git %v failed: %s", arguments, output)
+	return string(output)
+}
+
+// gitState is everything that a run must leave to the user: the commit and the branch that are checked out, all branches, all
+// copies of the project, and the staging area.
+func gitState(test *testing.T, folder string) string {
+	test.Helper()
+	return strings.Join([]string{
+		runGit(test, folder, "rev-parse", "HEAD"),
+		runGit(test, folder, "symbolic-ref", "HEAD"),
+		runGit(test, folder, "for-each-ref", "refs/heads"),
+		runGit(test, folder, "worktree", "list", "--porcelain"),
+		runGit(test, folder, "diff", "--cached", "--name-only"),
+	}, "\n")
+}
+
+func TestE2E_FullAuto_HTTPAPI_ThroughCoordinatorAndStore(test *testing.T) {
+	project := newFullAutoProject(test)
+	firstTask := project.addTask(test, "Price list", project.folder)
+	secondTask := project.addTask(test, "Shopping cart", project.folder)
+	project.approveTasks(test, firstTask, secondTask)
+	gitBefore := gitState(test, project.folder)
+
+	ended := project.runToTheEnd(test, startAllRoute, controllers.StartFullAutoRequest{})
+
+	require.Equal(test, 2, ended.Run.DoneCount, "items=%+v", ended.Items)
+	require.Equal(test, 0, ended.Run.BlockedCount, "items=%+v", ended.Items)
+	require.Equal(test, store.HarnessReviewStatusQAPass, project.review(test, firstTask).State.ReviewStatus)
+	require.Equal(test, store.HarnessReviewStatusQAPass, project.review(test, secondTask).State.ReviewStatus)
+
+	// All tasks work in the project folder, one after another: the second finds what the first has left there. Their files are
+	// the only thing the run leaves behind.
+	require.Equal(test, []string{
+		"shop-1 found nothing and worked in the project folder",
+		"shop-1 was reviewed in the project folder",
+		"shop-2 found shop-1.txt and worked in the project folder",
+		"shop-2 was reviewed in the project folder",
+	}, project.turns)
+	require.Len(test, ended.Items, 2)
+	for _, item := range ended.Items {
+		require.Equal(test, filepath.Clean(project.folder), filepath.Clean(item.WorktreePath))
+	}
+	project.requireContent(test, firstTask, "implemented\n")
+	project.requireContent(test, secondTask, "implemented\n")
+	require.Equal(test, "?? shop-1.txt\n?? shop-2.txt\n", runGit(test, project.folder, "status", "--porcelain"))
+	require.Equal(test, gitBefore, gitState(test, project.folder))
+}
+
+func TestE2E_FullAuto_QAFailAutoFixPassRefusalsAndOutOfTurnEditMakesApprovalStale(test *testing.T) {
+	test.Run("a rejected task is repaired and then accepted", func(test *testing.T) {
+		project := newFullAutoProject(test)
+		rejectedTask := project.addTask(test, "Price list", project.folder)
+		otherTasks := []domain.SessionID{project.addTask(test, "Shopping cart", project.folder), project.addTask(test, "Checkout", project.folder)}
+		project.approveTasks(test, append(otherTasks, rejectedTask)...)
+		project.coordinator.DefaultInitialExecFn = func(_ context.Context, request harnessloop.InitialExecRequest) error {
+			if request.SessionID == rejectedTask {
+				return project.work(request, "v1-buggy\n")
+			}
+			return project.work(request, "implemented\n")
 		}
-		for _, it := range cur.Items {
-			if it.SessionID == b1 && it.Status == store.FullAutoItemDone {
-				b1DoneOnce.Do(func() { close(b1DoneCh) })
-				return true
+		project.coordinator.DefaultAutoQAFn = func(_ context.Context, request harnessloop.QARequest) (harnessloop.QAResult, error) {
+			verdict := project.accept(request)
+			content, readError := os.ReadFile(filepath.Join(request.WorktreePath, fileOfTask(rejectedTask)))
+			if readError != nil {
+				return harnessloop.QAResult{}, readError
+			}
+			if request.SessionID == rejectedTask && string(content) == "v1-buggy\n" {
+				verdict = harnessloop.QAResult{
+					Status: store.HarnessRoundStatusQAFail, Summary: "the price list is wrong",
+					Findings: []store.HarnessReviewFinding{{ID: "E2E-1", Tier: "TIER_B", File: fileOfTask(rejectedTask), Title: "Fix v1"}},
+				}
+			}
+			return verdict, nil
+		}
+		project.coordinator.DefaultAutoFixFn = func(_ context.Context, request harnessloop.FixRequest) error {
+			findings := make([]string, 0, len(request.Findings))
+			for _, finding := range request.Findings {
+				findings = append(findings, finding.ID)
+			}
+			project.noteTurn(request.SessionID, "repaired "+strings.Join(findings, " "), request.WorktreePath)
+			return os.WriteFile(filepath.Join(request.WorktreePath, fileOfTask(rejectedTask)), []byte("v2-fixed\n"), 0o644)
+		}
+
+		ended := project.runToTheEnd(test, startAllRoute, controllers.StartFullAutoRequest{})
+
+		require.Equal(test, 3, ended.Run.DoneCount, "items=%+v", ended.Items)
+		require.Equal(test, 0, ended.Run.BlockedCount, "items=%+v", ended.Items)
+		require.Equal(test, []string{
+			"shop-1 found nothing and worked in the project folder",
+			"shop-1 was reviewed in the project folder",
+			"shop-1 repaired E2E-1 in the project folder",
+			"shop-1 was reviewed in the project folder",
+			"shop-2 found shop-1.txt and worked in the project folder",
+			"shop-2 was reviewed in the project folder",
+			"shop-3 found shop-1.txt shop-2.txt and worked in the project folder",
+			"shop-3 was reviewed in the project folder",
+		}, project.turns)
+		review := project.review(test, rejectedTask)
+		require.Equal(test, store.HarnessReviewStatusQAPass, review.State.ReviewStatus)
+		var verdicts []string
+		for _, round := range review.Rounds {
+			if round.Stage == store.HarnessReviewStatusQAReview {
+				verdicts = append(verdicts, round.Status)
 			}
 		}
-		return false
-	}, 10*time.Second, 20*time.Millisecond)
+		require.Equal(test, []string{store.HarnessRoundStatusQAFail, store.HarnessRoundStatusPass}, verdicts, "rounds=%+v", review.Rounds)
+		project.requireContent(test, rejectedTask, "v2-fixed\n")
+		for _, task := range otherTasks {
+			require.Equal(test, store.HarnessReviewStatusQAPass, project.review(test, task).State.ReviewStatus)
+			project.requireContent(test, task, "implemented\n")
+		}
+	})
 
-	<-b1DoneCh
-	require.NoError(t, os.WriteFile(filepath.Join(wtA, "a.txt"), []byte("out-of-turn-after-qa-pass\n"), 0o644))
-	close(releaseB2)
-	mgr.Wait()
+	test.Run("a start that names an integration session is refused", func(test *testing.T) {
+		project := newFullAutoProject(test)
+		project.addTask(test, "Price list", project.folder)
+		integration := project.addTask(test, "Integration", project.folder)
 
-	require.Equal(t, int32(0), mergeCount2.Load(), "MergeBranchesFn must NOT run when completed worktree was edited out-of-turn")
-	b1Rev, err := st.GetHarnessReviewSnapshot(ctx, b1)
-	require.NoError(t, err)
-	require.Equal(t, store.HarnessReviewStatusStale, b1Rev.State.ReviewStatus)
+		refusal := project.requireRefused(test, startAllRoute, controllers.StartFullAutoRequest{IntegrationSessionID: integration}, "HARNESS_INTEGRATION_SESSION_GONE")
 
-	get2, err := http.Get(srv.URL + "/api/v1/projects/" + pid2 + "/harness-full-auto")
-	require.NoError(t, err)
-	defer get2.Body.Close()
-	var snap2 controllers.FullAutoSnapshotDTO
-	require.NoError(t, json.NewDecoder(get2.Body).Decode(&snap2))
-	require.Equal(t, 1, snap2.Run.DoneCount)
-	require.Equal(t, 2, snap2.Run.BlockedCount)
+		require.Contains(test, refusal.Message, "integration session")
+		// The same start without the integration session goes through, so nothing else was wrong with it. Both sessions are
+		// ordinary tasks now.
+		ended := project.runToTheEnd(test, startAllRoute, controllers.StartFullAutoRequest{})
+		require.Equal(test, 2, ended.Run.DoneCount, "items=%+v", ended.Items)
+		require.Equal(test, 0, ended.Run.BlockedCount, "items=%+v", ended.Items)
+	})
+
+	test.Run("a start with a task in a copy is refused and names the task", func(test *testing.T) {
+		project := newFullAutoProject(test)
+		copyOfProject := filepath.Join(test.TempDir(), "copy")
+		runGit(test, project.folder, "worktree", "add", "-b", "old-task", copyOfProject)
+		task := project.addTask(test, "Price list", project.folder)
+		taskInCopy := project.addTask(test, "Old invoice", copyOfProject)
+		gitBefore := gitState(test, project.folder)
+
+		for route, start := range map[string]controllers.StartFullAutoRequest{
+			startAllRoute:      {}, // nobody chose the tasks
+			startSelectedRoute: {SessionIDs: []domain.SessionID{task, taskInCopy}},
+		} {
+			refusal := project.requireRefused(test, route, start, "HARNESS_TASK_IN_COPY")
+			require.Contains(test, refusal.Message, "Old invoice")
+			require.Equal(test, []any{
+				map[string]any{"sessionId": string(taskInCopy), "name": "Old invoice", "folder": filepath.Clean(copyOfProject)},
+			}, refusal.Details["tasks"])
+		}
+		require.Empty(test, runGit(test, copyOfProject, "status", "--porcelain"), "the copy was changed")
+
+		// Without the task in the copy the run goes through, and the copy stays as it is.
+		ended := project.runToTheEnd(test, startSelectedRoute, controllers.StartFullAutoRequest{SessionIDs: []domain.SessionID{task}})
+		require.Equal(test, 1, ended.Run.DoneCount, "items=%+v", ended.Items)
+		require.Equal(test, 0, ended.Run.BlockedCount, "items=%+v", ended.Items)
+		require.Empty(test, runGit(test, copyOfProject, "status", "--porcelain"), "the copy was changed")
+		require.Equal(test, gitBefore, gitState(test, project.folder))
+	})
+
+	// The run itself finds the change here. Once no run looks at the folder any more, a watcher of the daemon does it; the
+	// tests of that watcher are in backend/internal/daemon.
+	test.Run("a file changed by hand after the approval takes the approval back", func(test *testing.T) {
+		const changedByHand = "out-of-turn-after-qa-pass\n"
+		project := newFullAutoProject(test)
+		untouchedTask := project.addTask(test, "Price list", project.folder)
+		changedTask := project.addTask(test, "Shopping cart", project.folder)
+		project.approveTasks(test, untouchedTask, changedTask)
+		statusBeforeTheChange := ""
+		project.coordinator.DefaultAutoQAFn = func(_ context.Context, request harnessloop.QARequest) (harnessloop.QAResult, error) {
+			verdict := project.accept(request)
+			if request.SessionID != changedTask {
+				return verdict, nil
+			}
+			// The reviewer hands its verdict in over HTTP, as a real one does. From then on the task counts as accepted, and
+			// nobody has the turn to write. Now the user saves a file in an editor.
+			var accepted controllers.HarnessReviewSnapshotDTO
+			_, submitError := project.call(http.MethodPost, "/sessions/"+string(changedTask)+"/harness-review/qa-submit", map[string]string{
+				"runId": request.RunID, "qaRoundId": request.QARoundID, "expectedRevision": request.Revision,
+				"status": verdict.Status, "summary": verdict.Summary,
+			}, &accepted)
+			if submitError != nil {
+				return harnessloop.QAResult{}, submitError
+			}
+			statusBeforeTheChange = accepted.State.ReviewStatus
+			return verdict, os.WriteFile(filepath.Join(project.folder, fileOfTask(changedTask)), []byte(changedByHand), 0o644)
+		}
+
+		ended := project.runToTheEnd(test, startAllRoute, controllers.StartFullAutoRequest{})
+
+		require.Equal(test, store.HarnessReviewStatusQAPass, statusBeforeTheChange, "the task was never accepted")
+		review := project.review(test, changedTask)
+		require.Equal(test, store.HarnessReviewStatusStale, review.State.ReviewStatus)
+		require.Equal(test, "worktree modified after QA_PASS", review.State.StaleReason)
+		require.Equal(test, 1, ended.Run.DoneCount, "items=%+v", ended.Items)
+		require.Equal(test, 1, ended.Run.BlockedCount, "items=%+v", ended.Items)
+		require.Len(test, ended.Items, 2)
+		require.Equal(test, changedTask, ended.Items[1].SessionID)
+		require.Equal(test, store.FullAutoItemBlocked, ended.Items[1].Status)
+		require.Contains(test, ended.Items[1].BlockReason, "worktree modified after QA_PASS")
+		project.requireContent(test, changedTask, changedByHand)
+	})
 }

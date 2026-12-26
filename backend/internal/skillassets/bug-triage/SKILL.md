@@ -102,7 +102,7 @@ launches. Record missing evidence instead of enabling logging just to create it.
 
 ### Harness, login, auth, install, and model problems
 
-When a report involves an agent harness (Claude Code, Codex, OpenCode, and so on),
+When a report involves an agent harness (Claude Code, Codex, or Agy),
 such as a failed install or update, a login that works in a terminal but not in AO, an
 unexpected `unauthorized` or `configured (unverified)` state, missing or wrong models,
 or a session whose agent fails to launch, collect that harness's diagnostics from the
@@ -172,6 +172,8 @@ login works in their terminal, compare that terminal's executable, user, host, a
 config directory or environment overrides with the diagnostics: AO checks run in its
 own process environment.
 
+> **POL-02 boundary:** Always keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` by default and never read local Antigravity OAuth token files directly (`os.read == 0`).
+
 Claude Code and Codex sessions can run on a saved AO account with its own CLI home,
 while readiness checks only the machine's own login. Readiness can therefore say
 `authorized` while the session runs on a signed-out or usage-limited saved account, or
@@ -235,13 +237,10 @@ is optional when it can add concrete evidence. Keep findings in the separate evi
 
 ## Check for duplicates
 
-Resolve AO's canonical repository name before searching. GitHub issue and PR searches
-can return empty results for a former owner even when repository API requests redirect.
-Use the resolved name, not the reporter's project repository. Search open and closed
-issues and related PRs using the symptom or exact error:
+Resolve the active local `Multi-Agents-Harness` repository name (from `origin` / `gh repo view`) rather than querying an unrelated upstream repository. Search open and closed issues and related PRs using the symptom or exact error:
 
 ```bash
-if ao_triage_repo=$(gh api repos/OrchestratorInc/agent-orchestrator --jq .full_name) && [ -n "$ao_triage_repo" ]; then
+if ao_triage_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) && [ -n "$ao_triage_repo" ]; then
   gh issue list --repo "$ao_triage_repo" --state all --search '<symptom or error>' --limit 100
   gh pr list --repo "$ao_triage_repo" --state all --search '<symptom or error>' --limit 100
 else

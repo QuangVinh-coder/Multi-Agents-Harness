@@ -605,3 +605,67 @@ func TestHarnessReviewController_QASubmit_DelayedCleanupReturnsRunBusyThenSuccee
 	r.ServeHTTP(rerunRec, rerunReq)
 	require.Equal(t, http.StatusOK, rerunRec.Code, rerunRec.Body.String())
 }
+
+func TestHarnessReviewController_RoleConfigFallbacksRoundTrip(t *testing.T) {
+	st := sqlitetest.MustOpen(t)
+	r := chi.NewRouter()
+	(&controllers.HarnessReviewController{Store: st}).Register(r)
+
+	// 1. Provider-only fallback {provider: "agy", model: ""} and provider+effort must round-trip without misclassifying "agy" as model.
+	putBody, err := json.Marshal(map[string]any{
+		"scopeType": "APP",
+		"scopeId":   "default",
+		"role":      "EXECUTOR",
+		"provider":  "codex",
+		"model":     "gpt-5.4",
+		"effort":    "high",
+		"fallbacks": []map[string]any{
+			{"provider": "agy", "model": ""},
+			{"provider": "agy", "model": "", "effort": "high"},
+			{"provider": "claude-code", "model": "claude-sonnet-4-5", "effort": "medium"},
+		},
+	})
+	require.NoError(t, err)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/harness/role-configs", bytes.NewReader(putBody)))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var putDTO controllers.HarnessRoleConfigDTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &putDTO))
+	require.Equal(t, []controllers.HarnessRoleFallbackDTO{
+		{Provider: "agy", Model: ""},
+		{Provider: "agy", Model: "", Effort: "high"},
+		{Provider: "claude-code", Model: "claude-sonnet-4-5", Effort: "medium"},
+	}, putDTO.Fallbacks)
+
+	// Confirm GET /harness/role-configs returns identical structured fallbacks.
+	getRec := httptest.NewRecorder()
+	r.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/harness/role-configs?scopeType=APP&scopeId=default", nil))
+	require.Equal(t, http.StatusOK, getRec.Code, getRec.Body.String())
+	var listResp controllers.ListHarnessRoleConfigsResponse
+	require.NoError(t, json.Unmarshal(getRec.Body.Bytes(), &listResp))
+	require.Len(t, listResp.Configs, 1)
+	require.Equal(t, putDTO.Fallbacks, listResp.Configs[0].Fallbacks)
+
+	// 2. Legacy string fallback formats ("agy", "codex:gpt-5.4", "claude-code:high", bare "gpt-5.3-codex") preserve backward compatibility.
+	legacyBody, err := json.Marshal(map[string]any{
+		"scopeType": "APP",
+		"scopeId":   "default",
+		"role":      "CTO",
+		"provider":  "claude-code",
+		"model":     "claude-opus-4-6",
+		"fallbacks": []string{"agy", "codex:gpt-5.4", "claude-code:high", "gpt-5.3-codex"},
+	})
+	require.NoError(t, err)
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/harness/role-configs", bytes.NewReader(legacyBody)))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var legacyDTO controllers.HarnessRoleConfigDTO
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &legacyDTO))
+	require.Equal(t, []controllers.HarnessRoleFallbackDTO{
+		{Provider: "agy", Model: ""},
+		{Provider: "codex", Model: "gpt-5.4"},
+		{Provider: "claude-code", Model: "", Effort: "high"},
+		{Provider: "", Model: "gpt-5.3-codex"},
+	}, legacyDTO.Fallbacks)
+}

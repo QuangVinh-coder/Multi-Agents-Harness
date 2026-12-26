@@ -183,20 +183,21 @@ type AgentSwitchFailureReceipt struct {
 }
 
 type AppSetting struct {
-	ID                   int64
-	DefaultSessionMode   domain.SessionMode
-	UpdatedAt            time.Time
-	CloudOffering        bool
-	HarnessDefaults      string
-	VersionRefresh       bool
-	ComputerUse          bool
-	SessionRetentionDays int64
-	AccountHandoff       bool
-	LimitHistory         bool
-	CommitAttribution    bool
-	SkillSharing         bool
-	BotsExperience       bool
-	Canvas               bool
+	ID                    int64
+	DefaultSessionMode    domain.SessionMode
+	UpdatedAt             time.Time
+	CloudOffering         bool
+	HarnessDefaults       string
+	VersionRefresh        bool
+	ComputerUse           bool
+	SessionRetentionDays  int64
+	AccountHandoff        bool
+	LimitHistory          bool
+	CommitAttribution     bool
+	SkillSharing          bool
+	BotsExperience        bool
+	Canvas                bool
+	DefaultPermissionMode string
 }
 
 type Automation struct {
@@ -516,6 +517,242 @@ type DeviceAgentAccountIdentity struct {
 	Color     sql.NullString
 }
 
+type HarnessEvidenceArtifact struct {
+	ID               string
+	ProjectID        string
+	SessionID        string
+	RunID            string
+	RoundID          string
+	AcID             string
+	GuildID          string
+	Kind             string
+	FilePath         string
+	Sha256           string
+	MimeType         string
+	MetricsJson      string
+	VerifiedRevision string
+	CreatedAt        time.Time
+}
+
+type HarnessExperienceMemory struct {
+	ID                string
+	ProjectID         string
+	GuildID           string
+	SourceSessionID   string
+	SourceRoundID     string
+	DefectFingerprint string
+	Severity          string
+	Symptom           string
+	RootCause         string
+	GuardrailRule     string
+	ReproCheck        string
+	PromotedGateCmd   string
+	HitCount          int64
+	Status            string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+}
+
+type HarnessFullAutoItem struct {
+	BatchID         string
+	SessionID       string
+	WorktreePath    string
+	SeqOrder        int64
+	IsIntegration   int64
+	Status          string
+	BlockReason     string
+	HandoffRevision string
+	UpdatedAt       time.Time
+}
+
+type HarnessFullAutoRun struct {
+	ID                   string
+	ProjectID            string
+	Mode                 string
+	DurationHours        float64
+	Status               string
+	StartedAt            time.Time
+	DeadlineAt           sql.NullTime
+	StoppedAt            sql.NullTime
+	TotalCount           int64
+	DoneCount            int64
+	BlockedCount         int64
+	IntegrationSessionID string
+	RoleSummaryJson      string
+	UpdatedAt            time.Time
+}
+
+type HarnessProductionDagNode struct {
+	ID                    string
+	BatchID               string
+	ProjectID             string
+	SessionID             string
+	PhaseNo               int64
+	PhaseKind             string
+	GuildID               string
+	Title                 string
+	TaskPrompt            string
+	DependsOnNodeIdsJson  string
+	AllowedFilesScope     string
+	RequiredMutexKeysJson string
+	Status                string
+	CheckpointRevision    string
+	HandoffRevision       string
+	HandoffPayloadJson    string
+	BlockReason           string
+	SeqOrder              int64
+	UpdatedAt             time.Time
+}
+
+type HarnessProjectPolicy struct {
+	ProjectID               string
+	AutonomyMode            string
+	WorkspaceMode           string
+	ProtectedBranchesJson   string
+	VerificationProfile     string
+	IgnoreGlobsJson         string
+	AutoPairSidecarExtsJson string
+	ActiveProcessNamesJson  string
+	MaxRedteamRounds        int64
+	MaxRepairIterations     int64
+	UpdatedAt               time.Time
+}
+
+type HarnessQualityContract struct {
+	ID                     string
+	ProjectID              string
+	BatchID                string
+	RootSessionID          string
+	NormalizedBrief        string
+	AcceptanceCriteriaJson string
+	RubricJson             string
+	InterfaceContractsJson string
+	ArchitectProvider      string
+	ArchitectModel         string
+	LockedAt               time.Time
+	UpdatedAt              time.Time
+}
+
+type HarnessResourceLease struct {
+	ResourceKey     string
+	ProjectID       string
+	HolderSessionID string
+	HolderRunID     string
+	HolderPid       int64
+	BranchName      string
+	PreLeaseHeadSha string
+	PreLeaseTreeSha string
+	LeaseTokenHash  string
+	AcquiredAt      time.Time
+	ExpiresAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type HarnessReviewRound struct {
+	ID                      string
+	SessionID               string
+	RunID                   string
+	Stage                   string
+	RoundNo                 int64
+	Revision                string
+	Status                  string
+	ExecutorProvider        string
+	ExecutorModel           string
+	ReviewerProvider        string
+	ReviewerModel           string
+	Summary                 string
+	FindingsJson            string
+	LintOutput              string
+	StartedAt               time.Time
+	FinishedAt              sql.NullTime
+	RealAppVerifiedRevision string
+	GuildID                 string
+	ReviewerRole            string
+	AntiMockPassed          int64
+	AttackSurfaceJson       string
+}
+
+type HarnessReviewState struct {
+	SessionID             string
+	ActiveRunID           string
+	ActivePid             int64
+	ActiveStage           string
+	LintAttempts          int64
+	QaFailCount           int64
+	CurrentRevision       string
+	LastLintDigest        string
+	LintCmd               string
+	TestCmd               string
+	EscalationLocked      int64
+	UpdatedAt             time.Time
+	ActivePidStartedAt    sql.NullTime
+	ReviewStatus          string
+	StaleReason           string
+	StaleAt               sql.NullTime
+	NeedsYouReason        string
+	ViolatingFilesJson    string
+	ActiveReviewerHandle  string
+	ActiveLaunchID        string
+	ActiveReviewSessionID string
+	InitialExecDone       int64
+	CurrentPhase          int64
+	RedteamFailCount      int64
+	ActiveMutexKey        string
+	QualityContractID     string
+}
+
+type HarnessRoleConfig struct {
+	ScopeType     string
+	ScopeID       string
+	Role          string
+	Provider      string
+	Model         string
+	Effort        string
+	FallbacksJson string
+	UpdatedAt     time.Time
+}
+
+type HarnessSessionGrant struct {
+	SessionID             string
+	Scope                 string
+	Role                  string
+	Model                 string
+	OwnerOlID             string
+	Phase                 string
+	ApprovalStatus        string
+	DecisionNote          string
+	DecidedAt             sql.NullTime
+	UpdatedAt             time.Time
+	BaseRevision          string
+	LockedRoleConfigsJson string
+	QaDispatchStatus      string
+	QaDispatchToken       string
+	QaDispatchOwner       string
+	GuildID               string
+	DagNodeID             string
+	QualityContractID     string
+	WorkspaceMode         string
+	AutonomyLeaseID       string
+}
+
+type HarnessStudioGuild struct {
+	ScopeType                 string
+	ScopeID                   string
+	GuildID                   string
+	DepartmentNo              int64
+	DisplayName               string
+	AllowedWriteGlobsJson     string
+	AllowedMcpServersJson     string
+	RequiredEvidenceKindsJson string
+	DefaultMutexKeysJson      string
+	AntiMockRulesJson         string
+	Provider                  string
+	Model                     string
+	Effort                    string
+	FallbacksJson             string
+	UpdatedAt                 time.Time
+}
+
 type KeptArtifact struct {
 	ID            string
 	SessionID     string
@@ -701,14 +938,17 @@ type PRURLAlias struct {
 }
 
 type Project struct {
-	ID            domain.ProjectID
-	Path          string
-	RepoOriginURL string
-	DisplayName   string
-	RegisteredAt  time.Time
-	ArchivedAt    sql.NullTime
-	Config        sql.NullString
-	Kind          string
+	ID             domain.ProjectID
+	Path           string
+	RepoOriginURL  string
+	DisplayName    string
+	RegisteredAt   time.Time
+	ArchivedAt     sql.NullTime
+	Config         sql.NullString
+	Kind           string
+	LintCmd        string
+	TestCmd        string
+	RealAppTestCmd string
 }
 
 type Report struct {

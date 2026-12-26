@@ -8,6 +8,7 @@ export const ORCHESTRATOR_SPAWN_SOURCES = [
 	"settings",
 	"restart",
 	"command_palette",
+	"tab_menu",
 ] as const;
 
 export type OrchestratorSpawnSource = (typeof ORCHESTRATOR_SPAWN_SOURCES)[number];

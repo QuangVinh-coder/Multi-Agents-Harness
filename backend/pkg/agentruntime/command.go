@@ -71,6 +71,11 @@ type LaunchConfig struct {
 	// prompt arguments. Desktop AO uses these for its Codex activity hooks;
 	// workers normally leave them empty.
 	ProviderArgs []string
+	// ConfineWrites starts Codex in its "workspace-write" sandbox, whatever the
+	// permission policy says, and without the right to ask for more. The host
+	// names the folders and opens the network through ProviderArgs. Claude Code
+	// has no such sandbox and ignores it.
+	ConfineWrites bool
 }
 
 // RestoreConfig contains the inputs needed to resume a native conversation.
@@ -89,6 +94,8 @@ type RestoreConfig struct {
 	AllowedTools     []string
 	DisallowedTools  []string
 	ProviderArgs     []string
+	// ConfineWrites has the meaning of LaunchConfig.ConfineWrites.
+	ConfineWrites bool
 }
 
 // BuildLaunchCommand returns argv for a fresh interactive agent process.
@@ -207,6 +214,16 @@ func CodexPermissionArgs(policy PermissionPolicy) []string {
 	}
 }
 
+// codexConfinedArgs start Codex so that it can change files only inside the
+// folders of its session.
+//
+// WARNING: the approval policy has to stay "never". Any other one lets Codex
+// offer to repeat a refused command without the sandbox, and then one careless
+// answer, or its own automatic reviewer, writes outside the folder.
+func codexConfinedArgs() []string {
+	return []string{"--sandbox", "workspace-write", "--ask-for-approval", "never"}
+}
+
 // CursorPermissionArgs maps AO policy onto Cursor agent flags.
 func CursorPermissionArgs(policy PermissionPolicy) []string {
 	switch NormalizePermissionPolicy(policy) {
@@ -311,7 +328,7 @@ func appendClaudeSystemPrompt(cmd []string, promptFile, prompt string) ([]string
 }
 
 func buildCodexLaunch(cfg LaunchConfig) []string {
-	cmd := codexBaseCommand(cfg.Binary, cfg.Permission, cfg.ProviderArgs)
+	cmd := append([]string{cfg.Binary}, codexBaseArgs(cfg.Permission, cfg.ConfineWrites, cfg.ProviderArgs)...)
 	cmd = appendCodexCommon(cmd, cfg.WorkspacePath, cfg.Model, cfg.SystemPromptFile, cfg.SystemPrompt)
 	if cfg.Prompt != "" {
 		cmd = append(cmd, "--", cfg.Prompt)
@@ -320,7 +337,7 @@ func buildCodexLaunch(cfg LaunchConfig) []string {
 }
 
 func buildCodexRestore(cfg RestoreConfig, identity string) []string {
-	cmd := append([]string{cfg.Binary, "resume"}, codexBaseArgs(cfg.Permission, cfg.ProviderArgs)...)
+	cmd := append([]string{cfg.Binary, "resume"}, codexBaseArgs(cfg.Permission, cfg.ConfineWrites, cfg.ProviderArgs)...)
 	cmd = appendCodexCommon(cmd, cfg.WorkspacePath, cfg.Model, cfg.SystemPromptFile, cfg.SystemPrompt)
 	cmd = append(cmd, identity)
 	if cfg.Prompt != "" {
@@ -329,17 +346,17 @@ func buildCodexRestore(cfg RestoreConfig, identity string) []string {
 	return cmd
 }
 
-func codexBaseCommand(binary string, policy PermissionPolicy, providerArgs []string) []string {
-	return append([]string{binary}, codexBaseArgs(policy, providerArgs)...)
-}
-
-func codexBaseArgs(policy PermissionPolicy, providerArgs []string) []string {
+func codexBaseArgs(policy PermissionPolicy, confineWrites bool, providerArgs []string) []string {
 	args := []string{
 		"-c", "check_for_update_on_startup=false",
 		"-c", "notice.hide_rate_limit_model_nudge=true",
 		"--dangerously-bypass-hook-trust",
 	}
-	args = append(args, CodexPermissionArgs(policy)...)
+	if confineWrites {
+		args = append(args, codexConfinedArgs()...)
+	} else {
+		args = append(args, CodexPermissionArgs(policy)...)
+	}
 	return append(args, providerArgs...)
 }
 

@@ -81,3 +81,14 @@ it("explains the desktop requirement when looking up an issue in the browser", a
 	const { aoBridge } = await import("./bridge");
 	await expect(aoBridge.app.findArtifactIssues("acme/web", "12")).rejects.toThrow("Open the desktop app");
 });
+
+it("disables mock preview workspace data when VITE_AO_API_BASE_URL targets a real daemon", async () => {
+	vi.stubEnv("VITE_NO_ELECTRON", "1");
+	vi.stubEnv("VITE_AO_API_BASE_URL", "");
+	vi.resetModules();
+	expect((await import("./preview-mode")).usesPreviewWorkspaceData).toBe(true);
+
+	vi.stubEnv("VITE_AO_API_BASE_URL", "http://127.0.0.1:3101");
+	vi.resetModules();
+	expect((await import("./preview-mode")).usesPreviewWorkspaceData).toBe(false);
+});

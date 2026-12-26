@@ -439,10 +439,44 @@ func (c *SessionsController) spawn(w http.ResponseWriter, r *http.Request) {
 	if readOnly && grantScope == "" {
 		grantScope = "READ_ONLY"
 	}
-	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ProjectID: in.ProjectID, IssueID: in.IssueID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, RequestedOutput: in.RequestedOutput, ReadOnly: readOnly, GrantScope: grantScope, DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow})
+	sess, promptBytes, systemPromptBytes, err := c.Svc.Spawn(r.Context(), ports.SpawnConfig{ProjectID: in.ProjectID, IssueID: in.IssueID, ParentSessionID: in.ParentSessionID, TrackerProvider: in.TrackerProvider, Kind: in.Kind, Harness: in.Harness, Branch: in.Branch, BaseBranch: strings.TrimSpace(in.BaseBranch), RequestedMode: in.Mode, Prompt: in.Prompt, RequestedOutput: in.RequestedOutput, ReadOnly: readOnly, GrantScope: grantScope, GuildID: strings.TrimSpace(in.GuildID), DisplayName: displayName, DisplayNameExplicit: in.DisplayNameExplicit && displayName != "", TerminateOnPRMerge: in.TerminateOnPRMerge, Attachments: attachments, AgentConfig: ports.AgentConfig{Model: in.Model, Effort: in.Effort, Permissions: in.ApprovalMode}, EffortOverride: strings.TrimSpace(in.Effort) != "", AgentAccountID: strings.TrimSpace(in.AccountID), ClientRequestID: in.ClientRequestID, ClientRequestHash: requestHash, Async: async, FastMode: in.FastMode, AutoCompactWindow: in.AutoCompactWindow})
 	if err != nil {
 		envelope.WriteError(w, r, err)
 		return
+	}
+	if guildID := strings.TrimSpace(in.GuildID); guildID != "" && c.HarnessGrants != nil {
+		if existing, gErr := c.HarnessGrants.GetHarnessGrant(r.Context(), sess.ID); gErr == nil {
+			_, _ = c.HarnessGrants.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
+				SessionID:         sess.ID,
+				Scope:             existing.Scope,
+				Role:              existing.Role,
+				Model:             existing.Model,
+				OwnerOLID:         existing.OwnerOLID,
+				Phase:             existing.Phase,
+				BaseRevision:      existing.BaseRevision,
+				GuildID:           guildID,
+				DAGNodeID:         existing.DAGNodeID,
+				QualityContractID: existing.QualityContractID,
+				WorkspaceMode:     existing.WorkspaceMode,
+				AutonomyLeaseID:   existing.AutonomyLeaseID,
+			})
+		} else if grantScope != "" {
+			model := strings.TrimSpace(in.Model)
+			if model == "" {
+				model = strings.TrimSpace(sess.Metadata.Model)
+			}
+			if model == "" {
+				model = "default"
+			}
+			_, _ = c.HarnessGrants.UpsertHarnessGrant(r.Context(), store.UpsertHarnessGrantInput{
+				SessionID: sess.ID,
+				Scope:     grantScope,
+				Role:      "EXECUTOR",
+				Model:     model,
+				Phase:     store.HarnessPhase2,
+				GuildID:   guildID,
+			})
+		}
 	}
 	envelope.WriteJSON(w, http.StatusCreated, SpawnSessionResponse{Session: sessionView(r, c.HostID, sess), PromptBytes: promptBytes, SystemPromptBytes: systemPromptBytes})
 }

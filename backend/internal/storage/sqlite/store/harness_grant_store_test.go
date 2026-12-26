@@ -420,3 +420,142 @@ func TestHarnessGrantAutoFillOLAndLiveExecutorModelSync(t *testing.T) {
 		t.Fatalf("expected approved grant to keep locked model, got %q", reloaded.Model)
 	}
 }
+
+func TestHarnessGrantStudioColumnsAndFix8NoRootWildcardAutoGrant(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	pid := "proj-fix8"
+	seedProject(t, s, pid)
+
+	makeWorker := func() sqlitestore.HarnessGrant {
+		rec := sampleRecord(pid)
+		created, err := s.CreateSession(ctx, rec)
+		if err != nil {
+			t.Fatalf("create session: %v", err)
+		}
+		return sqlitestore.HarnessGrant{SessionID: created.ID}
+	}
+
+	// 1. Studio columns round-trip and partial update preserves linked studio IDs.
+	w1 := makeWorker().SessionID
+	g1, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:         w1,
+		Scope:             "Assets/Scripts/Gameplay/**",
+		Role:              "EXECUTOR",
+		Model:             "gpt-5.4",
+		OwnerOLID:         "OL-2026-12-18-S1",
+		Phase:             sqlitestore.HarnessPhase2,
+		GuildID:           sqlitestore.HarnessGuildGameplayUI,
+		DAGNodeID:         "dag-node-1",
+		QualityContractID: "qc-1",
+		WorkspaceMode:     sqlitestore.HarnessWorkspaceModeInPlaceBranchLease,
+		AutonomyLeaseID:   "lease-1",
+	})
+	if err != nil {
+		t.Fatalf("upsert studio grant: %v", err)
+	}
+	if g1.GuildID != sqlitestore.HarnessGuildGameplayUI ||
+		g1.DAGNodeID != "dag-node-1" ||
+		g1.QualityContractID != "qc-1" ||
+		g1.WorkspaceMode != sqlitestore.HarnessWorkspaceModeInPlaceBranchLease ||
+		g1.AutonomyLeaseID != "lease-1" {
+		t.Fatalf("studio columns did not round-trip: %+v", g1)
+	}
+	g1Edited, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID: w1,
+		Scope:     "Assets/Scripts/UI/**",
+		Role:      "EXECUTOR",
+		Model:     "gpt-5.4",
+		OwnerOLID: "OL-2026-12-18-S1",
+	})
+	if err != nil || g1Edited.GuildID != sqlitestore.HarnessGuildGameplayUI || g1Edited.DAGNodeID != "dag-node-1" {
+		t.Fatalf("partial upsert must preserve studio links, got %+v err=%v", g1Edited, err)
+	}
+
+	// M-03: Explicit ClearGuildID clears guild_id while keeping other studio links intact.
+	g1Cleared, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID:    w1,
+		Scope:        "Assets/Scripts/UI/**",
+		Role:         "EXECUTOR",
+		Model:        "gpt-5.4",
+		OwnerOLID:    "OL-2026-12-18-S1",
+		ClearGuildID: true,
+	})
+	if err != nil {
+		t.Fatalf("upsert clear guild: %v", err)
+	}
+	if g1Cleared.GuildID != "" || g1Cleared.DAGNodeID != "dag-node-1" {
+		t.Fatalf("expected cleared guild_id with preserved dagNodeId, got %+v", g1Cleared)
+	}
+	g1Reloaded, err := s.GetHarnessGrant(ctx, w1)
+	if err != nil || g1Reloaded.GuildID != "" {
+		t.Fatalf("expected persisted empty guild_id after reload, got %+v err=%v", g1Reloaded, err)
+	}
+
+	// 2. Fix #8: Missing grant with no DAG node or Guild MUST fail closed (never auto-assign scope = ".").
+	wUnbounded := makeWorker().SessionID
+	if _, _, err := s.AutoApproveGrantForFullAuto(ctx, wUnbounded); !errors.Is(err, sqlitestore.ErrHarnessGrantScopeUnbounded) {
+		t.Fatalf("expected ErrHarnessGrantScopeUnbounded for unscoped session without DAG/Guild, got %v", err)
+	}
+
+	// 3. Fix #8: Pending grant with wildcard "." or "./**" MUST also fail closed when no DAG/Guild narrows it.
+	wDot := makeWorker().SessionID
+	if _, err := s.UpsertHarnessGrant(ctx, sqlitestore.UpsertHarnessGrantInput{
+		SessionID: wDot,
+		Scope:     ".",
+		Role:      "EXECUTOR",
+		Model:     "gpt-5.4",
+	}); err != nil {
+		t.Fatalf("upsert dot grant: %v", err)
+	}
+	if _, _, err := s.AutoApproveGrantForFullAuto(ctx, wDot); !errors.Is(err, sqlitestore.ErrHarnessGrantScopeUnbounded) {
+		t.Fatalf("expected ErrHarnessGrantScopeUnbounded for scope='.', got %v", err)
+	}
+
+	// 4. Fix #8: Session linked to a DAG node derives narrow AllowedFilesScope strictly from the DAG node.
+	wDAG := makeWorker().SessionID
+	if _, err := s.UpsertHarnessProductionDAGNode(ctx, sqlitestore.UpsertHarnessProductionDAGNodeInput{
+		ID:                "node-shader-5",
+		BatchID:           "batch-fix8",
+		ProjectID:         "proj-fix8",
+		SessionID:         wDAG,
+		PhaseNo:           3,
+		PhaseKind:         sqlitestore.HarnessDAGPhaseSpecialistExec,
+		GuildID:           sqlitestore.HarnessGuildVFXRendering,
+		Title:             "Compile URP Slash Shader",
+		TaskPrompt:        "Write URP slash shader",
+		AllowedFilesScope: "Assets/Shaders/Combat/**",
+	}); err != nil {
+		t.Fatalf("upsert DAG node: %v", err)
+	}
+	approvedDAG, changed, err := s.AutoApproveGrantForFullAuto(ctx, wDAG)
+	if err != nil || !changed {
+		t.Fatalf("auto-approve from DAG node failed: changed=%v err=%v", changed, err)
+	}
+	if approvedDAG.Scope != "Assets/Shaders/Combat/**" ||
+		approvedDAG.DAGNodeID != "node-shader-5" ||
+		approvedDAG.GuildID != sqlitestore.HarnessGuildVFXRendering {
+		t.Fatalf("expected derived DAG scope + guild link, got %+v", approvedDAG)
+	}
+
+	// 5. Fix #8: Zero-Touch Dev Lease derives scope from GuildProfile.AllowedWriteGlobs when no explicit scope is set.
+	wGuild := makeWorker().SessionID
+	approvedGuild, changed, err := s.AutoApproveGrantForZeroTouchLease(
+		ctx,
+		wGuild,
+		"",
+		sqlitestore.HarnessGuildAudio,
+		"qc-audio-1",
+		sqlitestore.HarnessWorkspaceModeInPlaceBranchLease,
+		"lease-audio-1",
+	)
+	if err != nil || !changed {
+		t.Fatalf("zero-touch auto-approve from guild failed: changed=%v err=%v", changed, err)
+	}
+	if approvedGuild.Scope == "" || approvedGuild.Scope == "." || !strings.Contains(approvedGuild.Scope, "Assets/Audio/**") {
+		t.Fatalf("expected derived guild.audio globs (never '.'), got %q", approvedGuild.Scope)
+	}
+	if approvedGuild.AutonomyLeaseID != "lease-audio-1" || approvedGuild.QualityContractID != "qc-audio-1" {
+		t.Fatalf("expected lease & contract metadata persisted, got %+v", approvedGuild)
+	}
+}

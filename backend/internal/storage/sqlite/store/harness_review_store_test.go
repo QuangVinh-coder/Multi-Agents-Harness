@@ -1811,3 +1811,159 @@ func TestHarnessReview_AcquireHarnessRunResetsLintAttemptsOnNewRevision(t *testi
 		t.Fatalf("expected reset LintAttempts=0 and LastLintDigest=\"\" on new rev, got %+v", snapNew.State)
 	}
 }
+
+func TestHarnessReviewFourPolarIndependenceAndStudioRoundStateColumns(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+
+	// Fix #9: Valid 4-polar tuple across (Executor, QAVerifier, BlackBoxHacker, CTO).
+	validTuple := sqlitestore.HarnessFourPolarRoles{
+		Executor:       sqlitestore.HarnessRoleEndpoint{Provider: "codex", Model: "gpt-5.4"},
+		QAVerifier:     sqlitestore.HarnessRoleEndpoint{Provider: "agy", Model: "gemini-4-hydrogen-medium"},
+		BlackBoxHacker: sqlitestore.HarnessRoleEndpoint{Provider: "claude-code", Model: "claude-sonnet-4-5"},
+		CTO:            sqlitestore.HarnessRoleEndpoint{Provider: "claude-code", Model: "claude-opus-4-6"},
+	}
+	if err := sqlitestore.CheckFourPolarRoleIndependence(validTuple); err != nil {
+		t.Fatalf("expected distinct 4-polar tuple to pass, got %v", err)
+	}
+
+	// Every pairwise collision among the 4 poles must fail with ErrHarnessRoleSameModel.
+	collisions := []struct {
+		name   string
+		mutate func(*sqlitestore.HarnessFourPolarRoles)
+	}{
+		{"executor_vs_qa", func(r *sqlitestore.HarnessFourPolarRoles) { r.QAVerifier = r.Executor }},
+		{"executor_vs_hacker", func(r *sqlitestore.HarnessFourPolarRoles) { r.BlackBoxHacker = r.Executor }},
+		{"executor_vs_cto", func(r *sqlitestore.HarnessFourPolarRoles) { r.CTO = r.Executor }},
+		{"qa_vs_hacker", func(r *sqlitestore.HarnessFourPolarRoles) { r.BlackBoxHacker = r.QAVerifier }},
+		{"qa_vs_cto", func(r *sqlitestore.HarnessFourPolarRoles) { r.CTO = r.QAVerifier }},
+		{"hacker_vs_cto", func(r *sqlitestore.HarnessFourPolarRoles) { r.CTO = r.BlackBoxHacker }},
+	}
+	for _, tc := range collisions {
+		dup := validTuple
+		tc.mutate(&dup)
+		if err := sqlitestore.CheckFourPolarRoleIndependence(dup); !errors.Is(err, sqlitestore.ErrHarnessRoleSameModel) {
+			t.Fatalf("%s: expected ErrHarnessRoleSameModel, got %v", tc.name, err)
+		}
+	}
+
+	// ValidateProjectFourPolarRoleIndependence resolves scoped configs from SQLite and detects collision.
+	for _, rc := range []sqlitestore.UpsertRoleConfigInput{
+		{ScopeType: sqlitestore.HarnessRoleScopeProject, ScopeID: "proj-4p", Role: "EXECUTOR", Provider: "codex", Model: "gpt-5.4"},
+		{ScopeType: sqlitestore.HarnessRoleScopeProject, ScopeID: "proj-4p", Role: "QA_VERIFIER", Provider: "agy", Model: "gemini-4-hydrogen-medium"},
+		{ScopeType: sqlitestore.HarnessRoleScopeProject, ScopeID: "proj-4p", Role: "RED_TEAM", Provider: "claude-code", Model: "claude-sonnet-4-5"},
+		{ScopeType: sqlitestore.HarnessRoleScopeProject, ScopeID: "proj-4p", Role: "CTO", Provider: "agy", Model: "gemini-4-hydrogen-medium"},
+	} {
+		if _, err := s.UpsertRoleConfig(ctx, rc); err != nil {
+			t.Fatalf("upsert role config %s: %v", rc.Role, err)
+		}
+	}
+	if _, err := s.ValidateProjectFourPolarRoleIndependence(ctx, "proj-4p", ""); !errors.Is(err, sqlitestore.ErrHarnessRoleSameModel) {
+		t.Fatalf("expected QA_VERIFIER vs CTO same-model collision in ValidateProjectFourPolarRoleIndependence, got %v", err)
+	}
+	if _, err := s.UpsertRoleConfig(ctx, sqlitestore.UpsertRoleConfigInput{
+		ScopeType: sqlitestore.HarnessRoleScopeProject, ScopeID: "proj-4p", Role: "CTO", Provider: "claude-code", Model: "claude-opus-4-6",
+	}); err != nil {
+		t.Fatalf("fix CTO role config: %v", err)
+	}
+	if _, err := s.ValidateProjectFourPolarRoleIndependence(ctx, "proj-4p", ""); err != nil {
+		t.Fatalf("expected distinct project 4-polar configs to pass, got %v", err)
+	}
+
+	// Studio review state & Red-Team round columns round-trip.
+	sid := seedHarnessReviewSession(t, s, "proj-4p")
+	phase5 := 5
+	mutexKey := "gpu:host"
+	contractID := "qc-redteam-1"
+	stMeta, err := s.UpdateHarnessReviewStudioMetadata(ctx, sid, &phase5, &mutexKey, &contractID)
+	if err != nil {
+		t.Fatalf("UpdateHarnessReviewStudioMetadata: %v", err)
+	}
+	if stMeta.CurrentPhase != 5 || stMeta.ActiveMutexKey != "gpu:host" || stMeta.QualityContractID != "qc-redteam-1" {
+		t.Fatalf("unexpected studio review metadata: %+v", stMeta)
+	}
+
+	antiMockFalse := false
+	rtRound, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID:         sid,
+		RunID:             "run-rt-1",
+		Stage:             sqlitestore.HarnessStageRedTeam,
+		Revision:          "rev-rt-1",
+		GuildID:           sqlitestore.HarnessGuildGameplayUI,
+		ReviewerRole:      sqlitestore.HarnessReviewerRoleRedTeam,
+		AntiMockPassed:    &antiMockFalse,
+		AttackSurfaceJSON: `{"port":18890,"controls":["Jump","Slash"]}`,
+		ExecutorProvider:  "codex",
+		ExecutorModel:     "gpt-5.4",
+		ReviewerProvider:  "claude-code",
+		ReviewerModel:     "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("AcquireHarnessRun(RED_TEAM): %v", err)
+	}
+	if rtRound.ReviewerRole != sqlitestore.HarnessReviewerRoleRedTeam || rtRound.AntiMockPassed {
+		t.Fatalf("unexpected red-team round metadata: %+v", rtRound)
+	}
+
+	doneState, err := s.CompleteHarnessRun(ctx, sqlitestore.CompleteHarnessRunInput{
+		SessionID:        sid,
+		RunID:            "run-rt-1",
+		QARoundID:        rtRound.ID,
+		ExpectedRevision: "rev-rt-1",
+		Status:           sqlitestore.HarnessRoundStatusRedTeamFail,
+		Summary:          "Reproducible animation cancel infinite DPS exploit",
+		Findings: []sqlitestore.HarnessReviewFinding{
+			{
+				ID:           "RT-1",
+				Severity:     "CRITICAL",
+				GuildID:      sqlitestore.HarnessGuildGameplayUI,
+				Title:        "Slash cancel bypasses cooldown",
+				AttackVector: "Spam Jump + Slash within 16ms frame window",
+				PoCSteps:     []string{"Start PlayMode", "Send Slash input at t=0ms", "Send Jump+Slash at t=12ms"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CompleteHarnessRun(REDTEAM_FAIL): %v", err)
+	}
+	if doneState.RedteamFailCount != 1 || doneState.ReviewStatus != sqlitestore.HarnessReviewStatusRedTeamFail {
+		t.Fatalf("expected RedteamFailCount=1 and REDTEAM_FAIL, got %+v", doneState)
+	}
+	snap, err := s.GetHarnessReviewSnapshot(ctx, sid)
+	if err != nil || len(snap.Rounds) != 1 {
+		t.Fatalf("GetHarnessReviewSnapshot: rounds=%d err=%v", len(snap.Rounds), err)
+	}
+	gotRound := snap.Rounds[0]
+	if gotRound.GuildID != sqlitestore.HarnessGuildGameplayUI ||
+		gotRound.ReviewerRole != sqlitestore.HarnessReviewerRoleRedTeam ||
+		gotRound.AntiMockPassed ||
+		len(gotRound.Findings) != 1 ||
+		gotRound.Findings[0].AttackVector == "" ||
+		len(gotRound.Findings[0].PoCSteps) != 3 {
+		t.Fatalf("unexpected persisted red-team round/findings: %+v", gotRound)
+	}
+
+	// Fenced MarkStaleKeepLockForRound + ReleaseHarnessRunLockForRound must also recognize RED_TEAM stage.
+	rtRound2, err := s.AcquireHarnessRun(ctx, sqlitestore.AcquireHarnessRunInput{
+		SessionID:    sid,
+		RunID:        "run-rt-2",
+		Stage:        sqlitestore.HarnessStageRedTeam,
+		Revision:     "rev-rt-2",
+		GuildID:      sqlitestore.HarnessGuildGameplayUI,
+		ReviewerRole: sqlitestore.HarnessReviewerRoleRedTeam,
+	})
+	if err != nil {
+		t.Fatalf("AcquireHarnessRun(RED_TEAM #2): %v", err)
+	}
+	staleRT, err := s.MarkStaleKeepLockForRound(ctx, sid, "run-rt-2", rtRound2.ID, "rev-rt-2", "rev-rt-dirty", "worktree changed during red-team")
+	if err != nil {
+		t.Fatalf("MarkStaleKeepLockForRound(RED_TEAM): %v", err)
+	}
+	if staleRT.ReviewStatus != sqlitestore.HarnessReviewStatusStale || staleRT.ActiveRunID != "run-rt-2" {
+		t.Fatalf("expected STALE with lock retained on RED_TEAM, got %+v", staleRT)
+	}
+	releasedRT, err := s.ReleaseHarnessRunLockForRound(ctx, sid, "run-rt-2", rtRound2.ID)
+	if err != nil || releasedRT.ActiveRunID != "" {
+		t.Fatalf("ReleaseHarnessRunLockForRound(RED_TEAM) failed: state=%+v err=%v", releasedRT, err)
+	}
+}

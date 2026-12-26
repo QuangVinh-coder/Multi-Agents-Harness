@@ -8,6 +8,7 @@
 package registry
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/agy"
@@ -17,6 +18,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/claudeacp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -50,10 +52,19 @@ func New(drivers ...ports.ChatDriver) *Registry {
 // Each driver reuses the harness's existing agent plugin for binary resolution
 // and auth, so registration adds no second answer to "is this agent installed
 // and logged in".
+//
+// No driver starts a process before SetLaunchCheck has named the check for it.
 func Build(log *slog.Logger, onClaudeAuthRejected func()) *Registry {
 	r := New()
 	r.plugins = make(map[domain.AgentHarness]ports.AgentBinaryResolutionInvalidator)
 	add := func(driver ports.ChatDriver, plugin any) {
+		checker, canBeChecked := driver.(ports.ChatLaunchChecker)
+		if !canBeChecked {
+			// WARNING: a driver that starts its process without asking lets a worker change every file of the user. Without a
+			// driver the harness has no chat at all, which everybody notices.
+			return
+		}
+		checker.SetLaunchCheck(refuseLaunch)
 		r.drivers[driver.Harness()] = driver
 		if invalidator, ok := plugin.(ports.AgentBinaryResolutionInvalidator); ok {
 			r.plugins[driver.Harness()] = invalidator
@@ -66,6 +77,21 @@ func Build(log *slog.Logger, onClaudeAuthRejected func()) *Registry {
 	agyPlugin := agy.New()
 	add(agyacp.New(agyPlugin, log), agyPlugin)
 	return r
+}
+
+// refuseLaunch is the check of a driver until the app has connected the real one.
+func refuseLaunch(context.Context, ports.ChatLaunch) (map[string]string, error) {
+	return nil, errors.New("the agent was not started, because this app has no check for where agents may write")
+}
+
+// SetLaunchCheck names the check that every driver asks before it starts a process.
+func (r *Registry) SetLaunchCheck(check ports.ChatLaunchCheck) {
+	for _, driver := range r.drivers {
+		checker, canBeChecked := driver.(ports.ChatLaunchChecker)
+		if canBeChecked {
+			checker.SetLaunchCheck(check)
+		}
+	}
 }
 
 // InvalidateBinaryResolution makes harness's driver resolve its executable

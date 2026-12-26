@@ -61,10 +61,20 @@ const CDC_EVENT_TYPES = [
 	"review_run_updated",
 ] as const;
 
-const HARNESS_CDC_EVENT_TYPES = [
+export const HARNESS_CDC_EVENT_TYPES = [
 	"harness_grant_updated",
 	"harness_review_updated",
 	"harness_full_auto_updated",
+	"harness_dag_updated",
+	"harness_contract_updated",
+	"harness_evidence_updated",
+	"harness_lease_updated",
+	"harness_memory_updated",
+	"harness_role_config_updated",
+	"harness_studio_guild_updated",
+	"harness_studio_policy_updated",
+	"harness_unified_run_updated",
+	"harness_trace_appended",
 	"harness.grant_updated",
 	"harness.grant_approved",
 	"harness.grant_rejected",
@@ -74,12 +84,72 @@ const HARNESS_CDC_EVENT_TYPES = [
 	"harness.review_stage_changed",
 	"harness.qa_submitted",
 	"harness.role_config_updated",
+	"harness.studio_guild_updated",
+	"harness.studio_policy_updated",
 	"harness.run_started",
 	"harness.run_completed",
 	"harness.lint_completed",
 	"harness.cto_arbitration",
 	"harness.full_auto_updated",
+	"harness.dag_updated",
+	"harness.contract_updated",
+	"harness.evidence_updated",
+	"harness.lease_updated",
+	"harness.memory_updated",
 ] as const;
+
+const HARNESS_CDC_EVENT_SET = new Set<string>(HARNESS_CDC_EVENT_TYPES);
+const REMOTE_CDC_EVENT_TYPES = [...CDC_EVENT_TYPES, ...HARNESS_CDC_EVENT_TYPES] as const;
+
+function ensureEventType(event: Event, fallbackType: string): Event {
+	if (!event.type) {
+		try {
+			Object.defineProperty(event, "type", { value: fallbackType, configurable: true });
+		} catch {
+			// Browser Event.prototype.type is a getter and already populated.
+		}
+	}
+	return event;
+}
+
+function readHarnessEventPayloadKind(event: Event): string | undefined {
+	if (!("data" in event)) return undefined;
+	try {
+		const decoded = JSON.parse(String((event as MessageEvent).data ?? "")) as {
+			payload?: { kind?: unknown };
+		};
+		return typeof decoded.payload?.kind === "string" ? decoded.payload.kind : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function harnessQueryRootsForEventType(eventType: string, payloadKind?: string): QueryKey[] {
+	const kind = (payloadKind ?? "").toLowerCase();
+	if (kind.includes("studio_guild")) return [["harness", "studio-guilds"]];
+	if (kind.includes("studio_policy")) {
+		return [["harness", "studio-policy"], ["harness", "project-commands"]];
+	}
+	if (kind.includes("role_config")) return [["harness", "role-configs"]];
+	if (eventType.includes("unified_run")) return [["harness", "unified-runs"]];
+	if (eventType.includes("trace")) return [["harness", "batch-trace"]];
+	if (eventType.includes("dag")) return [["harness", "dag"], ["harness", "leases"]];
+	if (eventType.includes("contract")) return [["harness", "contracts"]];
+	if (eventType.includes("evidence")) {
+		return [["harness", "evidence"], ["harness", "review"], ["harness", "reviews"]];
+	}
+	if (eventType.includes("lease")) return [["harness", "leases"], ["harness", "dag"]];
+	if (eventType.includes("memory")) return [["harness", "memories"]];
+	if (eventType.includes("full_auto")) return [["harness", "full-auto"]];
+	if (eventType.includes("grant")) return [["harness", "grants"], ["harness", "grant"]];
+	if (eventType.includes("role") || eventType.includes("guild")) {
+		return [["harness", "role-configs"], ["harness", "studio-guilds"]];
+	}
+	if (eventType.includes("policy")) {
+		return [["harness", "studio-policy"], ["harness", "project-commands"]];
+	}
+	return [["harness", "review"], ["harness", "reviews"]];
+}
 
 export interface SharedHarnessEventListener {
 	onEvent: (event: Event) => void;
@@ -355,9 +425,11 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 				connection.pollTimer = setInterval(() => pollRemote(hostId), 2_000);
 				const openStream = () => { connection.close = probeRemoteSse(
 					`${base.replace(/\/+$/, "")}/api/v1/events?after=latest`,
-					CDC_EVENT_TYPES,
+					REMOTE_CDC_EVENT_TYPES,
 					(event) => {
 						if (disposed || remoteSources.get(hostId) !== connection) return;
+						const isNamedHarness = Boolean(event.type && HARNESS_CDC_EVENT_SET.has(event.type));
+						let isPayloadHarness = false;
 						// The same routing as the local stream: a conversation event refreshes
 						// only that chat, and an id-only session update is rate limited.
 						let conversationOnly = false;
@@ -369,6 +441,10 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 									sessionId?: unknown;
 									payload?: { conversationId?: unknown; reviewId?: unknown; interfaceTransitionId?: unknown; shellTerminalHandleId?: unknown };
 								};
+								if (typeof decoded.type === "string" && HARNESS_CDC_EVENT_SET.has(decoded.type)) {
+									isPayloadHarness = true;
+									ensureEventType(event, decoded.type);
+								}
 								const payload = typeof decoded.payload === "object" && decoded.payload !== null ? decoded.payload : undefined;
 								const sessionId = typeof decoded.sessionId === "string" && decoded.sessionId ? decoded.sessionId : undefined;
 								if (typeof payload?.reviewId === "string") {
@@ -389,6 +465,14 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 							} catch {
 								// A malformed event still refreshes the host's lists below.
 							}
+						}
+						if (isNamedHarness || isPayloadHarness) {
+							const effectiveType = event.type || "harness_review_updated";
+							const payloadKind = readHarnessEventPayloadKind(event);
+							for (const root of harnessQueryRootsForEventType(effectiveType, payloadKind)) {
+								invalidate(root);
+							}
+							dispatchSharedHarnessEvent(event);
 						}
 						if (conversationOnly) return;
 						if (idOnlySessionUpdate) refreshRemoteForIdOnlyUpdate(hostId, connection);
@@ -760,9 +844,14 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 						refreshWorkspaces(event);
 						dispatchSharedHarnessEvent(event);
 					};
-					const deliveredHarness = (event: Event) => {
+					const makeDeliveredHarness = (type: string) => (event: Event) => {
 						if (source !== connectedSource) return;
 						sawFrame();
+						ensureEventType(event, type);
+						const payloadKind = readHarnessEventPayloadKind(event);
+						for (const root of harnessQueryRootsForEventType(type, payloadKind)) {
+							invalidate(root);
+						}
 						dispatchSharedHarnessEvent(event);
 					};
 					source.onmessage = delivered; // unnamed events, if any
@@ -770,7 +859,7 @@ export function createEventTransport(queryClient: QueryClient): EventTransport {
 						source.addEventListener(type, delivered);
 					}
 					for (const type of HARNESS_CDC_EVENT_TYPES) {
-						source.addEventListener(type, deliveredHarness);
+						source.addEventListener(type, makeDeliveredHarness(type));
 					}
 					source.addEventListener("cursor", sawFrame);
 					source.addEventListener("heartbeat", () => {

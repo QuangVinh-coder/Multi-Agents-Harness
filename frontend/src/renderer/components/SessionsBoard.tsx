@@ -1,6 +1,6 @@
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { OrchestratorStartingChat } from "./chat/OrchestratorStartingChat";
-import { HarnessFullAutoButton } from "./HarnessFullAutoButton";
+import { HarnessUnifiedRunBar } from "./HarnessUnifiedRunBar";
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
@@ -40,7 +40,7 @@ import { ToolbarSearch } from "./PageToolbar";
 import { restartProjectOrchestrator } from "../lib/restart-orchestrator";
 import { usesPreviewWorkspaceData } from "../lib/preview-mode";
 import { demoBoardSessions } from "../lib/demo-board-sessions";
-import { useUiStore } from "../stores/ui-store";
+import { useUiStore, type InspectorView } from "../stores/ui-store";
 import { DaemonStartupLoader } from "./DaemonStartupLoader";
 import { useBoardPresentation } from "../hooks/useBoardPresentation";
 import { useProjectOrchestratorAction } from "../hooks/useProjectOrchestratorAction";
@@ -62,7 +62,14 @@ import {
 	BoardSessionCardAdapter,
 	sessionsBoardLabels,
 } from "./SessionsBoardAdapters";
-import { applyHarnessGrantToSession, useHarnessFullAuto, useHarnessGrants, useHarnessReviews } from "../lib/harness-grant-api";
+import {
+	applyHarnessGrantToSession,
+	computeDagWaitingBySession,
+	useHarnessGrants,
+	useHarnessResourceLeases,
+	useHarnessReviews,
+	useHarnessStudioDag,
+} from "../lib/harness-grant-api";
 
 /** Focus here keeps Cmd/Ctrl+F for itself (its own find, or plain text editing). */
 const BOARD_FIND_YIELDS_TO = "[role='dialog'], input, textarea, [contenteditable='true'], [role='textbox'], .xterm, .terminal-surface, .monaco-editor, .cm-editor, iframe, webview, [data-chat-find-scope], [data-chat-find-surface]";
@@ -136,45 +143,39 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const harnessGrants = useHarnessGrants(!hostId).data;
 	const activeSessionIds = useMemo(() => activeSessions.map((session) => session.id), [activeSessions]);
 	const harnessReviews = useHarnessReviews(activeSessionIds, !hostId);
-	const fullAutoQuery = useHarnessFullAuto(projectId ?? "", !hostId && Boolean(projectId));
-	const fullAutoItemsBySession = useMemo(
-		() => new Map(fullAutoQuery.data?.items.map((item) => [item.sessionId, item])),
-		[fullAutoQuery.data],
+	const studioDagQuery = useHarnessStudioDag(projectId ?? "", !hostId && Boolean(projectId));
+	const resourceLeasesQuery = useHarnessResourceLeases(projectId ?? "", !hostId && Boolean(projectId));
+	const dagNodesBySession = useMemo(
+		() =>
+			new Map(
+				(studioDagQuery.data ?? [])
+					.filter((node) => Boolean(node.sessionId))
+					.map((node) => [node.sessionId, node]),
+			),
+		[studioDagQuery.data],
 	);
-	const waitingOnBySession = useMemo(() => {
-		const map = new Map<string, string>();
-		const items = fullAutoQuery.data?.items ?? [];
-		if (items.length === 0) return map;
-		const labelFor = (id: string) => activeSessions.find((s) => s.id === id)?.title?.trim() || id;
-		const unfinishedRegular = items.filter((item) => !item.isIntegration && item.status !== "DONE" && item.status !== "SKIPPED");
-		for (const item of items) {
-			if (item.status !== "PENDING") continue;
-			if (item.isIntegration) {
-				if (unfinishedRegular.length > 0) {
-					map.set(item.sessionId, unfinishedRegular.slice(0, 2).map((dep) => labelFor(dep.sessionId)).join(", "));
-				}
-				continue;
-			}
-			const blocker = items.find(
-				(other) =>
-					!other.isIntegration &&
-					other.worktreePath === item.worktreePath &&
-					other.seqOrder < item.seqOrder &&
-					other.status !== "DONE" &&
-					other.status !== "SKIPPED",
-			);
-			if (blocker) {
-				map.set(item.sessionId, labelFor(blocker.sessionId));
-			}
-		}
-		return map;
-	}, [fullAutoQuery.data, activeSessions]);
+	const waitingOnBySession = useMemo(
+		() =>
+			computeDagWaitingBySession(
+				studioDagQuery.data ?? [],
+				resourceLeasesQuery.data ?? [],
+				activeSessions,
+			),
+		[studioDagQuery.data, resourceLeasesQuery.data, activeSessions],
+	);
 	const boardSessions = activeSessions.map((session) => {
 		const baseSession =
 			session.status === "no_signal" || session.displayStatus === "No signal"
 				? { ...session, kanbanColumn: "building" as const }
 				: session;
-		return applyHarnessGrantToSession(baseSession, harnessGrants?.get(session.id), harnessReviews.get(session.id), waitingOnBySession.get(session.id), fullAutoItemsBySession.get(session.id));
+		return applyHarnessGrantToSession(
+			baseSession,
+			harnessGrants?.get(session.id),
+			harnessReviews.get(session.id),
+			waitingOnBySession.get(session.id),
+			undefined,
+			dagNodesBySession.get(session.id),
+		);
 	});
 	// Search narrows the cards already loaded for this board; lanes and their
 	// order are the grid's, so a match stays where it was. Each board scope
@@ -255,27 +256,23 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 	const terminateSession = useTerminateSession();
 	const activeScopeRef = useRef(scopeKey);
 	activeScopeRef.current = scopeKey;
-	const openSession = useCallback((session: WorkspaceSession) => {
+	const openSession = useCallback((session: WorkspaceSession, preferredView?: InspectorView) => {
 		if (session.kind === "worker") recordManualWorkerOpen(session.id, hostId);
-		if (!hostId && harnessGrants?.has(session.id)) {
+		if (preferredView || (!hostId && harnessGrants?.has(session.id))) {
 			const uiKey = sessionUiKey(session.id, hostId);
 			useUiStore.getState().initializeInspectorSession(uiKey, Boolean(session.previewUrl), true);
-			useUiStore.getState().setInspectorView(uiKey, "summary");
+			useUiStore.getState().setInspectorView(uiKey, preferredView ?? "summary");
 			useUiStore.getState().setInspectorOpen(uiKey, true);
 		}
 		void navigate(sessionNavigateTarget(session.workspaceId, session.id, hostId));
 	}, [navigate, hostId, harnessGrants]);
 	const openSessionArtifact = useCallback((session: WorkspaceSession, path: string) => {
 		useUiStore.getState().requestWorkspaceFileOpen(session.id, path, hostId, "artifact");
-		openSession(session);
+		openSession(session, "artifacts");
 	}, [openSession, hostId]);
 	const openSessionArtifacts = useCallback((session: WorkspaceSession) => {
-		const uiKey = sessionUiKey(session.id, hostId);
-		useUiStore.getState().initializeInspectorSession(uiKey, Boolean(session.previewUrl), true);
-		useUiStore.getState().setInspectorView(uiKey, "artifacts");
-		useUiStore.getState().setInspectorOpen(uiKey, true);
-		openSession(session);
-	}, [openSession, hostId]);
+		openSession(session, "artifacts");
+	}, [openSession]);
 
 	const restartOrchestrator = async () => {
 		if (!projectId || isProjectRestarting || isProvisioning) return;
@@ -309,7 +306,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 			<ProjectTerminationFeedback projectId={projectId} hostId={hostId} />
 			{memoryLight}
 			{search}
-			<HarnessFullAutoButton projectId={projectId} />
+			{!hostId ? <HarnessUnifiedRunBar projectId={projectId} /> : null}
 			<ProjectBoardActions actions={projectActions} placement="header" quiet={showProjectEmpty} />
 		</>
 	) : hostOffline ? (
@@ -414,6 +411,7 @@ export function SessionsBoard({ projectId, hostId }: SessionsBoardProps) {
 						labels={boardLabels}
 						renderSessionCard={(session) => (
 							<BoardSessionCardAdapter
+								harnessDagNode={dagNodesBySession.get(session.id)}
 								harnessGrant={harnessGrants?.get(session.id)}
 								harnessReview={harnessReviews.get(session.id)}
 								memory={memoryBySession?.get(session.id)}

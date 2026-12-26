@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { TFunction } from "i18next";
 import { appI18n } from "../../../i18n";
@@ -9,12 +10,26 @@ import { agentReadiness } from "../../../test/agent-readiness-fixtures";
 import { describeHarness } from "./describe-harness";
 import { HarnessAccountTab } from "./HarnessAccountTab";
 
-vi.mock("../../../hooks/useAgentAccounts", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../../hooks/useAgentAccounts")>()),
-	agentAccountProviderFor: () => null,
+const accountProviderMock = vi.hoisted(() => ({
+	provider: null as "claude" | "codex" | "agy" | null,
+	supported: false,
 }));
 
-afterEach(cleanup);
+vi.mock("../../../hooks/useAgentAccounts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../../hooks/useAgentAccounts")>();
+	return {
+		...actual,
+		agentAccountProviderFor: () => accountProviderMock.provider,
+		isAgentAccountProviderSupported: () => accountProviderMock.supported,
+		useAgentAccounts: () => ({ data: [], isPending: false, isError: false }),
+	};
+});
+
+afterEach(() => {
+	accountProviderMock.provider = null;
+	accountProviderMock.supported = false;
+	cleanup();
+});
 
 function details(freshness: "fresh" | "stale" = "fresh") {
 	return describeHarness({
@@ -75,5 +90,38 @@ describe("HarnessAccountTab diagnostics", () => {
 		expect(button).toHaveAccessibleName("Copied");
 		expect(button?.querySelector(".icon-check")).not.toBeNull();
 		expect(button?.querySelector(".icon-copy")).toBeNull();
+	});
+});
+
+describe("HarnessAccountTab POL-02 AGY fallback", () => {
+	it("falls back to the standard CLI Account card for AGY when multi-accounts are disabled", () => {
+		accountProviderMock.provider = "agy";
+		accountProviderMock.supported = false;
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(
+			<QueryClientProvider client={client}>
+				<HarnessAccountTab
+					details={details()}
+					authWorkflowActive={false}
+					copied={false}
+					diagnosticsExpanded={false}
+					onToggleDiagnostics={vi.fn()}
+					onCopyDiagnostics={vi.fn()}
+					onInstall={vi.fn()}
+					onSelectMethod={vi.fn()}
+					onCopyCommand={vi.fn()}
+					onUpdate={vi.fn()}
+					onLogin={vi.fn()}
+					onLogout={vi.fn()}
+					onVerify={vi.fn()}
+					onCloseAuth={vi.fn()}
+					onRetryAuth={vi.fn()}
+					onTerminalState={vi.fn()}
+				/>
+			</QueryClientProvider>,
+		);
+		expect(screen.getByText("Connected", { selector: "span" })).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Log in again" })).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /add account/i })).not.toBeInTheDocument();
 	});
 });

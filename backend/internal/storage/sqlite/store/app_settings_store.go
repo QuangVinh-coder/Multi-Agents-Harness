@@ -58,25 +58,21 @@ func (s *Store) GetAppSettings(ctx context.Context) (AppSettings, error) {
 	if err := json.Unmarshal([]byte(row.HarnessDefaults), &defaults); err != nil {
 		return AppSettings{}, errors.Errorf("read harness defaults: %w", err)
 	}
-	var defaultPermRaw string
-	if err := s.readDB.QueryRowContext(ctx, `SELECT default_permission_mode FROM app_settings LIMIT 1`).Scan(&defaultPermRaw); err != nil {
-		return AppSettings{}, errors.Errorf("read default permission mode: %w", err)
-	}
 	return AppSettings{
 		HarnessDefaults: defaults,
 		// Normalized on read: a value written by a build that knows a mode this
 		// one does not must still resolve to something dispatchable.
 		DefaultSessionMode:    domain.NormalizeSessionMode(row.DefaultSessionMode),
-		DefaultPermissionMode: domain.PermissionMode(defaultPermRaw),
-		VersionRefresh:       row.VersionRefresh,
-		ComputerUse:          row.ComputerUse,
-		CommitAttribution:    row.CommitAttribution,
-		SkillSharing:         row.SkillSharing,
-		Canvas:               row.Canvas,
-		BotsExperience:       row.BotsExperience,
-		SessionRetentionDays: int(row.SessionRetentionDays),
-		AccountHandoff:       row.AccountHandoff,
-		UpdatedAt:            row.UpdatedAt,
+		DefaultPermissionMode: domain.PermissionMode(row.DefaultPermissionMode),
+		VersionRefresh:        row.VersionRefresh,
+		ComputerUse:           row.ComputerUse,
+		CommitAttribution:     row.CommitAttribution,
+		SkillSharing:          row.SkillSharing,
+		Canvas:                row.Canvas,
+		BotsExperience:        row.BotsExperience,
+		SessionRetentionDays:  int(row.SessionRetentionDays),
+		AccountHandoff:        row.AccountHandoff,
+		UpdatedAt:             row.UpdatedAt,
 	}, nil
 }
 

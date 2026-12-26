@@ -53,11 +53,12 @@ type Service struct {
 	swept    time.Time
 	sources  map[string]*savingSource
 
-	sessions       map[string]*sessionUse
-	sessionLookup  func(ctx context.Context, sessionID string) (projectID string, open bool)
-	importProjects func(ctx context.Context) []ImportProject
-	proposals      map[string]*Proposal
-	tokenKey       []byte
+	sessions               map[string]*sessionUse
+	sessionLookup          func(ctx context.Context, sessionID string) (projectID string, open bool)
+	sessionConnectorFilter func(ctx context.Context, sessionID, projectID, connectorKey string) bool
+	importProjects         func(ctx context.Context) []ImportProject
+	proposals              map[string]*Proposal
+	tokenKey               []byte
 }
 
 // New returns a Service that keeps its file in dataDir. baseURL is the loopback address of the daemon.
@@ -82,7 +83,10 @@ func (s *Service) base() string {
 }
 
 // List returns every connector in name order.
-func (s *Service) List(_ context.Context) ([]Connector, error) {
+func (s *Service) List(ctx context.Context) ([]Connector, error) {
+	if err := s.SyncProjectMCPConfigs(ctx); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil {
@@ -97,7 +101,10 @@ func (s *Service) List(_ context.Context) ([]Connector, error) {
 }
 
 // Get returns one connector by ID or key.
-func (s *Service) Get(_ context.Context, ref string) (Connector, error) {
+func (s *Service) Get(ctx context.Context, ref string) (Connector, error) {
+	if err := s.SyncProjectMCPConfigs(ctx); err != nil {
+		return Connector{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil {
@@ -128,6 +135,9 @@ func (s *Service) Create(_ context.Context, in Input) (Connector, error) {
 	rec.ID = uuid.NewString()
 	rec.Enabled = in.Enabled == nil || *in.Enabled
 	rec.Status = StatusUnchecked
+	rec.TrustStatus = TrustStatusTrusted
+	rec.TrustedFingerprint = computeTrustFingerprint(rec)
+	rec.ApprovedAt = now
 	rec.CreatedAt, rec.UpdatedAt = now, now
 	next := append(slices.Clone(s.records), rec)
 	if err := s.save(next); err != nil {
@@ -164,10 +174,33 @@ func (s *Service) update(ref string, in Input) (updated Connector, retargeted st
 	if err != nil {
 		return Connector{}, "", err
 	}
-	rec.ID, rec.CreatedAt, rec.UpdatedAt = old.ID, old.CreatedAt, s.now().UTC()
+	now := s.now().UTC()
+	rec.ID, rec.CreatedAt, rec.UpdatedAt = old.ID, old.CreatedAt, now
+	rec.SourcePath = old.SourcePath
+	rec.TrustStatus = old.TrustStatus
+	rec.TrustedFingerprint = old.TrustedFingerprint
+	rec.ApprovedAt = old.ApprovedAt
 	rec.Enabled = old.Enabled
 	if in.Enabled != nil {
 		rec.Enabled = *in.Enabled
+	}
+	if old.SourcePath != "" {
+		newFP := computeTrustFingerprint(rec)
+		if old.TrustedFingerprint != "" && old.TrustedFingerprint != newFP {
+			rec.TrustStatus = TrustStatusChangedReapprovalRequired
+			rec.Enabled = false
+		}
+		if rec.Enabled && !rec.isTrusted() {
+			return Connector{}, "", errTrustRequired(rec)
+		}
+	} else if old.isTrusted() {
+		rec.TrustStatus = TrustStatusTrusted
+		rec.TrustedFingerprint = computeTrustFingerprint(rec)
+		if rec.ApprovedAt.IsZero() {
+			rec.ApprovedAt = now
+		}
+	} else if rec.Enabled {
+		return Connector{}, "", errTrustRequired(rec)
 	}
 	if sameTarget(old, rec) {
 		rec.Status, rec.StatusStep, rec.StatusError = old.Status, old.StatusStep, old.StatusError
@@ -186,7 +219,10 @@ func (s *Service) update(ref string, in Input) (updated Connector, retargeted st
 }
 
 // SetEnabled turns a connector on or off for new sessions.
-func (s *Service) SetEnabled(_ context.Context, ref string, enabled bool) (Connector, error) {
+func (s *Service) SetEnabled(ctx context.Context, ref string, enabled bool) (Connector, error) {
+	if err := s.SyncProjectMCPConfigs(ctx); err != nil {
+		return Connector{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.load(); err != nil {
@@ -195,6 +231,9 @@ func (s *Service) SetEnabled(_ context.Context, ref string, enabled bool) (Conne
 	i := s.index(ref)
 	if i < 0 {
 		return Connector{}, errNotFound()
+	}
+	if enabled && !s.records[i].isTrusted() {
+		return Connector{}, errTrustRequired(s.records[i])
 	}
 	next := slices.Clone(s.records)
 	next[i].Enabled, next[i].UpdatedAt = enabled, s.now().UTC()
@@ -282,6 +321,19 @@ func (s *Service) load() error {
 	if err != nil {
 		return err
 	}
+	for i := range records {
+		rec := &records[i]
+		if rec.SourcePath == "" && rec.TrustStatus == "" {
+			rec.TrustStatus = TrustStatusTrusted
+			rec.TrustedFingerprint = computeTrustFingerprint(*rec)
+		} else if rec.TrustStatus == TrustStatusTrusted && rec.TrustedFingerprint != "" && rec.TrustedFingerprint != computeTrustFingerprint(*rec) {
+			rec.TrustStatus = TrustStatusChangedReapprovalRequired
+			rec.Enabled = false
+		} else if rec.SourcePath != "" && rec.TrustStatus == "" {
+			rec.TrustStatus = TrustStatusPendingApproval
+			rec.Enabled = false
+		}
+	}
 	s.records, s.loaded = records, true
 	return nil
 }
@@ -310,6 +362,8 @@ func (r *record) public() Connector {
 		EnvKeys: slices.Sorted(maps.Keys(r.Env)), HeaderKeys: slices.Sorted(maps.Keys(r.Headers)),
 		Auth: r.Auth, SignedIn: r.OAuth != nil, ProjectID: r.ProjectID, Enabled: r.Enabled,
 		Status: r.Status, StatusStep: r.StatusStep, StatusError: r.StatusError, Tools: slices.Clone(r.Tools),
+		SourcePath: r.SourcePath, TrustStatus: r.effectiveTrustStatus(), Trusted: r.isTrusted(),
+		TrustedFingerprint: r.TrustedFingerprint, ApprovedAt: r.ApprovedAt,
 		CheckedAt: r.CheckedAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }

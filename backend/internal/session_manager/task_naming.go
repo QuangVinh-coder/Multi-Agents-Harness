@@ -24,8 +24,10 @@ type generatedTaskName struct {
 }
 
 // taskNamingApplies reports whether a start gets a generated branch name.
+// In-place workspaces run directly on the Owner's primary project repository
+// and active branch, so task naming must never rename that branch.
 func taskNamingApplies(cfg ports.SpawnConfig) bool {
-	return cfg.NameFromPrompt && cfg.Branch == "" && cfg.Kind == domain.KindWorker && strings.TrimSpace(cfg.Prompt) != ""
+	return cfg.NameFromPrompt && !cfg.InPlaceWorkspace && cfg.Branch == "" && cfg.Kind == domain.KindWorker && strings.TrimSpace(cfg.Prompt) != ""
 }
 
 // startTaskNaming overlaps the one cosmetic model call with the whole start.
@@ -205,6 +207,10 @@ func (m *Manager) renameTaskBranch(namer ports.WorkspaceTaskNamer, rec domain.Se
 	}
 	if !found || current.IsTerminated || current.Metadata.Branch != ws.Branch || current.Metadata.WorkspacePath != ws.Path {
 		return ws.Branch, errors.New("session workspace changed before naming finished")
+	}
+	// Defense-in-depth: never rename a branch checked out in the Owner's primary project directory.
+	if m.isPrimaryProjectWorkspace(ctx, rec.ProjectID, ws.Path) {
+		return ws.Branch, nil
 	}
 	info := ports.WorkspaceProjectInfo{Root: ws}
 	if project != nil {

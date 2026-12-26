@@ -1,23 +1,26 @@
 ---
 name: agent-plan-executor
-description: Thực thi Plan và vá lỗi Go/SQLite/Board trong Allowed Files, chạy kiểm chứng và cập nhật progress.md trên Multi-Agents-Harness.
+description: Step-by-step Specialist/Executor playbook for Pre-Execution Impact Audit, scoped implementation, and mandatory 2-layer REAL_RUNTIME verification on Multi-Agents-Harness.
 ---
 
-# Agent Plan Executor (Multi-Agents-Harness)
+# Agent Plan Executor — Step-by-Step Playbook
 
-- **Luật tham chiếu:** [harness-execution-contract.md](../../rules/harness-execution-contract.md), [harness-company-workflow.md](../../rules/harness-company-workflow.md).
+- **Authoritative rules (MUST read `L1..EOF` first):** [harness-execution-contract.md](../../rules/harness-execution-contract.md), [harness-company-workflow.md](../../rules/harness-company-workflow.md).
+- **Desktop Electron UAT skill (MUST read when touching Electron/preload/IPC/frontend UI):** [ao-desktop-dev](../ao-desktop-dev/SKILL.md).
 
-## 1. Chuẩn bị
+## Execution Checklist
 
-1. Đọc `AGENTS.md`, `task_plan.md`, `findings.md`, `progress.md`.
-2. Đọc trọn các hàm/khối liên quan trong phạm vi tệp được giao (`C80`) trước khi sửa.
-3. Chỉ sửa các tệp trong `Allowed Files` của lane; nếu thiếu quyền tệp phải dừng báo `BLOCKED` cho Orchestrator/Owner.
-
-## 2. Thực thi & Kiểm chứng
-
-1. Với Backend Go / SQLite (`store`, `harnessloop`, `daemon`, `controllers`, `review`):
-   - Giữ khóa đơn-lượt (`active_run_id`) và đối chiếu `(session_id, run_id, qa_round_id, revision)` trong transaction SQLite ngắn; ghi CDC bằng `InsertHarnessChangeLog` trong cùng transaction.
-   - Không giữ `writeMu`/transaction SQLite khi chờ tiến trình, lượt agent (`watchdog.go`), hay dọn Reviewer.
-   - Chặn `QA_PASS` và giữ khóa cho tới khi Reviewer dừng nếu worktree lỗi, lệch revision, `STALE` hoặc `NEEDS_YOU`; trong `Full Auto`, tôn trọng khóa hàng theo `worktree_path` và không bao giờ sửa repo chính của Owner khi merge.
-2. Chạy kiểm thử bằng `GOTOOLCHAIN=auto go test -count=1 ...` trên gói liên quan, `go build ./...` / `ao-spike.exe` khi chạm backend, và `npx tsgo --noEmit` / `vitest` khi chạm frontend.
-3. Cập nhật `progress.md` (hoặc báo cáo lại cho Lead); không tự `git commit` hay `git push`.
+1. **Pre-Execution Read & Impact Audit (Before First Edit):**
+   - Read `AGENTS.md`, `todo.md`, `findings.md`, `progress.md`, `harness-execution-contract.md`, the locked `QualityContract` (`harness_contract_get`), and guild `ExperienceMemory` (`L1..EOF`, zero `< 800`-line slicing).
+   - Read every target source, contract, and test file `L1..EOF` + 1-hop callers/callees. Confirm Git branch `!= main/master`, check `ProtectedVerificationGlobs`, and apply `Step 0 Split` before adding `> 30` lines to any file `>= 700` lines.
+   - Confirm Phase 2 lock (`QualityContract` for `standard`/`full-studio`; approved Grant `PHASE_2` for `quick`).
+2. **Scoped Implementation & Lease Discipline:**
+   - Edit strictly inside `Allowed Files` (never touch `.agents/packs/**`, `.harness/policy/**`, protected verification files, or external Holdout suites).
+   - Keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), PowerShell 5.1 syntax (`;` + `$LASTEXITCODE`), `GOTOOLCHAIN=auto`, short SQLite transactions with atomic `InsertHarnessChangeLog`, and synchronized `npm run sqlc` / `npm run api`.
+   - Under `IN_PLACE_BRANCH_LEASE`, hold required hardware mutexes, invoke Tier 2 Unity/Blender MCP through the Harness-configured MCP channel (via daemon `ao-mcp` proxy once enabled in `2A.2`) honoring `MANUAL_GRANTS` vs `ZERO_TOUCH_DEV_LEASE`, never read `.env` or inspect/print raw `HARNESS_LEASE_TOKEN`/`.dev.vars`, and run Unity tests via `unity_run_tests_live`.
+   - If genuinely blocked by a missing prerequisite or conflicting spec, attach verifiable on-disk evidence and submit `POST .../harness-review/report-blocked` (`BLOCKED_WITH_EVIDENCE`) instead of guessing or faking `PASS`.
+3. **Mandatory 2-Layer Verification (Before Reporting `[done]`):**
+   - **Layer 1 (Isolated):** Run `go build ./...`, `ao-spike.exe`, `go test -count=1`, `npx tsgo --noEmit`, `vitest`, and `vite build`; prove 2-way **Negative Proof** (injected violation -> RED) **AND Positive Regression Proof** (valid baseline -> GREEN) with `total > 0` and zero skipped/deleted baseline tests.
+   - **Layer 2 (`REAL_RUNTIME` — Never Skip):** Execute real runtime verification matching the changed surface on the integrated build (real Electron desktop app + `ao-spike.exe` for Electron/preload/IPC/UI via `ao-desktop-dev`; live `ao-spike.exe` on isolated `AO_DATA_DIR` for daemon/API/CLI; Pack runtime + `sha256` multimodal evidence for 12-Guild Studio). Visually inspect every captured screenshot (`read_file`) and live log (capture BOTH GREEN valid flows and RED Negative Proof rejections) and prepare Owner visual report evidence.
+4. **Clean Handoff:**
+   - Terminate **only run-owned child processes** started during testing (matching PID + start time, leaving Owner-opened apps untouched), update `progress.md` with exact `file:line` references and fresh command output, and stop before `git commit`/`git push` (zero AI `git commit`, `git push`, or global `git reset`).

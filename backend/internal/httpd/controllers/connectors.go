@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
@@ -31,6 +32,7 @@ type ConnectorService interface {
 	SetEnabled(ctx context.Context, ref string, enabled bool) (connectors.Connector, error)
 	Delete(ctx context.Context, ref string) error
 	Test(ctx context.Context, ref string) (connectors.Connector, error)
+	ApproveTrust(ctx context.Context, ref string) (connectors.Connector, error)
 	StartSignIn(ctx context.Context, ref string) (string, error)
 	CompleteSignIn(ctx context.Context, state, code, iss, refusal string) (connectors.Connector, error)
 	SignedInBy(ctx context.Context, state string) (connectors.Connector, bool)
@@ -49,6 +51,12 @@ type ConnectorService interface {
 	DeclineProposal(ctx context.Context, id string) (connectors.Proposal, error)
 }
 
+// ToolLeaseService is the part of a ConnectorService that knows the workspace
+// leases: it answers the relay for every call that takes the Harness token.
+type ToolLeaseService interface {
+	ServeLease(w http.ResponseWriter, r *http.Request, sessionID, key string)
+}
+
 // ConnectorsController owns the connector routes.
 type ConnectorsController struct {
 	Svc ConnectorService
@@ -64,6 +72,7 @@ func (c *ConnectorsController) Register(r chi.Router) {
 	r.Patch("/connectors/{connectorId}", c.update)
 	r.Delete("/connectors/{connectorId}", c.delete)
 	r.Post("/connectors/{connectorId}/test", c.test)
+	r.Post("/connectors/{connectorId}/approve-trust", c.approveTrust)
 	r.Post("/connectors/{connectorId}/connect", c.connect)
 	r.Post("/connectors/{connectorId}/connect/finish", c.finishConnect)
 	r.Post("/connectors/{connectorId}/disconnect", c.disconnect)
@@ -75,7 +84,7 @@ func (c *ConnectorsController) Register(r chi.Router) {
 	r.Get("/sessions/{sessionId}/connectors/proposals", c.sessionProposals)
 }
 
-// RegisterRoot mounts the two routes outside /api/v1: the page a sign-in server sends the browser back to, and the address agents call.
+// RegisterRoot mounts the routes outside /api/v1: the page a sign-in server sends the browser back to, and the addresses agents call.
 func (c *ConnectorsController) RegisterRoot(root chi.Router) {
 	root.Get(connectorCallbackPath, c.callback)
 	root.HandleFunc("/mcp/s/{sessionId}/connectors/{key}", func(w http.ResponseWriter, r *http.Request) {
@@ -91,6 +100,14 @@ func (c *ConnectorsController) RegisterRoot(root chi.Router) {
 			return
 		}
 		c.Svc.ServeLaunch(w, r, chi.URLParam(r, "sessionId"), chi.URLParam(r, "key"))
+	})
+	root.Get("/mcp/s/{sessionId}/connectors/{key}/lease", func(w http.ResponseWriter, r *http.Request) {
+		leases, ok := c.Svc.(ToolLeaseService)
+		if !ok || requestscope.IsLAN(r.Context()) {
+			http.NotFound(w, r)
+			return
+		}
+		leases.ServeLease(w, r, chi.URLParam(r, "sessionId"), chi.URLParam(r, "key"))
 	})
 }
 
@@ -387,6 +404,23 @@ func (c *ConnectorsController) test(w http.ResponseWriter, r *http.Request) {
 	c.writeOne(w, r, &tested, err)
 }
 
+func (c *ConnectorsController) approveTrust(w http.ResponseWriter, r *http.Request) {
+	if !c.ready(w, r, http.MethodPost, "/api/v1/connectors/{connectorId}/approve-trust") {
+		return
+	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "CONNECTOR_TRUST_LOOPBACK_REQUIRED",
+			"Approving connector trust is loopback-only and must be performed on the local machine", nil)
+		return
+	}
+	if fromAgent(r) || access.CallerFrom(r.Context()).Kind != access.CallerUser {
+		writeFromAgent(w, r)
+		return
+	}
+	approved, err := c.Svc.ApproveTrust(r.Context(), connectorRef(r))
+	c.writeOne(w, r, &approved, err)
+}
+
 func (c *ConnectorsController) disconnect(w http.ResponseWriter, r *http.Request) {
 	if !c.ready(w, r, http.MethodPost, "/api/v1/connectors/{connectorId}/disconnect") {
 		return
@@ -558,11 +592,18 @@ func connectorInput(req *ConnectorRequest) connectors.Input {
 }
 
 func connectorResponse(c *connectors.Connector) ConnectorResponse {
+	trustStatus := string(c.TrustStatus)
+	trusted := c.Trusted
+	if trustStatus == "" {
+		trustStatus = string(connectors.TrustStatusTrusted)
+		trusted = true
+	}
 	out := ConnectorResponse{
 		ID: c.ID, Key: c.Key, Name: c.Name, PresetID: c.PresetID, Transport: string(c.Transport),
 		URL: connectors.MaskedURL(c.URL), Command: c.Command, Args: nonNil(c.Args), EnvKeys: nonNil(c.EnvKeys), HeaderKeys: nonNil(c.HeaderKeys),
 		Auth: string(c.Auth), SignedIn: c.SignedIn,
 		Enabled: c.Enabled, Status: string(c.Status), Tools: nonNil(c.Tools),
+		SourcePath: c.SourcePath, TrustStatus: trustStatus, Trusted: trusted,
 		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
 	}
 	if c.ProjectID != "" {

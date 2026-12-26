@@ -636,3 +636,75 @@ func TestRetryRecreatesMissingWorktree(t *testing.T) {
 		t.Fatalf("retry checklist = %+v", actual.ProvisionSteps)
 	}
 }
+
+type failIfRenamedTaskNamer struct {
+	t *testing.T
+}
+
+func (n failIfRenamedTaskNamer) RenameTaskBranch(_ context.Context, _ ports.WorkspaceProjectInfo, target string) (ports.WorkspaceProjectInfo, error) {
+	n.t.Fatalf("RenameTaskBranch must not be called on primary project workspace (target=%q)", target)
+	return ports.WorkspaceProjectInfo{}, nil
+}
+
+func (n failIfRenamedTaskNamer) RevertTaskBranch(_ context.Context, held, _ ports.WorkspaceProjectInfo) (ports.WorkspaceProjectInfo, error) {
+	return held, nil
+}
+
+// Regression (IN_PLACE_BRANCH_LEASE): spawning with InPlaceWorkspace=true or
+// targeting the Owner's primary project repository must never rename the active branch.
+func TestTaskNamingSkipsInPlaceAndPrimaryProjectWorkspace(t *testing.T) {
+	cfg := asyncChatSpawnConfig("Add status endpoint")
+	cfg.NameFromPrompt = true
+	if !taskNamingApplies(cfg) {
+		t.Fatal("taskNamingApplies should be true for normal worktree worker spawn")
+	}
+	cfg.InPlaceWorkspace = true
+	if taskNamingApplies(cfg) {
+		t.Fatal("taskNamingApplies must be false when InPlaceWorkspace is true")
+	}
+
+	m, st, _, repo := newGitTaskPreparationManager(t)
+	m.dataDir = t.TempDir()
+	runManagerGit(t, repo, "checkout", "-b", "dev-in-place-owner")
+	m.chat = &taskNamingLauncher{result: `{"title":"Add status endpoint","slug":"status-endpoint"}`}
+	m.runBackground = func(fn func()) { fn() }
+
+	spawnCfg := asyncChatSpawnConfig("Add status endpoint")
+	spawnCfg.Async = false
+	spawnCfg.NameFromPrompt = true
+	spawnCfg.InPlaceWorkspace = true
+	spawnCfg.Branch = ""
+	rec, _, _, err := m.Spawn(context.Background(), spawnCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual := st.sessions[rec.ID]
+	if actual.Metadata.Branch != "dev-in-place-owner" {
+		t.Fatalf("in-place spawn branch = %q, want %q", actual.Metadata.Branch, "dev-in-place-owner")
+	}
+	if filepath.Clean(actual.Metadata.WorkspacePath) != filepath.Clean(repo) {
+		t.Fatalf("in-place spawn path = %q, want %q", actual.Metadata.WorkspacePath, repo)
+	}
+	if got := strings.TrimSpace(runManagerGit(t, repo, "branch", "--show-current")); got != "dev-in-place-owner" {
+		t.Fatalf("owner repo branch was renamed to %q, want %q", got, "dev-in-place-owner")
+	}
+
+	// Defense-in-depth: even a direct renameTaskBranch call against the primary project path refuses to rename.
+	wsPrimary := ports.WorkspaceInfo{
+		ProjectID: rec.ProjectID,
+		SessionID: rec.ID,
+		Path:      filepath.Clean(repo),
+		RepoPath:  filepath.Clean(repo),
+		Branch:    "dev-in-place-owner",
+	}
+	gotBranch, err := m.renameTaskBranch(failIfRenamedTaskNamer{t: t}, actual, wsPrimary, nil, "status-endpoint")
+	if err != nil {
+		t.Fatalf("renameTaskBranch on primary project workspace returned error: %v", err)
+	}
+	if gotBranch != "dev-in-place-owner" {
+		t.Fatalf("renameTaskBranch branch = %q, want %q", gotBranch, "dev-in-place-owner")
+	}
+	if got := strings.TrimSpace(runManagerGit(t, repo, "branch", "--show-current")); got != "dev-in-place-owner" {
+		t.Fatalf("owner repo branch after direct renameTaskBranch = %q, want %q", got, "dev-in-place-owner")
+	}
+}

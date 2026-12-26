@@ -73,9 +73,9 @@ const AGY_APPROVAL_COPY: Record<ApprovalMode, { label: string; description?: str
 	"bypass-permissions": { label: "Auto-approve" },
 };
 
-// Codex has three distinct permission profiles. Its default is already full
-// access in AO's isolated worktree posture, so expose it as that rather than a
-// fourth, ambiguous "default" option.
+// Codex has three distinct permission profiles. By default it already works
+// without asking, a worker inside the folder of its session, so expose it as
+// full access rather than a fourth, ambiguous "default" option.
 const CODEX_APPROVAL_COPY: Record<ApprovalMode, { label: string; description: string }> = {
 	default: { label: "Full access", description: "Edits files and runs commands without asking" },
 	"accept-edits": { label: "Ask for approval", description: "Asks before edits and commands that need it" },
@@ -110,6 +110,7 @@ export function TurnSettingsBar({
 	settings,
 	harness,
 	showApprovalMode = true,
+	readOnlySandbox = false,
 	approvalModes,
 	approvalModeLimits,
 	reroute,
@@ -139,6 +140,8 @@ export function TurnSettingsBar({
 	harness?: string;
 	/** Cloud permissions are fixed for the session, not a per-turn setting. */
 	showApprovalMode?: boolean;
+	/** Read-only audit sessions pin sandbox enforcement and hide editable permission modes. */
+	readOnlySandbox?: boolean;
 	approvalModes?: ApprovalMode[];
 	/**
 	 * Modes shown disabled, with the reason, because the selected model cannot
@@ -514,7 +517,7 @@ export function TurnSettingsBar({
 							reroute={reroute}
 							rerouted={rerouted}
 							chosenLabel={chosenLabel}
-							executionMode={inlineExecutionMode}
+							executionMode={readOnlySandbox ? undefined : inlineExecutionMode}
 							planReturn={planReturn}
 							toggles={grouped.toggles}
 							extraOptions={grouped.extra}
@@ -527,7 +530,7 @@ export function TurnSettingsBar({
 							groupClaude={harness === "claude-code"}
 							modelOptions={grouped.model}
 							effortOptions={grouped.effort}
-							executionMode={inlineExecutionMode}
+							executionMode={readOnlySandbox ? undefined : inlineExecutionMode}
 							planReturn={planReturn}
 							toggles={grouped.toggles}
 							extraOptions={grouped.extra}
@@ -538,7 +541,7 @@ export function TurnSettingsBar({
 
 					{afterPicker}
 
-					{standaloneExecutionMode && onChangeConfigOption ? (
+					{!readOnlySandbox && standaloneExecutionMode && onChangeConfigOption ? (
 						<ExecutionModePicker
 							option={standaloneExecutionMode}
 							planReturn={planReturn}
@@ -564,10 +567,19 @@ export function TurnSettingsBar({
 					) : null}
 				</div>
 
-				{showRightDropdown || children || (unified && planOn) ? (
+				{showRightDropdown || readOnlySandbox || children || (unified && planOn) ? (
 					<div className="flex h-7 shrink-0 items-center gap-1">
 						{children}
-						{showPermissions && pending && agentSwitch ? (
+						{readOnlySandbox ? (
+							<span
+								data-testid="turn-settings-readonly-badge"
+								title="Read-only sandbox enforced by Harness (writes blocked)"
+								className={cn(TRIGGER_CLASS, "inline-flex items-center cursor-default hover:text-muted-foreground")}
+							>
+								<ShieldCheck aria-hidden="true" className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+								<span>Read-only</span>
+							</span>
+						) : showPermissions && pending && agentSwitch ? (
 							<Picker
 								label={pendingCopy[pendingMode].label}
 								title={startsInNote ?? `Approval policy for ${pendingAgent}`}
@@ -655,20 +667,31 @@ export function TurnSettingsBar({
 							</Picker>
 						) : null}
 						{unified && planOn ? (
-							<Button
-								type="button"
-								variant="quiet"
-								size="sm"
-								aria-pressed
-								disabled={optionDisabled}
-								onClick={leavePlan}
-								aria-label="Plan mode is on. Turn it off"
-								title="Plan mode is on. Click to turn it off"
-								className="rounded-lg"
-							>
-								<ListTodo aria-hidden="true" className="size-3.5 shrink-0" />
-								<span>Plan</span>
-							</Button>
+							readOnlySandbox ? (
+								<span
+									data-testid="turn-settings-plan-readonly-badge"
+									title="Plan mode is locked for read-only audit sessions"
+									className={cn(TRIGGER_CLASS, "inline-flex items-center cursor-default hover:text-muted-foreground")}
+								>
+									<ListTodo aria-hidden="true" className="size-3.5 shrink-0" />
+									<span>Plan</span>
+								</span>
+							) : (
+								<Button
+									type="button"
+									variant="quiet"
+									size="sm"
+									aria-pressed
+									disabled={optionDisabled}
+									onClick={leavePlan}
+									aria-label="Plan mode is on. Turn it off"
+									title="Plan mode is on. Click to turn it off"
+									className="rounded-lg"
+								>
+									<ListTodo aria-hidden="true" className="size-3.5 shrink-0" />
+									<span>Plan</span>
+								</Button>
+							)
 						) : null}
 					</div>
 				) : null}
@@ -1515,6 +1538,7 @@ export function ComposerModeItems({
 	configOptions,
 	settings,
 	nativePlan = false,
+	readOnlySandbox = false,
 	onChange,
 	onChangeConfigOption,
 	disabled,
@@ -1523,6 +1547,8 @@ export function ComposerModeItems({
 	settings: TurnSettings;
 	/** The provider takes plan mode as a per-turn setting from AO. */
 	nativePlan?: boolean;
+	/** Read-only audit sessions cannot toggle execution/plan modes. */
+	readOnlySandbox?: boolean;
 	onChange?: (next: TurnSettings) => void;
 	onChangeConfigOption?: (optionId: string, value: ChatConfigOptionValue) => Promise<unknown> | void;
 	disabled?: boolean;
@@ -1531,7 +1557,7 @@ export function ComposerModeItems({
 	const apply = (optionId: string, value: ChatConfigOptionValue) => {
 		if (onChangeConfigOption) void Promise.resolve(onChangeConfigOption(optionId, value)).catch(() => {});
 	};
-	const executionMode = onChangeConfigOption && grouped.executionMode && isPlanBinary(grouped.executionMode)
+	const executionMode = !readOnlySandbox && onChangeConfigOption && grouped.executionMode && isPlanBinary(grouped.executionMode)
 		? grouped.executionMode
 		: undefined;
 	const planning = isPlanMode(executionMode);
@@ -1540,9 +1566,11 @@ export function ComposerModeItems({
 		? planReturn ?? executionMode?.choices.find((choice) => !isPlanChoice(choice))?.value
 		: executionMode?.choices.find(isPlanChoice)?.value;
 	const planOn = executionMode ? planning : Boolean(settings.planMode);
-	const togglePlan = executionMode
-		? planTarget ? () => apply(executionMode.id, { value: planTarget }) : undefined
-		: nativePlan && onChange ? () => onChange({ ...settings, planMode: settings.planMode ? undefined : true }) : undefined;
+	const togglePlan = readOnlySandbox
+		? undefined
+		: executionMode
+			? planTarget ? () => apply(executionMode.id, { value: planTarget }) : undefined
+			: nativePlan && onChange ? () => onChange({ ...settings, planMode: settings.planMode ? undefined : true }) : undefined;
 	const rows = [
 		...(togglePlan ? [{ icon: ListTodo, title: "Plan mode", on: planOn, toggle: togglePlan }] : []),
 		...(onChangeConfigOption ? grouped.toggles.filter((option) => !isFastOption(option)) : []).map((option) => ({

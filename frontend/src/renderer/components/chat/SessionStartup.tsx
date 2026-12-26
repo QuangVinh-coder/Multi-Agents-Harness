@@ -9,6 +9,8 @@ type StepStatus = SessionProvisionStep["status"] | "failed";
 function stepLabel(step: SessionProvisionStep, status: StepStatus, agentName: string, t: TFunction): string {
 	if (step.id === "agent") return t("chat.startup.step.agent", { agent: agentName });
 	if (step.id === "worktree" && status === "done") return t("chat.startup.step.worktreeDone");
+	if (step.id === "folder" && status === "done") return t("chat.startup.step.folderDone");
+	if (step.id === "folder") return t("chat.startup.step.folder", { writer: step.detail ?? "" });
 	return t(`chat.startup.step.${step.id}`);
 }
 

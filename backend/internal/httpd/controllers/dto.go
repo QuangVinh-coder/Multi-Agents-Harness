@@ -773,6 +773,8 @@ type SpawnSessionRequest struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 	// Scope optionally pins the initial Harness Grant AllowedFiles scope (e.g. READ_ONLY).
 	Scope string `json:"scope,omitempty" maxLength:"512"`
+	// GuildID optionally binds the worker session's initial Harness Grant to a Studio Guild (01..12).
+	GuildID string `json:"guildId,omitempty" maxLength:"128"`
 
 	// RequestedOutput asks for a specific deliverable. artifact tells the worker to
 	// write a file in its artifact directory instead of opening a PR. onboarding
@@ -1639,6 +1641,8 @@ type DelegateTaskRequest struct {
 	ReadOnly bool `json:"readOnly,omitempty"`
 	// Scope optionally pins the initial Harness Grant AllowedFiles scope (e.g. READ_ONLY).
 	Scope string `json:"scope,omitempty" maxLength:"512"`
+	// GuildID optionally binds the worker session's initial Harness Grant to a Studio Guild (01..12).
+	GuildID string `json:"guildId,omitempty" maxLength:"128"`
 	// Attachments are files pasted, dropped, or picked into the delegated task
 	// brief. Each carries bytes as standard base64 (no data: URL prefix). The
 	// daemon writes them into the spawned worker worktree and appends path
@@ -3206,6 +3210,9 @@ type ConnectorResponse struct {
 	Status       string                 `json:"status" enum:"unchecked,connected,needs_signin,unavailable"`
 	StatusDetail *ConnectorStatusDetail `json:"statusDetail,omitempty"`
 	Tools        []string               `json:"tools"`
+	SourcePath   string                 `json:"sourcePath,omitempty" description:"Project MCP config file this connector was discovered from (for example <project>/.agents/mcp_config.json)."`
+	TrustStatus  string                 `json:"trustStatus" enum:"trusted,pending_approval,changed_reapproval_required" description:"Owner trust approval state for executing this connector."`
+	Trusted      bool                   `json:"trusted" description:"Whether the connector's current configuration matches an Owner-approved fingerprint."`
 	CheckedAt    *time.Time             `json:"checkedAt,omitempty"`
 	CreatedAt    time.Time              `json:"createdAt"`
 	UpdatedAt    time.Time              `json:"updatedAt"`
@@ -5962,11 +5969,17 @@ type ListHarnessGrantsResponse struct {
 
 // HarnessGrantUpsertRequest is the body of PUT /api/v1/sessions/{sessionId}/harness-grant.
 type HarnessGrantUpsertRequest struct {
-	Scope     string `json:"scope"`
-	Role      string `json:"role"`
-	Model     string `json:"model"`
-	OwnerOLID string `json:"ownerOlId"`
-	Phase     string `json:"phase"`
+	Scope                           string `json:"scope"`
+	Role                            string `json:"role"`
+	Model                           string `json:"model"`
+	OwnerOLID                       string `json:"ownerOlId"`
+	Phase                           string `json:"phase"`
+	GuildID                         string `json:"guildId,omitempty"`
+	DAGNodeID                       string `json:"dagNodeId,omitempty"`
+	QualityContractID               string `json:"qualityContractId,omitempty"`
+	WorkspaceMode                   string `json:"workspaceMode,omitempty"`
+	AutonomyLeaseID                 string `json:"autonomyLeaseId,omitempty"`
+	AllowProtectedVerificationWrite *bool  `json:"allowProtectedVerificationWrite,omitempty" description:"Owner loopback-only explicit unlock for protected verification files on this single session (default false; system globs remain immutable)."`
 }
 
 // HarnessGrantDecisionRequest is the optional body of POST
@@ -6018,27 +6031,36 @@ type UpsertHarnessRoleConfigRequest struct {
 
 // RunHarnessReviewRequest is the optional body of POST /api/v1/sessions/{sessionId}/harness-review/run.
 type RunHarnessReviewRequest struct {
-	ExecutorProvider string `json:"executorProvider,omitempty"`
-	ExecutorModel    string `json:"executorModel,omitempty"`
-	ReviewerProvider string `json:"reviewerProvider,omitempty"`
-	ReviewerModel    string `json:"reviewerModel,omitempty"`
-	Scope            string `json:"scope,omitempty"`
-	OwnerOLID        string `json:"ownerOlId,omitempty"`
-	ReadOnly         bool   `json:"readOnly,omitempty"`
+	ExecutorProvider  string `json:"executorProvider,omitempty"`
+	ExecutorModel     string `json:"executorModel,omitempty"`
+	ReviewerProvider  string `json:"reviewerProvider,omitempty"`
+	ReviewerModel     string `json:"reviewerModel,omitempty"`
+	Scope             string `json:"scope,omitempty"`
+	OwnerOLID         string `json:"ownerOlId,omitempty"`
+	ReadOnly          bool   `json:"readOnly,omitempty"`
+	GuildID           string `json:"guildId,omitempty"`
+	DAGNodeID         string `json:"dagNodeId,omitempty"`
+	QualityContractID string `json:"qualityContractId,omitempty"`
 }
 
-// HarnessReviewFindingDTO represents one QA finding in a review submission or round.
+// HarnessReviewFindingDTO represents one QA or Red-Team finding in a review submission or round.
 type HarnessReviewFindingDTO struct {
-	ACID        string `json:"acId"`
-	Evidence    string `json:"evidence"`
-	Scope       string `json:"scope"`
-	Severity    string `json:"severity,omitempty"`
-	Message     string `json:"message,omitempty"`
-	ID          string `json:"id,omitempty"`
-	Tier        string `json:"tier,omitempty"`
-	File        string `json:"file,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
+	ACID              string   `json:"acId"`
+	Evidence          string   `json:"evidence"`
+	Scope             string   `json:"scope"`
+	Line              int      `json:"line,omitempty"`
+	Suggestion        string   `json:"suggestion,omitempty"`
+	Severity          string   `json:"severity,omitempty"`
+	Message           string   `json:"message,omitempty"`
+	ID                string   `json:"id,omitempty"`
+	Tier              string   `json:"tier,omitempty"`
+	GuildID           string   `json:"guildId,omitempty"`
+	File              string   `json:"file,omitempty"`
+	Title             string   `json:"title,omitempty"`
+	Description       string   `json:"description,omitempty"`
+	AttackVector      string   `json:"attackVector,omitempty"`
+	PoCSteps          []string `json:"pocSteps,omitempty"`
+	EvidenceArtifacts []string `json:"evidenceArtifacts,omitempty"`
 }
 
 // SubmitHarnessQARequest is the body of POST /api/v1/sessions/{sessionId}/harness-review/qa-submit.
@@ -6053,49 +6075,60 @@ type SubmitHarnessQARequest struct {
 
 // HarnessReviewStateDTO represents the current Harness review loop state for a session.
 type HarnessReviewStateDTO struct {
-	SessionID          domain.SessionID `json:"sessionId"`
-	ActiveRunID        string           `json:"activeRunId"`
-	ActiveQARoundID    string           `json:"activeQaRoundId,omitempty"`
-	ActivePID          int              `json:"activePid"`
-	ActivePIDStartedAt *time.Time       `json:"activePidStartedAt,omitempty"`
-	ActiveStage        string           `json:"activeStage"`
-	ReviewStatus       string           `json:"reviewStatus,omitempty"`
-	LintAttempts       int              `json:"lintAttempts"`
-	QAFailCount        int              `json:"qaFailCount"`
-	CurrentRevision    string           `json:"currentRevision"`
-	LastLintDigest     string           `json:"lastLintDigest"`
-	LintCmd            string           `json:"lintCmd"`
-	TestCmd            string           `json:"testCmd"`
-	EscalationLocked   bool             `json:"escalationLocked"`
-	StaleReason        string           `json:"staleReason,omitempty"`
-	StaleAt            *time.Time       `json:"staleAt,omitempty"`
-	NeedsYouReason     string           `json:"needsYouReason,omitempty"`
-	ViolatingFiles     []string         `json:"violatingFiles,omitempty"`
-	UpdatedAt          time.Time        `json:"updatedAt"`
-	ExecutorProvider   string           `json:"executorProvider,omitempty"`
-	ExecutorModel      string           `json:"executorModel,omitempty"`
-	ReviewerProvider   string           `json:"reviewerProvider,omitempty"`
-	ReviewerModel      string           `json:"reviewerModel,omitempty"`
+	SessionID               domain.SessionID                `json:"sessionId"`
+	ActiveRunID             string                          `json:"activeRunId"`
+	ActiveQARoundID         string                          `json:"activeQaRoundId,omitempty"`
+	ActivePID               int                             `json:"activePid"`
+	ActivePIDStartedAt      *time.Time                      `json:"activePidStartedAt,omitempty"`
+	ActiveStage             string                          `json:"activeStage"`
+	ReviewStatus            string                          `json:"reviewStatus,omitempty"`
+	CurrentPhase            int                             `json:"currentPhase,omitempty"`
+	RedteamFailCount        int                             `json:"redteamFailCount,omitempty"`
+	ActiveMutexKey          string                          `json:"activeMutexKey,omitempty"`
+	QualityContractID       string                          `json:"qualityContractId,omitempty"`
+	RealAppVerifiedRevision string                          `json:"realAppVerifiedRevision,omitempty"`
+	LintAttempts            int                             `json:"lintAttempts"`
+	QAFailCount             int                             `json:"qaFailCount"`
+	CurrentRevision         string                          `json:"currentRevision"`
+	LastLintDigest          string                          `json:"lastLintDigest"`
+	LintCmd                 string                          `json:"lintCmd"`
+	TestCmd                 string                          `json:"testCmd"`
+	EscalationLocked        bool                            `json:"escalationLocked"`
+	StaleReason             string                          `json:"staleReason,omitempty"`
+	StaleAt                 *time.Time                      `json:"staleAt,omitempty"`
+	NeedsYouReason          string                          `json:"needsYouReason,omitempty"`
+	ViolatingFiles          []string                        `json:"violatingFiles,omitempty"`
+	EvidenceArtifacts       []store.HarnessEvidenceArtifact `json:"evidenceArtifacts,omitempty"`
+	UpdatedAt               time.Time                       `json:"updatedAt"`
+	ExecutorProvider        string                          `json:"executorProvider,omitempty"`
+	ExecutorModel           string                          `json:"executorModel,omitempty"`
+	ReviewerProvider        string                          `json:"reviewerProvider,omitempty"`
+	ReviewerModel           string                          `json:"reviewerModel,omitempty"`
 }
 
 // HarnessReviewRoundDTO represents one round of the Harness review loop.
 type HarnessReviewRoundDTO struct {
-	ID               string                    `json:"id"`
-	SessionID        domain.SessionID          `json:"sessionId"`
-	RunID            string                    `json:"runId"`
-	Stage            string                    `json:"stage"`
-	RoundNo          int                       `json:"roundNo"`
-	Revision         string                    `json:"revision"`
-	Status           string                    `json:"status"`
-	ExecutorProvider string                    `json:"executorProvider"`
-	ExecutorModel    string                    `json:"executorModel"`
-	ReviewerProvider string                    `json:"reviewerProvider"`
-	ReviewerModel    string                    `json:"reviewerModel"`
-	Summary          string                    `json:"summary"`
-	Findings         []HarnessReviewFindingDTO `json:"findings"`
-	LintOutput       string                    `json:"lintOutput,omitempty"`
-	StartedAt        time.Time                 `json:"startedAt"`
-	FinishedAt       *time.Time                `json:"finishedAt,omitempty"`
+	ID                      string                    `json:"id"`
+	SessionID               domain.SessionID          `json:"sessionId"`
+	RunID                   string                    `json:"runId"`
+	Stage                   string                    `json:"stage"`
+	RoundNo                 int                       `json:"roundNo"`
+	Revision                string                    `json:"revision"`
+	RealAppVerifiedRevision string                    `json:"realAppVerifiedRevision,omitempty"`
+	Status                  string                    `json:"status"`
+	GuildID                 string                    `json:"guildId,omitempty"`
+	ReviewerRole            string                    `json:"reviewerRole,omitempty"`
+	AntiMockPassed          bool                      `json:"antiMockPassed,omitempty"`
+	AttackSurfaceJSON       string                    `json:"attackSurfaceJson,omitempty"`
+	ExecutorProvider        string                    `json:"executorProvider"`
+	ExecutorModel           string                    `json:"executorModel"`
+	ReviewerProvider        string                    `json:"reviewerProvider"`
+	ReviewerModel           string                    `json:"reviewerModel"`
+	Summary                 string                    `json:"summary"`
+	Findings                []HarnessReviewFindingDTO `json:"findings"`
+	LintOutput              string                    `json:"lintOutput,omitempty"`
+	StartedAt               time.Time                 `json:"startedAt"`
+	FinishedAt              *time.Time                `json:"finishedAt,omitempty"`
 }
 
 // HarnessReviewSnapshotDTO bundles the Harness review state and round history for a session.
@@ -6107,4 +6140,325 @@ type HarnessReviewSnapshotDTO struct {
 // ListHarnessReviewsResponse is returned by GET /api/v1/harness/reviews.
 type ListHarnessReviewsResponse struct {
 	Reviews []HarnessReviewSnapshotDTO `json:"reviews"`
+}
+
+// UpdateHarnessProjectPolicyRequest is the body of PUT /api/v1/projects/{projectId}/harness-policy.
+type UpdateHarnessProjectPolicyRequest struct {
+	AutonomyMode               string   `json:"autonomyMode,omitempty"`
+	WorkspaceMode              string   `json:"workspaceMode,omitempty"`
+	ProtectedBranches          []string `json:"protectedBranches,omitempty"`
+	VerificationProfile        string   `json:"verificationProfile,omitempty"`
+	PackID                     string   `json:"packId,omitempty"`
+	ProtectedVerificationGlobs []string `json:"protectedVerificationGlobs,omitempty"`
+	HoldoutVerificationDir     *string  `json:"holdoutVerificationDir,omitempty"`
+	HoldoutVerificationCmd     *string  `json:"holdoutVerificationCmd,omitempty"`
+	MaxFilesPerNode            *int     `json:"maxFilesPerNode,omitempty"`
+	MaxDiffLines               *int     `json:"maxDiffLines,omitempty"`
+	SliceEnforcement           string   `json:"sliceEnforcement,omitempty"`
+	IgnoreGlobs                []string `json:"ignoreGlobs,omitempty"`
+	AutoPairSidecarExts        []string `json:"autoPairSidecarExts,omitempty"`
+	ActiveProcessNames         []string `json:"activeProcessNames,omitempty"`
+	MaxRedteamRounds           *int     `json:"maxRedteamRounds,omitempty"`
+	MaxRepairIterations        *int     `json:"maxRepairIterations,omitempty"`
+}
+
+// ListHarnessStudioGuildsQuery filters GET /api/v1/harness/guilds.
+type ListHarnessStudioGuildsQuery struct {
+	ScopeType string `query:"scopeType,omitempty" description:"Optional scope type filter (APP, PROJECT, SESSION)."`
+	ScopeID   string `query:"scopeId,omitempty" description:"Optional scope identifier filter."`
+}
+
+// ProjectStudioGuildsQuery filters GET /api/v1/projects/{projectId}/harness-guilds.
+type ProjectStudioGuildsQuery struct {
+	SessionID string `query:"sessionId,omitempty" description:"Optional session id to resolve session-tier overrides."`
+}
+
+// HarnessStudioGuildDTO represents one of the 12 Studio Guilds (01..12) with typed fallback routing.
+type HarnessStudioGuildDTO struct {
+	ScopeType             string                   `json:"scopeType"`
+	ScopeID               string                   `json:"scopeId"`
+	GuildID               string                   `json:"guildId"`
+	DepartmentNo          int                      `json:"departmentNo"`
+	DisplayName           string                   `json:"displayName"`
+	AllowedWriteGlobs     []string                 `json:"allowedWriteGlobs"`
+	AllowedMCPServers     []string                 `json:"allowedMcpServers"`
+	RequiredEvidenceKinds []string                 `json:"requiredEvidenceKinds"`
+	DefaultMutexKeys      []string                 `json:"defaultMutexKeys"`
+	AntiMockRules         []string                 `json:"antiMockRules"`
+	Provider              string                   `json:"provider"`
+	Model                 string                   `json:"model"`
+	Effort                string                   `json:"effort"`
+	Fallbacks             []HarnessRoleFallbackDTO `json:"fallbacks"`
+	UpdatedAt             time.Time                `json:"updatedAt"`
+}
+
+// ListHarnessStudioGuildsResponse is returned by GET /api/v1/harness/guilds and GET /api/v1/projects/{projectId}/harness-guilds.
+type ListHarnessStudioGuildsResponse struct {
+	ProjectID string                  `json:"projectId,omitempty"`
+	Guilds    []HarnessStudioGuildDTO `json:"guilds"`
+}
+
+// UpsertHarnessStudioGuildRequest is the body of PUT /api/v1/harness/guilds and PUT /api/v1/projects/{projectId}/harness-guilds.
+type UpsertHarnessStudioGuildRequest struct {
+	ScopeType             string                   `json:"scopeType,omitempty"`
+	ScopeID               string                   `json:"scopeId,omitempty"`
+	GuildID               string                   `json:"guildId"`
+	DepartmentNo          int                      `json:"departmentNo,omitempty"`
+	DisplayName           string                   `json:"displayName,omitempty"`
+	AllowedWriteGlobs     []string                 `json:"allowedWriteGlobs,omitempty"`
+	AllowedMCPServers     []string                 `json:"allowedMcpServers,omitempty"`
+	RequiredEvidenceKinds []string                 `json:"requiredEvidenceKinds,omitempty"`
+	DefaultMutexKeys      []string                 `json:"defaultMutexKeys,omitempty"`
+	AntiMockRules         []string                 `json:"antiMockRules,omitempty"`
+	Provider              string                   `json:"provider,omitempty"`
+	Model                 string                   `json:"model,omitempty"`
+	Effort                string                   `json:"effort,omitempty"`
+	Fallbacks             []HarnessRoleFallbackDTO `json:"fallbacks,omitempty"`
+}
+
+// ListHarnessQualityContractsQuery filters GET /api/v1/projects/{projectId}/harness-contracts.
+type ListHarnessQualityContractsQuery struct {
+	BatchID    string `query:"batchId,omitempty" description:"Optional production batch id filter."`
+	SessionID  string `query:"sessionId,omitempty" description:"Optional session id filter."`
+	ContractID string `query:"contractId,omitempty" description:"Optional quality contract id filter."`
+}
+
+// UpsertHarnessQualityContractRequest is the body of POST /api/v1/projects/{projectId}/harness-contracts.
+type UpsertHarnessQualityContractRequest struct {
+	ID                 string                             `json:"id,omitempty"`
+	BatchID            string                             `json:"batchId,omitempty"`
+	RootSessionID      domain.SessionID                   `json:"rootSessionId,omitempty"`
+	NormalizedBrief    string                             `json:"normalizedBrief"`
+	AcceptanceCriteria []store.HarnessAcceptanceCriterion `json:"acceptanceCriteria"`
+	Rubric             map[string]any                     `json:"rubric,omitempty"`
+	InterfaceContracts map[string]any                     `json:"interfaceContracts,omitempty"`
+	ArchitectProvider  string                             `json:"architectProvider,omitempty"`
+	ArchitectModel     string                             `json:"architectModel,omitempty"`
+}
+
+// ListHarnessQualityContractsResponse is returned by GET /api/v1/projects/{projectId}/harness-contracts.
+type ListHarnessQualityContractsResponse struct {
+	ProjectID domain.ProjectID              `json:"projectId"`
+	Contract  *store.HarnessQualityContract `json:"contract,omitempty"`
+	Contracts []store.HarnessQualityContract `json:"contracts"`
+}
+
+// HarnessQualityContractResponse is returned by POST /api/v1/projects/{projectId}/harness-contracts and GET /api/v1/sessions/{sessionId}/harness-contract.
+type HarnessQualityContractResponse struct {
+	ProjectID domain.ProjectID              `json:"projectId"`
+	Contract  *store.HarnessQualityContract `json:"contract"`
+}
+
+// SubmitHarnessContractRequest is the body of POST /api/v1/sessions/{sessionId}/harness-review/contract-submit.
+type SubmitHarnessContractRequest struct {
+	ID                 string                             `json:"id,omitempty"`
+	RunID              string                             `json:"runId,omitempty"`
+	QARoundID          string                             `json:"qaRoundId,omitempty"`
+	ExpectedRevision   string                             `json:"expectedRevision,omitempty"`
+	BatchID            string                             `json:"batchId,omitempty"`
+	NormalizedBrief    string                             `json:"normalizedBrief"`
+	AcceptanceCriteria []store.HarnessAcceptanceCriterion `json:"acceptanceCriteria"`
+	Rubric             map[string]any                     `json:"rubric,omitempty"`
+	InterfaceContracts map[string]any                     `json:"interfaceContracts,omitempty"`
+	ArchitectProvider  string                             `json:"architectProvider,omitempty"`
+	ArchitectModel     string                             `json:"architectModel,omitempty"`
+	Summary            string                             `json:"summary,omitempty"`
+}
+
+// SubmitHarnessContractResponse is returned by POST /api/v1/sessions/{sessionId}/harness-review/contract-submit.
+type SubmitHarnessContractResponse struct {
+	Contract store.HarnessQualityContract `json:"contract"`
+	Review   *HarnessReviewSnapshotDTO    `json:"review,omitempty"`
+}
+
+// ProjectBatchPathParam binds {projectId} and {batchId} URL path parameters.
+type ProjectBatchPathParam struct {
+	ProjectID string `path:"projectId"`
+	BatchID   string `path:"batchId"`
+}
+
+// GetHarnessDAGQuery filters GET /api/v1/projects/{projectId}/harness-dag.
+type GetHarnessDAGQuery struct {
+	BatchID string `query:"batchId,omitempty" description:"Optional batch id (defaults to latest)."`
+}
+
+// HarnessDAGNodeInputDTO defines one node inside POST /api/v1/projects/{projectId}/harness-dag.
+type HarnessDAGNodeInputDTO struct {
+	ID                 string           `json:"id,omitempty"`
+	SessionID          domain.SessionID `json:"sessionId,omitempty"`
+	PhaseNo            int              `json:"phaseNo,omitempty"`
+	PhaseKind          string           `json:"phaseKind,omitempty"`
+	GuildID            string           `json:"guildId"`
+	Title              string           `json:"title"`
+	TaskPrompt         string           `json:"taskPrompt,omitempty"`
+	DependsOnNodeIDs   []string         `json:"dependsOnNodeIds,omitempty"`
+	AllowedFilesScope  string           `json:"allowedFilesScope,omitempty"`
+	RequiredMutexKeys  []string         `json:"requiredMutexKeys,omitempty"`
+	Status             string           `json:"status,omitempty"`
+	CheckpointRevision string           `json:"checkpointRevision,omitempty"`
+	HandoffRevision    string           `json:"handoffRevision,omitempty"`
+	HandoffPayload     map[string]any   `json:"handoffPayload,omitempty"`
+	BlockReason        string           `json:"blockReason,omitempty"`
+	SeqOrder           int              `json:"seqOrder,omitempty"`
+}
+
+// UpsertHarnessDAGRequest is the body of POST /api/v1/projects/{projectId}/harness-dag.
+type UpsertHarnessDAGRequest struct {
+	BatchID string                   `json:"batchId,omitempty"`
+	Nodes   []HarnessDAGNodeInputDTO `json:"nodes"`
+}
+
+// HarnessProductionDAGSnapshotDTO bundles 6-Phase Production DAG nodes and active resource leases for a project batch.
+type HarnessProductionDAGSnapshotDTO struct {
+	ProjectID        domain.ProjectID                 `json:"projectId"`
+	BatchID          string                           `json:"batchId"`
+	CurrentPhase     int                              `json:"currentPhase"`
+	BatchRunStatus   string                           `json:"batchRunStatus,omitempty"`
+	QuarantinedNodes []string                         `json:"quarantinedNodes,omitempty"`
+	BlockedNodes     []string                         `json:"blockedNodes,omitempty"`
+	BatchRun         *HarnessStudioDAGBatchRunDTO     `json:"batchRun,omitempty"`
+	Nodes            []store.HarnessProductionDAGNode `json:"nodes"`
+	Leases           []store.HarnessResourceLease     `json:"leases"`
+}
+
+// RunHarnessStudioDAGRequest is the optional body of POST /api/v1/projects/{projectId}/harness-dag/{batchId}/run.
+type RunHarnessStudioDAGRequest struct {
+	Brief             string           `json:"brief,omitempty"`
+	RootSessionID     domain.SessionID `json:"rootSessionId,omitempty"`
+	PackID            string           `json:"packId,omitempty"`
+	Preset            string           `json:"preset,omitempty"`
+	RunMode           string           `json:"runMode,omitempty"`
+	QuarantineOnStuck *bool            `json:"quarantineOnStuck,omitempty"`
+	MaxParallel       int              `json:"maxParallel,omitempty"`
+	LintCmd           string           `json:"lintCmd,omitempty"`
+	TestCmd           string           `json:"testCmd,omitempty"`
+	Wait              bool             `json:"wait,omitempty"`
+}
+
+// HarnessStudioDAGBatchRunDTO reports live or completed state for a 6-Phase Studio Production DAG batch run.
+type HarnessStudioDAGBatchRunDTO struct {
+	BatchID            string           `json:"batchId"`
+	ProjectID          domain.ProjectID `json:"projectId"`
+	Status             string           `json:"status"`
+	CurrentPhase       int              `json:"currentPhase"`
+	CompletedPhase     int              `json:"completedPhase,omitempty"`
+	TotalNodes         int              `json:"totalNodes"`
+	DoneNodes          int              `json:"doneNodes"`
+	QuarantinedNodes   int              `json:"quarantinedNodes"`
+	BlockedNodes       int              `json:"blockedNodes"`
+	DoneNodeIDs        []string         `json:"doneNodeIds,omitempty"`
+	QuarantinedNodeIDs []string         `json:"quarantinedNodeIds,omitempty"`
+	BlockedNodeIDs     []string         `json:"blockedNodeIds,omitempty"`
+	RunningNodeIDs     []string         `json:"runningNodeIds,omitempty"`
+	PendingNodeIDs     []string         `json:"pendingNodeIds,omitempty"`
+	FinalRevision      string           `json:"finalRevision,omitempty"`
+	Error              string           `json:"error,omitempty"`
+	StartedAt          *time.Time       `json:"startedAt,omitempty"`
+	FinishedAt         *time.Time       `json:"finishedAt,omitempty"`
+	UpdatedAt          time.Time        `json:"updatedAt"`
+}
+
+// ListHarnessEvidenceQuery filters GET /api/v1/projects/{projectId}/harness-evidence and GET /api/v1/sessions/{sessionId}/harness-evidence.
+type ListHarnessEvidenceQuery struct {
+	SessionID        string `query:"sessionId,omitempty" description:"Optional session id filter."`
+	RunID            string `query:"runId,omitempty" description:"Optional run id filter."`
+	VerifiedRevision string `query:"verifiedRevision,omitempty" description:"Optional verified git/worktree revision filter."`
+	Limit            int    `query:"limit,omitempty" description:"Optional maximum artifacts to return."`
+}
+
+// RegisterHarnessEvidenceRequest is the body of POST /api/v1/sessions/{sessionId}/harness-evidence.
+type RegisterHarnessEvidenceRequest struct {
+	ID               string         `json:"id,omitempty"`
+	RunID            string         `json:"runId,omitempty"`
+	RoundID          string         `json:"roundId,omitempty"`
+	ACID             string         `json:"acId,omitempty"`
+	GuildID          string         `json:"guildId,omitempty"`
+	Kind             string         `json:"kind"`
+	Producer         string         `json:"producer,omitempty" description:"Server-derived only; supplying a privileged producer (e.g. harness_runner or mismatched independent_qa) is rejected with 403."`
+	FilePath         string         `json:"filePath"`
+	SHA256           string         `json:"sha256,omitempty"`
+	MimeType         string         `json:"mimeType,omitempty"`
+	Metrics          map[string]any `json:"metrics,omitempty"`
+	VerifiedRevision string         `json:"verifiedRevision,omitempty"`
+}
+
+// RegisterHarnessEvidenceResponse is returned by POST /api/v1/sessions/{sessionId}/harness-evidence.
+type RegisterHarnessEvidenceResponse struct {
+	Artifact store.HarnessEvidenceArtifact `json:"artifact"`
+}
+
+// ListHarnessEvidenceResponse is returned by GET /api/v1/projects/{projectId}/harness-evidence and GET /api/v1/sessions/{sessionId}/harness-evidence.
+type ListHarnessEvidenceResponse struct {
+	ProjectID domain.ProjectID                `json:"projectId,omitempty"`
+	SessionID domain.SessionID                `json:"sessionId,omitempty"`
+	Artifacts []store.HarnessEvidenceArtifact `json:"artifacts"`
+}
+
+// ListHarnessResourceLeasesResponse is returned by GET /api/v1/projects/{projectId}/harness-leases.
+type ListHarnessResourceLeasesResponse struct {
+	ProjectID domain.ProjectID             `json:"projectId"`
+	Leases    []store.HarnessResourceLease `json:"leases"`
+}
+
+// ProjectGuildPathParam binds {projectId} and {guildId} URL path parameters.
+type ProjectGuildPathParam struct {
+	ProjectID string `path:"projectId"`
+	GuildID   string `path:"guildId"`
+}
+
+// ListHarnessExperienceQuery filters GET /api/v1/projects/{projectId}/harness-experience and /{guildId}.
+type ListHarnessExperienceQuery struct {
+	GuildID string `query:"guildId,omitempty" description:"Optional Studio Guild id filter (or all)."`
+	Limit   int    `query:"limit,omitempty" description:"Optional maximum memories to return."`
+}
+
+// UpsertHarnessExperienceRequest is the body of POST /api/v1/projects/{projectId}/harness-experience.
+type UpsertHarnessExperienceRequest struct {
+	ID                string           `json:"id,omitempty"`
+	GuildID           string           `json:"guildId"`
+	SourceSessionID   domain.SessionID `json:"sourceSessionId,omitempty"`
+	SourceRoundID     string           `json:"sourceRoundId,omitempty"`
+	DefectFingerprint string           `json:"defectFingerprint,omitempty"`
+	Severity          string           `json:"severity,omitempty"`
+	Symptom           string           `json:"symptom"`
+	RootCause         string           `json:"rootCause,omitempty"`
+	GuardrailRule     string           `json:"guardrailRule"`
+	ReproCheck        string           `json:"reproCheck,omitempty"`
+	PromotedGateCmd   string           `json:"promotedGateCmd,omitempty"`
+	Status            string           `json:"status,omitempty"`
+}
+
+// UpsertHarnessExperienceResponse is returned by POST /api/v1/projects/{projectId}/harness-experience.
+type UpsertHarnessExperienceResponse struct {
+	Memory store.HarnessExperienceMemory `json:"memory"`
+}
+
+// ListHarnessExperienceResponse is returned by GET /api/v1/projects/{projectId}/harness-experience and /{guildId}.
+type ListHarnessExperienceResponse struct {
+	ProjectID domain.ProjectID                `json:"projectId"`
+	GuildID   string                          `json:"guildId,omitempty"`
+	Memories  []store.HarnessExperienceMemory `json:"memories"`
+}
+
+// SeedHarnessExperienceRequest is the optional body of POST /api/v1/projects/{projectId}/harness-experience/seed.
+type SeedHarnessExperienceRequest struct {
+	Memories []store.SeedHarnessExperienceMemoryInput `json:"memories,omitempty"`
+}
+
+// SeedHarnessExperienceResponse is returned by POST /api/v1/projects/{projectId}/harness-experience/seed.
+type SeedHarnessExperienceResponse struct {
+	ProjectID   domain.ProjectID                `json:"projectId"`
+	SeededCount int                             `json:"seededCount"`
+	Memories    []store.HarnessExperienceMemory `json:"memories"`
+}
+
+// SubmitHarnessRedTeamRequest is the body of POST /api/v1/sessions/{sessionId}/harness-review/redteam-submit.
+type SubmitHarnessRedTeamRequest struct {
+	RunID             string                    `json:"runId,omitempty"`
+	QARoundID         string                    `json:"qaRoundId,omitempty"`
+	ExpectedRevision  string                    `json:"expectedRevision,omitempty"`
+	Status            string                    `json:"status"`
+	Summary           string                    `json:"summary"`
+	AttackSurfaceJSON string                    `json:"attackSurfaceJson,omitempty"`
+	Findings          []HarnessReviewFindingDTO `json:"findings,omitempty"`
 }

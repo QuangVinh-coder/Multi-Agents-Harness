@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-Read and follow [`AGENTS.md`](AGENTS.md) for repository layout, commands, coding conventions, and hard rules.
+Read and follow `AGENTS.md` (imported below) for repository layout, commands, coding conventions, 2-layer verification, and hard rules.
+
+@AGENTS.md
 
 ## App state lives under `~/.ao` only
 
@@ -36,11 +38,4 @@ move the surface toward the guide in the smallest safe change. Build new UI
 from shadcn primitives (`components/ui/*`) where a component fits, and log a
 targeted migration when an existing mismatch needs broader work.
 
-When showing or demoing frontend changes, run `ao preview [url]` from inside the
-session so the change renders in the desktop browser panel (the inspector rail's
-Browser tab); do not just describe it. A new `ao preview` target, `ao browser open`,
-or `ao browser tab new` reveals Browser for the session being viewed. Revealing
-opens the inspector and selects Browser without changing the routed session,
-project, or OS window focus. Passive browser activity (`snapshot`, `click`,
-`fill`, `errors`, etc.) only badges a hidden Browser tab as unseen. Mention
-"check the Browser tab" when passive activity is the only update.
+When showing or demoing frontend changes, `ao preview [url]` renders in the desktop browser panel (the inspector rail's Browser tab) for quick in-session demos only — it **never** replaces Gate G10 `REAL_RUNTIME` verification on real `ao-spike.exe` + real Electron desktop app (`AO_DATA_DIR` isolated). A new `ao preview` target, `ao browser open`, or `ao browser tab new` reveals Browser for the session being viewed without changing the routed session, project, or OS window focus. Passive browser activity (`snapshot`, `click`, `fill`, `errors`, etc.) only badges a hidden Browser tab as unseen; mention "check the Browser tab" when passive activity is the only update.

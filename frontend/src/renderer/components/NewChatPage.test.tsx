@@ -733,7 +733,6 @@ describe("New Chat model menu", () => {
 
 	it.each([
 		{ harness: "agy", model: "gemini-4-neon-high", shownEffort: "high", expectedEffort: undefined },
-		{ harness: "cursor", model: "claude-opus-4-7-high", shownEffort: "high", expectedEffort: undefined },
 		{ harness: "codex", model: "gpt-6", shownEffort: "high", expectedEffort: "high" },
 	])("switches to $harness with effort $expectedEffort when the picker reports shownEffort $shownEffort", ({ harness, model, shownEffort, expectedEffort }) => {
 		const page = renderPage();

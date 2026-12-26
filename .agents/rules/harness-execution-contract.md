@@ -1,19 +1,39 @@
-# Harness Execution Contract (Go / SQLite / Board)
+# Harness Execution Contract — V2 (*Thin Rules, Thick Verifiers*)
 
-Hợp đồng thực thi tối thiểu cho agent làm việc trên **Multi-Agents-Harness**.
+Canonical execution contract for Specialists and Engineers working on **Multi-Agents-Harness V2** and **12-Guild Studio**: full creative freedom to design the optimal solution, subject to 100% compliance with pre-execution gates, the 5 V2 Anti-Bypass Hinges + Security Decision #6, and mandatory 2-layer verification below.
 
-## 1. Khởi động & Đọc mã (`C80`)
+## 1. Pre-Execution Impact Audit, Full-File Reads & Phase 2 Lock
 
-1. Đọc `AGENTS.md`, `task_plan.md`, `findings.md`, và `progress.md` trước khi sửa mã.
-2. Đọc đủ ngữ cảnh của tệp cần sửa và caller/callee liên quan (`C80`) bằng dải dòng xác định.
-3. Chỉ sửa trong `Allowed Files` được duyệt; thiếu quyền hoặc cần mở rộng phạm vi phải dừng báo `BLOCKED` cho Orchestrator/Owner.
+1. **Full-File Reads (`Smart L1..EOF` + 1-hop) & No Arbitrary Slicing:** Read `AGENTS.md`, `todo.md`, `findings.md`, `progress.md`, `QualityContract` (`AC-1..N` + `Rubric`), and `ExperienceMemory` (`.harness/experience/<guild_id>.md`). Read every in-scope source, contract, and test file continuously from `L1..EOF` (+ 1-hop callers/callees) — **never pass `StartLine`/`EndLine` slices smaller than `800` lines** (closed exemption list: auto-generated `schema.ts`/`openapi.yaml`/`gen/*`/lockfiles). Keep new files `<= 500` lines (hard ceiling `<= 800`, `.agents/**/*.md <= 600`); when adding **`> 30` lines** or a new feature/handler to a file **`>= 700` lines**, you **MUST split (`Step 0 Split`)** (`0` behavior change, preserving signatures & `.meta` GUIDs).
+2. **`Pre-Execution Impact Audit` (`studio_impact_audit.go`):** Before writing the first file, audit all cross-cutting impacts (DTO/OpenAPI/TS, SQLite tx/lock/CDC, mutex/cleanup, branch `!= main/master`, `ProtectedVerificationGlobs`). If requirements have `>= 2` interpretations affecting behavior or UX: ask the Owner directly in interactive chat; ONLY in unattended automated runs when genuinely blocked by conflicting/missing requirements, submit `BLOCKED_WITH_EVIDENCE` (`SPEC_AMBIGUOUS`/`NEEDS_CLARIFICATION`) with verifiable on-disk evidence (never use it as a shortcut to avoid difficult work).
+3. **Shift-Left Lock by `preset`:**
+   - **`preset=standard` / `full-studio`:** Phase 2 `QualityContract` MUST be locked before any specialist file write (`Grant PHASE_2` does not substitute).
+   - **`preset=quick`:** Write only after Grant `PHASE_2` is approved.
+   - Every written file must stay strictly inside the node/guild `Allowed Files` scope (forbid `scope = "."`; `.meta` sidecars are auto-paired).
+4. **`InPlaceBranchLease` & Hardware Mutexes:** Confirm Git branch `!= main` and `!= master` (no silent branch rename), hold required mutexes (`gpu:host`, `blender:host`, `unity:<root>`, `workspace:<root>`), and invoke Tier 2 Unity/Blender MCP through the Harness-configured MCP channel (via daemon `ao-mcp` proxy once enabled in `2A.2`), strictly honoring active `autonomy_mode` (`MANUAL_GRANTS` vs `ZERO_TOUCH_DEV_LEASE`). Treat lease tokens, `.env`, and `.dev.vars` as daemon-owned secrets (never inspect, print, or log raw `HARNESS_LEASE_TOKEN`). Run Unity tests via the open Editor (`unity_run_tests_live`) to stay under `~37.5 GiB` Virtual Commit.
 
-## 2. Chuẩn thực thi & Kiểm chứng
+## 2. 5 V2 Anti-Bypass Hinges + Security Decision #6
 
-- **Backend Go:** Dùng `GOTOOLCHAIN=auto`. Không giữ lock SQLite (`writeMu` / transaction) trong lúc chờ tiến trình ngoài, lượt agent hoặc dọn Reviewer; luôn đọc và kiểm tra điều kiện `(session_id, run_id, qa_round_id, revision)` trong transaction ngắn khi ghi trạng thái và ghi CDC qua `InsertHarnessChangeLog` trong cùng transaction.
-- **Hợp đồng API / SQLite:** Nếu sửa DTO/routes, chạy `npm run api` để đồng bộ `openapi.yaml` và `frontend/src/api/schema.ts`. Nếu thêm migration, không sửa migration cũ và đăng ký vào `shippedMigrations` (`migrate_burned_versions_test.go`); chạy `npm run sqlc` khi sửa queries.
-- **Tách bạch hai lớp kiểm chứng (`REAL_RUNTIME` vs test cô lập):**
-  - **Test cô lập Backend:** `go build ./...`, `go test -count=1 ./internal/storage/sqlite/store -run TestHarness`, `./internal/harnessloop/...`, `./internal/httpd/controllers -run TestHarness`, `./internal/daemon/... -run TestHarness`, `./internal/httpd -run TestEvents`, `./internal/skillassets/...`.
-  - **Test cô lập Frontend:** `npx tsgo --noEmit`, `npx vitest run --config vite.renderer.config.ts`, `npx vite build --config vite.renderer.config.ts`.
-  - **`REAL_RUNTIME`:** build `ao-spike.exe`, chạy Board thật trên `AO_DATA_DIR` cô lập với `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), kiểm chứng trực tiếp luồng `finding → Executor tự sửa → QA_PASS` (và `CTO_RUNNING` / `Full Auto` merge trên integration worktree khi chạm phạm vi), hạ `Ready → Cần kiểm lại` qua SSE khi sửa tệp sau `QA_PASS`.
-- **Git & Hồ sơ:** Tuyệt đối không `git commit` hoặc `git push` khi chưa có yêu cầu rõ ràng từ Owner. Cập nhật `progress.md` với lệnh chạy, exit code và kết quả thực tế.
+- **Hinge 1 + Decision #6 (`ProtectedVerificationGlobs` & Holdout):** Never edit verification files matched by `ProtectedVerificationGlobs` (`DENY > ALLOW` overrides `Allowed Files`; hard-locked at guild level with YAML AST rejection of `allowProtectedVerificationWrite`). Sole exception: per-session Owner-loopback `allow_protected_verification_write` (forced `0` under Auto-Approve/Zero-Touch; never unlocks `.agents/packs/**` or `.harness/policy/**`). Never create or touch Holdout Suites outside `projectRoot`.
+- **Hinge 2 (Sandboxes, Red-Team & `POL-02`):** Respect read-only/sandbox boundaries, keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), and never touch Antigravity OAuth tokens.
+- **Hinge 3 (Trusted Evidence `producer` & `sha256`):** Never spoof `producer` (`403 EVIDENCE_PRODUCER_SPOOF_FORBIDDEN`); physical Layer 2 runtime artifacts (builds, test outputs, HTTP/DB checks, real screenshots) MUST be stamped on disk with real `sha256` by `harness_runner` (`independent_qa` verifies and submits verdicts; `executor`-only evidence is rejected with `ANTIMOCK_UNTRUSTED_EVIDENCE_PRODUCER`).
+- **Hinge 4 (`BLOCKED_WITH_EVIDENCE`):** When genuinely blocked by a missing environment prerequisite or conflicting spec, submit `POST .../harness-review/report-blocked` (`ENV_BLOCKED` | `SPEC_AMBIGUOUS` | `NEEDS_CLARIFICATION`, `0` penalty) WITH verifiable on-disk evidence proving the blocker — never fabricate `PASS` and never submit empty-evidence blocks.
+- **Hinge 5 (`SliceLimits`):** Keep changes focused within the Pack's `maxFilesPerNode` and `maxDiffLines` budgets; split into thin vertical slices rather than monolithic edits.
+
+## 3. Anti-Mock, Negative Proof & Multimodal Evidence
+
+- **Anti-Mock (`antimock.go`), 2-Way Proof & `0 = FAIL`:** Forbid `[Ignore]`, `t.Skip`, `.skip`, `.only`, empty/constant-assertion tests (`expect(true).toBe(true)`), deleting or weakening **any pre-existing baseline test** (even inside `Allowed Files`; only brand-new tests authored in the current node may be edited), mocks/fakes/stubs inside `PlayMode`/`Live`/`UAT`, or `total == 0`. Every guard/verifier must prove 2-way behavior: **Negative Proof** (injected violation -> RED) **AND Positive Regression Proof** (valid baseline sample -> GREEN); any check scanning `0` files or running `0` tests is **FAIL**.
+- **Pack-Driven Multimodal Evidence (`harness_evidence_register`):** Capture all required Pack `evidenceKinds` (matching `sha256`, build hash, `verified_revision`, and trusted `producer`) per the active Domain Pack (e.g., `unity-3d-studio` / `gameproject3d-unity`, honoring VFX/UI SRP Batcher exemptions and mirrored UV symmetry).
+
+## 4. Go / SQLite / Shell Standards & Mandatory 2-Layer Verification
+
+- **Shell & SQLite/API:** On Windows PowerShell 5.1, use `;` + `$LASTEXITCODE` only (forbid `&&`, `||`, `rm -rf`, `head -n`, `grep`); always set `GOTOOLCHAIN=auto` for Go. Never hold `writeMu`/SQLite tx across external I/O; verify `(session_id, run_id, qa_round_id, revision)` and write `change_log` inside the same short tx; never modify merged migrations (`shippedMigrations` + `npm run sqlc`); run `npm run api` after DTO/route changes.
+- **Comments for outside readers (`#R-COMMENT`):** Every code change, including `preset=quick`, follows the **Comment standard** in `docs/coding-examples.md` (Meaning, WHY, `WARNING:`; no invented reasons; understandable with only the code).
+- **Mandatory 2-Layer Verification (never substitute Layer 1 for Layer 2):** Every UI/UX, Orchestrator/DAG, Board/Inspector/Settings, Daemon, Packs/AccessGate, or CLI/IPC change MUST pass **BOTH**:
+  1. **Layer 1 (Isolated):** `go build ./...`, `ao-spike.exe`, `go test -count=1`, `npx tsgo --noEmit`, `vitest`, `vite build` + Anti-Mock (`total > 0`, `0` skip/only) + 2-way Negative & Positive Regression Proof.
+  2. **Layer 2 (`REAL_RUNTIME` UAT E2E — Surface-Locked, Zero Downgrade):**
+     - `Multi-Agents-Harness` Electron/preload/IPC/desktop UI changes MUST run on **real `ao-spike.exe` + real Electron desktop app** (`AO_DATA_DIR` isolated, `POL-02`, live SSE without F5 — NEVER downgrade to `-Web`/browser or `ao preview`).
+     - `Multi-Agents-Harness` pure daemon/HTTP/CLI/Packs changes MUST run live against real `ao-spike.exe` on an isolated `AO_DATA_DIR` (`POL-02`) with live HTTP/SSE logs.
+     - External domain-pack targets (e.g., `unity-3d-studio`, web-app repos) MUST run that Pack's real engine/app/DB runtime end-to-end on the integrated build.
+     - Both Verifier and Coordinator MUST visually inspect every captured screenshot (`read_file`) and live log (existence/`sha256` alone = `BLOCKED`), capture BOTH GREEN valid flows and RED Negative Proof rejections, and deliver an Owner visual report embedding screenshots, scenario table, and live HTTP/log excerpts. Missing Layer 2 = **`BLOCKED`**; never report `PASS`.
+- **Git, Context & Process Safety:** Update `progress.md` honestly; terminate **only run-owned child processes** (matching PID + start time), leaving Owner-opened apps untouched; **zero AI agents** (including worktree workers) may run `git commit`, `git push`, or global `git reset` without explicit Owner approval (hidden checkpoints belong strictly to the Go daemon; never impose artificial mid-turn token/% cutoffs on a progressing green node).

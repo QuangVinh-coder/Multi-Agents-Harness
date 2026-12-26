@@ -24,7 +24,7 @@ func (l permissionModesLauncher) PermissionModes(_ context.Context, harness doma
 // instead of failing on the project default.
 func TestImportedChatPermissionsFollowTheHarness(t *testing.T) {
 	m := &Manager{chat: permissionModesLauncher{modes: map[domain.AgentHarness][]ports.PermissionMode{
-		domain.HarnessAgy:         {ports.PermissionModeBypassPermissions},
+		domain.HarnessAgy:        {ports.PermissionModeBypassPermissions},
 		domain.HarnessClaudeCode: {ports.PermissionModeAuto, ports.PermissionModeBypassPermissions},
 	}}}
 	imported := func(harness domain.AgentHarness) domain.SessionRecord {

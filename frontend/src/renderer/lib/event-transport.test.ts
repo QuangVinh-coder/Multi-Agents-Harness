@@ -49,7 +49,7 @@ vi.mock("./host-clients", () => ({
 	clientForSessionHost: () => ({ GET: remoteGetMock }),
 }));
 
-import { createEventTransport, EVENT_STREAM_STALL_MS, isSharedEventTransportActive, subscribeSharedHarnessEvents } from "./event-transport";
+import { createEventTransport, EVENT_STREAM_STALL_MS, HARNESS_CDC_EVENT_TYPES, isSharedEventTransportActive, subscribeSharedHarnessEvents } from "./event-transport";
 import { interfaceTransitionRefetchInterval } from "../hooks/useSessionInterfaceTransition";
 import { getEventsConnectionState, setEventsConnectionState } from "./events-connection";
 import { conversationQueryOptions } from "../hooks/useConversation";
@@ -1550,6 +1550,70 @@ describe("local chat tail refresh", () => {
 			source.emit("harness.review_updated", JSON.stringify({ type: "harness.review_updated", sessionId: "sess-1" }));
 			expect(received).toHaveLength(1);
 			expect(EventSourceStub.instances).toHaveLength(1);
+		} finally {
+			unsub();
+			disconnect();
+		}
+	});
+
+	it("subscribes all 5 Studio SSE event types on both local and connectRemote streams and invalidates matching caches", async () => {
+		connectedHostsMock.mockReturnValue(["remote-studio"]);
+		baseUrlForHostMock.mockReturnValue("http://127.0.0.1:4000/remote-studio");
+		const client = fakeQueryClient();
+		const disconnect = createEventTransport(client as never).connect();
+		const receivedTypes: string[] = [];
+		const unsub = subscribeSharedHarnessEvents({
+			onEvent: (event) => receivedTypes.push(event.type),
+		});
+		const studioEventCases = [
+			{ type: "harness_dag_updated", expectedRoot: ["harness", "dag"] },
+			{ type: "harness_contract_updated", expectedRoot: ["harness", "contracts"] },
+			{ type: "harness_evidence_updated", expectedRoot: ["harness", "evidence"] },
+			{ type: "harness_lease_updated", expectedRoot: ["harness", "leases"] },
+			{ type: "harness_memory_updated", expectedRoot: ["harness", "memories"] },
+		] as const;
+		try {
+			await Promise.resolve();
+			for (const { type } of studioEventCases) {
+				expect(HARNESS_CDC_EVENT_TYPES).toContain(type);
+			}
+			const localSource = cdcSources()[0]!;
+			const remoteSource = EventSourceStub.instances.find((s) => s.url.includes("/remote-studio/"))!;
+			expect(localSource).toBeDefined();
+			expect(remoteSource).toBeDefined();
+
+			for (const { type, expectedRoot } of studioEventCases) {
+				expect(localSource.listeners).toContain(type);
+				expect(remoteSource.listeners).toContain(type);
+
+				vi.mocked(client.invalidateQueries).mockClear();
+				localSource.emit(type, JSON.stringify({ type, projectId: "proj-1", sessionId: "sess-1" }));
+				expect(client.invalidateQueries).toHaveBeenCalledWith(
+					{ queryKey: expectedRoot },
+					{ cancelRefetch: false },
+				);
+				await Promise.resolve();
+
+				vi.mocked(client.invalidateQueries).mockClear();
+				remoteSource.emit(type, JSON.stringify({ projectId: "proj-remote" }));
+				expect(client.invalidateQueries).toHaveBeenCalledWith(
+					{ queryKey: expectedRoot },
+					{ cancelRefetch: false },
+				);
+				await Promise.resolve();
+			}
+			expect(receivedTypes).toEqual([
+				"harness_dag_updated",
+				"harness_dag_updated",
+				"harness_contract_updated",
+				"harness_contract_updated",
+				"harness_evidence_updated",
+				"harness_evidence_updated",
+				"harness_lease_updated",
+				"harness_lease_updated",
+				"harness_memory_updated",
+				"harness_memory_updated",
+			]);
 		} finally {
 			unsub();
 			disconnect();

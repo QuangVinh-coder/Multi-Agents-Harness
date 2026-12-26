@@ -1,6 +1,6 @@
 import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { noteAddProjectClosed } from "./onboarding/FirstTaskFunnel";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useRouterState } from "@tanstack/react-router";
@@ -165,6 +165,19 @@ import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { sessionUiKey } from "../lib/hosts";
 import { openPR } from "../lib/pr-tabs";
 import { RemoteHostsSection } from "./RemoteHostsSection";
+import {
+	applyHarnessGrantToSession,
+	harnessFullAutoQueryKey,
+	harnessStudioDagQueryKey,
+	harnessStudioDagSnapshotQueryKey,
+	useHarnessGrants,
+	useHarnessReviews,
+	type HarnessDagNode,
+	type HarnessFullAutoSnapshot,
+	type HarnessGrant,
+	type HarnessReviewSnapshot,
+	type HarnessStudioDagSnapshot,
+} from "../lib/harness-grant-api";
 
 // macOS paints framed chrome: the fixed TitlebarNav cluster carries the
 // sidebar toggle + history arrows above this surface. Windows hangs the sidebar
@@ -991,6 +1004,18 @@ export const Sidebar = memo(function Sidebar({
 		const scratchpads = new Set(ownScratchpadWorkspaces(orderedWorkspaces));
 		return orderedWorkspaces.filter((workspace) => !scratchpads.has(workspace));
 	}, [orderedWorkspaces]);
+	const localWorkerSessionIds = useMemo(
+		() =>
+			projectWorkspaces.flatMap((workspace) =>
+				workerSessions(workspace.sessions)
+					.filter((session) => session.isTerminated !== true)
+					.map((session) => session.id),
+			),
+		[projectWorkspaces],
+	);
+	const localHarnessSyncEnabled = localWorkerSessionIds.length > 0 && hasTrustedApiBaseUrl();
+	const harnessGrants = useHarnessGrants(localHarnessSyncEnabled).data;
+	const harnessReviews = useHarnessReviews(localWorkerSessionIds, localHarnessSyncEnabled);
 	const standaloneWorkspace = useMemo((): WorkspaceSummary => {
 		const scratchpads = ownScratchpadWorkspaces(workspaces);
 		const local = scratchpads.find((workspace) => workspace.kind === STANDALONE_PROJECT_KIND);
@@ -1433,6 +1458,8 @@ export const Sidebar = memo(function Sidebar({
 												key={workspace.id}
 												workspace={workspace}
 												avatarUrl={projectAvatars.get(projectAvatarKey(workspace))}
+												harnessGrants={harnessGrants}
+												harnessReviews={harnessReviews}
 												expanded={expandedIds.has(workspace.id) || (initialActiveSessionProjectId === workspace.id && !dismissedInitialActiveProjectIds.has(workspace.id))}
 												selection={selection}
 												consumeDragClick={projectDragClickGuard.consumeClick}
@@ -1665,6 +1692,8 @@ type ProjectItemProps = {
 	workspace: WorkspaceSummary;
 	/** The repository owner's avatar, shown in place of the folder icon. */
 	avatarUrl?: string;
+	harnessGrants?: Map<string, HarnessGrant>;
+	harnessReviews?: Map<string, HarnessReviewSnapshot>;
 	hostLabel?: string;
 	onOpenOrchestrator?: () => void;
 	/** Called with the orchestrator chat the row's Orchestrator button is about to open. */
@@ -1712,6 +1741,8 @@ function LazyMenuEntries({ build }: { build: () => MenuEntry[] }) {
 const ProjectItem = memo(function ProjectItem({
 	workspace,
 	avatarUrl,
+	harnessGrants,
+	harnessReviews,
 	hostLabel,
 	onOpenOrchestrator,
 	onOrchestratorButtonOpen,
@@ -1750,13 +1781,45 @@ const ProjectItem = memo(function ProjectItem({
 	const openOrchestratorOnProjectClick = useUiStore((state) => state.openOrchestratorOnProjectClick);
 	const requestNewTask = useUiStore((state) => state.requestNewTask);
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
+	const cachedDagQuery = useQuery<HarnessDagNode[]>({
+		queryKey: harnessStudioDagQueryKey(workspace.id),
+		queryFn: () => [],
+		enabled: false,
+	});
+	const cachedDagSnapshotQuery = useQuery<HarnessStudioDagSnapshot>({
+		queryKey: harnessStudioDagSnapshotQueryKey(workspace.id),
+		queryFn: () => ({ nodes: [], leases: [] }),
+		enabled: false,
+	});
+	const cachedFullAutoQuery = useQuery<HarnessFullAutoSnapshot>({
+		queryKey: harnessFullAutoQueryKey(workspace.id),
+		queryFn: () => ({ run: null, items: [] }),
+		enabled: false,
+	});
 	// Keep completed PR sessions reachable while their runtime still exists.
 	// Only termination removes a worker from the sidebar; archived sessions stay
 	// reachable through SessionsBoard.
-	const visibleSessions = useMemo(
-		() => sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true),
-		[workspace.sessions],
-	);
+	const visibleSessions = useMemo(() => {
+		const raw = sortedWorkerSessions(workspace.sessions).filter((session) => session.isTerminated !== true);
+		if (workspace.hostId) return raw;
+		const dagNodes = cachedDagQuery.data ?? cachedDagSnapshotQuery.data?.nodes ?? [];
+		const dagBySession = new Map(
+			dagNodes
+				.filter((node) => Boolean(node.sessionId))
+				.map((node) => [node.sessionId, node]),
+		);
+		const fullAutoBySession = new Map(
+			(cachedFullAutoQuery.data?.items ?? []).map((item) => [item.sessionId, item]),
+		);
+		return raw.map((session) => {
+			const grant = harnessGrants?.get(session.id);
+			const review = harnessReviews?.get(session.id);
+			const batchItem = fullAutoBySession.get(session.id);
+			const dagNode = dagBySession.get(session.id);
+			if (!grant && !review && !batchItem && !dagNode) return session;
+			return applyHarnessGrantToSession(session, grant, review, undefined, batchItem, dagNode);
+		});
+	}, [cachedDagQuery.data, cachedDagSnapshotQuery.data?.nodes, cachedFullAutoQuery.data, harnessGrants, harnessReviews, workspace.hostId, workspace.sessions]);
 	const projectNeedsInput = useMemo(() => visibleSessions.some(sessionNeedsInput), [visibleSessions]);
 	// What a collapsed project signals, strongest first: a session waiting on the
 	// user (the question mark replaces the icon), then one whose agent is working, then a
@@ -1929,6 +1992,11 @@ const ProjectItem = memo(function ProjectItem({
 			}
 			console.error("Failed to spawn orchestrator:", err);
 			void captureRendererException(err, { source: "orchestrator-open", operation: "open_orchestrator", surface: "sidebar" });
+			showGlobalToast(
+				t("shell.couldNotSpawn"),
+				err instanceof Error ? err.message : undefined,
+				"error",
+			);
 		} finally {
 			setIsSpawning(false);
 		}

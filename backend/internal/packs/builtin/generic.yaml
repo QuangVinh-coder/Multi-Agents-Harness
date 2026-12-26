@@ -1,0 +1,122 @@
+apiVersion: harness.v2/pack
+id: generic
+displayName: "Generic Repository (Minimal Extensible Fallback)"
+description: "Minimal domain-neutral verification pack used when no specialized builtin or project pack matches."
+legacyVerificationProfile: generic
+
+detect:
+  weight: 1
+
+workspace:
+  defaultMode: WORKTREE
+  protectedBranches:
+    - "main"
+    - "master"
+  ignoreGlobs:
+    - "node_modules/**"
+    - "dist/**"
+    - "build/**"
+    - "QA_Artifacts/**"
+  autoPairSidecarExts: []
+  activeProcessNames: []
+
+verification:
+  protectedVerificationGlobs:
+    - "tests/acceptance/**"
+    - "scripts/*uat*"
+    - "scripts/*verify*"
+    - "contracts/**"
+    - ".agents/packs/**"
+    - ".harness/policy/**"
+  defaultCommands:
+    lintScripts:
+      - "lint"
+      - "typecheck"
+      - "check"
+    testScripts:
+      - "test"
+      - "test:unit"
+    realAppScripts:
+      - "test:uat"
+      - "test:e2e"
+      - "verify"
+      - "smoke"
+  evidenceKinds:
+    - id: test_report
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: http_transcript
+      visual: false
+      requireTrustedProducerLayer2: true
+    - id: redteam_poc
+      visual: false
+      requireTrustedProducerLayer2: true
+  sliceLimits:
+    maxFilesPerNode: 12
+    maxDiffLines: 600
+    enforcement: warn
+  antiPriorLinters:
+    - id: powershell51_no_and_and
+      description: "Windows PowerShell 5.1 does not support '&&' command chaining."
+      suggestion: "Use ';' and check '$LASTEXITCODE' (or '$?') in PowerShell 5.1 scripts instead of '&&'."
+      pathGlobs:
+        - "**/*.ps1"
+      forbiddenRegex: '&&'
+
+redTeamPolicy:
+  mode: loopback_http
+  allowedMcpServers:
+    - "cua"
+    - "playtest-probe"
+  allowCodexLoopbackHttpProbe: true
+  promptRules:
+    - "Probe only loopback URLs, ports, or controls declared in SurfaceManifest.json."
+    - "Report only reproducible defects with concrete steps and observed runtime failure evidence."
+
+guilds:
+  - id: guild.app_code
+    aliases: ["app", "code", "guild.gameplay_ui", "guild.netcode_backend"]
+    departmentNo: 1
+    displayName: "01 - Application Implementation"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "src/**"
+      - "app/**"
+      - "lib/**"
+      - "cmd/**"
+      - "internal/**"
+      - "pkg/**"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: ["test_report"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_skipped_or_ignored_tests"
+
+  - id: guild.pipeline_tooling
+    aliases: ["tooling", "ci", "scripts"]
+    departmentNo: 2
+    displayName: "02 - Build, CI & Verification Tooling"
+    defaultRoleTier: EXECUTOR
+    allowedWriteGlobs:
+      - "scripts/**"
+      - ".github/**"
+      - "Makefile"
+      - "package.json"
+    allowedMcpServers: ["ao"]
+    requiredEvidenceKinds: []
+    defaultMutexKeys: []
+    antiMockRules:
+      - "no_disabled_ci_gates"
+
+  - id: guild.qa_perf_redteam
+    aliases: ["qa", "redteam", "guild.qa_redteam"]
+    departmentNo: 3
+    displayName: "03 - Independent QA & Black-Box Red-Team"
+    defaultRoleTier: QA_VERIFIER
+    allowedWriteGlobs: ["READ_ONLY"]
+    allowedMcpServers: ["ao", "cua", "playtest-probe"]
+    requiredEvidenceKinds: ["test_report", "redteam_poc"]
+    defaultMutexKeys: []
+    antiMockRules:
+      - "strict_read_only_verifier"
+      - "independent_sha256_evidence_check"

@@ -28,6 +28,9 @@ type process struct {
 	reconnected bool
 	gate        *gatedReader
 	acpState    *persistenthost.ACPState
+	// startedWith names the write folders that a process started now was given.
+	// It is nil for a process that was running already.
+	startedWith map[string]string
 }
 
 type gatedReader struct {

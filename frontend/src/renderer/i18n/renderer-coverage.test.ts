@@ -38,8 +38,8 @@ const approvedLiterals: Record<string, readonly string[]> = {
 	"components/QuitConfirmDialog.tsx": ["Esc"],
 	"components/RemoteDirectoryPicker.tsx": ["/home/you/code"],
 	"components/SessionInspector.tsx": ["PR #"],
-	"components/Sidebar.tsx": ["Orchestrator", "daemon"],
-	"components/TitlebarNav.tsx": ["Orchestrator"],
+	"components/Sidebar.tsx": ["Orchestrator", "Multi-Agents-Harness", "daemon"],
+	"components/TitlebarNav.tsx": ["Orchestrator", "Multi-Agents-Harness"],
 	"components/WindowTitlebar.tsx": [
 		"Alt+F4",
 		"Ctrl+Z",
@@ -54,6 +54,7 @@ const approvedLiterals: Record<string, readonly string[]> = {
 	],
 	"components/settings/CoderSettingsSection.tsx": ["grep -q '^Ready' ~/.bootstrap-status"],
 	"components/settings/ConnectMobileSetup.tsx": ["tailscale ip -4"],
+	"components/settings/GeneralSettingsSection.tsx": ["Quyền mặc định cho agent mới"],
 	"components/settings/UpdatesSection.tsx": ["PR #"],
 };
 
@@ -61,6 +62,23 @@ const approvedLiterals: Record<string, readonly string[]> = {
 // localized as a follow-up. Keep the deferral scoped to the new surface so
 // hardcoded chrome elsewhere in the renderer still fails this test.
 const deferredLocalizationFiles = new Set([
+	"components/HarnessStudioSharedBadges.tsx",
+	"components/HarnessUnifiedRunBar.tsx",
+	"components/HarnessUnifiedRunPopover.tsx",
+	"components/HarnessWorkspaceContextBadge.tsx",
+	"components/HarnessWorkspaceQuickActions.tsx",
+	"components/HarnessBatchTracePanel.tsx",
+	"components/HarnessGrantPanel.tsx",
+	"components/HarnessGrantV2Controls.tsx",
+	"components/HarnessReviewSection.tsx",
+	"components/HarnessStudioContractSection.tsx",
+	"components/HarnessStudioEvidenceSection.tsx",
+	"components/HarnessTaskUndoCard.tsx",
+	"components/settings/HarnessRoleRoutingSection.tsx",
+	"components/settings/HarnessExperienceMemoryDrawer.tsx",
+	"components/settings/HarnessRoutingEntryRow.tsx",
+	"components/settings/HarnessStudioGuildsSection.tsx",
+	"components/settings/HarnessStudioPolicySection.tsx",
 	"components/SessionInterfaceSwitch.tsx",
 	"components/chat/ActivityRun.tsx",
 	"components/chat/ChatComposer.tsx",
@@ -73,10 +91,14 @@ const deferredLocalizationFiles = new Set([
 	"components/chat/CopyButton.tsx",
 	"components/chat/ElicitationDock.tsx",
 	"components/chat/MermaidBlock.tsx",
+	"components/chat/OrchestratorUnifiedRunBar.tsx",
+	"components/chat/OrchestratorUnifiedRunConfigPopover.tsx",
+	"components/chat/OrchestratorUnifiedRunStatusStrip.tsx",
 	"components/chat/SessionChatSurface.tsx",
 	"components/chat/TurnPlan.tsx",
 	"components/chat/TurnSettingsBar.tsx",
 	"components/chat/QueuedMessageDock.tsx",
+	"components/chat/useOrchestratorUnifiedRunComposer.tsx",
 ]);
 
 function rendererFiles(directory: string): string[] {

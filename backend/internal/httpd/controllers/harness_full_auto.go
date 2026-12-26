@@ -13,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -46,7 +47,7 @@ type StartFullAutoRequest struct {
 	Mode                 string             `json:"mode"`
 	DurationHours        float64            `json:"durationHours,omitempty"`
 	SessionIDs           []domain.SessionID `json:"sessionIds,omitempty" description:"Limit this batch to these approved source sessions. Omit to use all eligible sessions in the project."`
-	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty"`
+	IntegrationSessionID domain.SessionID   `json:"integrationSessionId,omitempty" description:"Not used any more. A start that names one is refused, because all tasks work in the project folder and there is nothing to merge."`
 }
 
 // FullAutoRunDTO represents the project-level Full Auto batch state.
@@ -112,6 +113,14 @@ func (c *HarnessFullAutoController) startFullAuto(w http.ResponseWriter, r *http
 		apispec.NotImplemented(w, r, http.MethodPost, path)
 		return
 	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Full Auto control routes are loopback-only", nil)
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
+		return
+	}
 	pid := domain.ProjectID(strings.TrimSpace(chi.URLParam(r, "projectId")))
 	if pid == "" {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
@@ -159,6 +168,14 @@ func (c *HarnessFullAutoController) stopFullAuto(w http.ResponseWriter, r *http.
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/projects/{projectId}/harness-full-auto/stop")
 		return
 	}
+	if requestscope.IsLAN(r.Context()) {
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LAN_CONTROL_FORBIDDEN", "Full Auto control routes are loopback-only", nil)
+		return
+	}
+	if fromAgent(r) {
+		writeFromAgent(w, r)
+		return
+	}
 	pid := domain.ProjectID(strings.TrimSpace(chi.URLParam(r, "projectId")))
 	if pid == "" {
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "INVALID_PROJECT_ID", "projectId is required", nil)
@@ -172,7 +189,13 @@ func (c *HarnessFullAutoController) stopFullAuto(w http.ResponseWriter, r *http.
 	envelope.WriteJSON(w, http.StatusOK, toFullAutoSnapshotDTO(snap))
 }
 
+// writeFullAutoError answers a Full Auto request that was refused or has failed. Each reason that the caller can do something
+// about has its own code. A start that is refused because of the place where its tasks would work gets the same code as every
+// other kind of run.
 func writeFullAutoError(w http.ResponseWriter, r *http.Request, err error) {
+	if writeWorkplaceRefusal(w, r, err) {
+		return
+	}
 	switch {
 	case stderrors.Is(err, store.ErrFullAutoBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_FULL_AUTO_BUSY", err.Error(), nil)

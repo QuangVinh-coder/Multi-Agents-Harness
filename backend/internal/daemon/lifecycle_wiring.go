@@ -18,6 +18,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/gitworktree"
 	workspacerouter "github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/router"
 	scratchworkspace "github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/scratch"
+	"github.com/aoagents/agent-orchestrator/backend/internal/agentlaunch"
 	"github.com/aoagents/agent-orchestrator/backend/internal/artifactversions"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/deliverytelemetry"
@@ -403,6 +404,7 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 		ReconcileWorkers:    startupReconcileWorkers,
 		CodexOperationGate:  codexOperationGate,
 		TerminateOnPRMerge:  cfg.TerminateOnPRMerge,
+		RequireWriteCheck:   agentlaunch.HasProgramNamedAO(),
 	})
 	mgr.SetAgentReadiness(agentReadiness)
 	scmProvider := newMultiSCMProvider(log)
@@ -770,8 +772,11 @@ func (r projectRepoResolver) RepoPath(projectID domain.ProjectID) (string, error
 // depends on the other's; this is the one place that knows both, which keeps the
 // translation in the wiring rather than in either domain.
 type chatLauncher struct {
-	svc                         *chatsvc.Service
+	svc *chatsvc.Service
+	// turns answers how far a turn of a chat is; nil for a launcher that only serves reviewers.
+	turns                       *sqlite.Store
 	persistentHostReconcileDone <-chan struct{}
+	reviewMCPServers            func(ctx context.Context, cfg reviewcore.ReviewerChatStart) []ports.ChatMCPServerConfig
 }
 
 func (c chatLauncher) waitForPersistentHostReconcile(ctx context.Context) error {
@@ -855,7 +860,35 @@ func (c chatLauncher) startReviewChat(ctx context.Context, cfg reviewcore.Review
 		return "", err
 	}
 	owner := domain.ReviewConversationOwner(cfg.ReviewID)
-	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{Owner: owner, SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID, Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: cfg.Model, Effort: cfg.Effort, Permissions: ports.PermissionModeAuto, SystemPrompt: cfg.SystemPrompt, ProviderConversationID: cfg.ProviderConversationID})
+	mcpServers := cfg.MCPServers
+	if len(mcpServers) == 0 && c.reviewMCPServers != nil {
+		mcpServers = c.reviewMCPServers(ctx, cfg)
+	}
+	if role := strings.TrimSpace(string(cfg.ReviewerRole)); role != "" {
+		mcpServers = reviewcore.FilterReviewerMCPServersForRole(role, mcpServers)
+	} else if cfg.ReadOnly && len(mcpServers) > 0 {
+		mcpServers = reviewcore.FilterReviewerMCPServersForRole(string(reviewcore.ReviewerRoleQAVerifier), mcpServers)
+	}
+	if len(mcpServers) > 0 {
+		mcpServers = wrapConnectorMCPServersForReviewer("", mcpServers)
+	}
+	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{
+		Owner:                  owner,
+		SessionID:              cfg.WorkerID,
+		ProjectID:              cfg.ProjectID,
+		Kind:                   domain.KindWorker,
+		Harness:                cfg.Harness,
+		DataDir:                cfg.DataDir,
+		WorkspacePath:          cfg.WorkspacePath,
+		Env:                    cfg.Env,
+		Model:                  cfg.Model,
+		Effort:                 cfg.Effort,
+		Permissions:            ports.PermissionModeAuto,
+		ReadOnly:               cfg.ReadOnly,
+		SystemPrompt:           cfg.SystemPrompt,
+		MCPServers:             mcpServers,
+		ProviderConversationID: cfg.ProviderConversationID,
+	})
 	if err != nil {
 		return "", err
 	}

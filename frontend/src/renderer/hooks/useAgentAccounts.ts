@@ -48,8 +48,35 @@ function unwrap<T>({ data, error }: { data?: T; error?: unknown }): T {
 	return data as T;
 }
 
-export async function fetchAgentAccounts(refresh = false, hostId?: HostId) {
-	return unwrap(await client(hostId).GET("/api/v1/agents/accounts", { params: { query: refresh ? { refresh: true } : {} } }))?.accounts ?? [];
+const supportedProvidersByResult = new WeakMap<readonly AgentAccount[], readonly AgentAccountProvider[]>();
+
+/**
+ * Whether the daemon enables multi-account management for `provider`.
+ * Under POL-02 (`HARNESS_ENABLE_AGY_ACCOUNTS=0`), the daemon omits `"agy"` from
+ * `supportedProviders` (and returns no AGY accounts), so AGY falls back to the
+ * standard CLI Account card instead of showing a broken multi-account panel.
+ */
+export function isAgentAccountProviderSupported(
+	provider: AgentAccountProvider | null,
+	accounts: readonly AgentAccount[] | undefined,
+): boolean {
+	if (!provider) return false;
+	if (!accounts) return provider !== "agy";
+	const supported = supportedProvidersByResult.get(accounts);
+	if (supported) return supported.includes(provider);
+	if (provider === "agy") return accounts.some((account) => account.provider === "agy");
+	return true;
+}
+
+export async function fetchAgentAccounts(refresh = false, hostId?: HostId): Promise<AgentAccount[]> {
+	const raw = unwrap(
+		await client(hostId).GET("/api/v1/agents/accounts", { params: { query: refresh ? { refresh: true } : {} } }),
+	) as { accounts?: AgentAccount[]; supportedProviders?: AgentAccountProvider[] } | undefined;
+	const accounts = [...(raw?.accounts ?? [])];
+	if (Array.isArray(raw?.supportedProviders)) {
+		supportedProvidersByResult.set(accounts, raw.supportedProviders);
+	}
+	return accounts;
 }
 
 /** Every account with its limits. The daemon reuses a reading for five minutes. */

@@ -216,7 +216,7 @@ function commonGetsResponder(
 ) {
   return async (path: string) => {
     if (path === "/api/v1/agents/readiness") {
-      const agents = ["claude-code", "codex", "opencode"].map((id) => agentReadiness(id, id, { canStopTurn: id !== "opencode" }));
+      const agents = ["claude-code", "codex", "agy"].map((id) => agentReadiness(id, id, { canStopTurn: id !== "agy" }));
       return { data: { agents } };
     }
     if (path === "/api/v1/agents/{agent}/models") {
@@ -665,26 +665,26 @@ describe("SessionInspector PR section", () => {
     const respond = commonGetsResponder();
     getMock.mockImplementation(async (path: string) => {
       if (path === "/api/v1/projects/{id}") {
-        return { data: { status: "ok", project: { id: "ws-1", repo: "https://gitlab.com/my-app/backend", config: {} } } };
+        return { data: { status: "ok", project: { id: "ws-1", repo: "https://github.com/my-app/backend", config: {} } } };
       }
       return path === "/api/v1/sessions/{sessionId}/pr"
         ? { data: { prs: [], linkedPrs: [{
-          url: "https://gitlab.com/release/notes/-/merge_requests/9",
-          provider: "gitlab",
-          host: "gitlab.com",
+          url: "https://github.com/release/notes/pull/9",
+          provider: "github",
+          host: "github.com",
           repo: "release/notes",
           number: 9,
         }] } }
         : respond(path);
     });
     renderWithQuery(<SessionInspector session={session([])} />, undefined, (client) => {
-      client.setQueryData(["project", "ws-1"], { repo: "https://gitlab.com/my-app/backend", config: {} });
+      client.setQueryData(["project", "ws-1"], { repo: "https://github.com/my-app/backend", config: {} });
     });
 
-    await screen.findByRole("link", { name: /gitlab.com\/release\/notes MR #9/ });
+    await screen.findByRole("link", { name: /github.com\/release\/notes PR #9/ });
 
     const section = prSection("Pull request");
-    expect(section.getByRole("link", { name: /gitlab.com\/release\/notes MR #9/ })).toHaveAttribute("href", "https://gitlab.com/release/notes/-/merge_requests/9");
+    expect(section.getByRole("link", { name: /github.com\/release\/notes PR #9/ })).toHaveAttribute("href", "https://github.com/release/notes/pull/9");
     expect(section.getByText("Reported by worker")).toBeInTheDocument();
     expect(section.getByText("External repository")).toBeInTheDocument();
     expect(section.getByRole("button", { name: /Linked for reference.*Orchestrator does not track checks/ })).toBeInTheDocument();
@@ -4804,14 +4804,14 @@ describe("SessionInspector summary reviews", () => {
 
     await openReviewerMenu("Agent");
     await userEvent.click(
-      await screen.findByRole("menuitemradio", { name: /^opencode$/i }),
+      await screen.findByRole("menuitemradio", { name: /^agy$/i }),
     );
     await waitFor(() =>
       expect(postMock).toHaveBeenCalledWith(
         "/api/v1/sessions/{sessionId}/reviews/switch",
         {
           params: { path: { sessionId: "sess-1" } },
-          body: { harness: "opencode" },
+          body: { harness: "agy" },
         },
       ),
     );
@@ -4823,7 +4823,7 @@ describe("SessionInspector summary reviews", () => {
       "/api/v1/sessions/{sessionId}/reviews/trigger",
       {
         params: { path: { sessionId: "sess-1" } },
-        body: { harness: "opencode" },
+        body: { harness: "agy" },
       },
     );
   });
@@ -5417,9 +5417,9 @@ describe("SessionInspector summary reviews", () => {
         return {
           data: {
             agentId: agent,
-            selectionMode: agent === "opencode" ? "text" : "catalog",
+            selectionMode: agent === "agy" ? "text" : "catalog",
             models: [],
-            allowCustom: agent === "opencode",
+            allowCustom: agent === "agy",
             source: "manual",
             fetchedAt: "2026-08-30T00:00:00Z",
             stale: false,
@@ -5439,19 +5439,19 @@ describe("SessionInspector summary reviews", () => {
     await openReviewsSection();
 
     await openReviewerMenu("Agent");
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^opencode$/i }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^agy$/i }));
 
     await waitFor(() =>
       expect(postMock).toHaveBeenCalledWith(
         "/api/v1/sessions/{sessionId}/reviews/switch",
         {
           params: { path: { sessionId: "sess-1" } },
-          body: { harness: "opencode" },
+          body: { harness: "agy" },
         },
       ),
     );
-    expect(screen.queryByRole("menuitem", { name: /^custom opencode model$/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: /custom opencode/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^custom agy model$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /custom agy/i })).not.toBeInTheDocument();
     expect(postCallsFor("/api/v1/sessions/{sessionId}/reviews/switch")).toHaveLength(1);
   });
 
@@ -5459,7 +5459,7 @@ describe("SessionInspector summary reviews", () => {
     getMock.mockImplementation(async (path: string, options?: { params?: { path?: { agent?: string } } }) => {
       if (path === "/api/v1/agents/{agent}/models") {
         const agent = options?.params?.path?.agent ?? "";
-        if (agent === "opencode") {
+        if (agent === "agy") {
           return {
             data: {
               agentId: agent,
@@ -5501,13 +5501,13 @@ describe("SessionInspector summary reviews", () => {
     await openReviewsSection();
 
     await openReviewerMenu("Agent");
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^opencode$/i }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^agy$/i }));
     await waitFor(() =>
       expect(postMock).toHaveBeenCalledWith(
         "/api/v1/sessions/{sessionId}/reviews/switch",
         {
           params: { path: { sessionId: "sess-1" } },
-          body: { harness: "opencode" },
+          body: { harness: "agy" },
         },
       ),
     );
@@ -5524,9 +5524,9 @@ describe("SessionInspector summary reviews", () => {
         return {
           data: {
             agentId: agent,
-            selectionMode: agent === "opencode" ? "text" : "catalog",
+            selectionMode: agent === "agy" ? "text" : "catalog",
             models: [],
-            allowCustom: agent === "opencode",
+            allowCustom: agent === "agy",
             source: "manual",
             fetchedAt: "2026-08-30T00:00:00Z",
             stale: false,
@@ -5546,18 +5546,18 @@ describe("SessionInspector summary reviews", () => {
     await openReviewsSection();
 
     await openReviewerMenu("Agent");
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^opencode$/i }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^agy$/i }));
     await waitFor(() =>
       expect(postMock).toHaveBeenCalledWith(
         "/api/v1/sessions/{sessionId}/reviews/switch",
         {
           params: { path: { sessionId: "sess-1" } },
-          body: { harness: "opencode" },
+          body: { harness: "agy" },
         },
       ),
     );
-    expect(screen.queryByRole("menuitem", { name: /^custom opencode model$/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: /custom opencode/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /^custom agy model$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /custom agy/i })).not.toBeInTheDocument();
   });
 
   it("keeps the current default reviewer open for model selection", async () => {
@@ -5667,12 +5667,12 @@ describe("SessionInspector summary reviews", () => {
     postMock.mockResolvedValue({ data: { reviewerHandleId: "", reviews: [] }, response: { status: 200 } });
 
     renderWithQuery(
-      <SessionInspector session={session([pr(3, "open")], { reviewerHarness: "codex", reviewerConfig: { effort: "high" } })} />,
+      <SessionInspector session={session([pr(3, "open")], { reviewerHarness: "agy", reviewerConfig: { effort: "high" } })} />,
     );
     await openReviewsSection();
 
     await openReviewerMenu("Agent");
-    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^codex$/i }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /^agy$/i }));
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(postCallsFor("/api/v1/sessions/{sessionId}/reviews/switch")).toHaveLength(0);
   });
@@ -5696,16 +5696,16 @@ describe("SessionInspector summary reviews", () => {
     await openReviewerMenu("Agent");
     expect(screen.getAllByRole("menuitemradio", { name: /codex/i })).toHaveLength(1);
     expect(
-      screen.getByRole("menuitemradio", { name: /^opencode$/i }),
+      screen.getByRole("menuitemradio", { name: /^agy$/i }),
     ).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("menuitemradio", { name: /^opencode$/i }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /^agy$/i }));
 
     await waitFor(() =>
       expect(postMock).toHaveBeenCalledWith(
         "/api/v1/sessions/{sessionId}/reviews/switch",
         {
           params: { path: { sessionId: "sess-1" } },
-          body: { harness: "opencode" },
+          body: { harness: "agy" },
         },
       ),
     );
@@ -6261,14 +6261,13 @@ describe("SessionInspector branch summary", () => {
   });
 
   it.each([
-    ["acme/demo#42", "acme/demo#42", "https://gitlab.local:8443/acme/demo/-/issues/42"],
+    ["acme/demo#42", "acme/demo#42", "https://github.com/acme/demo/issues/42"],
     ["https://github.com/acme/demo/issues/42", "acme/demo#42", "https://github.com/acme/demo/issues/42"],
-    ["https://gitlab.local:8443/group/sub/demo/-/issues/7", "group/sub/demo#7", "https://gitlab.local:8443/group/sub/demo/-/issues/7"],
   ])("links manual issue %s in the inspector", async (issueId, label, url) => {
     mockGitState({});
     const respond = getMock.getMockImplementation()!;
     getMock.mockImplementation(async (path: string) => path === "/api/v1/projects/{id}"
-      ? { data: { status: "ok", project: { repo: "https://gitlab.local:8443/group/sub/demo.git", config: { trackerIntake: { provider: "gitlab" } } } } }
+      ? { data: { status: "ok", project: { repo: "https://github.com/acme/demo.git", config: { trackerIntake: { provider: "github" } } } } }
       : respond(path));
     renderWithQuery(<SessionInspector session={session([], { issueId })} />);
     const issue = await screen.findByRole("link", { name: `Issue: ${label}` });
@@ -6280,7 +6279,7 @@ describe("SessionInspector branch summary", () => {
     mockGitState({});
     const respond = getMock.getMockImplementation()!;
     getMock.mockImplementation(async (path: string) => path === "/api/v1/projects/{id}"
-      ? { data: { status: "ok", project: { repo: "https://gitlab.local:8443/group/sub/demo.git", config: { trackerIntake: { provider: "gitlab" } } } } }
+      ? { data: { status: "ok", project: { repo: "https://github.com/acme/demo.git", config: { trackerIntake: { provider: "github" } } } } }
       : respond(path));
     renderWithQuery(<SessionInspector session={session([], { issueId })} />);
     expect(await branch().findByText("feat/ns")).toBeInTheDocument();
@@ -6289,13 +6288,13 @@ describe("SessionInspector branch summary", () => {
 
   it.each([
     ["github:acme/demo#42", "Intake issue: acme/demo#42", "https://github.com/acme/demo/issues/42"],
-    ["group/sub/demo#7", "Issue: group/sub/demo#7", "https://gitlab.local:8443/group/sub/demo/-/issues/7"],
+    ["acme/demo#7", "Issue: acme/demo#7", "https://github.com/acme/demo/issues/7"],
   ])("links issue %s in the default inspector", async (issueId, label, url) => {
     useUiStore.setState({ developerMode: false, prView: false });
     mockGitState({});
     const respond = getMock.getMockImplementation()!;
     getMock.mockImplementation(async (path: string) => path === "/api/v1/projects/{id}"
-      ? { data: { status: "ok", project: { repo: "https://gitlab.local:8443/group/sub/demo.git", config: { trackerIntake: { provider: "gitlab" } } } } }
+      ? { data: { status: "ok", project: { repo: "https://github.com/acme/demo.git", config: { trackerIntake: { provider: "github" } } } } }
       : respond(path));
     renderWithQuery(<SessionInspector session={session([], { issueId })} />);
     const issue = await branch().findByRole("link", { name: label });
@@ -6313,10 +6312,10 @@ describe("SessionInspector branch summary", () => {
 
   it("links an intake issue above the branch and leaves a typed task id plain", () => {
     mockGitState({});
-    const view = renderWithQuery(<SessionInspector session={session([], { issueId: "gitlab:acme/platform/api#7@gitlab.internal" })} />);
+    const view = renderWithQuery(<SessionInspector session={session([], { issueId: "github:acme/platform#7" })} />);
 
-    const issue = branch().getByRole("link", { name: "Intake issue: acme/platform/api#7" });
-    expect(issue).toHaveAttribute("href", "https://gitlab.internal/acme/platform/api/-/issues/7");
+    const issue = branch().getByRole("link", { name: "Intake issue: acme/platform#7" });
+    expect(issue).toHaveAttribute("href", "https://github.com/acme/platform/issues/7");
     expect(issue).toHaveAttribute("target", "_blank");
     expect(branch().getByText("feat/ns")).toBeInTheDocument();
     view.unmount();

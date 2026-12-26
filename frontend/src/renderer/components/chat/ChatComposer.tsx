@@ -266,6 +266,23 @@ function restoredDeliveryNotice(delivery: ChatComposerDelivery | undefined, park
 		? "chat.draft.steerRestart"
 		: "chat.draft.sendRestart";
 }
+export interface ChatComposerSubmitOverride {
+	mode: string;
+	allowEmpty?: boolean;
+	disabled?: boolean;
+	pending?: boolean;
+	placeholder?: string;
+	submitLabel: string;
+	pendingLabel?: string;
+	error?: string | null;
+	attachmentsIgnoredNotice?: string;
+	onSubmit: (text: string) => Promise<{ clearDraft?: boolean } | void>;
+	onStop?: () => void;
+	stopping?: boolean;
+	stopLabel?: string;
+	stoppingLabel?: string;
+}
+
 /** A retained server-owned attachment; image bytes stay in durable storage. */
 export type StoredComposerAttachment = ChatDraftRetainedAttachment & { dataUrl?: string };
 export type ChatComposerHandle = {
@@ -348,6 +365,8 @@ export const ChatComposer = memo(function ChatComposer({
 	queuedEditRecovery,
 	commandError,
 	notice,
+	modeBar,
+	submitOverride,
 	trayBand,
 	contextChip,
 	queuedDock,
@@ -525,6 +544,10 @@ export const ChatComposer = memo(function ChatComposer({
 	commandError?: string;
 	/** A notice attached to the form, below queued messages and input requests. */
 	notice?: ReactNode;
+	/** Optional compact mode bar rendered at the top inside the composer form. */
+	modeBar?: ReactNode;
+	/** Optional override routing submit (Enter/click) away from ordinary chat delivery. */
+	submitOverride?: ChatComposerSubmitOverride;
 	/** A band hung on top of the chat box (a refused login's); the box itself is not moved or recolored. */
 	trayBand?: ReactNode;
 	/** A chip inside the chat box, first in its attachment row, for something that goes with the next message (an artifact's unsent comments). */
@@ -950,7 +973,11 @@ export const ChatComposer = memo(function ChatComposer({
 		}, () => undefined);
 		return () => { current = false; };
 	}, [attachmentScopeKey, onUpdateAttachmentLeases]);
-	const canAttach = (Boolean(onStageAttachments) || Boolean(holdAttachments)) && !queuedEditRecovery;
+	const overrideActive = Boolean(submitOverride && !editingQueuedTurnId);
+	const overridePending = Boolean(overrideActive && (submitting || submitOverride?.pending));
+	const overrideCanStop = Boolean(overrideActive && submitOverride?.onStop);
+	const overrideStopLabel = submitOverride?.stopping ? (submitOverride.stoppingLabel ?? "Đang dừng…") : (submitOverride?.stopLabel ?? "Dừng");
+	const canAttach = (Boolean(onStageAttachments) || Boolean(holdAttachments)) && !queuedEditRecovery && !overrideActive;
 	useEffect(() => {
 		if (!holdAttachments || !onHeldAttachmentsChange) return;
 		onHeldAttachmentsChange(fileAttachments.attachments.flatMap((attachment) =>
@@ -1000,13 +1027,14 @@ export const ChatComposer = memo(function ChatComposer({
 		// An empty candidate list is the whole reason the sigil stays ordinary: with
 		// no commands or skills there is nothing to open, so `/` types a slash.
 		if (currentTrigger.kind === "skill") {
+			if (overrideActive) return [];
 			const commands = offersModelCommand && !modelMenuUsable()
 				? slashCommands.filter((skill) => skill.name !== MODEL_COMMAND)
 				: slashCommands;
 			return rankSkills(commands, currentTrigger.query);
 		}
 		return rankFiles(filePaths, currentTrigger.query);
-	}, [slashCommands, filePaths, offersModelCommand, modelMenuUsable]);
+	}, [slashCommands, filePaths, offersModelCommand, modelMenuUsable, overrideActive]);
 
 	const suggestions: Suggestion[] = useMemo(
 		() => suggestionsFor(trigger),
@@ -1020,7 +1048,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const menuOpen = suggestions.length > 0;
 	// Drawn even with nothing to pick while the skills are on their way, so `/` is
 	// never answered with silence. Keyboard handling still follows `menuOpen`.
-	const skillsNote = skillsLoading && trigger?.kind === "skill" && trigger.key !== dismissedKey;
+	const skillsNote = !overrideActive && skillsLoading && trigger?.kind === "skill" && trigger.key !== dismissedKey;
 	const filesNote = filePathsLoading && trigger?.kind === "file" && trigger.key !== dismissedKey;
 	const menuShown = menuOpen || skillsNote || filesNote;
 	const markSlashPick = useTelemetrySurface("slash_menu", Boolean(menuShown && trigger?.kind === "skill"), { choice: true });
@@ -1080,7 +1108,7 @@ export const ChatComposer = memo(function ChatComposer({
 	});
 	const composerImages: ComposerImage[] = stripAttachments.flatMap(({ file, path, preview }) =>
 		path && IMAGE_ATTACHMENT_PATH.test(path) ? [{ path, name: file.name, src: preview }] : []);
-	const controlsDisabled = Boolean(disabled || submitting);
+	const controlsDisabled = overrideActive ? Boolean(overridePending) : Boolean(disabled || submitting);
 	const hasDraft = hasText || staged || contextReferences.length > 0 || pendingCanvasComments.length > 0;
 	useEffect(() => {
 		onDraftEmptyChange?.(!hasDraft);
@@ -1124,7 +1152,16 @@ export const ChatComposer = memo(function ChatComposer({
 			!acceptedClearFailed &&
 			!durableDelivery &&
 			!fileAttachments.preparing;
-	const sendActionEnabled = canSend || canRecoverDelivery;
+	const canOverrideSend = Boolean(
+		overrideActive &&
+			!submitOverride?.disabled &&
+			!submitOverride?.pending &&
+			!submitting &&
+			!typingLocked &&
+			!sendBlockedReason &&
+			(submitOverride?.allowEmpty || hasText),
+	);
+	const sendActionEnabled = overrideActive ? canOverrideSend : (canSend || canRecoverDelivery);
 	// A plain send while a turn runs is queued, so the button says so instead of
 	// looking identical to an immediate send.
 	const queuesDraft = Boolean(willQueue && !savingQueuedEdit && !queuedEditRecovery);
@@ -1143,21 +1180,23 @@ export const ChatComposer = memo(function ChatComposer({
 	// the accepted draft without reaching the agent. Queue those drafts instead.
 	const canSteerDraft =
 		Boolean(canSteer && onSteer) && !savingQueuedEdit && contextReferences.length === 0;
-	const steersDraft = enterSends && modifierHeld && canSteerDraft;
-	const showsSteer = steersDraft && !durableDelivery && !queuedEditRecovery;
-	const sendActionLabel = translateDraft(durableDelivery && !submitting
+	const steersDraft = !overrideActive && enterSends && modifierHeld && canSteerDraft;
+	const showsSteer = !overrideActive && steersDraft && !durableDelivery && !queuedEditRecovery;
+	const sendActionLabel = overrideActive
+		? submitOverride!.submitLabel
+		: translateDraft(durableDelivery && !submitting
 		? durableDelivery.state === "accepted"
 			? "chat.draft.clearMessage"
 			: "chat.draft.retryMessage"
 		: queuedEditRecovery
 			? "chat.draft.retryEdit"
 			: showsSteer ? "Steer message" : queuesDraft ? "Queue message" : "Send message");
-	const canStopTurn = Boolean(
+	const canStopTurn = !overrideActive && Boolean(
 		willQueue && onInterrupt && !controlsDisabled && !hasDraft && !savingQueuedEdit,
 	);
 	// Typing a draft turns the button back into Send, so after a stop the user can
 	// still ask something else instead.
-	const canContinueTurn = Boolean(
+	const canContinueTurn = !overrideActive && Boolean(
 		onContinue && !canStopTurn && !controlsDisabled && !hasDraft && !savingQueuedEdit && !durableDelivery,
 	);
 	const [continuing, setContinuing] = useState(false);
@@ -1170,6 +1209,7 @@ export const ChatComposer = memo(function ChatComposer({
 			.finally(() => setContinuing(false));
 	};
 	const canSteerNext =
+		!overrideActive &&
 		Boolean(canSteer && onSteer) &&
 		!controlsDisabled &&
 		!hasDraft &&
@@ -1177,7 +1217,9 @@ export const ChatComposer = memo(function ChatComposer({
 		Boolean(queuedDock);
 	const sendKeyHint = enterSends ? "Enter" : "Cmd/Ctrl+Enter";
 	const newlineHint = enterSends ? "Shift+Enter for newline" : "Enter for newline";
-	const sendHint = showsSteer && !menuOpen
+	const sendHint = overrideActive
+		? `${sendKeyHint} · ${submitOverride!.submitLabel}; ${newlineHint}`
+		: showsSteer && !menuOpen
 		? "Steer into running turn"
 		: `${sendKeyHint} to ${menuOpen ? "insert" : savingQueuedEdit ? "save edit" : willQueue ? "queue" : "send"}; ${newlineHint}`;
 	const persistedText = persistedDraft?.composer.text;
@@ -1220,9 +1262,9 @@ export const ChatComposer = memo(function ChatComposer({
 		: queuedDock;
 
 	const focusEditor = useCallback(() => {
-		if (!autoFocus || disabled) return;
+		if (!autoFocus || (disabled && !overrideActive)) return;
 		editor.current?.focus();
-	}, [autoFocus, disabled]);
+	}, [autoFocus, disabled, overrideActive]);
 
 	const autoFocusEditor = focusEditor;
 
@@ -1893,6 +1935,37 @@ export const ChatComposer = memo(function ChatComposer({
 	function submit(event?: FormEvent, forceSteer?: boolean, input?: SendInput): Promise<void> {
 		event?.preventDefault();
 		if (sendBlockedReason) return Promise.resolve();
+		if (overrideActive && submitOverride) {
+			if (submitInFlight.current || submitOverride.pending || submitOverride.disabled || typingLocked) {
+				return submitInFlight.current ?? Promise.resolve();
+			}
+			const currentText = textRef.current;
+			if (!submitOverride.allowEmpty && !currentText.trim()) return Promise.resolve();
+			dictation.detach();
+			historyBrowse.current = null;
+			setSubmitting(true);
+			const pending = Promise.resolve()
+				.then(() => submitOverride.onSubmit(currentText))
+				.then((result) => {
+					if (result?.clearDraft) {
+						clearEditorView();
+						persistComposerText("");
+						draftCaretRef.current = 0;
+						onDraftInput?.("", 0);
+					}
+				})
+				.catch(() => {
+					// Surface errors inline via submitOverride.error while keeping draft intact.
+				});
+			submitInFlight.current = pending;
+			const release = () => {
+				if (submitInFlight.current !== pending) return;
+				submitInFlight.current = null;
+				setSubmitting(false);
+			};
+			void pending.then(release, release);
+			return pending;
+		}
 		// Only a person's Enter or click on a new message is counted: never a held
 		// draft sent later, a repeat Enter on the message already sending, /model, /compact
 		// or saving an edit to a queued message, which sends nothing new.
@@ -2507,6 +2580,10 @@ export const ChatComposer = memo(function ChatComposer({
 				return true;
 			}
 
+			if (overrideActive) {
+				void submitLatest.current(undefined, false, "keyboard");
+				return true;
+			}
 			if (enterSends && canSteerNext && !textRef.current.trim() && !fileAttachments.hasPendingReads()) {
 				// Cmd/Ctrl+Enter steers, as it does for a typed draft: here the next queued
 				// message. A plain Enter in the empty box does nothing, so a double tap
@@ -2525,7 +2602,7 @@ export const ChatComposer = memo(function ChatComposer({
 			void submit(undefined, wantsSteer, "keyboard");
 			return true;
 		},
-		[canSteerDraft, canSteerNext, enterSends, fileAttachments, messageByteLimit, onCompact, pick, suggestionsFor],
+		[canSteerDraft, canSteerNext, enterSends, fileAttachments, messageByteLimit, onCompact, overrideActive, pick, suggestionsFor],
 	);
 
 	function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
@@ -2595,6 +2672,7 @@ export const ChatComposer = memo(function ChatComposer({
 	 * continues; Down also continues from the end, after reading down a long message.
 	 */
 	function recallSentMessage(older: boolean, event: KeyboardEvent<HTMLDivElement>): boolean {
+		if (overrideActive) return false;
 		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || isComposing) return false;
 		// A queued edit, a delivery still settling, or a disabled controller owns the text.
 		if (editingQueuedTurnId || queuedEditRecovery || disabled || typingLocked || submitInFlight.current || draftMutationPending) {
@@ -2900,7 +2978,7 @@ export const ChatComposer = memo(function ChatComposer({
 					// The focusable context tooltip must keep its focus on click.
 					if (
 						e.target === e.currentTarget ||
-						!(e.target as HTMLElement).closest("button, a, details, [role='option'], [data-context-meter], ul")
+						!(e.target as HTMLElement).closest("button, a, details, input, select, textarea, label, [role='option'], [data-context-meter], [data-composer-chrome], ul")
 					) {
 						// Preserve the live caret before the browser selects the padding.
 						e.preventDefault();
@@ -2921,6 +2999,8 @@ export const ChatComposer = memo(function ChatComposer({
 						loadingNote={skillsNote ? "Loading skills…" : filesNote ? "Loading files…" : undefined}
 					/>
 				) : null}
+
+				{modeBar}
 
 				{editingQueuedTurnId ? (
 					<div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -3053,22 +3133,34 @@ export const ChatComposer = memo(function ChatComposer({
 					</AttachmentStrip>
 				) : null}
 
+				{overrideActive && (staged || contextReferences.length > 0 || pendingCanvasComments.length > 0) ? (
+					<p
+						role="status"
+						data-testid="composer-override-attachments-notice"
+						className="rounded border border-amber-500/40 bg-amber-500/12 px-2 py-1 text-[11px] leading-snug text-amber-950 dark:border-amber-400/40 dark:text-amber-200"
+					>
+						{submitOverride?.attachmentsIgnoredNotice ?? "Tệp đính kèm / trích dẫn / /btw chỉ gửi trong chế độ Chat."}
+					</p>
+				) : null}
+
 				<ComposerEditor
 					ref={editor}
 					dictating={dictating}
 					images={composerImages}
-					promptSuggestion={nextMessageQueues || starting || editingQueuedTurnId || staged ? undefined : promptSuggestion}
-					disabled={Boolean(disabled || queuedEditRecovery || (!optimisticSend && (submitting || draftMutationPending)))}
+					promptSuggestion={overrideActive || nextMessageQueues || starting || editingQueuedTurnId || staged ? undefined : promptSuggestion}
+					disabled={overrideActive ? Boolean(overridePending) : Boolean(disabled || queuedEditRecovery || (!optimisticSend && (submitting || draftMutationPending)))}
 					readOnly={typingLocked}
 					enterSends={enterSends}
-					concealed={sendConcealed && !optimisticSend}
+					concealed={!overrideActive && sendConcealed && !optimisticSend}
 					label="Message the agent"
 					placeholder={
-						disabledPlaceholder ?? (disabled
-							? "The controller is not connected"
-							: nextMessageQueues
-								? (queuePlaceholder ?? "Next message you send will be queued")
-								: emptyPlaceholder ?? DEFAULT_CHAT_PLACEHOLDER)
+						overrideActive
+							? (submitOverride?.placeholder ?? DEFAULT_CHAT_PLACEHOLDER)
+							: disabledPlaceholder ?? (disabled
+								? "The controller is not connected"
+								: nextMessageQueues
+									? (queuePlaceholder ?? "Next message you send will be queued")
+									: emptyPlaceholder ?? DEFAULT_CHAT_PLACEHOLDER)
 					}
 					menuOpen={menuOpen}
 					menuId={menuId}
@@ -3081,7 +3173,17 @@ export const ChatComposer = memo(function ChatComposer({
 					onPaste={onPaste}
 				/>
 
-				{attachmentError ? (
+				{overrideActive && submitOverride?.error ? (
+					<p
+						role="alert"
+						data-testid="orchestrator-unified-composer-error"
+						className="px-1.5 text-xs leading-snug text-rose-800 dark:text-rose-200"
+					>
+						{submitOverride.error}
+					</p>
+				) : null}
+
+				{!overrideActive && attachmentError ? (
 					<p role="alert" className="px-1.5 text-xs leading-snug text-destructive">
 						{translateDraft(attachmentError)}
 					</p>
@@ -3282,7 +3384,13 @@ export const ChatComposer = memo(function ChatComposer({
 								<TooltipContent side="bottom" shortcut="dictate">{dictating ? "Stop dictation" : "Dictate"}</TooltipContent>
 							</Tooltip>
 						) : null}
-						{!starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? (
+						{overrideActive ? (
+							overridePending ? (
+								<span className="mr-1.5 text-xs text-muted-foreground" data-sending="true" role="status">
+									{submitOverride?.pendingLabel ?? "Đang khởi chạy…"}
+								</span>
+							) : null
+						) : !starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? (
 							<span className="text-xs text-muted-foreground" data-sending="true" role="status">
 								Đang gửi…
 							</span>
@@ -3291,17 +3399,26 @@ export const ChatComposer = memo(function ChatComposer({
 							<TooltipTrigger asChild>
 								<span className="inline-flex">
 									<Button
-										type={canStopTurn || canContinueTurn ? "button" : "submit"}
+										type={overrideCanStop || canStopTurn || canContinueTurn ? "button" : "submit"}
 										variant="primary"
 										size="icon-sm"
 										shape="pill"
-										aria-busy={!starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? "true" : undefined}
-										disabled={canStopTurn ? Boolean(stopping) : canContinueTurn ? continuing : !sendActionEnabled}
-										onClick={canStopTurn ? onInterrupt : canContinueTurn ? continueTurn : undefined}
-										aria-label={canStopTurn ? (stopping ? "Stopping turn" : "Stop turn") : canContinueTurn ? "Continue turn" : sendActionLabel}
+										aria-busy={overrideActive ? (overridePending ? "true" : undefined) : (!starting && (submitting || steerPending || savingQueuedEditPending || sendPending) ? "true" : undefined)}
+										disabled={overrideCanStop ? Boolean(submitOverride?.stopping) : canStopTurn ? Boolean(stopping) : canContinueTurn ? continuing : !sendActionEnabled}
+										onClick={overrideCanStop ? submitOverride?.onStop : canStopTurn ? onInterrupt : canContinueTurn ? continueTurn : undefined}
+										aria-label={overrideCanStop ? overrideStopLabel : canStopTurn ? (stopping ? "Stopping turn" : "Stop turn") : canContinueTurn ? "Continue turn" : sendActionLabel}
+										data-testid={overrideActive ? "orchestrator-unified-submit-btn" : undefined}
 										data-telemetry-id={canStopTurn ? "composer.stop" : "composer.send"}
 									>
-										{canStopTurn && stopping ? (
+										{overrideActive ? (
+											overrideCanStop ? (
+												submitOverride?.stopping ? <Loader2 aria-hidden="true" className="size-3.5 animate-spin" /> : <Square aria-hidden="true" className="size-2.5 fill-current" />
+											) : overridePending ? (
+												<Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
+											) : (
+												<Play aria-hidden="true" className="size-3 translate-x-px fill-current" />
+											)
+										) : canStopTurn && stopping ? (
 											<Loader2 aria-hidden="true" className="size-3.5 animate-spin" />
 										) : canStopTurn ? (
 											<Square aria-hidden="true" className="size-2.5 fill-current" />
@@ -3317,7 +3434,7 @@ export const ChatComposer = memo(function ChatComposer({
 									</Button>
 								</span>
 							</TooltipTrigger>
-							<TooltipContent side="bottom">{canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
+							<TooltipContent side="bottom">{overrideActive ? (overrideCanStop ? overrideStopLabel : submitOverride?.disabled ? "Đang có lượt Unified Run hoạt động" : sendHint) : canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
 						</Tooltip>
 					</div>
 				</div>

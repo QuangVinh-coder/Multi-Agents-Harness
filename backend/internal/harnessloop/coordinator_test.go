@@ -2170,6 +2170,49 @@ func TestCoordinator_AllowedFilesSelfCleanupBeforeNeedsYou(t *testing.T) {
 		require.Equal(t, []string{"outside.txt"}, snap.State.ViolatingFiles)
 	})
 
+	t.Run("preserves_violating_files_when_cleanup_reports_blocked", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+		baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+		require.NoError(t, err)
+
+		_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+			SessionID:    sid,
+			Scope:        "app.txt",
+			Role:         "EXECUTOR",
+			Model:        "gpt-5.4",
+			OwnerOLID:    "OL-2026-12-16-002b",
+			Phase:        store.HarnessPhase2,
+			BaseRevision: baseRev,
+		})
+		require.NoError(t, err)
+		_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(wt, "outside.txt"), []byte("locked-file\n"), 0o644))
+
+		coord := &Coordinator{Store: s}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			ExecutorProvider: "openai",
+			ExecutorModel:    "gpt-5.4",
+			ReviewerProvider: "anthropic",
+			ReviewerModel:    "claude-sonnet-4-5",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				curSnap, snapErr := s.GetHarnessReviewSnapshot(ctx, sid)
+				require.NoError(t, snapErr)
+				_, markErr := s.MarkNeedsYouKeepLock(ctx, sid, curSnap.State.ActiveRunID, "Cannot revert outside.txt: file locked", nil)
+				require.NoError(t, markErr)
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, store.HarnessReviewStatusNeedsYou, snap.State.ReviewStatus)
+		require.Equal(t, "Cannot revert outside.txt: file locked", snap.State.NeedsYouReason)
+		require.Equal(t, []string{"outside.txt"}, snap.State.ViolatingFiles)
+		require.Empty(t, snap.State.ActiveRunID)
+	})
+
 	t.Run("read_only_grant_never_runs_cleanup", func(t *testing.T) {
 		s := sqlitetest.MustOpen(t)
 		wt := initTestWorktree(t)
@@ -2683,4 +2726,230 @@ func TestCoordinator_CTOArbitration_RetryFixAndApprove(t *testing.T) {
 		require.Equal(t, []bool{false, true, true}, seenRepeated)
 		require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
 	})
+
+	t.Run("external_submit_qa_triggers_cto_arbitration_at_escalation_cap", func(t *testing.T) {
+		s := sqlitetest.MustOpen(t)
+		wt := initTestWorktree(t)
+		sid := seedCoordinatorSession(t, s, wt)
+
+		var qaCalls, fixCalls, ctoCalls int
+		coord := &Coordinator{
+			Store:        s,
+			RetryBackoff: time.Millisecond,
+			RunLintFn: func(ctx context.Context, worktreePath, lintCmd, testCmd string, timeout time.Duration, onStart func(pid int)) (LintTestResult, error) {
+				return LintTestResult{Passed: true, Digest: "ok"}, nil
+			},
+		}
+		snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+			SessionID:        sid,
+			WorktreePath:     wt,
+			ExecutorProvider: "codex",
+			ExecutorModel:    "gpt-6.2-sol",
+			ReviewerProvider: "codex",
+			ReviewerModel:    "gpt-6-luna",
+			AutoFixFn: func(ctx context.Context, req FixRequest) error {
+				fixCalls++
+				return os.WriteFile(filepath.Join(wt, "fix.txt"), []byte(fmt.Sprintf("fix-%d\n", fixCalls)), 0o644)
+			},
+			AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+				qaCalls++
+				res := QAResult{
+					Status:   store.HarnessRoundStatusQAFail,
+					Summary:  fmt.Sprintf("External HTTP QA fail #%d", qaCalls),
+					Findings: []store.HarnessReviewFinding{{ID: "AC-1", File: "restricted.js", Title: "Missing policyVersion=2"}},
+				}
+				// Mirror daemon runHarnessQACandidate posting to /harness-review/qa-submit,
+				// which invokes coord.SubmitQA and clears ActiveRunID on QA_FAIL #2.
+				_, subErr := coord.SubmitQA(ctx, SubmitQAInput{
+					SessionID:        req.SessionID,
+					RunID:            req.RunID,
+					QARoundID:        req.QARoundID,
+					ExpectedRevision: req.Revision,
+					Status:           res.Status,
+					Summary:          res.Summary,
+					Findings:         res.Findings,
+				})
+				require.NoError(t, subErr)
+				return res, nil
+			},
+			AutoCTOFn: func(ctx context.Context, req CTORequest) (CTOResult, error) {
+				ctoCalls++
+				return CTOResult{
+					Decision: CTODecisionEscalateOwner,
+					Reason:   "Unresolvable requirement conflict; escalating to Owner",
+					Provider: "agy",
+					Model:    "gemini-4-carbon-medium",
+				}, nil
+			},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, qaCalls)
+		require.Equal(t, 1, fixCalls)
+		require.Equal(t, 1, ctoCalls, "external SubmitQA hitting Escalation Cap = 2 must invoke AutoCTOFn")
+		require.Equal(t, store.HarnessReviewStatusCTOArbitration, snap.State.ReviewStatus)
+		require.True(t, snap.State.EscalationLocked)
+		require.Contains(t, snap.State.NeedsYouReason, "Unresolvable requirement conflict")
+		var sawCTORound bool
+		for _, rd := range snap.Rounds {
+			if rd.Stage == store.HarnessStageCTO && rd.Status == store.HarnessRoundStatusCTOEscalate {
+				sawCTORound = true
+			}
+		}
+		require.True(t, sawCTORound, "expected persisted CTO_ESCALATE round in snap.Rounds")
+	})
+}
+
+func TestCoordinator_StudioAntimockIgnoreGlobsMetaSidecarsAndZeroTouchNeedsInput(t *testing.T) {
+	ctx := context.Background()
+	s := sqlitetest.MustOpen(t)
+	wt := initTestWorktree(t)
+
+	pid := domain.ProjectID("proj-coord-studio")
+	require.NoError(t, s.UpsertProject(ctx, domain.ProjectRecord{
+		ID:           string(pid),
+		Path:         wt,
+		RegisteredAt: time.Now().UTC().Truncate(time.Second),
+	}))
+	require.NoError(t, s.SetProjectHarnessCommands(ctx, pid, "echo lint-ok", "echo test-ok"))
+	_, err := s.UpsertHarnessProjectPolicy(ctx, store.UpsertHarnessProjectPolicyInput{
+		ProjectID:           pid,
+		AutonomyMode:        store.HarnessAutonomyZeroTouchDevLease,
+		WorkspaceMode:       store.HarnessWorkspaceModeWorktree,
+		VerificationProfile: store.HarnessVerificationProfileUnity3DStudio,
+	})
+	require.NoError(t, err)
+
+	qc, err := s.UpsertHarnessQualityContract(ctx, store.UpsertHarnessQualityContractInput{
+		ID:              "qc-coord-1",
+		ProjectID:       pid,
+		NormalizedBrief: "Verify PlayMode combat UI",
+		AcceptanceCriteria: []store.HarnessAcceptanceCriterion{
+			{
+				ID:                   "AC-PM-1",
+				GuildID:              store.HarnessGuildGameplayUI,
+				Title:                "Real PlayMode screenshot required",
+				RequiredEvidenceKind: store.HarnessEvidencePlaymodeScreenshot,
+				Mandatory:            true,
+			},
+		},
+		ArchitectProvider: "agy",
+		ArchitectModel:    "gemini-4-carbon-high",
+	})
+	require.NoError(t, err)
+
+	baseRev, _, err := ComputeWorktreeRevision(ctx, wt)
+	require.NoError(t, err)
+
+	createdSess, err := s.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: pid,
+		Kind:      domain.KindWorker,
+		Harness:   domain.HarnessCodex,
+		Activity:  domain.Activity{State: domain.ActivityWaitingInput},
+		CreatedAt: time.Now().UTC().Truncate(time.Second),
+		UpdatedAt: time.Now().UTC().Truncate(time.Second),
+		Metadata:  domain.SessionMetadata{WorkspacePath: wt},
+	})
+	require.NoError(t, err)
+	sid := createdSess.ID
+
+	coord := &Coordinator{Store: s}
+
+	// 1. Under ZERO_TOUCH_DEV_LEASE, WaitForWorkerTurn MUST abort within <1s when session enters NeedsInput()!
+	start := time.Now()
+	_, waitErr := coord.WaitForWorkerTurn(ctx, sid, nil, nil)
+	require.ErrorIs(t, waitErr, ErrTurnNeedsInput)
+	require.Less(t, time.Since(start), time.Second)
+
+	// Clear waiting_input and approve Grant scoped to Assets/Scripts/UI/*.cs with QualityContractID.
+	sess, _, err := s.GetSession(ctx, sid)
+	require.NoError(t, err)
+	sess.Activity.State = domain.ActivityIdle
+	require.NoError(t, s.UpdateSession(ctx, sess))
+
+	_, err = s.UpsertHarnessGrant(ctx, store.UpsertHarnessGrantInput{
+		SessionID:         sid,
+		Scope:             "Assets/Scripts/UI/*.cs, Assets/Tests/PlayMode/*.cs",
+		Role:              "EXECUTOR",
+		Model:             "gpt-5.4",
+		OwnerOLID:         "OL-STUDIO-COORD-1",
+		Phase:             store.HarnessPhase2,
+		BaseRevision:      baseRev,
+		GuildID:           store.HarnessGuildGameplayUI,
+		QualityContractID: qc.ID,
+	})
+	require.NoError(t, err)
+	_, err = s.ApproveHarnessGrantWithBaseRevision(ctx, sid, "approved", baseRev)
+	require.NoError(t, err)
+
+	// Write allowed C# file + Unity .meta sidecar + ignored Library/** & *.csproj & *.blend1 noise,
+	// PLUS a forbidden [Ignore] flag and missing mandatory PlayMode screenshot evidence!
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "Assets", "Scripts", "UI"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "Assets", "Tests", "PlayMode"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "Library", "TempArtifacts"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "QA_Artifacts"), 0o755))
+
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "Assets", "Scripts", "UI", "Hud.cs"), []byte("class Hud {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "Assets", "Scripts", "UI", "Hud.cs.meta"), []byte("guid: hud-1\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "Assembly-CSharp.csproj"), []byte("<Project/>\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "scene.blend1"), []byte("blend-backup"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "Library", "TempArtifacts", "cache.db"), []byte("cache"), 0o644))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(wt, "Assets", "Tests", "PlayMode", "HudTests.cs"),
+		[]byte("class HudTests {\n    [Test]\n    [Ignore(\"skip\")]\n    public void Renders() {}\n}\n"),
+		0o644,
+	))
+
+	qaCalls := 0
+	fixCalls := 0
+
+	snap, err := coord.TriggerReview(ctx, TriggerReviewInput{
+		SessionID:        sid,
+		WorktreePath:     wt,
+		ExecutorProvider: "openai",
+		ExecutorModel:    "gpt-5.4",
+		ReviewerProvider: "anthropic",
+		ReviewerModel:    "claude-sonnet-4-5",
+		AutoFixFn: func(ctx context.Context, req FixRequest) error {
+			fixCalls++
+			// AntimockGate rejected attempt 1 before QA ever ran! Remove [Ignore] and register SHA-256 evidence.
+			require.Equal(t, 0, qaCalls, "AntimockGate must reject before AutoQAFn is ever invoked")
+			require.NoError(t, os.WriteFile(
+				filepath.Join(wt, "Assets", "Tests", "PlayMode", "HudTests.cs"),
+				[]byte("class HudTests {\n    [Test]\n    public void Renders() {}\n}\n"),
+				0o644,
+			))
+			shotRel := "QA_Artifacts/hud_playmode.png"
+			shotBytes := []byte("PNG-HUD-PLAYMODE-VERIFIED")
+			require.NoError(t, os.WriteFile(filepath.Join(wt, filepath.FromSlash(shotRel)), shotBytes, 0o644))
+
+			newRev, _, rErr := ComputeWorktreeRevisionWithOptions(ctx, wt, DefaultUnity3DStudioIgnoreGlobs())
+			require.NoError(t, rErr)
+			curSnap, sErr := s.GetHarnessReviewSnapshot(ctx, sid)
+			require.NoError(t, sErr)
+			_, regErr := s.RegisterHarnessEvidenceArtifact(ctx, store.RegisterHarnessEvidenceArtifactInput{
+				ProjectID:        pid,
+				SessionID:        sid,
+				RunID:            curSnap.State.ActiveRunID,
+				ACID:             "AC-PM-1",
+				GuildID:          store.HarnessGuildGameplayUI,
+				Kind:             store.HarnessEvidencePlaymodeScreenshot,
+				FilePath:         shotRel,
+				SHA256:           sha256Hex(string(shotBytes)),
+				VerifiedRevision: newRev,
+			})
+			require.NoError(t, regErr)
+			return nil
+		},
+		AutoQAFn: func(ctx context.Context, req QARequest) (QAResult, error) {
+			qaCalls++
+			// Touching ignored Library/** and QA_Artifacts/** during active QA must NOT mark the run STALE!
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "Library", "TempArtifacts", "during_qa.bin"), []byte("noise"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "QA_Artifacts", "inspector_note.json"), []byte("{}"), 0o644))
+			return QAResult{Status: "QA_PASS", Summary: "Hud PlayMode screenshot and code verified"}, nil
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, fixCalls, "Executor should fix AntimockGate violation once")
+	require.Equal(t, 1, qaCalls, "QA should run once only after AntimockGate passes")
+	require.Equal(t, store.HarnessReviewStatusQAPass, snap.State.ReviewStatus)
 }

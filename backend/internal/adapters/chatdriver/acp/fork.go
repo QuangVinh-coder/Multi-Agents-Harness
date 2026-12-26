@@ -40,6 +40,7 @@ func (d *Driver) ForkIntoHost(ctx context.Context, sourceID, lastTurnID string, 
 		Env: cfg.Env, Model: cfg.Model, Permissions: cfg.Permissions,
 		SystemPrompt: cfg.SystemPrompt, ProviderScopeID: cfg.ProviderScopeID,
 		SkillSessionID: ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID),
+		ReadOnlyFork:   cfg.ReadOnly,
 	}
 	conv, init, live, err := d.connect(ctx, launchCfg, cfg.PrepareEnv)
 	if err != nil {

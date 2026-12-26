@@ -1,23 +1,31 @@
 ---
 name: agent-orchestrate
-description: Điều phối các lane Go/SQLite/Board, khóa giao diện, phân công Executor/QA/Verifier và nghiệm thu theo phạm vi trên Multi-Agents-Harness.
+description: Step-by-step Orchestrator playbook for V2 Unified DAG, Domain Packs, worker spawning, Replay recovery, and G1-G10 handoff on Multi-Agents-Harness.
 ---
 
-# Agent Orchestrate (Multi-Agents-Harness)
+# Agent Orchestrate — Step-by-Step Playbook
 
-- **Luật tham chiếu:** [harness-company-workflow.md](../../rules/harness-company-workflow.md), [harness-execution-contract.md](../../rules/harness-execution-contract.md), [harness-review-scorecard.md](../../rules/harness-review-scorecard.md).
-- **Skill phối hợp:** [agent-plan-executor](../agent-plan-executor/SKILL.md), [agent-qa-tester](../agent-qa-tester/SKILL.md), [agent-review-scorecard](../agent-review-scorecard/SKILL.md).
+- **Authoritative rules (MUST read `L1..EOF` first):** [harness-company-workflow.md](../../rules/harness-company-workflow.md), [harness-review-scorecard.md](../../rules/harness-review-scorecard.md).
+- **Cooperating skills:** [agent-plan-executor](../agent-plan-executor/SKILL.md), [agent-qa-tester](../agent-qa-tester/SKILL.md), [agent-review-scorecard](../agent-review-scorecard/SKILL.md).
 
-## 1. Khởi động & Khóa phạm vi
+## Execution Checklist
 
-1. Đọc `AGENTS.md`, `task_plan.md`, `findings.md` và `progress.md`.
-2. Chia lane theo module/tệp tách biệt (mỗi tệp tối đa một lane ghi) và chốt hợp đồng Store / Runtime / API / Board UI trước khi các lane sửa mã.
-3. Giữ `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), chỉ chạy thực thi khi Grant đã duyệt `PHASE_2` (hoặc công tắc `Full Auto` ON theo phạm vi Owner cho phép).
-
-## 2. Điều phối thực thi, QA & Nghiệm thu
-
-1. Giao `Executor` / lane sửa trong `Allowed Files`, dùng `GOTOOLCHAIN=auto` cho mọi lệnh Go và tái sinh OpenAPI/sqlc khi chạm hợp đồng API hoặc SQLite.
-2. Sau khi các lane hoàn tất, giao `Verifier` / [agent-qa-tester](../agent-qa-tester/SKILL.md) kiểm định độc lập hai lớp:
-   - Test cô lập (`go build ./...`, `store`, `harnessloop`, `httpd`, `daemon`, `skillassets`, `tsgo`, `vitest`, `vite build`).
-   - Build `ao-spike.exe` và kiểm `REAL_RUNTIME` trên Board với `AO_DATA_DIR` cô lập (xác minh vòng thật `finding → tự sửa → QA_PASS`, `CTO_RUNNING` / `Full Auto` nếu chạm phạm vi, và `STALE` qua SSE).
-3. Chấm lại theo [agent-review-scorecard](../agent-review-scorecard/SKILL.md), cập nhật `progress.md` và dừng trước `git commit` / `git push` để Owner nghiệm thu.
+1. **Preflight (Read-Only Coordination):**
+   - Read `AGENTS.md`, `todo.md`, `findings.md`, `progress.md`, and the two rule files above (`L1..EOF`).
+   - Run `git status --short --branch` to verify branch `!= main` and `!= master`.
+   - Keep `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`). Never edit application source code in an Orchestrator session.
+2. **Phase 1 — Build Topological DAG (`INTAKE_DAG`):**
+   - Inspect active Pack & guilds via `harness_guilds_list` (loading `backend/internal/packs/` + `.agents/packs/*.yaml`).
+   - Upsert disjoint thin vertical slices via `harness_dag_upsert` with explicit `allowedFilesScope` (never `scope = "."`), `dependsOnNodeIds`, and `requiredMutexKeys` (`gpu:host`, `blender:host`, `unity:<root>`, `workspace:<root>`).
+3. **Phase 2 — Lock Contract (`QUALITY_CONTRACT`):**
+   - For `standard`/`full-studio`, launch a fresh read-only `SPEC_QA` session (`agent-qa-tester`) to lock `AC-1..N`, `Rubric`, `antiMockRule`, `requiredEvidenceKind`, and `impactAudit` via `contract-submit` before any specialist writes.
+   - Enforce 4-pole separation across `(Executor, QAVerifier, BlackBoxHacker, CTO)`.
+4. **Phase 3 — Dispatch Specialists & Thick Gates:**
+   - Spawn workers via `ao spawn` / `session_spawn` with explicit `guildId` and `scope` (and `readOnly` for `SPEC_QA`/`QA_VERIFIER`/`RED_TEAM`/`CTO`/Audit); omit `--agent`/`--model` by default so Role Routing + `fallbacks[]` apply.
+   - Immediately `kill` each worker after `[done]` is verified on disk/board; always `add` a fresh subagent for each new task or audit pass.
+   - Run verification via `harness_review_run` and track `harness_batch_traces`; recover failed nodes using **Replay** from the exact failing node/phase.
+5. **Phases 4–6 — Integration Tree, Visual UAT, Red-Team & Handoff:**
+   - All completed Phase 3 changes lie together in the project folder, because every task works there one after another (no copies, no merge, no commit; daemon alignment at `2A.4`). Test that same folder in Phase 4 `INTEGRATED_UAT` (mandatory Gate G10 on the exact required runtime surface) and Phase 5 `BLACKBOX_REDTEAM` (isolated `SurfaceManifest.json`-only temp dir; route only reproducible PoCs to the owning `guild_id`).
+   - Phase 6 preserves the verified integrated build for Owner preview/approval and distills defects into `ExperienceMemory`.
+   - Visually inspect every Verifier screenshot (`read_file`) and live log before accepting `PASS` (existence/`sha256` alone = `BLOCKED`), ensure BOTH GREEN valid flows and RED Negative Proofs were captured, and deliver an Owner visual report embedding screenshots, scenario table, and live HTTP/log excerpts.
+   - Run [agent-review-scorecard](../agent-review-scorecard/SKILL.md) (`G1–G10`), update `progress.md`, terminate **only run-owned child processes** (matching PID + start time, leaving Owner-opened apps untouched), never apply artificial mid-turn token/% cutoffs to a progressing green node, and stop before `git commit`/`git push` awaiting Owner approval (zero AI `git commit`/`git push`/global `git reset`).

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -15,12 +16,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	codexagent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/codex"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/backgroundtasks"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/codexappserver/codexproto"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/commanddetail"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/writefolders"
 )
 
 // eventBuffer bounds the normalized event stream. Deltas are dropped when a
@@ -66,11 +69,16 @@ type conversation struct {
 	// account its refusals belong to. Empty is the computer's own.
 	codexHome      string
 	readOnly       bool
+	reviewerRole   string
 	disableNetwork bool
 	// launchMode is the permission mode the thread started or resumed with;
 	// a turn without its own approval setting runs under it.
 	launchMode ports.PermissionMode
-	events     chan ports.ChatEvent
+	// isConfined says that this is a worker which may change files only in
+	// writeFolders, whatever its permission mode is.
+	isConfined   bool
+	writeFolders writefolders.Folders
+	events       chan ports.ChatEvent
 	// Effective defaults returned when Codex opened or resumed this thread.
 	threadModel, threadEffort string
 	// Guarded by sendMu: whether the last turn put the thread on the fast tier
@@ -166,14 +174,35 @@ var _ ports.ChatCompactor = (*conversation)(nil)
 // leaves a session with a dead tool server no way back.
 var _ ports.ChatMCPReloader = (*conversation)(nil)
 
-func newConversation(proc *process, log *slog.Logger, providerScopeID string) *conversation {
+type conversationInit struct {
+	// ownerSession is the session that the process works for. The launch check
+	// confines the process like it.
+	ownerSession    domain.SessionID
+	providerScopeID string
+	codexHome       string
+	readOnly        bool
+	reviewerRole    string
+	disableNetwork  bool
+	launchMode      ports.PermissionMode
+	isConfined      bool
+	writeFolders    writefolders.Folders
+}
+
+func newConversation(proc *process, log *slog.Logger, init conversationInit) *conversation {
 	c := &conversation{
 		proc:            proc,
 		log:             log,
 		events:          make(chan ports.ChatEvent, eventBuffer),
 		pending:         make(map[string]*parkedRequest),
 		pumpDone:        make(chan struct{}),
-		providerScopeID: providerScopeID,
+		providerScopeID: init.providerScopeID,
+		codexHome:       init.codexHome,
+		readOnly:        init.readOnly,
+		reviewerRole:    init.reviewerRole,
+		disableNetwork:  init.disableNetwork,
+		launchMode:      init.launchMode,
+		isConfined:      init.isConfined,
+		writeFolders:    init.writeFolders,
 	}
 	c.backgroundOutput.MaxDeltas = codexMaxOutputDeltas
 	c.conn = newConnAt(proc.stdin, proc.stdout, log, c.handleServerRequest, proc.nextRequestID)
@@ -512,6 +541,7 @@ func (c *conversation) SendTurn(ctx context.Context, msg ports.ChatUserMessage) 
 		params["clientUserMessageId"] = msg.ClientMessageID
 	}
 	applyTurnSettings(params, msg.Settings, c.readOnly, c.disableNetwork)
+	c.confineTurn(params)
 	// A service tier sticks to the thread once set, so leaving the fast tier
 	// has to be said: an explicit null returns the thread to its default.
 	if msg.Settings.Fast {
@@ -1013,6 +1043,9 @@ func (c *conversation) handleServerRequest(ctx context.Context, req serverReques
 	case codexproto.MethodItemToolCall:
 		return nil, c.refuseDynamicToolCall(req.Params)
 	case codexproto.MethodItemToolRequestUserInput:
+		if c.readOnly {
+			return nil, errors.New("read-only review session does not permit user input requests")
+		}
 		return c.requestUserInput(ctx, req)
 	}
 
@@ -1033,6 +1066,26 @@ func (c *conversation) handleServerRequest(ctx context.Context, req serverReques
 	requestID := rawID(req.ID)
 	if requestID == "" {
 		return nil, errors.New("server request carried no id")
+	}
+
+	if c.readOnly {
+		if tool != nil {
+			toolName := tool.requestedToolName()
+			if claudecode.IsAllowedReviewerMCPTool(c.reviewerRole, tool.ServerName, toolName) {
+				return tool.reply(ports.ChatDecision{ID: "accept"}), nil
+			}
+			c.log.Info("declining non-allowlisted MCP tool in read-only review session",
+				"role", c.reviewerRole, "server", tool.ServerName, "tool", toolName)
+			return tool.reply(ports.ChatDecision{ID: "cancel"}), nil
+		}
+		decisions, _, _, _ := parseApproval(req.Method, req.Params)
+		return declineReadOnlyApproval(decisions), nil
+	}
+	if c.isConfined && tool == nil {
+		// Codex asks this only to run something without the sandbox. Nobody may
+		// allow that for a worker, so nobody is asked.
+		decisions, _, _, _ := parseApproval(req.Method, req.Params)
+		return declineReadOnlyApproval(decisions), nil
 	}
 
 	decisions, summary, detail, turnID := parseApproval(req.Method, req.Params)
@@ -1463,13 +1516,56 @@ func decisionLabel(id string) string {
 type toolApproval struct {
 	Mode string `json:"mode"`
 	Meta struct {
-		Kind    string          `json:"codex_approval_kind"`
-		Persist json.RawMessage `json:"persist"`
+		Kind      string          `json:"codex_approval_kind"`
+		Persist   json.RawMessage `json:"persist"`
+		ToolSnake string          `json:"tool_name"`
+		ToolCamel string          `json:"toolName"`
+		Tool      string          `json:"tool"`
 	} `json:"_meta"`
 	Message         string          `json:"message"`
 	RequestedSchema json.RawMessage `json:"requestedSchema"`
 	ServerName      string          `json:"serverName"`
+	ToolName        string          `json:"toolName"`
+	ToolSnake       string          `json:"tool_name"`
+	Tool            string          `json:"tool"`
 	TurnID          string          `json:"turnId"`
+}
+
+var codexToolMessagePattern = regexp.MustCompile(`(?i)\btool\s+["'` + "`" + `]([A-Za-z0-9_.:/-]+)["'` + "`" + `]`)
+
+func (t *toolApproval) requestedToolName() string {
+	for _, candidate := range []string{
+		t.ToolName,
+		t.ToolSnake,
+		t.Tool,
+		t.Meta.ToolSnake,
+		t.Meta.ToolCamel,
+		t.Meta.Tool,
+	} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return trimmed
+		}
+	}
+	if m := codexToolMessagePattern.FindStringSubmatch(t.Message); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+func declineReadOnlyApproval(decisions []ports.ChatDecisionOption) any {
+	for _, preferred := range []string{"decline", "cancel"} {
+		for _, opt := range decisions {
+			if opt.ID == preferred {
+				return approvalReply(ports.ChatDecision{ID: opt.ID, Raw: opt.Raw})
+			}
+		}
+	}
+	for _, opt := range decisions {
+		if opt.Kind == ports.ChatDecisionRejectOnce {
+			return approvalReply(ports.ChatDecision{ID: opt.ID, Raw: opt.Raw})
+		}
+	}
+	return approvalReply(ports.ChatDecision{ID: "decline"})
 }
 
 func parseToolApproval(params json.RawMessage) *toolApproval {

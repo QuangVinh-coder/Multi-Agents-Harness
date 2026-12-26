@@ -1023,6 +1023,67 @@ describe("SessionsBoardView", () => {
 		expect(screen.getByRole("link", { name: "PR #107 open" })).toBeInTheDocument();
 		expect(screen.getByRole("link", { name: "PR #91 merged" })).toBeInTheDocument();
 	});
+
+	it("highlights and pins custom statusPresentation cards when needsAttention is true", () => {
+		const attentionSession: BoardSessionPresentation = {
+			...baseSession,
+			id: "harness-attn",
+			kanbanColumn: "needs_review",
+			status: "needs_input",
+			title: "harness attention",
+			updatedAt: "2026-08-08T09:00:00Z",
+			statusPresentation: {
+				className: "text-status-needs-you",
+				indicatorClassName: "bg-status-needs-you",
+				label: "Chờ duyệt Harness",
+				needsAttention: true,
+			},
+		};
+		const neutralSession: BoardSessionPresentation = {
+			...baseSession,
+			id: "harness-neutral",
+			kanbanColumn: "needs_review",
+			status: "working",
+			title: "harness neutral",
+			updatedAt: "2026-08-09T12:00:00Z",
+			statusPresentation: {
+				className: "text-status-working",
+				indicatorClassName: "bg-status-working",
+				label: "Đang chạy",
+				needsAttention: false,
+			},
+		};
+
+		render(
+			<SessionsBoardGridView
+				columns={boardKanbanColumnOrder.map((column) => getKanbanColumnView(column))}
+				labels={columnLabels}
+				renderSessionCard={(session) => (
+					<SessionCardView
+						externalLink={ExternalLink}
+						labels={{
+							formatTime: () => "5m ago",
+							intakeIssue: (id) => `Issue ${id}`,
+							pr: progressLabels,
+							updatedAt: (timestamp) => `Updated ${timestamp}`,
+						}}
+						renderAvatar={() => null}
+						session={session}
+					/>
+				)}
+				sessions={[neutralSession, attentionSession]}
+			/>,
+		);
+
+		const lane = screen.getByRole("region", { name: "In review sessions" });
+		const cards = within(lane).getAllByTestId("board-session-card");
+		expect(cards.map((card) => card.getAttribute("data-session-id"))).toEqual([
+			"harness-attn",
+			"harness-neutral",
+		]);
+		expect(cards[0]).toHaveClass("animate-attention-card-pulse", "border-status-needs-you");
+		expect(cards[1]).not.toHaveClass("animate-attention-card-pulse", "border-status-needs-you");
+	});
 });
 
 describe("limitBoardPullRequests", () => {

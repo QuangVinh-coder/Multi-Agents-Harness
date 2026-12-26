@@ -198,26 +198,31 @@ func (s *server) requireFullAccess(ctx context.Context) error {
 
 func (r routeTool) call(ctx context.Context, s *server, args map[string]any) (any, error) {
 	caller := callerSession()
+	for name, value := range r.defaults {
+		if _, given := args[name]; !given {
+			args[name] = value
+		}
+	}
 	path := r.path
-	for _, name := range []string{"sessionId", "requestId", "automationId", "agent"} {
+	for _, name := range []string{"sessionId", "requestId", "automationId", "agent", "projectId", "guildId", "batchId"} {
 		placeholder := "{" + name + "}"
 		if !strings.Contains(path, placeholder) {
 			continue
 		}
 		value, _ := args[name].(string)
-		if _, given := args[name]; !given && name == "sessionId" {
+		if value == "" && name == "sessionId" {
 			value = caller
+		}
+		if value == "" && name == "projectId" {
+			if resolved, err := resolveProjectID(ctx, s, args); err == nil {
+				value = resolved
+			}
 		}
 		if value == "" {
 			return nil, fmt.Errorf("%s is required", name)
 		}
 		path = strings.ReplaceAll(path, placeholder, url.PathEscape(value))
 		delete(args, name)
-	}
-	for name, value := range r.defaults {
-		if _, given := args[name]; !given {
-			args[name] = value
-		}
 	}
 	query := url.Values{}
 	for _, name := range r.query {
@@ -562,27 +567,21 @@ var catalog = []catalogTool{
 				})}
 			}}),
 	routed("harness_grant_get", "Get a session's Harness grant",
-		"Returns a session's Harness Assignment Grant: scope, role, model, ownerOlId, phase, approvalStatus, baseRevision, and lockedRoleConfigs.", false,
+		"Returns a session's Harness Assignment Grant: scope, role, model, ownerOlId, phase, approvalStatus, baseRevision, guildId, dagNodeId, qualityContractId, workspaceMode, and lockedRoleConfigs.", false,
 		map[string]any{"sessionId": sessionProp}, nil,
 		routeTool{method: http.MethodGet, path: "sessions/{sessionId}/harness-grant",
 			pick: func(m map[string]any) any {
-				return keep(m, "sessionId", "scope", "role", "model", "ownerOlId", "phase", "approvalStatus", "decisionNote", "baseRevision", "lockedRoleConfigs", "qaDispatchStatus", "decidedAt", "updatedAt")
+				return keep(m, "sessionId", "scope", "role", "model", "ownerOlId", "phase", "approvalStatus", "decisionNote", "baseRevision", "guildId", "dagNodeId", "qualityContractId", "workspaceMode", "autonomyLeaseId", "lockedRoleConfigs", "qaDispatchStatus", "decidedAt", "updatedAt")
 			}}),
 	routed("harness_review_get", "Get a session's Harness review state",
 		"Returns a session's Harness lint/test and independent QA review state and rounds.", false,
 		map[string]any{"sessionId": sessionProp}, nil,
 		routeTool{method: http.MethodGet, path: "sessions/{sessionId}/harness-review",
-			pick: func(m map[string]any) any {
-				out := map[string]any{
-					"rounds": each(m["rounds"], func(rnd map[string]any) map[string]any {
-						return keep(rnd, "id", "runId", "stage", "roundNo", "revision", "status", "executorProvider", "executorModel", "reviewerProvider", "reviewerModel", "summary", "findings", "startedAt", "finishedAt")
-					}),
-				}
-				if state, ok := m["state"].(map[string]any); ok {
-					out["state"] = keep(state, "sessionId", "activeRunId", "activeQaRoundId", "activeStage", "reviewStatus", "lintAttempts", "qaFailCount", "currentRevision", "lintCmd", "testCmd", "escalationLocked", "staleReason", "staleAt", "needsYouReason", "violatingFiles", "updatedAt", "executorProvider", "executorModel", "reviewerProvider", "reviewerModel")
-				}
-				return out
-			}}),
+			pick: pickHarnessReviewSnapshot}),
+	studioReadTools[0],
+	studioReadTools[1],
+	studioReadTools[2],
+	studioReadTools[3],
 	routed("automation_list", "List automations", "Lists the recurring session automations.", false,
 		map[string]any{"projectId": stringProp("Only automations of this project.")}, nil,
 		routeTool{method: http.MethodGet, path: "automations", query: []string{"projectId"}}),
@@ -593,7 +592,10 @@ var catalog = []catalogTool{
 
 	{
 		name: "session_spawn", title: "Start a session", act: true,
-		desc: "Starts a new session with its own worktree and sends it the prompt. It returns as soon as the session exists; " +
+		desc: "Starts a new session and sends it the prompt. A worker works directly in the project folder, on the checked-out branch, " +
+			"and sees its uncommitted files; while another task or run writes there it waits and then starts by itself. On main, master, or " +
+			"another protected branch it is refused. With branch or baseBranch, and in a project with several repositories, it gets its own worktree instead. " +
+			"It returns as soon as the session exists; " +
 			"call session_wait, then session_read, to get the result. The new session knows only the prompt: write a complete brief. " +
 			"Pass requestId, so that a retry of this call does not start a second session. " +
 			"The project, agent and model default to this session's project and that project's settings. " +
@@ -606,9 +608,12 @@ var catalog = []catalogTool{
 			"model":       stringProp("Model id from agent_models."),
 			"effort":      stringProp("Reasoning effort, when the agent has one."),
 			"mode":        enumProp("Interface. Defaults to the project's setting.", "chat", "tui"),
-			"branch":      stringProp("Branch name for the session."),
-			"baseBranch":  stringProp("Branch to start from. Defaults to the project's default branch."),
+			"branch":      stringProp("Gives the session its own worktree on this branch. Leave it out to work in the project folder."),
+			"baseBranch":  stringProp("Gives the session its own worktree, started from this branch. Leave it out to work in the project folder."),
 			"displayName": stringProp("Name shown in the sidebar."),
+			"readOnly":    map[string]any{"type": "boolean", "description": "When true, pins adapter-enforced read-only workspace confinement (READ_ONLY audit worker)."},
+			"scope":       stringProp("Harness Assignment Grant AllowedFiles glob scope (e.g. Assets/Scripts/** or READ_ONLY)."),
+			"guildId":     stringProp("Studio Guild id (01..12, e.g. guild.gameplay_ui or guild.3d_techart)."),
 			"requestId":   requestIDProp,
 		},
 		required: []string{"prompt"},
@@ -719,28 +724,12 @@ var catalog = []catalogTool{
 		required: []string{"state"},
 		call:     callReport,
 	},
+	studioWriteTools[0],
+	studioWriteTools[1],
+	studioWriteTools[2],
+	studioWriteTools[3],
 	connectorTools[0],
 	connectorTools[1],
 	actionTools[0],
 	actionTools[1],
-}
-
-func init() {
-	toolOutputs["harness_role_configs_list"] = object(map[string]any{
-		"configs": listOf(object(map[string]any{
-			"scopeType": textOut, "scopeId": textOut, "role": textOut,
-			"provider": textOut, "model": textOut, "effort": textOut,
-			"fallbacks": listOut, "updatedAt": textOut,
-		})),
-	})
-	toolOutputs["harness_grant_get"] = object(map[string]any{
-		"sessionId": textOut, "scope": textOut, "role": textOut, "model": textOut,
-		"ownerOlId": textOut, "phase": textOut, "approvalStatus": textOut,
-		"decisionNote": textOut, "baseRevision": textOut, "lockedRoleConfigs": anyOut,
-		"qaDispatchStatus": textOut, "decidedAt": textOut, "updatedAt": textOut,
-	})
-	toolOutputs["harness_review_get"] = object(map[string]any{
-		"state":  anyOut,
-		"rounds": listOut,
-	})
 }
