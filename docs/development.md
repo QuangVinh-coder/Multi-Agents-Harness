@@ -9,6 +9,7 @@ How to set up, build, run, and test Agent Orchestrator locally.
 | Go         | 1.27.4          | `go version` to check; install via [go.dev](https://go.dev/dl/)        |
 | Node.js    | 24         | `node --version`; install via [nodejs.org](https://nodejs.org/)        |
 | npm        | 10              | Ships with Node.js                                                     |
+| Python     | 3.10            | Needed by `npm run lint`; has to start as `python` (`python --version`) |
 | Nix (opt.) | -               | `nix develop` drops you into a shell with all deps; see `../flake.nix` |
 
 Additional runtime dependencies for the daemon:
@@ -125,11 +126,25 @@ go test -race ./...        # with race detection
 go test -v ./internal/cli/ # a specific package
 ```
 
+On Windows, start test runs through the guarded runner, one at a time. It ends a
+run at 128 processes, 12 GB of memory, or 20 minutes, so a broken test cannot take
+the computer down:
+
+```bash
+cd backend
+python ../scripts/guarded_run.py -- go test ./internal/cli/
+python ../scripts/guarded_run.py --help   # options and exit codes
+```
+
 ### Lint
 
 ```bash
 npm run lint
 ```
+
+This runs `go test ./...` through `scripts/guarded_run.py` and then golangci-lint, so
+it needs Python 3, reachable as `python`. Outside Windows the test command runs
+unchanged, after a notice that no limit applies.
 
 ### Code generation
 

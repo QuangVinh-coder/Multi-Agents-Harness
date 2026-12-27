@@ -13,11 +13,15 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
 // defaultSpawnHost launches the current AO executable as a detached pty-host.
 // Setsid keeps the host alive when the daemon exits or Electron updates, while
 // the registry lets the replacement daemon adopt it without touching the PTY.
+// A test program whose TestMain does not serve pty-host gets an error instead:
+// started again, it would run all its tests again.
 func defaultSpawnHost(ctx context.Context, sessionID, cwd string, argv []string, env map[string]string, opts HostOptions) (string, int, error) {
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
@@ -25,6 +29,9 @@ func defaultSpawnHost(ctx context.Context, sessionID, cwd string, argv []string,
 	exe, err := os.Executable()
 	if err != nil {
 		return "", 0, fmt.Errorf("%s pty spawn: resolve executable: %w", runtime.GOOS, err)
+	}
+	if refusal := aoprocess.RefuseTestSelfExec(exe, "pty-host"); refusal != nil {
+		return "", 0, fmt.Errorf("%s pty spawn: %w", runtime.GOOS, refusal)
 	}
 
 	envAssignments, argv := stripEnvAssignments(argv)

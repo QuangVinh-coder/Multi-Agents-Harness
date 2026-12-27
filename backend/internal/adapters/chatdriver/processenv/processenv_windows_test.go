@@ -2,6 +2,7 @@ package processenv
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,8 +12,10 @@ import (
 )
 
 func TestMergeWindowsPATHExecutesBundledAO(t *testing.T) {
-	const modeKey = "AO_TEST_WINDOWS_PATH_MODE"
-	switch os.Getenv(modeKey) {
+	// WARNING: each copy of this program learns from its command line what it has to do, and never from the environment. The
+	// environment comes from Merge, which is what this test checks: if a broken Merge lost the word, every copy would start the
+	// next one, without an end.
+	switch flag.Arg(0) {
 	case "identity":
 		exe, err := os.Executable()
 		if err != nil {
@@ -22,12 +25,11 @@ func TestMergeWindowsPATHExecutesBundledAO(t *testing.T) {
 		return
 	case "merge":
 		bundle := os.Getenv("AO_TEST_BUNDLE_DIR")
-		cmd := exec.CommandContext(context.Background(), os.Getenv("ComSpec"), "/d", "/c", "ao.exe", "-test.run=^TestMergeWindowsPATHExecutesBundledAO$")
+		cmd := exec.CommandContext(context.Background(), os.Getenv("ComSpec"), "/d", "/c", "ao.exe", "-test.run=^TestMergeWindowsPATHExecutesBundledAO$", "identity")
 		cmd.Dir = t.TempDir()
 		cmd.Env = Merge(map[string]string{
-			"PATH":  bundle + ";" + os.Getenv("Path"),
-			"Path":  os.Getenv("AO_TEST_FOREIGN_DIR") + ";" + os.Getenv("Path"),
-			modeKey: "identity",
+			"PATH": bundle + ";" + os.Getenv("Path"),
+			"Path": os.Getenv("AO_TEST_FOREIGN_DIR") + ";" + os.Getenv("Path"),
 		})
 		output, err := cmd.CombinedOutput()
 		if err != nil || !strings.Contains(strings.ToLower(string(output)), strings.ToLower("AO_IDENTITY="+filepath.Join(bundle, "ao.exe"))) {
@@ -50,14 +52,14 @@ func TestMergeWindowsPATHExecutesBundledAO(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.CommandContext(context.Background(), exe, "-test.run=^TestMergeWindowsPATHExecutesBundledAO$")
+	cmd := exec.CommandContext(context.Background(), exe, "-test.run=^TestMergeWindowsPATHExecutesBundledAO$", "merge")
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		if !strings.EqualFold(key, "PATH") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	cmd.Env = append(cmd.Env, "Path="+foreign+";"+os.Getenv("PATH"), modeKey+"=merge", "AO_TEST_BUNDLE_DIR="+bundle, "AO_TEST_FOREIGN_DIR="+foreign)
+	cmd.Env = append(cmd.Env, "Path="+foreign+";"+os.Getenv("PATH"), "AO_TEST_BUNDLE_DIR="+bundle, "AO_TEST_FOREIGN_DIR="+foreign)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("mixed-case environment process: %v\n%s", err, output)
 	}

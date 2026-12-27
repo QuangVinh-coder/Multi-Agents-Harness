@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -313,6 +314,15 @@ func startRealDaemon(test *testing.T, dataDir string) realDaemon {
 	daemon.command.Env = processenv.Merge(environment)
 	daemon.command.Dir = home
 	daemon.command.Stdout, daemon.command.Stderr = daemon.output, daemon.output
+	// WARNING: start nothing when one of the values above is missing, and never add only realProgramVariable by hand to get past this.
+	// With it, but without the folder for its data, this process would be a real daemon on the real data of the person who runs this
+	// test.
+	passedEnvironment := daemon.command.Environ()
+	for name, value := range environment {
+		if !slices.Contains(passedEnvironment, name+"="+value) {
+			test.Fatalf("the daemon was not started, because it would not get the %s that this test chose for it", name)
+		}
+	}
 	if startError := daemon.command.Start(); startError != nil {
 		test.Fatal(startError)
 	}

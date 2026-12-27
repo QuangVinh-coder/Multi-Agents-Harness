@@ -3,6 +3,8 @@ package cli
 import (
 	"os"
 	"os/exec"
+
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
 type processStartConfig struct {
@@ -42,7 +44,14 @@ func startProcess(cfg processStartConfig) error {
 // startDetachedProcess starts cfg detached like startProcess, and also
 // returns the child's PID and a channel that reports when it exits, so a
 // caller waiting for it to become ready can stop early if it dies.
+//
+// It starts the daemon, which is this program itself. A test program gets an
+// error instead, because started again it would run all its tests again: a test
+// that needs a daemon has to put its own function into Deps.StartDetached.
 func startDetachedProcess(cfg processStartConfig) (startedProcess, error) {
+	if refusal := aoprocess.RefuseTestSelfExec(cfg.Path, "daemon"); refusal != nil {
+		return startedProcess{}, refusal
+	}
 	cmd := exec.Command(cfg.Path, cfg.Args...) //nolint:forbidigo // the daemon must outlive this CLI process.
 	cmd.Env = cfg.Env
 	cmd.Stdout = cfg.Stdout

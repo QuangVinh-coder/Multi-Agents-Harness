@@ -14,6 +14,7 @@ description: Step-by-step independent read-only verification playbook for SPEC_Q
 - **Tool constraints by adapter:**
   - `agy` / `claude-code`: built-in read/search tools + role-allowlisted read-only MCP tools only (**zero shell commands**).
   - `codex` (`--sandbox read-only`): read-only inspection commands (`Get-Content`, `cat`, `rg`, `git status`, `git diff`) + allowlisted MCP tools only (**zero edits, compilers, test runners, or mutating HTTP**).
+- Guarded test runs (Windows): start every `go test`, `vitest`, mutation, or `-overlay` run with `python scripts/guarded_run.py -- <command>`, one at a time. Hitting a limit is a FAIL to investigate; never raise a limit to get a green result.
 
 ## 2. Mode Playbooks
 

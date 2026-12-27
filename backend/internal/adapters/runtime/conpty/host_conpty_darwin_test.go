@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
 // TestMain lets the detached-spawn integration test re-exec this test binary
@@ -19,6 +21,10 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "pty-host" {
 		os.Exit(RunHost(os.Args[2:], os.Stdout))
+	}
+	aoprocess.AllowTestSelfExec("pty-host") // The branch above for this role does its work and ends the process.
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		os.Exit(2) // WARNING: without this, a copy of this program that was started as a background process runs all tests again.
 	}
 	os.Exit(m.Run())
 }

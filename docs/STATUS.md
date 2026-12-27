@@ -3,8 +3,8 @@
 > Live state only, 60 lines at most. Plan: `todo.md`. History: `progress.md`. Known gaps: `findings.md`. Link to them, never copy them.
 > Replace old lines, do not append. Update this file first and the handoff file last.
 
-- Updated: 2026-12-26 by Claude
-- Branch: `Vinh_dev`; S1.3 was built on `272d426`
+- Updated: 2026-12-27 by Claude
+- Branch: `Vinh_dev`; Hardening Pack 1, Commit 1 was built on `1916ead`
 
 ## In Progress
 
@@ -16,18 +16,19 @@
 
 ## Next
 
-1. A small package: the guard against test programs that start themselves (`findings.md` section 10)
+1. Hardening Pack 1, Commit 2: the app reads the shared folder less often, and frees it only after a worker has really stopped; starts with its contract
 2. S1.4 (a real run that reaches the end) in `todo.md`, starting with its contract
 
 ## Waiting for the Owner
 
-- Nothing
+- The commit of Hardening Pack 1, Commit 1
+- Small places outside that contract, not changed: `README.md` shows bare `go test` commands; `flake.nix` has no Python; CI does not run `scripts/guarded_run_test.py` (needs Windows); the `tmux` tests write into the real `~/.ao`; an outdated comment in `chatdriver/registry/launch_check_test.go`
 
 ## Last accepted
 
-- 2026-12-26: S1.3 (one folder, and every role knows it), Verifier `PASS` in round 3, in the commit after `272d426`
+- 2026-12-27: Hardening Pack 1, Commit 1 (guarded test runs, and no test program starts itself), Verifier `PASS` in round 1, in the commit after `1916ead`
+- 2026-12-26: S1.3 (one folder, and every role knows it), Verifier `PASS` in round 3, commit `1916ead`
 - 2026-12-24: S1.2 part 2 (undo and Restore on the orchestrator's screen), commit `a2fc6e2`
-- 2026-12-24: S1.2 part 1 (one engine, one byte-exact undo with restore, no auto commit), commit `b4e4e0e`
 
 ## Traps
 

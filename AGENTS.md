@@ -11,7 +11,7 @@ Operational guidance for coding agents working in **Multi-Agents-Harness** (a cu
 
 - `backend/`: Go daemon, Cobra `ao` CLI, loopback HTTP/SSE/WS API, SQLite storage (`goose` migrations + `sqlc`), `harnessloop` Unified DAG orchestration (`Coordinator`, `unified_runner`, `studio_dag`, `runner`, `worktree_diff`, `watchdog`), `packs/` (Declarative Domain Packs), `review` launcher, `session_manager`, GitHub SCM/Tracker, Cua, and 3 supported agent/reviewer/chatdriver adapters (`claude-code`, `codex`, `agy`).
 - `frontend/`: Electron + React supervisor wired to the daemon through the generated typed client (`frontend/src/api/schema.ts`) and Harness Board/Inspector/Settings UI (`HarnessGrantPanel`, `HarnessUnifiedRunBar`, `HarnessUnifiedRunPopover`, `HarnessBatchTracePanel`, `HarnessRoleRoutingSection`, `harness-grant-api.ts`). Treat it as a thin supervisor/UI surface; do not move daemon logic into it.
-- `scripts/`: Dev launcher (`scripts/dev-harness.ps1`), migration helper, and boundary/CI scripts.
+- `scripts/`: Dev launcher (`scripts/dev-harness.ps1`), guarded test runner (`scripts/guarded_run.py`), migration helper, and boundary/CI scripts.
 - `docs/`: Core architecture & backend/CLI references, ADRs (`docs/adr/`), Harness plans/research/UAT records (`docs/plans/`, `docs/research/`, `docs/owner_review/`), and archived V1–V2 planning/progress logs (`docs/archive/`).
 - `.agents/`: Repository-local Harness rules (`.agents/rules/`) and agent skills (`.agents/skills/`).
 - `packages/`, `contracts/`, `test/`: Workspace packages (`product-ui`, `shared`), `contracts/session-start-interface.json`, and external smoke/e2e assets. *(AO Cloud, `packages/mobile`, `packages/cloud-client`, `packages/ao*`, GitLab, phone simulators, PostHog, Sentry, and 41 unused AI adapters have been pruned.)*
@@ -27,11 +27,13 @@ From the repo root unless noted (on Windows PowerShell, set `$env:GOTOOLCHAIN = 
 ```
 
 ```bash
-npm run lint                         # backend go test ./... + golangci-lint v2.14.0
+npm run lint                         # backend go test ./... (guarded, needs Python 3) + golangci-lint v2.14.0
 npm run frontend:typecheck           # frontend TypeScript check
 npm run sqlc                         # regenerate backend/internal/storage/sqlite/gen from queries/schema
 npm run api                          # regenerate OpenAPI spec + frontend TS types (see API contract changes)
 ```
+
+Guarded test runs (Windows): start every `go test`, `vitest`, mutation, or `-overlay` run with `python scripts/guarded_run.py -- <command>`, one at a time. Hitting a limit is a FAIL to investigate; never raise a limit to get a green result.
 
 Backend checks (run inside `backend/` with `GOTOOLCHAIN=auto`):
 
