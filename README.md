@@ -21,6 +21,7 @@
 ### Prerequisites
 - Go toolchain (`GOTOOLCHAIN=auto` fetches the version pinned in `backend/go.mod`)
 - Node.js 24+ and npm
+- Python 3.10+, reachable as `python` (for the guarded test runner and `npm run lint`)
 - Git and at least one authenticated supported coding agent CLI (`claude-code`, `codex`, `agy`)
 
 ### One-Command Launch (`scripts/dev-harness.ps1`)
@@ -37,26 +38,30 @@ The launcher sets `HARNESS_ENABLE_AGY_ACCOUNTS=0` (`POL-02`), `GOTOOLCHAIN=auto`
 
 ## Build & Verification
 
+Start every test run on Windows through `scripts/guarded_run.py`, one at a time. It ends a run at 128 processes, 12 GB of memory, or 20 minutes, so a broken test cannot take the computer down. Outside Windows it runs the command unchanged.
+
 ### Go Backend (from `backend/`, with `$env:GOTOOLCHAIN = "auto"`)
 
 ```powershell
 go build ./...
 go build -o ..\ao-spike.exe ./cmd/ao
-go test -count=1 ./internal/storage/sqlite/store -run TestHarness
-go test -count=1 ./internal/harnessloop/...
-go test -count=1 ./internal/httpd/controllers -run TestHarness
-go test -count=1 ./internal/daemon/... -run TestHarness
-go test -count=1 ./internal/httpd -run TestEvents
-go test -count=1 ./internal/skillassets/...
+python ..\scripts\guarded_run.py -- go test -count=1 ./internal/storage/sqlite/store -run TestHarness
+python ..\scripts\guarded_run.py --timeout 30m -- go test -count=1 -timeout 28m ./internal/harnessloop/...
+python ..\scripts\guarded_run.py -- go test -count=1 ./internal/httpd/controllers -run TestHarness
+python ..\scripts\guarded_run.py -- go test -count=1 ./internal/daemon/... -run TestHarness
+python ..\scripts\guarded_run.py -- go test -count=1 ./internal/httpd -run TestEvents
+python ..\scripts\guarded_run.py -- go test -count=1 ./internal/skillassets/...
 ```
 
 ### React / Electron Frontend (from `frontend/`)
 
 ```powershell
 npm run typecheck
-npm test
+python ..\scripts\guarded_run.py -- npm test -- src/renderer/components/HarnessUnifiedRunBar.test.tsx   # name the test files around your change
 npx vite build --config vite.renderer.config.ts
 ```
+
+`npm test` without file names starts the complete suite (more than 800 files). On Windows it can need more than the 20 minutes of the runner; CI runs it in parts.
 
 ### API & SQLite Codegen Sync (from repo root)
 

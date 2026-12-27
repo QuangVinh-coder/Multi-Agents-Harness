@@ -4,7 +4,7 @@
 > Replace old lines, do not append. Update this file first and the handoff file last.
 
 - Updated: 2026-12-27 by Claude
-- Branch: `Vinh_dev`; Hardening Pack 1, Commit 1 was built on `1916ead`
+- Branch: `Vinh_dev`; the last package is Hardening Pack 1, Commit 1 (`afea5e0`)
 
 ## In Progress
 
@@ -21,12 +21,11 @@
 
 ## Waiting for the Owner
 
-- The commit of Hardening Pack 1, Commit 1
-- Small places outside that contract, not changed: `README.md` shows bare `go test` commands; `flake.nix` has no Python; CI does not run `scripts/guarded_run_test.py` (needs Windows); the `tmux` tests write into the real `~/.ao`; an outdated comment in `chatdriver/registry/launch_check_test.go`
+- Left for later (Owner, 2026-12-27): `flake.nix` has no Python; CI does not run `scripts/guarded_run_test.py` (needs Windows)
 
 ## Last accepted
 
-- 2026-12-27: Hardening Pack 1, Commit 1 (guarded test runs, and no test program starts itself), Verifier `PASS` in round 1, in the commit after `1916ead`
+- 2026-12-27: Hardening Pack 1, Commit 1 (guarded test runs, and no test program starts itself), Verifier `PASS` in round 1, commit `afea5e0`
 - 2026-12-26: S1.3 (one folder, and every role knows it), Verifier `PASS` in round 3, commit `1916ead`
 - 2026-12-24: S1.2 part 2 (undo and Restore on the orchestrator's screen), commit `a2fc6e2`
 

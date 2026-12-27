@@ -25,9 +25,11 @@ const (
 
 // TestMain ends this program at once when a chat driver has started it as the background process of a chat.
 //
-// WARNING: do not remove this. A driver starts that process from its own program file, and in a test this is the test itself. When
-// a driver has lost its check, which is what the test below looks for, the process would otherwise run all tests again, and each
-// of them would start more such processes. They do not end with the test: within minutes they fill the memory of the computer.
+// WARNING: do not remove this, and do not call process.AllowTestSelfExec in this package. A driver starts that process from its own
+// program file, and in a test this is the test itself. When a driver has lost its check, which is what the test below looks for,
+// process.RefuseTestSelfExec refuses the start, and this function is the second stop behind it. Without both, the process would run
+// all tests again, and each of them would start more such processes. They do not end with the test: within minutes they fill the
+// memory of the computer.
 func TestMain(tests *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == chatHostCommand {
 		os.Exit(refusedChatHostExitCode)
