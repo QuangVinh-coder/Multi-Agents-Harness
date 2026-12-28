@@ -22,15 +22,22 @@ type taskReviewStore interface {
 	ActiveHarnessReviewFolders(ctx context.Context) ([]string, error)
 }
 
-// waitForReviews lets a review that was started outside this run, on the board or by the daemon, finish in the folder first.
+// waitForReviews lets a review that was started outside this run, on the board or by the daemon, finish in the folder first. For a
+// worker that could not be stopped it waits at most keptLockWait: nothing ends that worker while the run goes on.
 func (o *StudioDAGOrchestrator) waitForReviews(ctx context.Context, folder string, shouldStop func() bool, most time.Duration) error {
-	for end := time.Now().Add(most); ; {
+	began := time.Now()
+	for end := began.Add(most); ; {
 		busy, err := reviewAtWork(ctx, o.Store, folder)
 		if err != nil || !busy {
 			return err
 		}
 		if shouldStop != nil && shouldStop() {
 			return ErrCutoffReached
+		}
+		if time.Since(began) >= keptLockWait {
+			if closedError := folderClosedByWorker(ctx, o.Store, folder); closedError != nil {
+				return closedError
+			}
 		}
 		if time.Now().After(end) {
 			return fmt.Errorf("%w: a review is at work", ErrTaskFolderBusy)

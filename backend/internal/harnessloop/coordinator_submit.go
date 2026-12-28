@@ -99,6 +99,10 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 		QualityContractID:   submitStudioCtx.QualityContractID,
 		VerificationProfile: submitStudioCtx.VerificationProfile,
 	}
+	exit := earlyExit{
+		sessionID: sid, runID: runID, qaRoundID: qaRoundID, place: placeOf(submitProjectID, submitStudioCtx), step: BlockerStepQA,
+		stopReviewer: stopReviewerOf(c.CleanupReviewerFn, cleanupReq),
+	}
 
 	if isActiveQARound {
 		if status == store.HarnessRoundStatusPass {
@@ -106,14 +110,14 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Cannot verify worktree before QA_PASS: %v", sessErr), "Restore session metadata/worktree and re-run QA", BlockerActorOwner), nil); markErr != nil {
 					return store.HarnessReviewSnapshot{}, markErr
 				}
-				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, sessErr
 			}
 			if !found {
 				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, FormatStructuredBlocker(BlockerStepQA, "Session not found when verifying worktree before QA_PASS", "Restore session worktree and re-run QA", BlockerActorOwner), nil); markErr != nil {
 					return store.HarnessReviewSnapshot{}, markErr
 				}
-				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, ErrSessionNotFound
 			}
 			actualRev, drifted, revErr := VerifyWorktreeRevisionWithOptions(ctx, sess.Metadata.WorkspacePath, expectedRev, submitStudioCtx.IgnoreGlobs)
@@ -121,14 +125,14 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Cannot verify worktree revision before QA_PASS: %v", revErr), "Restore valid git worktree and re-run QA", BlockerActorOwner), nil); markErr != nil {
 					return store.HarnessReviewSnapshot{}, markErr
 				}
-				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, revErr
 			}
 			if drifted {
 				if _, markErr := c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, actualRev, "worktree modified before QA verdict"); markErr != nil {
 					return store.HarnessReviewSnapshot{}, markErr
 				}
-				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
 			}
 			if c.DefaultVerifyQARealAppFn != nil && !c.isRealAppVerified(cleanupReq.QARoundID, cleanupReq.Revision) {
@@ -171,7 +175,7 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 						if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("QA real-app verification required before Ready: %v", vErr), nextCond, actor), nil); markErr != nil {
 							return store.HarnessReviewSnapshot{}, markErr
 						}
-						_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+						_ = c.leaveEarly(ctx, exit)
 						return store.HarnessReviewSnapshot{}, vErr
 					}
 				} else {
@@ -181,14 +185,14 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 						if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Cannot verify worktree revision after QA real-app check: %v", postRevErr), "Restore valid git worktree and re-run QA", BlockerActorOwner), nil); markErr != nil {
 							return store.HarnessReviewSnapshot{}, markErr
 						}
-						_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+						_ = c.leaveEarly(ctx, exit)
 						return store.HarnessReviewSnapshot{}, postRevErr
 					}
 					if postDrifted {
 						if _, markErr := c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, postVerifyRev, "worktree modified during QA real-app verification"); markErr != nil {
 							return store.HarnessReviewSnapshot{}, markErr
 						}
-						_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+						_ = c.leaveEarly(ctx, exit)
 						return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
 					}
 				}
@@ -201,7 +205,7 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 					if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, reason, nil); markErr != nil {
 						return store.HarnessReviewSnapshot{}, markErr
 					}
-					_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+					_ = c.leaveEarly(ctx, exit)
 					return store.HarnessReviewSnapshot{}, fmt.Errorf("%w: %s", ErrAntimockRejected, l2Res.Summary)
 				}
 			}
@@ -211,14 +215,14 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 				if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Cannot verify worktree revision before QA verdict: %v", revErr), "Restore valid git worktree and re-run QA", BlockerActorOwner), nil); markErr != nil {
 					return store.HarnessReviewSnapshot{}, markErr
 				}
-				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, revErr
 			}
 			if drifted {
 				if _, markErr := c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, actualRev, "worktree modified before QA verdict"); markErr != nil {
 					return store.HarnessReviewSnapshot{}, markErr
 				}
-				_ = cleanupAndReleaseForRound(context.WithoutCancel(ctx), c.Store, c.CleanupReviewerFn, sid, runID, qaRoundID, cleanupReq)
+				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
 			}
 		}
@@ -349,32 +353,18 @@ func (c *Coordinator) verifyPostQAPassWorktreeWithOptions(
 	return snap
 }
 
-func cleanupAndRelease(ctx context.Context, st ReviewStore, cleanupFn func(context.Context, QARequest) error, sid domain.SessionID, runID string, req QARequest) error {
-	if cleanupFn != nil {
-		if err := cleanupFn(ctx, req); err != nil {
-			return err
-		}
+// stopReviewerOf returns the function that ends the reviewer of one review, nil when nobody can do that.
+func stopReviewerOf(cleanupReviewer func(context.Context, QARequest) error, request QARequest) func(cleanupContext context.Context) error {
+	if cleanupReviewer == nil {
+		return nil
 	}
-	if runID != "" {
-		if _, err := st.ReleaseHarnessRunLock(ctx, sid, runID); err != nil {
-			return err
+	return func(cleanupContext context.Context) error {
+		cleanupError := cleanupReviewer(cleanupContext, request)
+		if cleanupError != nil {
+			return fmt.Errorf("reviewer cleanup failed: %w", cleanupError)
 		}
+		return nil
 	}
-	return nil
-}
-
-func cleanupAndReleaseForRound(ctx context.Context, st ReviewStore, cleanupFn func(context.Context, QARequest) error, sid domain.SessionID, runID, qaRoundID string, req QARequest) error {
-	if cleanupFn != nil {
-		if err := cleanupFn(ctx, req); err != nil {
-			return err
-		}
-	}
-	if runID != "" {
-		if _, err := st.ReleaseHarnessRunLockForRound(ctx, sid, runID, qaRoundID); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func isRealAppConfigError(err error) bool {

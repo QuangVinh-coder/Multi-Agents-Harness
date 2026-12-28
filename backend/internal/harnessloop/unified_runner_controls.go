@@ -145,6 +145,9 @@ func (r *StudioDAGBatchRunner) StopBatchRun(ctx context.Context, projectID domai
 
 // ReplayBatchRun resets fromNodeId or fromPhase (+ optional downstream dependents) to PENDING while
 // preserving upstream DONE nodes and the locked QualityContract, appends TraceStepNodeReplay, and re-launches.
+//
+// When the last worker of a folder could not be stopped, it is tried once more here, before anything is reset. When that fails
+// again, the caller gets the reason, and the run and its tasks stay as they are.
 func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUnifiedRunRequest) (UnifiedRunState, error) {
 	if r == nil || r.Orchestrator == nil || r.Orchestrator.Store == nil {
 		return UnifiedRunState{}, errors.New("unified batch runner store is required")
@@ -153,6 +156,11 @@ func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUni
 		ctx = context.Background()
 	}
 	bid := strings.TrimSpace(req.BatchID)
+	giveBack, isMine := r.claimReplay(bid)
+	if !isMine {
+		return UnifiedRunState{}, ErrStudioDAGBatchBusy
+	}
+	defer giveBack()
 	curState, found, err := r.GetUnifiedRunState(ctx, req.ProjectID, bid)
 	if err != nil {
 		return UnifiedRunState{}, err
@@ -163,9 +171,18 @@ func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUni
 	if curState.Status == store.HarnessUnifiedStatusRunning || curState.Status == store.HarnessUnifiedStatusStopping {
 		return curState, ErrStudioDAGBatchBusy
 	}
-	refusal := r.refuseUnsuitableRun(ctx, curState.ProjectID, r.resolveUnifiedRequest(curState.HarnessUnifiedRun, req.BaseRequest))
+	runRec := curState.HarnessUnifiedRun
+	storedReq := r.resolveUnifiedRequest(runRec, req.BaseRequest)
+	refusal := r.refuseUnsuitableRun(ctx, curState.ProjectID, storedReq)
 	if refusal != nil {
 		return curState, refusal
+	}
+	runMode := runRec.RunMode
+	if wantedMode := strings.ToLower(strings.TrimSpace(req.RunMode)); wantedMode != "" {
+		if !store.IsValidHarnessUnifiedRunMode(wantedMode) {
+			return UnifiedRunState{}, fmt.Errorf("invalid replay runMode %q", req.RunMode)
+		}
+		runMode = wantedMode
 	}
 
 	dagSnap, err := r.Orchestrator.Store.GetHarnessProductionDAGSnapshot(ctx, curState.ProjectID, bid)
@@ -222,6 +239,19 @@ func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUni
 		return UnifiedRunState{}, fmt.Errorf("%w: specify fromNodeId or fromPhase", ErrUnifiedReplayTargetNotFound)
 	}
 
+	// WARNING: this is the last check before the first change. Everything below resets tasks, and a run whose folder stays closed
+	// must not lose what its tasks say.
+	folders := []string{storedReq.WorkspaceRoot}
+	for _, node := range dagSnap.Nodes {
+		if resetSet[node.ID] {
+			folders = append(folders, quickNodeWorktreePath(ctx, r.Orchestrator.Store, node, storedReq.WorkspaceRoot))
+		}
+	}
+	freeError := r.freeKeptFolder(ctx, folders, "")
+	if freeError != nil {
+		return curState, freeError
+	}
+
 	var resetNodeIDs, preservedDoneIDs []string
 	empty := ""
 	for _, n := range dagSnap.Nodes {
@@ -248,14 +278,6 @@ func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUni
 		},
 	})
 
-	runRec := curState.HarnessUnifiedRun
-	runMode := runRec.RunMode
-	if m := strings.ToLower(strings.TrimSpace(req.RunMode)); m != "" {
-		if !store.IsValidHarnessUnifiedRunMode(m) {
-			return UnifiedRunState{}, fmt.Errorf("invalid replay runMode %q", req.RunMode)
-		}
-		runMode = m
-	}
 	completedPhase := max(startPhase-1, 0)
 	if runRec.Preset == store.HarnessUnifiedPresetQuick {
 		startPhase, completedPhase = store.HarnessDAGPhaseNoSpecialistExec, 0

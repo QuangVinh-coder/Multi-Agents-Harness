@@ -145,6 +145,12 @@ type HarnessReviewState struct {
 	ViolatingFiles        []string         `json:"violatingFiles,omitempty"`
 	InitialExecDone       bool             `json:"initialExecDone,omitempty"`
 	UpdatedAt             time.Time        `json:"updatedAt"`
+
+	// StopNotConfirmed marks a lock whose run is over although its worker may still be alive and writing. Nobody else may
+	// work in the folder until the worker is confirmed as stopped. ActiveStage is the stage in which the run ended.
+	StopNotConfirmed bool `json:"-"`
+	// stopWasTried says that NeedsYouReason also holds why the worker could not be stopped.
+	stopWasTried bool
 }
 
 // HarnessReviewRound records one execution/review/QA/Red-Team/CTO round for a session and revision.
@@ -935,7 +941,7 @@ func (s *Store) TransitionHarnessStage(ctx context.Context, in TransitionHarness
 	if err != nil {
 		return HarnessReviewState{}, errors.Errorf("load harness review state %s: %w", sid, err)
 	}
-	if !found || state.ActiveRunID == "" || state.ActiveRunID != rid || state.ReviewStatus == HarnessReviewStatusStale {
+	if !found || state.ActiveRunID == "" || state.ActiveRunID != rid || state.ReviewStatus == HarnessReviewStatusStale || state.StopNotConfirmed {
 		return HarnessReviewState{}, ErrHarnessStaleRun
 	}
 	if exp := strings.TrimSpace(in.ExpectedRevision); exp != "" && state.CurrentRevision != exp {
@@ -1151,7 +1157,8 @@ func (s *Store) CompleteHarnessRun(ctx context.Context, in CompleteHarnessRunInp
 	if err != nil {
 		return HarnessReviewState{}, errors.Errorf("load harness review state %s: %w", sessionID, err)
 	}
-	if !found {
+	// WARNING: a verdict must not free the folder while the worker of the ended run may still write there.
+	if !found || state.StopNotConfirmed {
 		return HarnessReviewState{}, ErrHarnessStaleRun
 	}
 	if qaRoundID != "" {
@@ -1438,26 +1445,32 @@ func (s *Store) markNeedsYou(ctx context.Context, sessionID domain.SessionID, re
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO harness_review_states (
-			session_id, active_run_id, active_pid, active_pid_started_at, active_stage, review_status,
-			lint_attempts, qa_fail_count, current_revision, last_lint_digest,
-			lint_cmd, test_cmd, escalation_locked, stale_reason, stale_at, needs_you_reason, violating_files_json, updated_at
-		) VALUES (?, '', 0, NULL, ?, ?, 0, 0, '', '', '', '', 0, '', NULL, ?, ?, ?)
-		ON CONFLICT(session_id) DO UPDATE SET
-			active_run_id = '',
-			active_pid = 0,
-			active_pid_started_at = NULL,
-			active_reviewer_handle = '',
-			active_launch_id = '',
-			active_review_session_id = '',
-			active_stage = ?,
-			review_status = ?,
-			needs_you_reason = excluded.needs_you_reason,
-			violating_files_json = excluded.violating_files_json,
-			updated_at = excluded.updated_at
-	`, sid, HarnessStageIdle, HarnessReviewStatusNeedsYou, cleanReason, string(filesBytes), now, HarnessStageIdle, HarnessReviewStatusNeedsYou); err != nil {
-		return HarnessReviewState{}, errors.Errorf("mark harness review needs you %s: %w", sid, err)
+	wroteUnderKeptLock, err := markNeedsYouUnderKeptLock(ctx, tx, sid, cleanReason, string(filesBytes), now)
+	if err != nil {
+		return HarnessReviewState{}, err
+	}
+	if !wroteUnderKeptLock {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO harness_review_states (
+				session_id, active_run_id, active_pid, active_pid_started_at, active_stage, review_status,
+				lint_attempts, qa_fail_count, current_revision, last_lint_digest,
+				lint_cmd, test_cmd, escalation_locked, stale_reason, stale_at, needs_you_reason, violating_files_json, updated_at
+			) VALUES (?, '', 0, NULL, ?, ?, 0, 0, '', '', '', '', 0, '', NULL, ?, ?, ?)
+			ON CONFLICT(session_id) DO UPDATE SET
+				active_run_id = '',
+				active_pid = 0,
+				active_pid_started_at = NULL,
+				active_reviewer_handle = '',
+				active_launch_id = '',
+				active_review_session_id = '',
+				active_stage = ?,
+				review_status = ?,
+				needs_you_reason = excluded.needs_you_reason,
+				violating_files_json = excluded.violating_files_json,
+				updated_at = excluded.updated_at
+		`, sid, HarnessStageIdle, HarnessReviewStatusNeedsYou, cleanReason, string(filesBytes), now, HarnessStageIdle, HarnessReviewStatusNeedsYou); err != nil {
+			return HarnessReviewState{}, errors.Errorf("mark harness review needs you %s: %w", sid, err)
+		}
 	}
 
 	updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
@@ -2086,7 +2099,7 @@ func (s *Store) markNeedsYouKeepLockWithFence(ctx context.Context, sessionID dom
 			violating_files_json = ?,
 			updated_at = ?
 		WHERE session_id = ? AND active_run_id = ?
-	`, HarnessReviewStatusNeedsYou, cleanReason, string(filesBytes), now, sid, rid)
+	`, HarnessReviewStatusNeedsYou, withStopReason(state, cleanReason), string(filesBytes), now, sid, rid)
 	if err != nil {
 		return HarnessReviewState{}, errors.Errorf("mark harness review needs you keep lock %s: %w", sid, err)
 	}
@@ -2110,17 +2123,22 @@ func (s *Store) markNeedsYouKeepLockWithFence(ctx context.Context, sessionID dom
 
 // ReleaseHarnessRunLock clears active_run_id and runtime handles ONLY for the specified runID,
 // preserving review_status, qa_fail_count, and existing round history.
+//
+// A lock that is kept because its worker could not be stopped is refused with ErrHarnessStopNotConfirmed. Only
+// ReleaseStoppedHarnessRun ends such a lock.
 func (s *Store) ReleaseHarnessRunLock(ctx context.Context, sessionID domain.SessionID, runID string) (HarnessReviewState, error) {
-	return s.releaseHarnessRunLockWithFence(ctx, sessionID, runID, "")
+	return s.releaseHarnessRunLock(ctx, sessionID, runID, "", false)
 }
 
 // ReleaseHarnessRunLockForRound clears active_run_id and runtime handles ONLY when both runID and expectedQARoundID
 // match inside the SQLite transaction, preventing an older round from unlocking a newer round.
 func (s *Store) ReleaseHarnessRunLockForRound(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID string) (HarnessReviewState, error) {
-	return s.releaseHarnessRunLockWithFence(ctx, sessionID, runID, expectedQARoundID)
+	return s.releaseHarnessRunLock(ctx, sessionID, runID, expectedQARoundID, false)
 }
 
-func (s *Store) releaseHarnessRunLockWithFence(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID string) (HarnessReviewState, error) {
+// releaseHarnessRunLock gives the lock of one run free. workerStopped says that the caller has just confirmed the end of the
+// worker; without it a kept lock stays.
+func (s *Store) releaseHarnessRunLock(ctx context.Context, sessionID domain.SessionID, runID, expectedQARoundID string, workerStopped bool) (HarnessReviewState, error) {
 	sid := strings.TrimSpace(string(sessionID))
 	rid := strings.TrimSpace(runID)
 	if sid == "" || rid == "" {
@@ -2151,6 +2169,10 @@ func (s *Store) releaseHarnessRunLockWithFence(ctx context.Context, sessionID do
 	if fenceRound != "" && state.ActiveQARoundID != fenceRound {
 		return HarnessReviewState{}, ErrHarnessStaleRun
 	}
+	if state.StopNotConfirmed && !workerStopped {
+		return state, ErrHarnessStopNotConfirmed
+	}
+	reviewStatus, needsYouReason := reviewAfterStop(state)
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_review_states
@@ -2161,9 +2183,11 @@ func (s *Store) releaseHarnessRunLockWithFence(ctx context.Context, sessionID do
 			active_launch_id = '',
 			active_review_session_id = '',
 			active_stage = ?,
+			review_status = ?,
+			needs_you_reason = ?,
 			updated_at = ?
 		WHERE session_id = ? AND active_run_id = ?
-	`, HarnessStageIdle, now, sid, rid); err != nil {
+	`, HarnessStageIdle, reviewStatus, needsYouReason, now, sid, rid); err != nil {
 		return HarnessReviewState{}, errors.Errorf("release stale harness state %s: %w", sid, err)
 	}
 
@@ -2306,13 +2330,8 @@ func (s *Store) applyReconcileCandidate(ctx context.Context, c HarnessReviewStat
 		if cleanReason == "" {
 			cleanReason = fmt.Sprintf("active %s run could not be confirmed stopped", c.ActiveStage)
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE harness_review_states
-			SET needs_you_reason = ?,
-				updated_at = ?
-			WHERE session_id = ? AND active_run_id = ?
-		`, cleanReason, now, sid, c.ActiveRunID); err != nil {
-			return false, errors.Errorf("record unconfirmed harness lock reason %s: %w", sid, err)
+		if err := writeKeptLock(ctx, tx, state, c.ActiveRunID, cleanReason, now); err != nil {
+			return false, err
 		}
 		updatedState, err := loadReviewStateOrErrTx(ctx, tx, sid)
 		if err != nil {
@@ -2326,6 +2345,10 @@ func (s *Store) applyReconcileCandidate(ctx context.Context, c HarnessReviewStat
 		}
 		return false, nil
 	}
+	reviewStatus, needsYouReason := reviewAfterStop(state)
+	if reviewStatus != HarnessReviewStatusNeedsYou {
+		needsYouReason = ""
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE harness_review_states
@@ -2336,10 +2359,11 @@ func (s *Store) applyReconcileCandidate(ctx context.Context, c HarnessReviewStat
 			active_launch_id = '',
 			active_review_session_id = '',
 			active_stage = ?,
-			needs_you_reason = '',
+			review_status = ?,
+			needs_you_reason = ?,
 			updated_at = ?
 		WHERE session_id = ? AND active_run_id = ?
-	`, HarnessStageIdle, now, sid, c.ActiveRunID); err != nil {
+	`, HarnessStageIdle, reviewStatus, needsYouReason, now, sid, c.ActiveRunID); err != nil {
 		return false, errors.Errorf("clear interrupted harness state %s: %w", sid, err)
 	}
 
@@ -2877,7 +2901,7 @@ func normalizeJSONObjectOrDefault(raw string) string {
 func reviewChangeLogPayload(state HarnessReviewState) map[string]any {
 	return map[string]any{
 		"sessionId":         string(state.SessionID),
-		"runId":             state.ActiveRunID,
+		"runId":             state.RunAtWork(),
 		"activeStage":       state.ActiveStage,
 		"reviewStatus":      state.ReviewStatus,
 		"currentPhase":      state.CurrentPhase,
@@ -2968,6 +2992,7 @@ func scanReviewState(scanner reviewScanner) (HarnessReviewState, error) {
 		return HarnessReviewState{}, err
 	}
 	state.SessionID = domain.SessionID(sessionID)
+	state.ActiveStage, state.StopNotConfirmed, state.stopWasTried = splitStoredStage(state.ActiveStage)
 	state.EscalationLocked = lockedInt != 0
 	state.InitialExecDone = initialExecDoneInt != 0
 	if state.CurrentPhase <= 0 {

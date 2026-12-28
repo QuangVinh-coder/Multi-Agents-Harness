@@ -91,8 +91,9 @@ func (c *Coordinator) enforceProtectedVerificationGate(
 		}
 		changed, err = ListWorktreeChangedFilesWithOptions(ctx, worktreePath, baseRev, safeIgnore)
 	}
+	exit := earlyExit{sessionID: sid, runID: runID, place: placeOf(projectID, studioCtx), step: BlockerStepGrant}
 	if err != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+		_ = c.leaveEarly(ctx, exit)
 		return true, store.HarnessReviewSnapshot{}, err
 	}
 
@@ -110,9 +111,8 @@ func (c *Coordinator) enforceProtectedVerificationGate(
 	}
 
 	allViolations := mergeSortedUniqueStrings(sysViol, projViol)
-	reason := formatProtectedVerificationBlocker(sysViol, projViol)
-	cleanupCtx := context.WithoutCancel(ctx)
-	recordBatchTrace(cleanupCtx, c.Store, store.AppendHarnessBatchTraceInput{
+	exit.reason, exit.violatingFiles = formatProtectedVerificationBlocker(sysViol, projViol), allViolations
+	recordBatchTrace(ctx, c.Store, store.AppendHarnessBatchTraceInput{
 		ProjectID: domain.ProjectID(projectID), BatchID: studioCtx.BatchID, NodeID: studioCtx.DAGNodeID,
 		SessionID: sid, RunID: runID, PhaseNo: studioCtx.CurrentPhase,
 		StepKind: TraceStepProtectedPathGate, Status: TraceStatusFail, ActorRole: "HARNESS_RUNNER",
@@ -124,9 +124,7 @@ func (c *Coordinator) enforceProtectedVerificationGate(
 			"allowProjectVerificationWrite": allowProjectWrite,
 		},
 	})
-	_, _ = c.Store.MarkNeedsYouKeepLock(cleanupCtx, sid, runID, reason, allViolations)
-	_, _ = c.Store.ReleaseHarnessRunLock(cleanupCtx, sid, runID)
-	outSnap, outErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+	outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, exit)
 	return true, outSnap, outErr
 }
 
@@ -254,16 +252,15 @@ func (c *Coordinator) enforceSliceLimitsGate(
 			"enforcement": res.Enforcement, "exceeded": res.Exceeded, "summary": res.Summary,
 		},
 	})
+	exit := earlyExit{sessionID: sid, runID: runID, place: placeOf(projectID, studioCtx), step: BlockerStepGrant}
 	if errors.Is(err, ErrSliceLimitExceeded) {
-		cleanupCtx := context.WithoutCancel(ctx)
-		reason := FormatStructuredBlocker(BlockerStepGrant, err.Error(), "Split work into smaller verifiable slices or raise project slice limits and resume", BlockerActorExecutor)
-		_, _ = c.Store.MarkNeedsYouKeepLock(cleanupCtx, sid, runID, reason, res.Files)
-		_, _ = c.Store.ReleaseHarnessRunLock(cleanupCtx, sid, runID)
-		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, sid)
+		exit.reason = FormatStructuredBlocker(BlockerStepGrant, err.Error(), "Split work into smaller verifiable slices or raise project slice limits and resume", BlockerActorExecutor)
+		exit.violatingFiles = res.Files
+		outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, exit)
 		return true, outSnap, outErr
 	}
 	if err != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+		_ = c.leaveEarly(ctx, exit)
 		return true, store.HarnessReviewSnapshot{}, err
 	}
 	return false, store.HarnessReviewSnapshot{}, nil
@@ -302,13 +299,13 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 		})
 		return false, false, store.HarnessReviewSnapshot{}, nil
 	}
+	exit := earlyExit{sessionID: sid, runID: runID, place: placeOf(projectID, studioCtx), step: BlockerStepGrant}
 	if errors.Is(diffErr, ErrScopeViolation) {
 		canSelfCleanup := !IsReadOnlyAuditScope(grant.Scope) && autoFixFn != nil && scopeCleanupUsed != nil && !*scopeCleanupUsed
 		if canSelfCleanup {
 			*scopeCleanupUsed = true
 			if shouldStopFn != nil && shouldStopFn() {
-				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-				updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				updatedSnap, _ := c.leaveEarlyWithSnapshot(ctx, exit)
 				return true, true, updatedSnap, ErrCutoffReached
 			}
 			curRev, _, _ := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
@@ -324,13 +321,12 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 				})
 			}); fixErr != nil {
 				if errors.Is(fixErr, ErrCutoffReached) {
-					_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
-					updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+					updatedSnap, _ := c.leaveEarlyWithSnapshot(ctx, exit)
 					return true, true, updatedSnap, ErrCutoffReached
 				}
-				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, FormatStructuredBlocker(BlockerStepGrant, fmt.Sprintf("Executor scope cleanup failed: %v", fixErr), "Revert out-of-scope files or expand Grant AllowedFiles scope and resume", BlockerActorOwner), diffRes.ViolatingFiles)
-				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				exit.reason = FormatStructuredBlocker(BlockerStepGrant, fmt.Sprintf("Executor scope cleanup failed: %v", fixErr), "Revert out-of-scope files or expand Grant AllowedFiles scope and resume", BlockerActorOwner)
+				exit.violatingFiles = diffRes.ViolatingFiles
+				outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, exit)
 				return true, true, outSnap, outErr
 			}
 			if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid); psErr == nil &&
@@ -347,8 +343,8 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 						_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, reason, violating)
 					}
 				}
-				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-				outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				exit.alsoWithoutLock = true // a report "blocked with evidence" has freed the lock during the worker's own turn
+				outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, exit)
 				return true, true, outSnap, outErr
 			}
 			diffRes, diffErr = checkScope()
@@ -363,13 +359,13 @@ func (c *Coordinator) enforceScopeWithAutoFix(
 				StepKind: TraceStepScopeGate, Status: TraceStatusFail, ActorRole: "HARNESS_RUNNER",
 				Payload: map[string]any{"violatingFiles": diffRes.ViolatingFiles},
 			})
-			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, runID, FormatStructuredBlocker(BlockerStepGrant, diffErr.Error(), "Revert out-of-scope changes or update Grant AllowedFiles scope and resume", BlockerActorOwner), diffRes.ViolatingFiles)
-			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, runID)
-			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			exit.reason = FormatStructuredBlocker(BlockerStepGrant, diffErr.Error(), "Revert out-of-scope changes or update Grant AllowedFiles scope and resume", BlockerActorOwner)
+			exit.violatingFiles = diffRes.ViolatingFiles
+			outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, exit)
 			return true, true, outSnap, outErr
 		}
 	}
-	_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+	_ = c.leaveEarly(ctx, exit)
 	return false, true, store.HarnessReviewSnapshot{}, diffErr
 }
 

@@ -60,7 +60,7 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 		ExcludedProvidersOrModels: req.ExcludedProvidersOrModels, ShouldStopFn: req.ShouldStopFn,
 		InitialExecFn: req.InitialExecFn, AutoFixFn: req.AutoFixFn, AutoFixFreshSessionFn: req.AutoFixFreshSessionFn,
 		AutoQAFn: req.AutoQAFn, AutoCTOFn: req.AutoCTOFn, CheckInteractiveFn: req.CheckInteractiveFn,
-		UndoneAttempt: o.undoneAttemptOf(ctx, task),
+		UndoneAttempt: o.undoneAttemptOf(ctx, task), WorkerWaits: req.joinOwnTurn,
 	}
 	if asked := req.reviewStart; asked != nil {
 		trigger.ExecutorProvider, trigger.ExecutorModel = asked.ExecutorProvider, asked.ExecutorModel

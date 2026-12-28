@@ -86,3 +86,25 @@ func (s *Store) ActiveHarnessReviewFolders(ctx context.Context) ([]string, error
 	}
 	return out, rows.Err()
 }
+
+// ActiveHarnessRunFolders maps every session whose worker turn, check, or review is at work to the folder it works in. The
+// folder watcher asks for it, because such a session may be writing there at this moment.
+func (s *Store) ActiveHarnessRunFolders(requestContext context.Context) (map[domain.SessionID]string, error) {
+	rows, queryError := s.readDB.QueryContext(requestContext, `SELECT s.id, s.workspace_path FROM sessions s
+		JOIN harness_review_states r ON r.session_id = s.id
+		WHERE COALESCE(r.active_run_id, '') != '' AND COALESCE(s.workspace_path, '') != ''`)
+	if queryError != nil {
+		return nil, errors.Errorf("list sessions with an active run: %w", queryError)
+	}
+	defer rows.Close() //nolint:errcheck // read-only
+	folders := map[domain.SessionID]string{}
+	for rows.Next() {
+		var sessionID domain.SessionID
+		var folder string
+		if scanError := rows.Scan(&sessionID, &folder); scanError != nil {
+			return nil, errors.Errorf("list sessions with an active run: %w", scanError)
+		}
+		folders[sessionID] = folder
+	}
+	return folders, rows.Err()
+}

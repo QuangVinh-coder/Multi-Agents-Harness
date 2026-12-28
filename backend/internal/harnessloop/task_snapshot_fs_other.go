@@ -24,6 +24,12 @@ func statFile(path string) (fileStamp, error) {
 	return fileStamp{Size: info.Size(), MTime: info.ModTime().UnixNano(), Attr: uint32(info.Mode().Perm()), IsDir: info.IsDir()}, nil
 }
 
+// statFileWithNumber is statFile with 0 for the number of the file, which only Windows gives here.
+func statFileWithNumber(path string) (fileStamp, uint64, error) {
+	stamp, statError := statFile(path)
+	return stamp, 0, statError
+}
+
 func setFileAttr(path string, attr uint32) error { return os.Chmod(path, os.FileMode(attr).Perm()) }
 
 // makeWritable has nothing to do: replacing or removing a file needs rights on its folder only.

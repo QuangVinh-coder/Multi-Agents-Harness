@@ -130,6 +130,9 @@ func (r *StudioDAGBatchRunner) refuseActiveFolder(ctx context.Context, projectID
 	if busy, err := reviewAtWork(ctx, st, folder); err != nil {
 		return err
 	} else if busy {
+		if closedError := folderClosedByWorker(ctx, st, folder); closedError != nil {
+			return closedError
+		}
 		return fmt.Errorf("%w: a review is at work", ErrTaskFolderBusy)
 	}
 	projectRoot := ""

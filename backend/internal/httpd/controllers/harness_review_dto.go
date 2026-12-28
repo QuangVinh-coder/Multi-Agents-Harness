@@ -337,7 +337,7 @@ func toReviewSnapshotDTO(snap store.HarnessReviewSnapshot) HarnessReviewSnapshot
 	return HarnessReviewSnapshotDTO{
 		State: HarnessReviewStateDTO{
 			SessionID:               snap.State.SessionID,
-			ActiveRunID:             snap.State.ActiveRunID,
+			ActiveRunID:             snap.State.RunAtWork(),
 			ActiveQARoundID:         snap.State.ActiveQARoundID,
 			ActivePID:               snap.State.ActivePID,
 			ActivePIDStartedAt:      snap.State.ActivePIDStartedAt,

@@ -41,20 +41,27 @@ type fileBasicInfo struct {
 // every write and nothing in normal use sets it back, so size, write time and change time together say
 // whether a file was touched.
 func statFile(path string) (fileStamp, error) {
+	stamp, _, err := statFileWithNumber(path)
+	return stamp, err
+}
+
+// statFileWithNumber is statFile together with the number under which the disk knows the file. The number tells two files apart
+// that were written in the same moment with the same size, when one takes the place of the other.
+func statFileWithNumber(path string) (fileStamp, uint64, error) {
 	name, err := windows.UTF16PtrFromString(diskPath(path))
 	if err != nil {
-		return fileStamp{}, err
+		return fileStamp{}, 0, err
 	}
 	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return fileStamp{}, &os.PathError{Op: "stat", Path: path, Err: err}
+		return fileStamp{}, 0, &os.PathError{Op: "stat", Path: path, Err: err}
 	}
 	defer windows.CloseHandle(h) //nolint:errcheck // read-only handle
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return fileStamp{}, &os.PathError{Op: "stat", Path: path, Err: err}
+		return fileStamp{}, 0, &os.PathError{Op: "stat", Path: path, Err: err}
 	}
 	st := fileStamp{
 		Size: int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow), MTime: info.LastWriteTime.Nanoseconds(),
@@ -65,7 +72,7 @@ func statFile(path string) (fileStamp, error) {
 		ft := windows.Filetime{LowDateTime: uint32(basic.ChangeTime), HighDateTime: uint32(basic.ChangeTime >> 32)}
 		st.CTime = ft.Nanoseconds()
 	}
-	return st, nil
+	return st, uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow), nil
 }
 
 func setFileAttr(path string, attr uint32) error {

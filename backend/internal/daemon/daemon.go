@@ -1381,6 +1381,8 @@ func Run(buildVersion string) (retErr error) {
 		RunAntimockFn:            harnessloop.RunAntimockGate,
 		CheckInteractiveFn:       buildHarnessCheckInteractiveFn(store, sessionSvc),
 		ConfirmRunStoppedFn:      buildHarnessConfirmRunStoppedFn(cfg.DataDir, harnessReviewerLauncher, runtimeAdapter, chatSvc, sessionSvc),
+		PendingQuestionFn:        buildHarnessPendingQuestionFn(store),
+		OpenTurnFn:               buildHarnessOpenTurnFn(store),
 		CleanupReviewerFn:        harnessCleanupFn,
 		DefaultInitialExecFn:     buildHarnessInitialExecFn(cfg.DataDir, store, sessionSvc, chatSvc, log),
 		DefaultAutoFixFn:         buildHarnessAutoFixFn(store, sessionSvc, log),
@@ -1822,7 +1824,7 @@ func Run(buildVersion string) (retErr error) {
 				log.Warn("harness: not every task that waited for the project folder waits again", "error", folderError)
 			}
 			if harnessSnapErr == nil {
-				if _, harnessRecErr := harnessCoord.ReconcileCapturedRuns(ctx, preBootHarnessRuns); harnessRecErr != nil {
+				if harnessRecErr := studioDAGRunner.CheckRunsOfLastStart(ctx, harnessCoord, preBootHarnessRuns); harnessRecErr != nil {
 					log.Warn("reconcile interrupted harness runs", "err", harnessRecErr)
 				}
 			}

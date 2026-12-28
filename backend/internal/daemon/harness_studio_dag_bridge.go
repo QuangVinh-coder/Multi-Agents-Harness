@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -67,6 +68,16 @@ func (s *harnessStudioDAGService) RecoverOnStartup(ctx context.Context) (int, er
 		return 0, nil
 	}
 	return s.defaults.batchRunner.RecoverOnStartup(ctx)
+}
+
+// CheckRunsOfLastStart looks at the runs that the last start of the app has left; see the function of the same name in
+// harnessloop. Without a runner the coordinator checks them alone.
+func (s *harnessStudioDAGService) CheckRunsOfLastStart(startContext context.Context, coordinator *harnessloop.Coordinator, interrupted []sqlitestore.HarnessReviewState) error {
+	if s == nil || s.defaults.batchRunner == nil {
+		_, checkError := coordinator.ReconcileCapturedRuns(startContext, interrupted)
+		return checkError
+	}
+	return s.defaults.batchRunner.CheckRunsOfLastStart(startContext, interrupted)
 }
 
 func (s *harnessStudioDAGService) WaitAll() {
@@ -422,9 +433,12 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 
 		// Hold an active review run lock during DefaultAutoFixFn so the background StaleWatcher
 		// does not race and mark the previously QA_PASS session STALE mid-repair.
-		acquiredFixLock := false
-		if _, acqErr := s.store.AcquireHarnessRun(ctx, storeAcquireRedTeamFixRun(targetNode.SessionID, repairRunID, cmp.Or(preRev, order.TargetRevision), order.GuildID, strings.Join(lease.ResourceKeys, ","))); acqErr == nil {
-			acquiredFixLock = true
+		//
+		// WARNING: without the lock there is no repair. The lock is refused while somebody else works in the folder, or while a
+		// worker that could not be stopped may still write there. A repair beside them would mix the work of two tasks.
+		_, lockError := s.store.AcquireHarnessRun(ctx, storeAcquireRedTeamFixRun(targetNode.SessionID, repairRunID, cmp.Or(preRev, order.TargetRevision), order.GuildID, strings.Join(lease.ResourceKeys, ",")))
+		if lockError != nil {
+			return "", errors.Errorf("the repair after the red-team test did not start, because the folder of task %s is not free: %w", targetNode.SessionID, lockError)
 		}
 
 		fixErr := s.coord.DefaultAutoFixFn(ctx, harnessloop.FixRequest{
@@ -441,11 +455,16 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 			RequiredEvidenceKinds: requiredEv,
 			LeaseEnvVars:          lease.EnvVars(),
 		})
-		if acquiredFixLock {
-			_, _ = s.store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), targetNode.SessionID, repairRunID)
-		}
 		if fixErr != nil {
-			return "", fixErr
+			leaveError := s.coord.LeaveFailedRepair(ctx, harnessloop.FailedRepair{
+				ProjectID: projectID, BatchID: batchID, NodeID: targetNode.ID, Phase: targetNode.PhaseNo,
+				SessionID: targetNode.SessionID, RunID: repairRunID, Cause: fixErr,
+			})
+			return "", errors.Join(fixErr, leaveError)
+		}
+		_, releaseError := s.store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), targetNode.SessionID, repairRunID)
+		if releaseError != nil {
+			return "", releaseError
 		}
 
 		revSnap, trigErr := s.coord.TriggerReview(ctx, harnessloop.TriggerReviewInput{

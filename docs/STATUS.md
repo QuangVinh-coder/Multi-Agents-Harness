@@ -3,8 +3,8 @@
 > Live state only, 60 lines at most. Plan: `todo.md`. History: `progress.md`. Known gaps: `findings.md`. Link to them, never copy them.
 > Replace old lines, do not append. Update this file first and the handoff file last.
 
-- Updated: 2026-12-27 by Claude
-- Branch: `Vinh_dev`; the last package is Hardening Pack 1, Commit 1 (`afea5e0`)
+- Updated: 2026-12-28 by Claude
+- Branch: `Vinh_dev`; the last package is Hardening Pack 1, Commit 2 (built on `67b78bc`)
 
 ## In Progress
 
@@ -16,8 +16,7 @@
 
 ## Next
 
-1. Hardening Pack 1, Commit 2: the app reads the shared folder less often, and frees it only after a worker has really stopped; starts with its contract
-2. S1.4 (a real run that reaches the end) in `todo.md`, starting with its contract
+1. S1.4 (a real run that reaches the end) in `todo.md`, starting with its contract
 
 ## Waiting for the Owner
 
@@ -25,6 +24,7 @@
 
 ## Last accepted
 
+- 2026-12-28: Hardening Pack 1, Commit 2 (the folder is read less often, and freed only after its worker has stopped), Verifier `PASS` in round 2, no repair
 - 2026-12-27: Hardening Pack 1, Commit 1 (guarded test runs, and no test program starts itself), Verifier `PASS` in round 1, commit `afea5e0`
 - 2026-12-26: S1.3 (one folder, and every role knows it), Verifier `PASS` in round 3, commit `1916ead`
 - 2026-12-24: S1.2 part 2 (undo and Restore on the orchestrator's screen), commit `a2fc6e2`

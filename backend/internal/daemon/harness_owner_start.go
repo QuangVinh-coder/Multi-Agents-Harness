@@ -29,7 +29,15 @@ type ownerReviewStarts struct {
 
 // TriggerReview starts the review for the Owner in the app, for the orchestrator's tool, and for the "ao" command. Only a
 // start by the Owner on this computer makes the daemon forget which check commands have failed before.
+//
+// WARNING: a worker that could not be stopped is tried once more before anything is forgotten. A start that is refused because
+// of it must leave everything as it was.
 func (s ownerReviewStarts) TriggerReview(ctx context.Context, in harnessloop.TriggerReviewInput) (sqlitestore.HarnessReviewSnapshot, error) {
+	if s.tasks != nil {
+		if freeError := s.tasks.defaults.batchRunner.FreeKeptFolder(ctx, in.SessionID, askingSession(ctx)); freeError != nil {
+			return sqlitestore.HarnessReviewSnapshot{}, freeError
+		}
+	}
 	if !requestscope.IsLAN(ctx) && access.CallerFrom(ctx).Kind == access.CallerUser {
 		if err := s.store.ForgetHarnessCheckFailures(ctx, in.SessionID); err != nil {
 			return sqlitestore.HarnessReviewSnapshot{}, err
@@ -48,11 +56,13 @@ func (s ownerReviewStarts) start(ctx context.Context, in harnessloop.TriggerRevi
 		return snap, err
 	}
 	if s.tasks == nil || s.tasks.defaults.batchRunner == nil {
+		in.WorkerWaits = askedBy == in.SessionID
 		return s.Coordinator.TriggerReview(ctx, in)
 	}
 	var reviewed sqlitestore.HarnessReviewSnapshot
 	workerMayBeAsking := askedBy == "" || askedBy == in.SessionID
-	reviewError := s.tasks.defaults.batchRunner.ReviewInFolderTurn(ctx, in.SessionID, workerMayBeAsking, func() error {
+	reviewError := s.tasks.defaults.batchRunner.ReviewInFolderTurn(ctx, in.SessionID, workerMayBeAsking, func(joinedOwnTurn bool) error {
+		in.WorkerWaits = askedBy == in.SessionID || joinedOwnTurn
 		var triggerError error
 		reviewed, triggerError = s.Coordinator.TriggerReview(ctx, in)
 		return triggerError

@@ -57,6 +57,7 @@ func (snapshots *TaskSnapshots) saveTurns(turns sessionTurns) error {
 	turns.UpdatedAt = snapshots.Now()
 	snapshots.recordFiles.Lock()
 	defer snapshots.recordFiles.Unlock()
+	defer snapshots.workVersion.Add(1)
 	if createError := os.MkdirAll(snapshots.sessionTurnsDir(), 0o700); createError != nil {
 		return createError
 	}
@@ -105,6 +106,7 @@ func (snapshots *TaskSnapshots) everyTurns() ([]sessionTurns, error) {
 func (snapshots *TaskSnapshots) dropOldTurns() error {
 	snapshots.recordFiles.Lock()
 	defer snapshots.recordFiles.Unlock()
+	defer snapshots.workVersion.Add(1)
 	files, listError := filepath.Glob(filepath.Join(snapshots.sessionTurnsDir(), "*.json"))
 	if listError != nil {
 		return listError
@@ -337,43 +339,32 @@ func filesWritten(requestContext context.Context, folder string, spans []turnSpa
 	return written, isComplete
 }
 
-// OnlyOtherTasksChangedFolder reports whether everything that changed in the folder since the latest work of this session was
+// onlyOtherTasksChangedFolder reports whether everything that changed in the folder since the latest work of this session was
 // written by other tasks, and none of it is a file of this session. An accepted task then stays accepted: all tasks of a
-// project work in one folder, and the next one would otherwise take back the approval of every task before it.
+// project work in one folder, and the next one would otherwise take back the approval of every task before it. nowTree is the
+// Git tree of the folder as the last look found it.
 //
 // WARNING: a change that no task made, for example by hand in an editor, must give false. Nobody has checked the folder with
 // that change, so the approval has to fall.
-func OnlyOtherTasksChangedFolder(requestContext context.Context, storeOfRuns any, session domain.SessionRecord, ignoreGlobs []string) bool {
-	folder, folderError := canonicalFolder(session.Metadata.WorkspacePath)
-	if folderError != nil {
-		return false
-	}
-	snapshots, openError := TaskSnapshotsForStore(requestContext, storeOfRuns)
-	if openError != nil {
-		return false
-	}
+func (snapshots *TaskSnapshots) onlyOtherTasksChangedFolder(requestContext context.Context, folder string, sessionID domain.SessionID, nowTree string) bool {
 	all, workError := snapshots.workIn(folder)
 	if workError != nil {
 		return false
 	}
 	var own *folderWork
 	for _, work := range all {
-		if work.sessionID == session.ID {
+		if work.sessionID == sessionID {
 			own = work
 		}
 	}
 	if own == nil || !isTree(requestContext, folder, own.lastTree) {
 		return false
 	}
-	now, captureError := captureWorktreeSnapshotWithOptions(requestContext, folder, ignoreGlobs)
-	if captureError != nil {
-		return false
-	}
-	changedSince, compareError := changedBetweenTrees(requestContext, folder, own.lastTree, now.TreeSHA)
+	changedSince, compareError := changedBetweenTrees(requestContext, folder, own.lastTree, nowTree)
 	if compareError != nil {
 		return false
 	}
-	ownFiles, isComplete := filesWritten(requestContext, folder, own.spans, now.TreeSHA)
+	ownFiles, isComplete := filesWritten(requestContext, folder, own.spans, nowTree)
 	if !isComplete {
 		return false
 	}
@@ -391,7 +382,7 @@ func OnlyOtherTasksChangedFolder(requestContext context.Context, storeOfRuns any
 		if work == own {
 			continue
 		}
-		filesOfOther, _ := filesWritten(requestContext, folder, work.spans, now.TreeSHA)
+		filesOfOther, _ := filesWritten(requestContext, folder, work.spans, nowTree)
 		for name := range filesOfOther {
 			delete(unexplained, name)
 		}

@@ -227,6 +227,9 @@ func (r *StudioDAGBatchRunner) ListTaskUndos(ctx context.Context, projectID doma
 			out = append(out, status)
 		}
 	}
+	if err := r.addStopReasons(ctx, out); err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].Title = out[i].NodeID
 		if node, err := st.GetHarnessProductionDAGNode(ctx, out[i].NodeID); err == nil && strings.TrimSpace(node.Title) != "" {

@@ -42,7 +42,8 @@ func folderWriterOf(session domain.SessionRecord) harnessloop.FolderWriter {
 	return harnessloop.FolderWriter{SessionID: session.ID, Name: cmp.Or(session.DisplayName, string(session.ID))}
 }
 
-// TryEnter takes the project folder for the first turn of the session, or returns nil when somebody writes there.
+// TryEnter takes the project folder for the first turn of the session, or returns nil when somebody writes there, or may still
+// do so because it could not be stopped.
 func (turns harnessFirstTurns) TryEnter(requestContext context.Context, session domain.SessionRecord, project domain.ProjectRecord) (sessionmanager.ProjectFolderTurn, error) {
 	snapshots, openError := harnessloop.TaskSnapshotsForStore(requestContext, turns.store)
 	if openError != nil {
@@ -52,23 +53,46 @@ func (turns harnessFirstTurns) TryEnter(requestContext context.Context, session 
 	if enterError != nil || !isFree {
 		return nil, enterError
 	}
+	kept, readError := turns.keptLockIn(requestContext, project.Path)
+	if readError != nil || kept != nil {
+		folderTurn.Release()
+		return nil, readError
+	}
 	return turns.begin(requestContext, folderTurn, session, project)
 }
 
-// Enter waits for the project folder. The user may have checked out another branch meanwhile, so the branch is looked at when
-// the waiting is over, right before the worker starts.
+// Enter waits for the project folder: first until no worker is left there that could not be stopped, then until everybody who
+// came earlier has finished. The user may have checked out another branch meanwhile, so the branch is looked at when the
+// waiting is over, right before the worker starts.
+//
+// WARNING: a task that waits for such a worker must not have the folder's turn. "Làm lại" needs that turn to finish an undo
+// before anybody else writes, and the undo would otherwise wait for this task and this task for the undo.
 func (turns harnessFirstTurns) Enter(requestContext context.Context, session domain.SessionRecord, project domain.ProjectRecord, onWait func(writerName string)) (sessionmanager.ProjectFolderTurn, error) {
 	snapshots, openError := harnessloop.TaskSnapshotsForStore(requestContext, turns.store)
 	if openError != nil {
 		return nil, openError
 	}
-	folderTurn, enterError := snapshots.EnterFolder(requestContext, project.Path, folderWriterOf(session), func(writer harnessloop.FolderWriter) {
-		onWait(cmp.Or(writer.Name, string(writer.SessionID), writer.BatchID))
-	})
-	if enterError != nil {
-		return nil, enterError
+	for {
+		waitError := turns.waitForStoppedWorkers(requestContext, project.Path, onWait)
+		if waitError != nil {
+			return nil, waitError
+		}
+		folderTurn, enterError := snapshots.EnterFolder(requestContext, project.Path, folderWriterOf(session), func(writer harnessloop.FolderWriter) {
+			onWait(cmp.Or(writer.Name, string(writer.SessionID), writer.BatchID))
+		})
+		if enterError != nil {
+			return nil, enterError
+		}
+		// The task before this one may have ended just now with a worker that could not be stopped.
+		kept, readError := turns.keptLockIn(requestContext, project.Path)
+		if readError == nil && kept == nil {
+			return turns.begin(requestContext, folderTurn, session, project)
+		}
+		folderTurn.Release()
+		if readError != nil {
+			return nil, readError
+		}
 	}
-	return turns.begin(requestContext, folderTurn, session, project)
 }
 
 func (turns harnessFirstTurns) begin(requestContext context.Context, folderTurn *harnessloop.FolderTurn, session domain.SessionRecord, project domain.ProjectRecord) (sessionmanager.ProjectFolderTurn, error) {

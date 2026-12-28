@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
-	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -26,12 +29,25 @@ const (
 
 	maxTransientHarnessRetries = 2
 	defaultRetryBackoff        = 2 * time.Second
+
+	// defaultWatchPause is the rest between two looks at a folder that must not change during a review.
+	defaultWatchPause = 250 * time.Millisecond
 )
 
 // CaptureStartupRuns snapshots active review runs before the HTTP API opens so startup reconcile only touches pre-boot runs.
+//
+// WARNING: it marks these runs as not checked yet, and it has to do so before the app accepts its first request. A worker may
+// have outlived the last app. Without the mark, a new task that arrives before the check would start beside that worker.
 func (c *Coordinator) CaptureStartupRuns(ctx context.Context) ([]store.HarnessReviewState, error) {
 	if c == nil || c.Store == nil {
 		return nil, errors.New("review store is required")
+	}
+	locks, canKeep := c.Store.(keptLockStore)
+	if canKeep {
+		markError := locks.MarkUncheckedHarnessRuns(ctx)
+		if markError != nil {
+			return nil, markError
+		}
 	}
 	return c.Store.SnapshotActiveHarnessRuns(ctx)
 }
@@ -50,53 +66,65 @@ func (c *Coordinator) ReconcileOnStartup(ctx context.Context) ([]domain.SessionI
 }
 
 // ReconcileCapturedRuns reconciles only pre-API runs captured by CaptureStartupRuns, waiting outside SQLite tx
-// and verifying run_id + qa_round_id in a short transaction before releasing each lock.
+// and verifying run_id + qa_round_id in a short transaction before releasing each lock. A run whose worker or reviewer cannot be
+// stopped keeps its lock, and the Owner reads why on the task's card and in the trace of the run.
 func (c *Coordinator) ReconcileCapturedRuns(ctx context.Context, candidates []store.HarnessReviewState) ([]domain.SessionID, error) {
 	if c == nil || c.Store == nil {
 		return nil, errors.New("review store is required")
 	}
-	return c.Store.ReconcileHarnessRunsSnapshot(ctx, candidates, func(state store.HarnessReviewState) (bool, string) {
-		if state.ActivePID > 0 && IsProcessAlive(state.ActivePID) {
-			if state.ActivePIDStartedAt != nil && !state.ActivePIDStartedAt.IsZero() && !processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
-				// PID was recycled by the OS for an unrelated process; do not kill it.
-			} else {
-				_ = KillProcessTree(state.ActivePID)
-				if IsProcessAlive(state.ActivePID) {
-					return false, fmt.Sprintf("active %s process %d is still running", state.ActiveStage, state.ActivePID)
-				}
-			}
+	var released []domain.SessionID
+	var reconcileErrors []error
+	for _, candidate := range candidates {
+		sessionIDs, reconcileError := c.reconcileCapturedRun(ctx, candidate)
+		released = append(released, sessionIDs...)
+		reconcileErrors = append(reconcileErrors, reconcileError)
+	}
+	return released, errors.Join(reconcileErrors...)
+}
+
+// reconcileCapturedRun checks one run of the last start of the app. Its session is claimed meanwhile, because the Owner can
+// press "Làm lại" at the same time: both would stop the worker, and the second one could hit the worker of the new run.
+func (c *Coordinator) reconcileCapturedRun(ctx context.Context, candidate store.HarnessReviewState) ([]domain.SessionID, error) {
+	giveBack, claimError := c.endingRuns.claim(ctx, candidate.SessionID)
+	if claimError != nil {
+		return nil, claimError
+	}
+	defer giveBack()
+	return c.reconcileClaimedRun(ctx, candidate, "")
+}
+
+// reconcileClaimedRun is reconcileCapturedRun for a caller that has claimed the session. A reason in whyFolderStays keeps the lock
+// also when the worker has ended: the folder is not ready for the next task yet.
+func (c *Coordinator) reconcileClaimedRun(ctx context.Context, candidate store.HarnessReviewState, whyFolderStays string) ([]domain.SessionID, error) {
+	now, readError := c.Store.GetHarnessReviewSnapshot(ctx, candidate.SessionID)
+	if readError != nil {
+		return nil, readError
+	}
+	if now.State.ActiveRunID != candidate.ActiveRunID {
+		return nil, nil
+	}
+	return c.Store.ReconcileHarnessRunsSnapshot(ctx, []store.HarnessReviewState{candidate}, func(state store.HarnessReviewState) (bool, string) {
+		hasStopped, whyNot := c.stopCapturedRun(ctx, state)
+		if hasStopped && whyFolderStays != "" {
+			hasStopped, whyNot = false, whyFolderStays
 		}
-		if c.ConfirmRunStoppedFn != nil {
-			stopped, reason := c.ConfirmRunStoppedFn(ctx, state)
-			if !stopped {
-				if strings.TrimSpace(reason) == "" {
-					reason = fmt.Sprintf("active %s runtime handle could not be confirmed stopped", state.ActiveStage)
-				}
-				return false, reason
-			}
-			return true, ""
+		if !hasStopped {
+			c.traceKeptLock(ctx, state.SessionID, state.ActiveRunID, c.placeOfSession(ctx, state), whyNot)
 		}
-		if state.ActivePID <= 0 {
-			return false, fmt.Sprintf("active %s run has no PID and no runtime stop-checker", state.ActiveStage)
-		}
-		return true, ""
+		return hasStopped, whyNot
 	})
 }
 
-func (c *Coordinator) confirmExecutorStopped(ctx context.Context, state store.HarnessReviewState) bool {
-	if state.ActivePID > 0 && IsProcessAlive(state.ActivePID) {
-		if state.ActivePIDStartedAt == nil || state.ActivePIDStartedAt.IsZero() || processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
-			_ = KillProcessTree(state.ActivePID)
-			if IsProcessAlive(state.ActivePID) {
-				return false
-			}
-		}
+func (c *Coordinator) stopCapturedRun(ctx context.Context, state store.HarnessReviewState) (hasStopped bool, whyNot string) {
+	if c.ConfirmRunStoppedFn == nil && state.ActivePID <= 0 {
+		return false, fmt.Sprintf("active %s run has no PID and no runtime stop-checker", state.ActiveStage)
 	}
-	if c.ConfirmRunStoppedFn != nil {
-		stopped, _ := c.ConfirmRunStoppedFn(ctx, state)
-		return stopped
+	processEnded, _ := StopNotedProcess(state)
+	hasStopped, whyNot = c.stopAndConfirm(ctx, state)
+	if hasStopped && !processEnded {
+		return StopNotedProcess(state) // the process may have ended together with the chat that was stopped just now
 	}
-	return true
+	return hasStopped, whyNot
 }
 
 // WaitForWorkerTurn leaves a task queued during another turn or interactive prompt.
@@ -266,7 +294,7 @@ func (c *Coordinator) watchDebounce() time.Duration {
 	if c != nil && c.WatchDebounce > 0 {
 		return c.WatchDebounce
 	}
-	return 250 * time.Millisecond
+	return defaultWatchPause
 }
 
 func (c *Coordinator) retryBackoff() time.Duration {
@@ -283,42 +311,70 @@ func WatchSessionWorktree(ctx context.Context, worktreePath, expectedRevision st
 }
 
 // WatchSessionWorktreeWithOptions polls worktreePath with debounce while ignoring ignoreGlobs
-// so engine/QA artifacts never trigger false STALE.
+// so engine/QA artifacts never trigger false STALE. It keeps its staging area in a temporary folder of its own, which is gone
+// when it returns.
 func WatchSessionWorktreeWithOptions(ctx context.Context, worktreePath, expectedRevision string, debounce time.Duration, ignoreGlobs []string, onStale func(newRev string)) {
-	if strings.TrimSpace(worktreePath) == "" || strings.TrimSpace(expectedRevision) == "" || onStale == nil {
+	looks := newFolderLooks(filepath.Join(os.TempDir(), "harness-folder-looks-"+uuid.NewString()), time.Now)
+	defer looks.removeDirectory()
+	looks.watchFolder(ctx, worktreePath, expectedRevision, debounce, ignoreGlobs, onStale)
+}
+
+// watchFolderDuringQA watches the folder while a reviewer reads it. It shares its looks with the watcher of accepted tasks, so
+// that a folder of which the app already knows everything is not read from the beginning again.
+func (c *Coordinator) watchFolderDuringQA(requestContext context.Context, folder, expectedRevision string, ignoreGlobs []string, onStale func(newRevision string)) {
+	snapshots, openError := TaskSnapshotsForStore(requestContext, c.Store)
+	if openError != nil {
+		WatchSessionWorktreeWithOptions(requestContext, folder, expectedRevision, c.watchDebounce(), ignoreGlobs, onStale)
 		return
 	}
-	if debounce <= 0 {
-		debounce = 250 * time.Millisecond
-	}
-	ticker := time.NewTicker(debounce)
-	defer ticker.Stop()
+	snapshots.folderLooks().watchFolder(requestContext, folder, expectedRevision, c.watchDebounce(), ignoreGlobs, onStale)
+}
 
-	var pendingRev string
+// watchFolder looks at the folder again and again until its context ends. When two looks in a row find the same revision and it
+// is not the expected one, it calls onStale once and ends. The pause begins when a look has ended, so a large folder does not
+// keep the disk busy all the time.
+func (looks *folderLooks) watchFolder(requestContext context.Context, root, expectedRevision string, pause time.Duration, ignoreGlobs []string, onStale func(newRevision string)) {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(expectedRevision) == "" || onStale == nil {
+		return
+	}
+	if pause <= 0 {
+		pause = defaultWatchPause
+	}
+	var held *watchedFolder
+	var release func()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	pendingRevision := ""
 	for {
 		select {
-		case <-ctx.Done():
+		case <-requestContext.Done():
 			return
-		case <-ticker.C:
-			rev, _, err := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, ignoreGlobs)
-			if err != nil {
-				continue
-			}
-			if rev == expectedRevision {
-				pendingRev = ""
-				continue
-			}
-			if pendingRev == "" {
-				pendingRev = rev
-				continue
-			}
-			if rev != pendingRev {
-				pendingRev = rev
-				continue
-			}
-			onStale(rev)
-			return
+		case <-time.After(pause):
 		}
+		if held == nil {
+			folder, folderError := canonicalFolder(root)
+			if folderError != nil {
+				continue
+			}
+			held, release = looks.holdFolder(folder, ignoreGlobs)
+		}
+		seen, lookError := held.lookFreely(requestContext)
+		if lookError != nil {
+			continue
+		}
+		if seen.Revision == expectedRevision {
+			pendingRevision = ""
+			continue
+		}
+		if seen.Revision != pendingRevision {
+			pendingRevision = seen.Revision
+			continue
+		}
+		onStale(seen.Revision)
+		return
 	}
 }
 

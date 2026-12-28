@@ -296,14 +296,16 @@ func (orchestrator *StudioDAGOrchestrator) refuseTaskAddedFromCopy(requestContex
 // open turn, because waiting for the end of that turn would never end. A review of a session that a run or another review is
 // checking already is not held back either: its caller hears at once that the session is busy. A task that only reads needs
 // no turn.
-func (runner *StudioDAGBatchRunner) ReviewInFolderTurn(requestContext context.Context, sessionID domain.SessionID, workerMayBeAsking bool, review func() error) error {
+//
+// The review hears whether it joined the open turn of its own worker, who then waits for the answer.
+func (runner *StudioDAGBatchRunner) ReviewInFolderTurn(requestContext context.Context, sessionID domain.SessionID, workerMayBeAsking bool, review func(joinedOwnTurn bool) error) error {
 	session, readError := runner.sessionOf(requestContext, sessionID)
 	if readError != nil {
 		return readError
 	}
 	folder, folderError := canonicalFolder(session.Metadata.WorkspacePath)
 	if folderError != nil || runner.onlyReads(requestContext, sessionID) || runner.isBeingReviewed(requestContext, sessionID) {
-		return review() // the review itself says what is wrong with a session without a folder
+		return review(false) // the review itself says what is wrong with a session without a folder
 	}
 	snapshots, openError := TaskSnapshotsForStore(requestContext, runner.Orchestrator.Store)
 	if openError != nil {
@@ -331,7 +333,7 @@ func (runner *StudioDAGBatchRunner) ReviewInFolderTurn(requestContext context.Co
 		return baseError
 	}
 	defer endWork()
-	return review()
+	return review(joined)
 }
 
 // beginReviewTurn makes a review look at the session's own work only: files of other tasks and older files of the user lie

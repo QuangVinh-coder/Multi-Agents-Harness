@@ -299,6 +299,14 @@ func checkApprovalInSharedFolder(test *testing.T, ownFile, changedByHand string)
 		test.Errorf("while the next task works, the approved one stands at %s, want %s", status, sqlitestore.HarnessReviewStatusQAPass)
 	}
 	runs.workers.finish(later.ID)
+	waitUntil(test, "the app has noted the end of the next task", func() bool {
+		snapshots, openError := harnessloop.TaskSnapshotsForStore(context.Background(), runs.store)
+		if openError != nil {
+			test.Fatal(openError)
+		}
+		working, _ := snapshots.FolderWriters(runs.folder)
+		return working == nil
+	})
 	if status := statusAfterWatching(); status != sqlitestore.HarnessReviewStatusQAPass {
 		test.Errorf("after the next task the approved one stands at %s, want %s", status, sqlitestore.HarnessReviewStatusQAPass)
 	}

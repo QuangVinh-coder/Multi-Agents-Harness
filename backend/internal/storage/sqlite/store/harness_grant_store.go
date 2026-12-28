@@ -716,6 +716,7 @@ func inspectPostGrantReviewStateTx(ctx context.Context, tx *sql.Tx, sessionID st
 	if err != nil && !stderrors.Is(err, sql.ErrNoRows) {
 		return postGrantReviewState{}, errors.Errorf("check active review state for %s: %w", sessionID, err)
 	}
+	activeStage, _, _ = splitStoredStage(activeStage)
 	var res postGrantReviewState
 	if strings.TrimSpace(activeRunID) != "" {
 		res.hasActiveRun = true

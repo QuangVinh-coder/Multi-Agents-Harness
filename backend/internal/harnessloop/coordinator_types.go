@@ -267,6 +267,10 @@ type TriggerReviewInput struct {
 	RunAntimockFn                func(ctx context.Context, in AntimockInput) (AntimockResult, error)
 	CheckInteractiveFn           func(ctx context.Context) (needsInput bool, detail string)
 
+	// WorkerWaits says that the worker of the session asked for this review itself, in a turn that is still open, and waits for
+	// the answer. When the review ends early, that worker is not stopped, or it would never hear why.
+	WorkerWaits bool
+
 	// UndoneAttempt says that the task was undone and its worker has not finished a turn since. The worker's turn then
 	// comes before the CTO as well, who would otherwise judge the untouched base.
 	UndoneAttempt *UndoneAttempt
@@ -274,6 +278,7 @@ type TriggerReviewInput struct {
 	ctoFallbackOverride *store.HarnessRoleEndpoint
 	ctoTriedExecutors   []store.HarnessRoleEndpoint
 	ctoCleanSessionUsed bool
+	askingTurn          string // the open turn of the worker that waits, empty when nobody waits
 }
 
 // SubmitQAInput records an independent QA verdict against an active QA run.
@@ -327,4 +332,13 @@ type Coordinator struct {
 	activeAutoFixRuns            map[domain.SessionID]string
 	verifyMu                     sync.Mutex
 	verifiedRealApp              map[string]struct{}
+
+	// PendingQuestionFn reads the question on which the worker of a session waits, without secrets; empty when it asks nothing.
+	PendingQuestionFn func(ctx context.Context, sessionID domain.SessionID) string
+	// OpenTurnFn names the turn that the worker of a session has open now; empty when it has none.
+	OpenTurnFn func(ctx context.Context, sessionID domain.SessionID) string
+
+	endingRuns       sessionClaims
+	askingTurnsMutex sync.Mutex
+	askingTurns      map[string]string // the open turn of a worker that waits for its review, by run
 }

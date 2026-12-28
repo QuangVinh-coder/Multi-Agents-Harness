@@ -448,6 +448,12 @@ func (o *StudioDAGOrchestrator) quarantineOrBlockNode(
 	if cleanReason == "" {
 		cleanReason = "stuck node quarantined after exhausting automated recovery"
 	}
+	hasStopped, whyNotStopped := o.Coordinator.stopBeforeUndo(cleanCtx, sessionID, tracePlace{
+		projectID: string(req.ProjectID), batchID: req.BatchID, nodeID: node.ID, phase: node.PhaseNo,
+	})
+	if !hasStopped {
+		return o.oweUndo(cleanCtx, req, node, task, rep, cleanReason, whyNotStopped, fallbackCause)
+	}
 	rollbackReq := NodeRollbackRequest{
 		ProjectID: req.ProjectID, BatchID: req.BatchID, NodeID: node.ID, SessionID: sessionID,
 		GuildID: guildID, WorkspaceRoot: wsRoot, AllowedFilesScope: node.AllowedFilesScope,

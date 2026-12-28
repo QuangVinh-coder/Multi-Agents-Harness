@@ -86,6 +86,9 @@ type StudioDAGBatchRunner struct {
 	// the same time does not call the worker twice.
 	reviewStarts map[domain.SessionID]bool
 	wg           sync.WaitGroup
+
+	// replays are the runs that a "Làm lại" has in its hands at this moment; see claimReplay.
+	replays map[string]bool
 }
 
 // NewStudioDAGBatchRunner constructs a thread-safe StudioDAGBatchRunner backed by orch.

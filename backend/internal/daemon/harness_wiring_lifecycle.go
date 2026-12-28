@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -172,87 +171,6 @@ func isControllerNotRunningErr(err error) bool {
 		strings.Contains(low, "hibernated")
 }
 
-// onlyOthersChanged marks a revision of the folder that only other tasks have made since a task was accepted, so that the
-// watcher does not compare the same files again every second.
-const onlyOthersChanged = "only-others-changed:"
-
-func startHarnessStaleWatcher(ctx context.Context, store *sqlite.Store, log *slog.Logger) {
-	if store == nil {
-		return
-	}
-	go func() {
-		ticker := time.NewTicker(1 * time.Second)
-		defer ticker.Stop()
-		pendingRevs := make(map[domain.SessionID]string)
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				runHarnessStaleWatcherTick(ctx, store, log, pendingRevs)
-			}
-		}
-	}()
-}
-
-func runHarnessStaleWatcherTick(ctx context.Context, store *sqlite.Store, log *slog.Logger, pendingRevs map[domain.SessionID]string) {
-	grants, err := store.ListHarnessGrants(ctx)
-	if err != nil {
-		return
-	}
-	for _, g := range grants {
-		snap, snapErr := store.GetHarnessReviewSnapshot(ctx, g.SessionID)
-		if snapErr != nil {
-			continue
-		}
-		if snap.State.ActiveRunID != "" || snap.State.ReviewStatus != sqlitestore.HarnessReviewStatusQAPass || snap.State.CurrentRevision == "" {
-			delete(pendingRevs, g.SessionID)
-			continue
-		}
-		latestQARoundID := latestFinishedQARoundID(snap.Rounds)
-		sess, found, sessErr := store.GetSession(ctx, g.SessionID)
-		if sessErr != nil || !found || strings.TrimSpace(sess.Metadata.WorkspacePath) == "" {
-			continue
-		}
-		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
-		rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, sess.Metadata.WorkspacePath, effectiveStudioIgnoreGlobs(pol))
-		if revErr != nil {
-			continue
-		}
-		if rev == snap.State.CurrentRevision {
-			delete(pendingRevs, g.SessionID)
-			continue
-		}
-		if pendingRevs[g.SessionID] == onlyOthersChanged+rev {
-			continue
-		}
-		if harnessloop.OnlyOtherTasksChangedFolder(ctx, store, sess, effectiveStudioIgnoreGlobs(pol)) {
-			pendingRevs[g.SessionID] = onlyOthersChanged + rev
-			continue
-		}
-		ownedBySibling, ownErr := store.IsWorktreeOwnedBySibling(ctx, sess.Metadata.WorkspacePath, g.SessionID, rev)
-		if ownErr != nil || ownedBySibling {
-			delete(pendingRevs, g.SessionID)
-			continue
-		}
-		if prev, ok := pendingRevs[g.SessionID]; !ok || prev != rev {
-			pendingRevs[g.SessionID] = rev
-			continue
-		}
-		delete(pendingRevs, g.SessionID)
-		if _, markErr := store.MarkStaleIfMatches(ctx, sqlitestore.MarkStaleIfMatchesInput{
-			SessionID:         g.SessionID,
-			ExpectedQARoundID: latestQARoundID,
-			ExpectedRevision:  snap.State.CurrentRevision,
-			CurrentRevision:   rev,
-			Reason:            "worktree modified after QA_PASS",
-		}); markErr != nil && !stderrors.Is(markErr, sqlitestore.ErrHarnessStaleRun) && log != nil {
-			log.Warn("mark stale after QA_PASS failed", "sessionId", g.SessionID, "err", markErr)
-		}
-	}
-}
-
 func latestFinishedQARoundID(rounds []sqlitestore.HarnessReviewRound) string {
 	var bestID string
 	var bestFinishedAt time.Time
@@ -290,10 +208,14 @@ func buildHarnessCleanupReviewerFn(store *sqlite.Store, dataDir string, launcher
 			cleanupCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
 		}
-		if state.ActivePID > 0 && harnessloop.IsProcessAlive(state.ActivePID) {
-			if state.ActivePIDStartedAt == nil || state.ActivePIDStartedAt.IsZero() || processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
-				_ = harnessloop.KillProcessTree(state.ActivePID)
-			}
+		// A process whose start time is not known may be another program of the user. It is left alone here; whoever wants to give
+		// the folder free afterwards hears from harnessloop.StopNotedProcess that it is still there.
+		isNotedProcessAlive := func() bool {
+			startIsKnown := state.ActivePID > 0 && state.ActivePIDStartedAt != nil && !state.ActivePIDStartedAt.IsZero()
+			return startIsKnown && processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt)
+		}
+		if isNotedProcessAlive() {
+			_ = harnessloop.KillProcessTree(state.ActivePID)
 		}
 		handles := make([]string, 0, 2)
 		if h := strings.TrimSpace(state.ActiveReviewerHandle); h != "" {
@@ -313,12 +235,7 @@ func buildHarnessCleanupReviewerFn(store *sqlite.Store, dataDir string, launcher
 		ticker := time.NewTicker(25 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			stillAlive := false
-			if state.ActivePID > 0 && harnessloop.IsProcessAlive(state.ActivePID) {
-				if state.ActivePIDStartedAt == nil || state.ActivePIDStartedAt.IsZero() || processalive.MatchesIdentity(state.ActivePID, *state.ActivePIDStartedAt) {
-					stillAlive = true
-				}
-			}
+			stillAlive := isNotedProcessAlive()
 			if !stillAlive && launcher != nil {
 				for _, h := range handles {
 					alive, aliveErr := launcher.Alive(cleanupCtx, h, state.ActiveLaunchID)

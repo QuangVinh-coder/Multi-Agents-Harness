@@ -89,64 +89,71 @@ func captureWorktreeSnapshotWithOptions(ctx context.Context, worktreePath string
 	if _, err := runGitCommandWithEnv(ctx, worktreePath, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, fmt.Errorf("git add -A: %w", err)
 	}
-	addError := addHiddenAppFiles(ctx, worktreePath, env)
+	treeSHA, treeError := finishFolderTree(ctx, worktreePath, env, headSHA, ignoreGlobs)
+	if treeError != nil {
+		return worktreeSnapshot{}, treeError
+	}
+	return newWorktreeSnapshot(headSHA, headTreeSHA, treeSHA), nil
+}
+
+// finishFolderTree turns a staging area that "git add -A" has just filled into the Git tree that stands for the folder: the
+// app's own hidden files come in, changes that the ignore list names go back to how the last commit has them, and the rest is
+// written as a tree. environment names that staging area, never the one of the user.
+//
+// WARNING: the folder watcher and every check of a task have to share these steps. With a second version of them the watcher
+// would give the same files another revision, and accepted tasks would lose their approval without any change.
+func finishFolderTree(requestContext context.Context, folder string, environment []string, headCommit string, ignoreGlobs []string) (string, error) {
+	addError := addHiddenAppFiles(requestContext, folder, environment)
 	if addError != nil {
-		return worktreeSnapshot{}, addError
+		return "", addError
 	}
 	if len(ignoreGlobs) > 0 {
-		diffOut, diffErr := runGitCommandWithEnv(ctx, worktreePath, env, "diff-index", "--cached", "--name-only", "-z", headSHA)
-		if diffErr != nil {
-			return worktreeSnapshot{}, fmt.Errorf("git diff-index %s: %w", headSHA, diffErr)
-		}
-		var pathspecs bytes.Buffer
-		ignoredCount := 0
-		for _, raw := range bytes.Split(diffOut, []byte{0}) {
-			if len(raw) == 0 {
-				continue
-			}
-			relPath := string(raw)
-			if MatchesAnyIgnoreGlob(relPath, ignoreGlobs) {
-				pathspecs.WriteString(":(literal)")
-				pathspecs.WriteString(relPath)
-				pathspecs.WriteByte(0)
-				ignoredCount++
-			}
-		}
-		if ignoredCount > 0 {
-			if _, resetErr := runGitCommandWithInput(
-				ctx,
-				worktreePath,
-				env,
-				pathspecs.Bytes(),
-				"reset", "-q", headSHA, "--pathspec-from-file=-", "--pathspec-file-nul",
-			); resetErr != nil {
-				return worktreeSnapshot{}, fmt.Errorf("git reset ignored globs in temp index: %w", resetErr)
-			}
+		resetError := resetIgnoredChanges(requestContext, folder, environment, headCommit, ignoreGlobs)
+		if resetError != nil {
+			return "", resetError
 		}
 	}
-	treeOut, err := runGitCommandWithEnv(ctx, worktreePath, env, "write-tree")
-	if err != nil {
-		return worktreeSnapshot{}, fmt.Errorf("git write-tree: %w", err)
+	treeOutput, writeError := runGitCommandWithEnv(requestContext, folder, environment, "write-tree")
+	if writeError != nil {
+		return "", fmt.Errorf("git write-tree: %w", writeError)
 	}
-	treeSHA := strings.TrimSpace(string(treeOut))
+	return strings.TrimSpace(string(treeOutput)), nil
+}
 
-	if treeSHA == headTreeSHA {
-		return worktreeSnapshot{
-			HeadSHA:     headSHA,
-			HeadTreeSHA: headTreeSHA,
-			TreeSHA:     treeSHA,
-			Revision:    headSHA,
-			Dirty:       false,
-		}, nil
+// resetIgnoredChanges puts every changed file that the ignore list names back to how the last commit has it, so that build
+// output and pictures of a check never count as a change of the folder.
+func resetIgnoredChanges(requestContext context.Context, folder string, environment []string, headCommit string, ignoreGlobs []string) error {
+	changedOutput, compareError := runGitCommandWithEnv(requestContext, folder, environment, "diff-index", "--cached", "--name-only", "-z", headCommit)
+	if compareError != nil {
+		return fmt.Errorf("git diff-index %s: %w", headCommit, compareError)
 	}
+	var ignoredNames bytes.Buffer
+	for _, nameBytes := range bytes.Split(changedOutput, []byte{0}) {
+		name := string(nameBytes)
+		if name != "" && MatchesAnyIgnoreGlob(name, ignoreGlobs) {
+			ignoredNames.WriteString(":(literal)" + name)
+			ignoredNames.WriteByte(0)
+		}
+	}
+	if ignoredNames.Len() == 0 {
+		return nil
+	}
+	_, resetError := runGitCommandWithInput(requestContext, folder, environment, ignoredNames.Bytes(),
+		"reset", "-q", headCommit, "--pathspec-from-file=-", "--pathspec-file-nul")
+	if resetError != nil {
+		return fmt.Errorf("git reset ignored globs in temp index: %w", resetError)
+	}
+	return nil
+}
 
-	return worktreeSnapshot{
-		HeadSHA:     headSHA,
-		HeadTreeSHA: headTreeSHA,
-		TreeSHA:     treeSHA,
-		Revision:    computeCanonicalSnapRevision(headSHA, treeSHA),
-		Dirty:       true,
-	}, nil
+// newWorktreeSnapshot names the state of a folder: the commit itself when the folder holds nothing else, and otherwise a
+// short hash of commit and content.
+func newWorktreeSnapshot(headCommit, headTree, folderTree string) worktreeSnapshot {
+	snapshot := worktreeSnapshot{HeadSHA: headCommit, HeadTreeSHA: headTree, TreeSHA: folderTree, Revision: headCommit}
+	if folderTree != headTree {
+		snapshot.Revision, snapshot.Dirty = computeCanonicalSnapRevision(headCommit, folderTree), true
+	}
+	return snapshot
 }
 
 // ComputeWorktreeRevision returns the git HEAD SHA when the worktree is clean,

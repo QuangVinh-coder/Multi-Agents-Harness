@@ -37,6 +37,14 @@ type ctoArbitrationParams struct {
 	AutoFixFreshSessionFn     func(ctx context.Context, req FreshSessionFixRequest) error
 	VerifyQAFn                func(ctx context.Context, req QARequest, res QAResult) error
 	ShouldStopFn              func() bool
+	askingTurn                string // see TriggerReviewInput.WorkerWaits
+}
+
+// exitOfRepair is the end of a repair that the CTO had asked for and that failed.
+func (params ctoArbitrationParams) exitOfRepair(repairRunID, reason string) earlyExit {
+	return earlyExit{
+		sessionID: params.SessionID, runID: repairRunID, place: placeOf(params.ProjectID, params.StudioCtx), step: BlockerStepQA, reason: reason,
+	}
 }
 
 type ctoRetryOutcome struct {
@@ -296,6 +304,7 @@ func (c *Coordinator) tryCTOArbitration(
 			}); acqErr != nil {
 				return snap, CTODecisionEscalateOwner, outcome, acqErr
 			}
+			defer c.noteAskingTurn(fixRunID, params.askingTurn)()
 
 			repeatedSummary := strings.TrimSpace(lastSummary)
 			if repeatedSummary == "" && len(stagnation.RecentQASummaries) > 0 {
@@ -332,9 +341,8 @@ func (c *Coordinator) tryCTOArbitration(
 			if _, fixErr := retryTransient(ctx, c.retryBackoff(), shouldStopFn, func() (struct{}, error) {
 				return struct{}{}, autoFixFreshFn(ctx, freshReq)
 			}); fixErr != nil {
-				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, fixRunID, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Fresh-session Executor retry after CTO arbitration failed: %v", fixErr), "Address QA findings within Grant scope and re-run", BlockerActorExecutor), nil)
-				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, fixRunID)
-				updated, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+				reason := FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Fresh-session Executor retry after CTO arbitration failed: %v", fixErr), "Address QA findings within Grant scope and re-run", BlockerActorExecutor)
+				updated, _ := c.leaveEarlyWithSnapshot(ctx, params.exitOfRepair(fixRunID, reason))
 				return updated, CTODecisionEscalateOwner, outcome, nil
 			}
 			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, fixRunID)
@@ -375,6 +383,7 @@ func (c *Coordinator) tryCTOArbitration(
 		}); acqErr != nil {
 			return snap, CTODecisionEscalateOwner, outcome, acqErr
 		}
+		defer c.noteAskingTurn(fixRunID, params.askingTurn)()
 		if _, fixErr := retryTransient(ctx, c.retryBackoff(), shouldStopFn, func() (struct{}, error) {
 			return struct{}{}, autoFixFn(ctx, FixRequest{
 				SessionID:             sid,
@@ -395,9 +404,8 @@ func (c *Coordinator) tryCTOArbitration(
 				ExecutorEffort:        execEffort,
 			})
 		}); fixErr != nil {
-			_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), sid, fixRunID, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Executor retry after CTO arbitration failed: %v", fixErr), "Address QA findings within Grant scope and re-run", BlockerActorExecutor), nil)
-			_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, fixRunID)
-			updated, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), sid)
+			reason := FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Executor retry after CTO arbitration failed: %v", fixErr), "Address QA findings within Grant scope and re-run", BlockerActorExecutor)
+			updated, _ := c.leaveEarlyWithSnapshot(ctx, params.exitOfRepair(fixRunID, reason))
 			return updated, CTODecisionEscalateOwner, outcome, nil
 		}
 		_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), sid, fixRunID)

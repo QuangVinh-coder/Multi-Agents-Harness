@@ -260,6 +260,9 @@ func (c *Coordinator) ReportBlockedWithEvidence(ctx context.Context, in ReportBl
 	}
 
 	cleanCtx := context.WithoutCancel(ctx)
+	// WARNING: the lock goes free while the worker that reports is still in its turn. It is not stopped here, or it would never
+	// hear the answer. The turn of the folder keeps every other task out until then, and the review that had called the worker
+	// stops it as soon as it sees the report; see exitAfterWorkersReport. A lock whose worker could not be stopped is refused.
 	if snapBefore.State.ActiveRunID != "" {
 		if _, relErr := c.Store.ReleaseHarnessRunLock(cleanCtx, sid, snapBefore.State.ActiveRunID); relErr != nil {
 			return store.HarnessReviewSnapshot{}, relErr

@@ -377,6 +377,9 @@ func buildQuarantineBlockReason(snap store.HarnessReviewSnapshot, runErr error, 
 
 // markSessionReviewQuarantined transitions a rolled-back session's review_status to "QUARANTINED"
 // with an idle run lock so shared-workspace sibling sessions are not blocked by CheckHarnessWorktreeAvailable.
+//
+// WARNING: call it only after the worker was confirmed as stopped and its files were taken back. From here on the next task may
+// write in the folder. A lock that is kept because the worker goes on is not given free by it: the store refuses that.
 func markSessionReviewQuarantined(
 	ctx context.Context,
 	st ReviewStore,

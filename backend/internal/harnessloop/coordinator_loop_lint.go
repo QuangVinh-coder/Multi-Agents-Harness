@@ -36,18 +36,6 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 	if willRunInitialExec {
 		execReq.UndoneAttempt = st.in.UndoneAttempt
 	}
-	markBlocked := func(reason string) (bool, store.HarnessReviewSnapshot, error) {
-		cleanupCtx := context.WithoutCancel(ctx)
-		state, mErr := c.Store.MarkNeedsYouKeepLock(cleanupCtx, st.sid, st.runID, reason, nil)
-		if mErr != nil {
-			return true, store.HarnessReviewSnapshot{}, mErr
-		}
-		if c.confirmExecutorStopped(cleanupCtx, state) {
-			_, _ = c.Store.ReleaseHarnessRunLock(cleanupCtx, st.sid, st.runID)
-		}
-		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, st.sid)
-		return true, outSnap, outErr
-	}
 	if !willRunInitialExec {
 		return false, store.HarnessReviewSnapshot{}, nil
 	}
@@ -56,7 +44,7 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 		initialExecFn = c.DefaultInitialExecFn
 	}
 	if initialExecFn == nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepInit, ""))
 		return true, store.HarnessReviewSnapshot{}, errors.New("initial executor function is not configured")
 	}
 	execStart := time.Now()
@@ -64,25 +52,25 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 		return struct{}{}, initialExecFn(ctx, execReq)
 	}); initErr != nil {
 		if errors.Is(initErr, ErrCutoffReached) {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-			updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+			updatedSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepInit, ""))
 			return true, updatedSnap, ErrCutoffReached
 		}
 		actor, nextCond := BlockerActorExecutor, "Check Executor session/runtime and resume"
 		if isOwnerConfigOrPermissionError(initErr) {
 			actor, nextCond = BlockerActorOwner, "Fix missing project config, Grant, or adapter permission and resume"
 		}
-		return markBlocked(FormatStructuredBlocker(BlockerStepInit, fmt.Sprintf("Initial Executor turn failed: %v", initErr), nextCond, actor))
+		reason := FormatStructuredBlocker(BlockerStepInit, fmt.Sprintf("Initial Executor turn failed: %v", initErr), nextCond, actor)
+		outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepInit, reason))
+		return true, outSnap, outErr
 	}
 	if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid); psErr == nil &&
 		(postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou || postSnap.State.ReviewStatus == ReviewStatusBlockedWithEvidence) {
-		_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), st.sid, st.runID)
-		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		outSnap, outErr := c.leaveEarlyWithSnapshot(ctx, st.exitAfterWorkersReport(BlockerStepInit))
 		return true, outSnap, outErr
 	}
 	postInitSnap, postRevErr := captureWorktreeSnapshotWithOptions(ctx, st.worktreePath, st.studioCtx.IgnoreGlobs)
 	if postRevErr != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepInit, ""))
 		return true, store.HarnessReviewSnapshot{}, postRevErr
 	}
 	st.revTreeSHAs[postInitSnap.Revision] = postInitSnap.TreeSHA
@@ -94,12 +82,11 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 		DurationMs: time.Since(execStart).Milliseconds(),
 	})
 	if markErr := c.Store.MarkHarnessInitialExecDone(ctx, st.sid, postInitSnap.Revision); markErr != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepInit, ""))
 		return true, store.HarnessReviewSnapshot{}, markErr
 	}
 	if st.in.ShouldStopFn != nil && st.in.ShouldStopFn() {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-		updatedSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		updatedSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepInit, ""))
 		return true, updatedSnap, ErrCutoffReached
 	}
 	return false, store.HarnessReviewSnapshot{}, nil
@@ -113,7 +100,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 	for {
 		snap, sErr := c.Store.GetHarnessReviewSnapshot(ctx, st.sid)
 		if sErr != nil {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+			_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 			return true, "", LintTestResult{}, store.HarnessReviewSnapshot{}, sErr
 		}
 		if snap.State.LintAttempts >= store.HarnessMaxLintAttempts && (st.lintCmd != "" || st.testCmd != "") {
@@ -124,7 +111,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 
 		lintSnap, revErr := captureWorktreeSnapshotWithOptions(ctx, st.worktreePath, st.studioCtx.IgnoreGlobs)
 		if revErr != nil {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+			_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 			return true, "", LintTestResult{}, store.HarnessReviewSnapshot{}, revErr
 		}
 		rev = lintSnap.Revision
@@ -132,8 +119,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 
 		if !st.stageAcquired {
 			if st.in.ShouldStopFn != nil && st.in.ShouldStopFn() {
-				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-				uSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+				uSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, ""))
 				return true, "", LintTestResult{}, uSnap, ErrCutoffReached
 			}
 			if blocked, bSnap, bErr := c.enforceProtectedVerificationGate(ctx, st.sid, st.projectID, st.runID, st.worktreePath, st.hasGrant, st.grant, st.studioCtx, st.execProvider, st.execModel); blocked {
@@ -144,7 +130,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 			}
 			lintSnap, revErr = captureWorktreeSnapshotWithOptions(ctx, st.worktreePath, st.studioCtx.IgnoreGlobs)
 			if revErr != nil {
-				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+				_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 				return true, "", LintTestResult{}, store.HarnessReviewSnapshot{}, revErr
 			}
 			rev = lintSnap.Revision
@@ -162,7 +148,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 				st.fromInit = false
 			}
 			if _, trErr := c.Store.TransitionHarnessStage(ctx, trInput); trErr != nil {
-				_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+				_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 				return true, "", LintTestResult{}, store.HarnessReviewSnapshot{}, trErr
 			}
 		}
@@ -185,19 +171,24 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 			lintRes, runErr = RunLintTestWithEnv(ctx, st.worktreePath, st.lintCmd, st.testCmd, verifyEnv, st.timeout, onLintPID)
 		}
 		if runErr != nil {
-			_, _ = c.Store.CompleteHarnessRun(context.WithoutCancel(ctx), store.CompleteHarnessRunInput{
-				SessionID: st.sid, RunID: st.runID, ExpectedRevision: rev,
-				Status: store.HarnessRoundStatusLintFail, Summary: runErr.Error(),
-			})
+			reason := FormatStructuredBlocker(BlockerStepLint, fmt.Sprintf("The check commands could not run: %v", runErr), "Start the task again when its worker has ended", BlockerActorOwner)
+			exit := st.exitAt(BlockerStepLint, reason)
+			exit.complete = func(cleanupContext context.Context) error {
+				_, completeError := c.Store.CompleteHarnessRun(cleanupContext, store.CompleteHarnessRunInput{
+					SessionID: st.sid, RunID: st.runID, ExpectedRevision: rev,
+					Status: store.HarnessRoundStatusLintFail, Summary: runErr.Error(),
+				})
+				return completeError
+			}
+			_ = c.leaveEarly(ctx, exit)
 			return true, "", LintTestResult{}, store.HarnessReviewSnapshot{}, runErr
 		}
 
 		if lintRes.Passed && strings.TrimSpace(st.studioCtx.HoldoutVerificationDir) != "" && strings.TrimSpace(st.studioCtx.HoldoutVerificationCmd) != "" {
 			holdoutRes, hErr := RunHoldoutVerification(ctx, st.studioCtx.HoldoutVerificationDir, st.studioCtx.HoldoutVerificationCmd, st.studioCtx.ProjectRoot, st.worktreePath, rev, verifyEnv, st.timeout)
 			if hErr != nil {
-				_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), st.sid, st.runID, FormatStructuredBlocker(BlockerStepLint, hErr.Error(), "Move holdout verification outside project workspace and re-run", BlockerActorOwner), nil)
-				_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), st.sid, st.runID)
-				oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+				reason := FormatStructuredBlocker(BlockerStepLint, hErr.Error(), "Move holdout verification outside project workspace and re-run", BlockerActorOwner)
+				oSnap, oErr := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, reason))
 				return true, "", LintTestResult{}, oSnap, oErr
 			}
 			if reg, ok := c.Store.(RedTeamEvidenceRegistrar); ok {
@@ -250,8 +241,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 			return true, "", LintTestResult{}, oSnap, oErr
 		}
 		if st.in.ShouldStopFn != nil && st.in.ShouldStopFn() {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-			uSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+			uSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, ""))
 			return true, "", LintTestResult{}, uSnap, ErrCutoffReached
 		}
 		if _, trErr := c.Store.TransitionHarnessStage(ctx, store.TransitionHarnessStageInput{
@@ -259,7 +249,7 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 			PreviousRoundStatus: store.HarnessRoundStatusLintFail, PreviousRoundSummary: summary,
 			PreviousLintOutput: lintRes.Output, PreviousLintDigest: lintRes.Digest,
 		}); trErr != nil {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+			_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 			return true, "", LintTestResult{}, store.HarnessReviewSnapshot{}, trErr
 		}
 		if stopSnap, stopErr, stopped := c.runCoordinatorAutoFix(ctx, st, BlockerStepLint, store.HarnessStageLint, rev, lintRes.Output, lintRes.Digest, summary, nil, "Fix remaining lint/test failures within Grant scope and re-run"); stopped {
@@ -270,21 +260,19 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 
 func (c *Coordinator) runAntimockPhase(ctx context.Context, st *triggerLoopState, expectedRev string) (done bool, retryLoop bool, qaSnap worktreeSnapshot, outSnap store.HarnessReviewSnapshot, err error) {
 	if st.in.ShouldStopFn != nil && st.in.ShouldStopFn() {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-		uSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		uSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, ""))
 		return true, false, worktreeSnapshot{}, uSnap, ErrCutoffReached
 	}
 	qaSnap, revErr := captureWorktreeSnapshotWithOptions(ctx, st.worktreePath, st.studioCtx.IgnoreGlobs)
 	if revErr != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 		return true, false, worktreeSnapshot{}, store.HarnessReviewSnapshot{}, revErr
 	}
 	qaRev := qaSnap.Revision
 	st.revTreeSHAs[qaRev] = qaSnap.TreeSHA
 	if qaRev != expectedRev {
 		_, _ = c.Store.MarkStaleKeepLock(context.WithoutCancel(ctx), st.sid, st.runID, qaRev, "worktree modified between lint and QA")
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-		oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		oSnap, oErr := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, ""))
 		return true, false, qaSnap, oSnap, oErr
 	}
 	if IsReadOnlyAuditScope(st.grant.Scope) {
@@ -311,7 +299,7 @@ func (c *Coordinator) runAntimockPhase(ctx context.Context, st *triggerLoopState
 		EvidenceArtifacts: evidenceInputs, AntiPriorLinters: antiPriorLinters, EnforceArtifactRevision: true,
 	})
 	if amErr != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 		return true, false, qaSnap, store.HarnessReviewSnapshot{}, amErr
 	}
 	amStatus := TraceStatusPass
@@ -348,7 +336,7 @@ func (c *Coordinator) runAntimockPhase(ctx context.Context, st *triggerLoopState
 		PreviousRoundSummary: antimockRes.Summary, PreviousFindings: antimockRes.Findings,
 		PreviousLintOutput: antimockRes.Summary, PreviousLintDigest: amDigest, PreviousAntiMockPassed: &antiMockFalse,
 	}); trErr != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 		return true, false, qaSnap, store.HarnessReviewSnapshot{}, trErr
 	}
 	if stopSnap, stopErr, stopped := c.runCoordinatorAutoFix(ctx, st, BlockerStepLint, store.HarnessStageLint, qaRev, antimockRes.Summary, amDigest, antimockRes.Summary, antimockRes.Findings, "Fix AntimockGate violations and re-run"); stopped {
@@ -370,8 +358,7 @@ func (c *Coordinator) runCoordinatorAutoFix(
 	nextCond string,
 ) (store.HarnessReviewSnapshot, error, bool) {
 	if st.in.ShouldStopFn != nil && st.in.ShouldStopFn() {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-		uSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		uSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(blockerStep, ""))
 		return uSnap, ErrCutoffReached, true
 	}
 	if _, fixErr := retryTransient(ctx, c.retryBackoff(), st.in.ShouldStopFn, func() (struct{}, error) {
@@ -385,8 +372,7 @@ func (c *Coordinator) runCoordinatorAutoFix(
 		})
 	}); fixErr != nil {
 		if errors.Is(fixErr, ErrCutoffReached) {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-			uSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+			uSnap, _ := c.leaveEarlyWithSnapshot(ctx, st.exitAt(blockerStep, ""))
 			return uSnap, ErrCutoffReached, true
 		}
 		actor := BlockerActorExecutor
@@ -394,15 +380,13 @@ func (c *Coordinator) runCoordinatorAutoFix(
 			actor = BlockerActorOwner
 			nextCond = "Fix missing Grant or adapter permission and resume"
 		}
-		_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), st.sid, st.runID, FormatStructuredBlocker(blockerStep, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nextCond, actor), nil)
-		_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), st.sid, st.runID)
-		oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		reason := FormatStructuredBlocker(blockerStep, fmt.Sprintf("Executor auto-fix failed: %v", fixErr), nextCond, actor)
+		oSnap, oErr := c.leaveEarlyWithSnapshot(ctx, st.exitAt(blockerStep, reason))
 		return oSnap, oErr, true
 	}
 	if postSnap, psErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid); psErr == nil &&
 		(postSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou || postSnap.State.ReviewStatus == ReviewStatusBlockedWithEvidence) {
-		_, _ = c.Store.ReleaseHarnessRunLock(context.WithoutCancel(ctx), st.sid, st.runID)
-		oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+		oSnap, oErr := c.leaveEarlyWithSnapshot(ctx, st.exitAfterWorkersReport(blockerStep))
 		return oSnap, oErr, true
 	}
 	return store.HarnessReviewSnapshot{}, nil, false

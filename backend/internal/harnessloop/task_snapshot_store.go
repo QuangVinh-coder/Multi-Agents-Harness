@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +57,7 @@ type TaskSnapshots struct {
 	mu           sync.Mutex
 	folderQueues map[string]*folderQueue
 	lastCleanup  time.Time
+	leaseAnswers map[string]leaseAnswer
 	placing      sync.Mutex
 	// inUse is held for reading while files are stored that no record names yet, and for writing by the clean-up.
 	inUse sync.RWMutex
@@ -64,6 +66,12 @@ type TaskSnapshots struct {
 	// WARNING: on Windows a file cannot be replaced while somebody reads it. Without this lock a screen that refreshes at
 	// the wrong moment would make an undo fail.
 	recordFiles sync.RWMutex
+	// workVersion grows whenever a stored turn or task record changes. As long as it stays the same, nobody has to read these
+	// files again to know who changed what in a folder.
+	workVersion atomic.Uint64
+
+	beginLooks sync.Once
+	looks      *folderLooks
 }
 
 // taskRecord is one start of one task in one folder. Seq grows with every start in the folder, which decides
@@ -279,6 +287,7 @@ func (t *TaskSnapshots) saveRecord(rec *taskRecord) error {
 	rec.UpdatedAt = t.Now()
 	t.recordFiles.Lock()
 	defer t.recordFiles.Unlock()
+	defer t.workVersion.Add(1)
 	return writeJSONFile(filepath.Join(rec.dir, "record.json"), rec)
 }
 
@@ -286,6 +295,7 @@ func (t *TaskSnapshots) saveRecord(rec *taskRecord) error {
 func (t *TaskSnapshots) removeRecord(rec *taskRecord) error {
 	t.recordFiles.Lock()
 	defer t.recordFiles.Unlock()
+	defer t.workVersion.Add(1)
 	return os.Remove(filepath.Join(rec.dir, "record.json"))
 }
 

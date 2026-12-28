@@ -49,11 +49,18 @@ func (u sessionUndo) nothingToDo() bool {
 // to change, nothing is checked. The second result is false when no undo concerns the session: the caller then starts the
 // review as always.
 //
+// When the last worker of the folder could not be stopped, it is tried once more before anything else. When that fails again,
+// the answer is the reason, and nothing has changed.
+//
 // WARNING: every way to start a review outside a run has to pass here. One that does not would let a reviewer accept the
 // untouched base of a task that nobody has done.
 func (r *StudioDAGBatchRunner) StartReview(ctx context.Context, in ReviewStart) (store.HarnessReviewSnapshot, bool, error) {
 	none := store.HarnessReviewSnapshot{}
 	sid := domain.SessionID(strings.TrimSpace(string(in.Review.SessionID)))
+	freeError := r.FreeKeptFolder(ctx, sid, in.AskedBy)
+	if freeError != nil {
+		return none, true, freeError
+	}
 	undo, err := r.undoOfSession(ctx, sid)
 	if err != nil {
 		return none, true, err

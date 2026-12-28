@@ -28,7 +28,7 @@ func (c *Coordinator) runQAPhase(
 		PreviousLintOutput: lintRes.Output, PreviousAntiMockPassed: &antiMockTrue,
 	})
 	if trErr != nil {
-		_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+		_ = c.leaveEarly(ctx, st.exitAt(BlockerStepQA, ""))
 		return true, store.HarnessReviewSnapshot{}, nil, trErr
 	}
 	qaRoundID := qaState.ActiveQARoundID
@@ -46,11 +46,14 @@ func (c *Coordinator) runQAPhase(
 		ExecutorProvider: st.execProvider, ExecutorModel: st.execModel, ReviewerProvider: st.revProvider, ReviewerModel: st.revModel,
 	}
 
+	exit := st.exitAt(BlockerStepQA, "")
+	exit.stopReviewer = stopReviewerOf(st.cleanupReviewerFn, qaReq)
+
 	qaCtx, cancelQA := context.WithCancel(ctx)
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)
-		WatchSessionWorktreeWithOptions(qaCtx, st.worktreePath, qaRev, c.watchDebounce(), st.studioCtx.IgnoreGlobs, func(newRev string) {
+		c.watchFolderDuringQA(qaCtx, st.worktreePath, qaRev, st.studioCtx.IgnoreGlobs, func(newRev string) {
 			_, _ = c.Store.MarkStaleKeepLockForRound(context.WithoutCancel(ctx), st.sid, st.runID, qaRoundID, qaRev, newRev, "worktree modified during QA")
 			cancelQA()
 		})
@@ -71,31 +74,30 @@ func (c *Coordinator) runQAPhase(
 	curSnap, snapErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
 	if snapErr == nil && (curSnap.State.ReviewStatus == store.HarnessReviewStatusStale || curSnap.State.ReviewStatus == store.HarnessReviewStatusNeedsYou) {
 		if curSnap.State.ActiveRunID == st.runID {
-			if cleanupErr := cleanupAndRelease(context.WithoutCancel(ctx), c.Store, st.cleanupReviewerFn, st.sid, st.runID, qaReq); cleanupErr != nil {
-				return true, curSnap, nil, cleanupErr
+			if leaveError := c.leaveEarly(ctx, exit); leaveError != nil {
+				return true, curSnap, nil, leaveError
 			}
 		}
 		oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
 		return true, oSnap, nil, oErr
 	}
 	if qaErr != nil || normalizeQAStatus(qaRes.Status) == store.HarnessRoundStatusQABlocked {
-		cleanupCtx := context.WithoutCancel(ctx)
-		if st.cleanupReviewerFn != nil {
-			if cleanupErr := st.cleanupReviewerFn(cleanupCtx, qaReq); cleanupErr != nil {
-				return true, store.HarnessReviewSnapshot{}, nil, errors.Join(qaErr, fmt.Errorf("reviewer cleanup failed: %w", cleanupErr))
-			}
-		}
 		reason := strings.TrimSpace(qaRes.Summary)
 		if qaErr != nil {
 			reason = fmt.Sprintf("QA reviewer could not complete: %v", qaErr)
 		}
-		if _, completeErr := c.Store.CompleteHarnessRun(cleanupCtx, store.CompleteHarnessRunInput{
-			SessionID: st.sid, RunID: st.runID, QARoundID: qaRoundID, ExpectedRevision: qaRev,
-			Status: store.HarnessRoundStatusQABlocked, Summary: reason,
-		}); completeErr != nil {
-			return true, store.HarnessReviewSnapshot{}, nil, errors.Join(qaErr, completeErr)
+		exit.reason = FormatStructuredBlocker(BlockerStepQA, reason, "Start the task again when its worker has ended", BlockerActorOwner)
+		exit.complete = func(cleanupContext context.Context) error {
+			_, completeError := c.Store.CompleteHarnessRun(cleanupContext, store.CompleteHarnessRunInput{
+				SessionID: st.sid, RunID: st.runID, QARoundID: qaRoundID, ExpectedRevision: qaRev,
+				Status: store.HarnessRoundStatusQABlocked, Summary: reason,
+			})
+			return completeError
 		}
-		oSnap, oErr := c.Store.GetHarnessReviewSnapshot(cleanupCtx, st.sid)
+		if leaveError := c.leaveEarly(ctx, exit); leaveError != nil {
+			return true, store.HarnessReviewSnapshot{}, nil, errors.Join(qaErr, leaveError)
+		}
+		oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
 		return true, oSnap, nil, oErr
 	}
 
@@ -165,9 +167,9 @@ func (c *Coordinator) runQAPhase(
 					if isRealAppConfigError(vErr) {
 						actor, nextCond = BlockerActorOwner, "Configure project real_app_test_cmd or restore worktree state and re-run QA"
 					}
-					_, _ = c.Store.MarkNeedsYouKeepLock(context.WithoutCancel(ctx), st.sid, st.runID, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("QA real-app verification required before Ready: %v", vErr), nextCond, actor), nil)
-					if cleanupErr := cleanupAndRelease(context.WithoutCancel(ctx), c.Store, st.cleanupReviewerFn, st.sid, st.runID, qaReq); cleanupErr != nil {
-						return true, store.HarnessReviewSnapshot{}, nil, cleanupErr
+					exit.reason = FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("QA real-app verification required before Ready: %v", vErr), nextCond, actor)
+					if leaveError := c.leaveEarly(ctx, exit); leaveError != nil {
+						return true, store.HarnessReviewSnapshot{}, nil, leaveError
 					}
 					oSnap, oErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
 					return true, oSnap, nil, oErr
@@ -191,7 +193,7 @@ func (c *Coordinator) runQAPhase(
 				if st.cleanupReviewerFn != nil {
 					if snapAfter, sErr := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid); sErr == nil && snapAfter.State.ActiveRunID == st.runID &&
 						(snapAfter.State.ReviewStatus == store.HarnessReviewStatusStale || snapAfter.State.ReviewStatus == store.HarnessReviewStatusNeedsYou) {
-						_ = cleanupAndRelease(context.WithoutCancel(ctx), c.Store, st.cleanupReviewerFn, st.sid, st.runID, qaReq)
+						_ = c.leaveEarly(ctx, exit)
 					}
 				}
 				snapAfter, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
@@ -208,8 +210,7 @@ func (c *Coordinator) runQAPhase(
 			return true, postSnap, nil, nil
 		}
 		if st.in.ShouldStopFn != nil && st.in.ShouldStopFn() {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
-			uSnap, _ := c.Store.GetHarnessReviewSnapshot(context.WithoutCancel(ctx), st.sid)
+			uSnap, _ := c.leaveEarlyWithSnapshot(ctx, exit)
 			return true, uSnap, nil, ErrCutoffReached
 		}
 		if _, trErr := c.Store.TransitionHarnessStage(ctx, store.TransitionHarnessStageInput{
@@ -217,7 +218,7 @@ func (c *Coordinator) runQAPhase(
 			NextGuildID: st.studioCtx.GuildID, ExpectedRevision: qaRev,
 			PreviousRoundStatus: normStatus, PreviousRoundSummary: qaRes.Summary, PreviousFindings: qaRes.Findings,
 		}); trErr != nil {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), st.sid, st.runID)
+			_ = c.leaveEarly(ctx, exit)
 			return true, store.HarnessReviewSnapshot{}, nil, trErr
 		}
 	}
@@ -247,7 +248,7 @@ func (c *Coordinator) tryLoopCTOArbitration(
 		ExecProvider: st.execProvider, ExecModel: st.execModel, ExecEffort: st.execEffort,
 		RevProvider: st.revProvider, RevModel: st.revModel, StudioCtx: st.studioCtx,
 		FallbackCandidates: st.in.FallbackCandidates, ExcludedProvidersOrModels: st.in.ExcludedProvidersOrModels,
-		TriedExecutors: st.in.ctoTriedExecutors, CleanSessionUsed: st.in.ctoCleanSessionUsed,
+		TriedExecutors: st.in.ctoTriedExecutors, CleanSessionUsed: st.in.ctoCleanSessionUsed, askingTurn: st.in.askingTurn,
 		AutoCTOFn: st.autoCTOFn, AutoFixFn: st.autoFixFn, AutoFixFreshSessionFn: st.autoFixFreshFn,
 		VerifyQAFn: st.verifyQAFn, ShouldStopFn: st.in.ShouldStopFn,
 	})

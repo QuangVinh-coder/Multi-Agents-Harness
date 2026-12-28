@@ -44,6 +44,35 @@ type triggerLoopState struct {
 	cleanupReviewerFn func(ctx context.Context, req QARequest) error
 }
 
+// exitAt describes the end of this review without a verdict; see earlyExit for the two values.
+func (st *triggerLoopState) exitAt(step, reason string) earlyExit {
+	return earlyExit{sessionID: st.sid, runID: st.runID, place: placeOf(st.projectID, st.studioCtx), step: step, reason: reason}
+}
+
+// exitAfterWorkersReport is the end of a review whose worker has reported that it needs the Owner. What the worker wrote is on
+// the card already. A report "blocked with evidence" has freed the lock during the worker's own turn, so the worker is
+// stopped without a lock as well.
+func (st *triggerLoopState) exitAfterWorkersReport(step string) earlyExit {
+	exit := st.exitAt(step, "")
+	exit.alsoWithoutLock = true
+	return exit
+}
+
+// refuseBeforeStart tells the Owner on the task's card why a review cannot begin.
+//
+// WARNING: another review of the session may be at work, for example after a double click. Writing on its card would also free
+// its lock, and the next task would come into the folder while the worker writes. The caller hears that the session is busy.
+func (c *Coordinator) refuseBeforeStart(ctx context.Context, in TriggerReviewInput, current store.HarnessReviewSnapshot, reason string) (store.HarnessReviewSnapshot, error) {
+	if current.State.ActiveRunID != "" {
+		if in.CoalesceDuplicate {
+			return current, nil // an AI that asks twice hears how the first review stands
+		}
+		return store.HarnessReviewSnapshot{}, store.ErrHarnessRunBusy
+	}
+	_, _ = c.Store.MarkNeedsYou(ctx, current.State.SessionID, reason, nil)
+	return c.Store.GetHarnessReviewSnapshot(ctx, current.State.SessionID)
+}
+
 // TriggerReview runs the fenced Protected-Path -> Scope -> Slice -> Lint/Test -> Holdout -> AntimockGate -> QA review loop
 // on the session's worktree. Uses an iterative loop around triggerReviewAttempt so any WorkspaceLease acquired for an
 // attempt is cleanly released BEFORE a CTO RETRY_FIX attempt begins (preventing self-deadlock).
@@ -56,6 +85,9 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 		return store.HarnessReviewSnapshot{}, errors.New("sessionId is required")
 	}
 	maxOuterAttempts := store.HarnessMaxTotalCTORetries + 4
+	if in.WorkerWaits {
+		in.askingTurn = c.openTurnOf(ctx, sid)
+	}
 	curIn := in
 	var lastDAGNodeID string
 	defer func() {
@@ -170,7 +202,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 			ExecProvider: execProvider, ExecModel: execModel, ExecEffort: execEffort,
 			RevProvider: revProvider, RevModel: revModel, StudioCtx: studioCtx,
 			FallbackCandidates: in.FallbackCandidates, ExcludedProvidersOrModels: in.ExcludedProvidersOrModels,
-			TriedExecutors: in.ctoTriedExecutors, CleanSessionUsed: in.ctoCleanSessionUsed,
+			TriedExecutors: in.ctoTriedExecutors, CleanSessionUsed: in.ctoCleanSessionUsed, askingTurn: in.askingTurn,
 			AutoCTOFn: autoCTOFn, AutoFixFn: autoFixFn, AutoFixFreshSessionFn: autoFixFreshFn,
 			VerifyQAFn: verifyQAFn, ShouldStopFn: in.ShouldStopFn,
 		})
@@ -200,14 +232,12 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		testCmd = resolvedCmds.TestCmd
 	}
 	if cmdErr != nil || (strings.TrimSpace(lintCmd) == "" && strings.TrimSpace(testCmd) == "") {
-		_, _ = c.Store.MarkNeedsYou(ctx, sid, FormatStructuredBlocker(BlockerStepInit, "Missing Owner-configured lintCmd/testCmd on project", "Configure project lintCmd/testCmd in Settings and resume", BlockerActorOwner), nil)
-		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+		outSnap, outErr := c.refuseBeforeStart(ctx, in, snap, FormatStructuredBlocker(BlockerStepInit, "Missing Owner-configured lintCmd/testCmd on project", "Configure project lintCmd/testCmd in Settings and resume", BlockerActorOwner))
 		return outSnap, dagNodeID, nil, outErr
 	}
 	if c.ReadOnlyChecker != nil && revProvider != "" {
 		if roErr := c.ReadOnlyChecker.CheckReadOnly(domain.ReviewerHarness(revProvider)); roErr != nil {
-			_, _ = c.Store.MarkNeedsYou(ctx, sid, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Reviewer adapter %q cannot guarantee read-only mode: %v", revProvider, roErr), "Select a read-only QA adapter in Settings and resume", BlockerActorOwner), nil)
-			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			outSnap, outErr := c.refuseBeforeStart(ctx, in, snap, FormatStructuredBlocker(BlockerStepQA, fmt.Sprintf("Reviewer adapter %q cannot guarantee read-only mode: %v", revProvider, roErr), "Select a read-only QA adapter in Settings and resume", BlockerActorOwner))
 			return outSnap, dagNodeID, nil, outErr
 		}
 	}
@@ -227,8 +257,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	if willRunInitialExec && hasGrant && IsReadOnlyAuditScope(grant.Scope) && c.ExecutorReadOnlyChecker != nil {
 		if roErr := c.ExecutorReadOnlyChecker.CheckExecutorReadOnly(ctx, sid, execProvider); roErr != nil {
 			roLabel := firstNonEmptyStr(execProvider, string(sess.Harness))
-			_, _ = c.Store.MarkNeedsYou(ctx, sid, FormatStructuredBlocker(BlockerStepGrant, fmt.Sprintf("Adapter %q không hỗ trợ ép chế độ chỉ đọc (READ_ONLY) cho Executor: %v", roLabel, roErr), "Chọn adapter hỗ trợ READ_ONLY hoặc cấp Grant ghi và chạy lại", BlockerActorOwner), nil)
-			outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
+			outSnap, outErr := c.refuseBeforeStart(ctx, in, snap, FormatStructuredBlocker(BlockerStepGrant, fmt.Sprintf("Adapter %q không hỗ trợ ép chế độ chỉ đọc (READ_ONLY) cho Executor: %v", roLabel, roErr), "Chọn adapter hỗ trợ READ_ONLY hoặc cấp Grant ghi và chạy lại", BlockerActorOwner))
 			return outSnap, dagNodeID, nil, outErr
 		}
 	}
@@ -283,6 +312,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		autoQAFn: in.AutoQAFn, autoCTOFn: autoCTOFn,
 		verifyQAFn: verifyQAFn, cleanupReviewerFn: in.CleanupReviewerFn,
 	}
+	defer c.noteAskingTurn(runID, in.askingTurn)()
 	if st.timeout <= 0 {
 		st.timeout = 5 * time.Minute
 	}
@@ -334,11 +364,11 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	for {
 		curSnap, err := c.Store.GetHarnessReviewSnapshot(ctx, sid)
 		if err != nil {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+			_ = c.leaveEarly(ctx, st.exitAt(BlockerStepLint, ""))
 			return store.HarnessReviewSnapshot{}, dagNodeID, nil, err
 		}
 		if curSnap.State.EscalationLocked {
-			_, _ = c.Store.ReleaseStaleHarnessRun(context.WithoutCancel(ctx), sid, runID)
+			_ = c.leaveEarly(ctx, st.exitAt(BlockerStepQA, ""))
 			return curSnap, dagNodeID, nil, ErrEscalationLocked
 		}
 
