@@ -297,6 +297,7 @@ func (r *StudioDAGBatchRunner) executeUnifiedPhases(
 }
 
 // policyForRun is the project's policy as a run applies it: what the Owner left open comes from the run's pack.
+// Resolve the lease mode first so only in-place runs exclude the local lease.
 func (r *StudioDAGBatchRunner) policyForRun(ctx context.Context, projectID domain.ProjectID, req UnifiedRunRequest) (store.HarnessProjectPolicy, *packs.DomainPack, error) {
 	policy, err := r.Orchestrator.Store.GetHarnessProjectPolicy(ctx, projectID)
 	if err != nil {
@@ -309,9 +310,6 @@ func (r *StudioDAGBatchRunner) policyForRun(ctx context.Context, projectID domai
 	if p, ok := ResolveActiveDomainPack(req.WorkspaceRoot, policy, req.PackID); ok {
 		pCopy := p
 		activePack = &pCopy
-		if len(policy.IgnoreGlobs) == 0 && len(p.Workspace.IgnoreGlobs) > 0 {
-			policy.IgnoreGlobs = append([]string(nil), p.Workspace.IgnoreGlobs...)
-		}
 		if len(policy.AutoPairSidecarExts) == 0 && len(p.Workspace.AutoPairSidecarExts) > 0 {
 			policy.AutoPairSidecarExts = append([]string(nil), p.Workspace.AutoPairSidecarExts...)
 		}
@@ -323,7 +321,7 @@ func (r *StudioDAGBatchRunner) policyForRun(ctx context.Context, projectID domai
 		}
 	}
 	policy.WorkspaceMode = r.Orchestrator.leaseModeInRun(ctx, projectID, req.WorkspaceRoot, policy)
-	policy.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
+	policy.IgnoreGlobs = effectivePackIgnoreGlobs(policy, activePack)
 	return policy, activePack, nil
 }
 

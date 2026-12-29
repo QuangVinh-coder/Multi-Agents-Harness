@@ -171,6 +171,12 @@ func buildHarnessScopedRollbackFn(store *sqlite.Store, log *slog.Logger) func(ct
 // Enhancement #1: 6-Phase Studio DAG Batch Runner Service & Phase Callbacks
 // =========================================================================
 
+// buildHarnessGuildQAFn returns the Phase 3 GuildQA callback that verifies read-only adapter support, mints a short-
+// lived scoped QA token, persists the SQLite review anchor, launches an independent read-only reviewer with the node's
+// diff, QualityContract, and evidence artifacts, and parses its JSON verdict. It returns nil when store or launcher is nil.
+//
+// WARNING: Only app-dispatched main turns count toward completion of this step; a provider helper sub-turn can finish
+// before its parent or keep running after it, so reading helper messages could accept a non-verdict reply.
 func buildHarnessGuildQAFn(
 	store *sqlite.Store,
 	launcher reviewcore.Launcher,
@@ -310,7 +316,7 @@ func buildHarnessGuildQAFn(
 				if convErr != nil {
 					return harnessloop.QAResult{}, false, nil
 				}
-				turn, turnErr := store.LatestConversationTurn(checkCtx, conv.ID)
+				turn, turnErr := store.LatestMainConversationTurn(checkCtx, conv.ID)
 				if turnErr != nil || !turn.State.Terminal() {
 					return harnessloop.QAResult{}, false, nil
 				}
@@ -321,13 +327,7 @@ func buildHarnessGuildQAFn(
 				if loadErr != nil {
 					return harnessloop.QAResult{}, false, loadErr
 				}
-				var assistantText string
-				for i := len(snap.Messages) - 1; i >= 0; i-- {
-					if snap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(snap.Messages[i].Text) != "" {
-						assistantText = snap.Messages[i].Text
-						break
-					}
-				}
+				assistantText := mainTurnAssistantReply(snap.Messages, turn.ID)
 				verdict, pErr := parseHarnessQAVerdict(assistantText)
 				if pErr != nil {
 					return harnessloop.QAResult{}, false, pErr
@@ -342,6 +342,13 @@ func buildHarnessIntegratedUATFn(store *sqlite.Store) func(ctx context.Context, 
 	return buildHarnessIntegratedUATFnWithReviewer(store, nil, nil, nil, nil)
 }
 
+// buildHarnessIntegratedUATFnWithReviewer returns the Phase 4 Integrated UAT callback that checks mandatory on-disk
+// SHA-256 evidence from Phase 3, executes the project's real-app test command in an isolated data directory, and runs
+// an independent read-only UAT reviewer when a launcher is wired. It returns nil when store is nil, and fails closed
+// whenever required evidence, a real-app command, or independent verification is missing or the worktree drifts.
+//
+// WARNING: Always mask secrets in the evidence directory before hashing artifacts or returning command output, and
+// never auto-pass when real_app_test_cmd is unset and no verified on-disk UAT evidence exists for changed runtime files.
 func buildHarnessIntegratedUATFnWithReviewer(
 	store *sqlite.Store,
 	launcher reviewcore.Launcher,
@@ -362,7 +369,6 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			return harnessloop.IntegratedUATOutput{}, harnessloop.ErrWorktreeMissing
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
-		pol.IgnoreGlobs = effectiveStudioIgnoreGlobs(pol)
 		profile := cmp.Or(strings.TrimSpace(inv.VerificationProfile), pol.VerificationProfile)
 		cmds := resolveEffectiveProjectHarnessCommands(ctx, store, inv.ProjectID, inv.WorkspaceRoot)
 		realAppCmd := strings.TrimSpace(cmds.RealAppTestCmd)

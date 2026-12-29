@@ -141,6 +141,8 @@ func (c *harnessExecutorReadOnlyChecker) CheckExecutorReadOnly(ctx context.Conte
 // folder and branch the worker stands in now; then follow the scope, the task's own instructions, and what the checks will
 // look for. The same function asks a worker to inspect a project without writing. Without a session service there is nobody
 // to tell: it returns nil.
+// Only app-dispatched turns count toward completion of this Harness step.
+// WARNING: A provider helper can finish before its parent or continue after it.
 func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc controllers.SessionService, chatSvc *chatsvc.Service, log *slog.Logger) func(ctx context.Context, req harnessloop.InitialExecRequest) error {
 	if sessionSvc == nil {
 		return nil
@@ -194,7 +196,7 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 		if store != nil {
 			if conv, err := store.ConversationForSession(ctx, req.SessionID); err == nil {
 				convID = conv.ID
-				if turn, turnErr := store.LatestConversationTurn(ctx, convID); turnErr == nil {
+				if turn, turnErr := store.LatestMainConversationTurn(ctx, convID); turnErr == nil {
 					prevTurnID = turn.ID
 				}
 			}
@@ -267,6 +269,13 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 	}
 }
 
+// buildHarnessAutoFixFn returns the automated Executor repair callback that validates the approved writable Grant,
+// waits for the session to become idle, sends a scoped fix prompt containing the failing stage output, findings, or
+// out-of-scope file list, and waits for the worker's repair turn to finish. It returns nil when sessionSvc is nil.
+//
+// WARNING: Only app-dispatched main turns count toward completion of this step; a provider helper sub-turn can finish
+// before its parent or keep running after it, so waiting on helper turns would trigger re-verification while the worker
+// is still editing files.
 func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionService, log *slog.Logger) func(ctx context.Context, req harnessloop.FixRequest) error {
 	if sessionSvc == nil {
 		return nil
@@ -300,7 +309,7 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 		if store != nil {
 			if conv, err := store.ConversationForSession(ctx, req.SessionID); err == nil {
 				convID = conv.ID
-				if turn, turnErr := store.LatestConversationTurn(ctx, convID); turnErr == nil {
+				if turn, turnErr := store.LatestMainConversationTurn(ctx, convID); turnErr == nil {
 					prevTurnID = turn.ID
 					if !turn.State.Terminal() {
 						if err := waitForConversationTurnTerminal(ctx, store, convID, "", 30*time.Minute); err != nil {

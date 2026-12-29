@@ -1,0 +1,130 @@
+{
+  "provenance": {
+    "source": "real_recording",
+    "vendor": "agy",
+    "model": "gemini-helium-medium",
+    "recordedAt": "2026-12-28T15:20:49Z",
+    "redactionNote": "Captured live from isolated temp AO_DATA_DIR session s14-sample-2 running agy.exe acp --app-data-dir antigravity-acp --sandbox (readOnly=true, approvalMode=default, HARNESS_ENABLE_AGY_ACCOUNTS=0). User home paths, workspace temp paths, account metadata, and raw UUIDs were redacted; toolKind, summary, input keys, and contract JSON reply are preserved verbatim."
+  },
+  "conversation": {
+    "turnId": "agy-turn-001",
+    "state": "completed",
+    "userMessage": {
+      "role": "user",
+      "origin": "human",
+      "providerItemId": "",
+      "text": "If available, use the ao MCP tool capabilities exactly once first. Do not repeat or substitute if unavailable. Isolated read-only smoke test. Do not change files, run commands or delegate. Reply only with the following JSON object, without Markdown. {\"normalizedBrief\":\"Check the answer\",\"acceptanceCriteria\":[{\"id\":\"answer\",\"title\":\"Answer equals 42\"}]}"
+    },
+    "activities": [
+      {
+        "sequence": 2,
+        "activityKind": "mcp_tool",
+        "toolKind": "read",
+        "status": "completed",
+        "summary": "File /<REDACTED_GEMINI_HOME>/antigravity-acp/mcp/ao/capabilities.json",
+        "input": {
+          "Path": "<REDACTED_GEMINI_HOME>\\antigravity-acp\\mcp\\ao\\capabilities.json"
+        }
+      },
+      {
+        "sequence": 3,
+        "activityKind": "command",
+        "toolKind": "execute",
+        "status": "completed",
+        "summary": "MCP Tool capabilities",
+        "input": {
+          "Arguments": {},
+          "ServerName": "ao",
+          "ToolName": "capabilities"
+        }
+      }
+    ],
+    "assistantMessage": {
+      "role": "assistant",
+      "origin": "provider",
+      "text": "{\"normalizedBrief\":\"Check the answer\",\"acceptanceCriteria\":[{\"id\":\"answer\",\"title\":\"Answer equals 42\"}]}"
+    }
+  },
+  "permissionCases": [
+    {
+      "name": "recorded agy read-only execute MCP capabilities call approved for SPEC_QA",
+      "role": "SPEC_QA",
+      "kind": "execute",
+      "title": "MCP Tool capabilities",
+      "meta": {},
+      "rawInput": {
+        "Arguments": {},
+        "ServerName": "ao",
+        "ToolName": "capabilities"
+      },
+      "expectedDecision": "allow"
+    },
+    {
+      "name": "agy execute MCP contract_submit with eight-hex instance suffix approved for SPEC_QA",
+      "role": "SPEC_QA",
+      "kind": "execute",
+      "title": "MCP Tool contract_submit",
+      "meta": {
+        "serverName": "ao_1a2b3c4d"
+      },
+      "rawInput": {
+        "Arguments": {},
+        "ServerName": "ao_1a2b3c4d",
+        "ToolName": "contract_submit"
+      },
+      "expectedDecision": "allow"
+    },
+    {
+      "name": "agy RED_TEAM rejects ao list_windows even when serverName is only in rawInput",
+      "role": "RED_TEAM",
+      "kind": "execute",
+      "title": "MCP Tool list_windows",
+      "meta": {},
+      "rawInput": {
+        "Arguments": {},
+        "ServerName": "ao",
+        "ToolName": "list_windows"
+      },
+      "expectedDecision": "reject"
+    },
+    {
+      "name": "agy rejects unknown server with eight-hex suffix borrowing allowlisted bare tool name",
+      "role": "SPEC_QA",
+      "kind": "execute",
+      "title": "MCP Tool capabilities",
+      "meta": {},
+      "rawInput": {
+        "Arguments": {},
+        "ServerName": "unknown_1a2b3c4d",
+        "ToolName": "capabilities"
+      },
+      "expectedDecision": "reject"
+    },
+    {
+      "name": "agy rejects mutating ao session_spawn tool fail-closed",
+      "role": "SPEC_QA",
+      "kind": "execute",
+      "title": "MCP Tool session_spawn",
+      "meta": {
+        "serverName": "ao_1a2b3c4d"
+      },
+      "rawInput": {
+        "Arguments": {},
+        "ServerName": "ao_1a2b3c4d",
+        "ToolName": "session_spawn"
+      },
+      "expectedDecision": "reject"
+    },
+    {
+      "name": "agy rejects non-allowlisted shell command fail-closed",
+      "role": "QA_VERIFIER",
+      "kind": "execute",
+      "title": "Run shell command",
+      "meta": {},
+      "rawInput": {
+        "CommandLine": "git status; rm -rf ."
+      },
+      "expectedDecision": "reject"
+    }
+  ]
+}

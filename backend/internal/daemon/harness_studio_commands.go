@@ -11,14 +11,9 @@ import (
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
-func effectiveStudioIgnoreGlobs(pol sqlitestore.HarnessProjectPolicy) []string {
-	globs := append([]string(nil), pol.IgnoreGlobs...)
-	if strings.EqualFold(strings.TrimSpace(pol.WorkspaceMode), sqlitestore.HarnessWorkspaceModeInPlaceBranchLease) {
-		if !harnessloop.MatchesAnyIgnoreGlob(harnessloop.HarnessLeaseRelPath, globs) {
-			globs = append(globs, "Library/AntigravityBridgeV2/**")
-		}
-	}
-	return globs
+// effectiveStudioIgnoreGlobs applies the revision rules when only the saved policy is available.
+func effectiveStudioIgnoreGlobs(policy sqlitestore.HarnessProjectPolicy) []string {
+	return harnessloop.EffectiveIgnoreGlobs("", policy, "")
 }
 
 func resolveEffectiveProjectHarnessCommands(

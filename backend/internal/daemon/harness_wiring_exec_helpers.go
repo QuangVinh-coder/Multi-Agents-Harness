@@ -16,6 +16,12 @@ import (
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// waitForConversationTurnWithWatchdog waits under the profile-aware liveness watchdog until an Executor session's new
+// main conversation turn (after prevTurnID) reaches a terminal completed state, failing fast with ErrTurnNeedsInput if
+// the worker blocks or requests approval under ZERO_TOUCH_DEV_LEASE.
+//
+// WARNING: Only app-dispatched main turns count toward completion and liveness; a provider helper sub-turn can finish
+// before its parent or keep running after it, which would either end the wait early or mask a stalled worker.
 func waitForConversationTurnWithWatchdog(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -57,7 +63,7 @@ func waitForConversationTurnWithWatchdog(
 					}
 				}
 			}
-			turn, err := store.LatestConversationTurn(checkCtx, convID)
+			turn, err := store.LatestMainConversationTurn(checkCtx, convID)
 			if err == nil && (prevTurnID == "" || turn.ID != prevTurnID) && turn.State.Terminal() {
 				if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
 					return true, errors.Errorf("executor fix turn ended in state %s", turn.State)
@@ -67,19 +73,7 @@ func waitForConversationTurnWithWatchdog(
 			return false, nil
 		},
 		func(probeCtx context.Context) harnessloop.LivenessProbeResult {
-			var parts []string
-			if turn, err := store.LatestConversationTurn(probeCtx, convID); err == nil {
-				parts = append(parts, turn.ID, string(turn.State))
-			}
-			if convSnap, err := store.LoadConversationSnapshot(probeCtx, convID); err == nil {
-				parts = append(parts, fmt.Sprintf("msgs=%d:acts=%d:upd=%d", len(convSnap.Messages), len(convSnap.Activities), convSnap.Conversation.UpdatedAt.Unix()))
-			}
-			if sessionSvc != nil {
-				if sess, err := sessionSvc.Get(probeCtx, sid); err == nil {
-					parts = append(parts, fmt.Sprintf("act=%s:%d", sess.Activity.State, sess.Activity.LastActivityAt.Unix()))
-				}
-			}
-			token := strings.Join(parts, "|")
+			token := mainTurnProgress(probeCtx, store, convID)
 			activeChild := false
 			if token == "" || token == prevToken {
 				activeChild = harnessloop.HasActiveWorktreeProcessWithNames(probeCtx, worktreePath, pol.ActiveProcessNames)
@@ -101,6 +95,11 @@ func waitForConversationTurnWithWatchdog(
 	)
 }
 
+// waitForConversationTurnTerminal polls SQLite until the latest main conversation turn in convID (distinct from
+// prevTurnID when non-empty) reaches a terminal state within maxWait, returning an error if the turn fails or times out.
+//
+// WARNING: Only app-dispatched main turns count toward completion; a provider helper sub-turn can finish before its
+// parent or keep running after it, so reading non-main turns would unblock callers before the real turn ends.
 func waitForConversationTurnTerminal(ctx context.Context, store *sqlite.Store, convID, prevTurnID string, maxWait time.Duration) error {
 	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
 	defer cancel()
@@ -109,7 +108,7 @@ func waitForConversationTurnTerminal(ctx context.Context, store *sqlite.Store, c
 	defer ticker.Stop()
 
 	for {
-		turn, err := store.LatestConversationTurn(waitCtx, convID)
+		turn, err := store.LatestMainConversationTurn(waitCtx, convID)
 		if err == nil && (prevTurnID == "" || turn.ID != prevTurnID) && turn.State.Terminal() {
 			if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
 				return errors.Errorf("executor fix turn ended in state %s", turn.State)
@@ -283,4 +282,42 @@ func waitForSessionIdle(ctx context.Context, sessionSvc controllers.SessionServi
 		case <-ticker.C:
 		}
 	}
+}
+
+// mainTurnAssistantReply confines a verdict or executor report to the turn being awaited.
+// WARNING: A helper can write later in the same conversation. Its answer belongs to another task.
+func mainTurnAssistantReply(messages []domain.ConversationMessage, turnID string) string {
+	for index := len(messages) - 1; index >= 0; index-- {
+		message := messages[index]
+		if message.TurnID == turnID && message.Role == domain.MessageRoleAssistant && strings.TrimSpace(message.Text) != "" {
+			return message.Text
+		}
+	}
+	return ""
+}
+
+// mainTurnProgress tracks app-dispatched work, including streaming updates.
+// WARNING: Conversation and session timestamps also advance when helpers are busy.
+// Using them would keep a stalled parent alive indefinitely.
+func mainTurnProgress(requestContext context.Context, store *sqlite.Store, conversationID string) string {
+	turn, turnError := store.LatestMainConversationTurn(requestContext, conversationID)
+	if turnError != nil {
+		return ""
+	}
+	snapshot, snapshotError := store.LoadConversationSnapshot(requestContext, conversationID)
+	if snapshotError != nil {
+		return turn.ID + "|" + string(turn.State)
+	}
+	var revisions int64
+	for _, message := range snapshot.Messages {
+		if message.TurnID == turn.ID {
+			revisions += message.Revision + 1
+		}
+	}
+	for _, activity := range snapshot.Activities {
+		if activity.TurnID == turn.ID {
+			revisions += activity.Revision + 1
+		}
+	}
+	return fmt.Sprintf("%s|%s|%d", turn.ID, turn.State, revisions)
 }

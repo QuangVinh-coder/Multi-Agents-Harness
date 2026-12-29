@@ -75,6 +75,7 @@ describe("HarnessUnifiedRunBar", () => {
 	const origES = globalThis.EventSource;
 	const origFetch = globalThis.fetch;
 
+	let specialistTasksAvailable: boolean;
 	let mockPacks: ProjectHarnessPacksResponse;
 	let mockRuns: HarnessUnifiedRun[];
 	let mockTraces: HarnessBatchTrace[];
@@ -88,6 +89,7 @@ describe("HarnessUnifiedRunBar", () => {
 		globalThis.EventSource = MockEventSource as unknown as typeof EventSource;
 		const nowIso = "2026-12-21T12:00:00Z";
 		startPayloads = [];
+		specialistTasksAvailable = true;
 		mockRuns = [];
 		mockTraces = [];
 		mockLeases = [];
@@ -167,6 +169,13 @@ describe("HarnessUnifiedRunBar", () => {
 		fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			const method = (init?.method ?? "GET").toUpperCase();
+			if (url.includes("/api/v1/projects/proj-1/harness-dag/") && method === "GET") {
+				const nodes = [{ id: "intake", phaseNo: 1, phaseKind: "INTAKE_DAG" }];
+				if (specialistTasksAvailable && !url.endsWith("/no-tasks")) {
+					nodes.push({ id: "delivery", phaseNo: 3, phaseKind: "SPECIALIST_EXEC" });
+				}
+				return jsonResp({ projectId: "proj-1", nodes });
+			}
 			if (url.endsWith("/api/v1/projects/proj-1/harness-packs") && method === "GET") {
 				return jsonResp(mockPacks);
 			}
@@ -261,6 +270,20 @@ describe("HarnessUnifiedRunBar", () => {
 		globalThis.fetch = origFetch;
 	});
 
+	it("checks the selected batch before offering a Standard or Full Studio start", async () => {
+		renderBar();
+		fireEvent.click(await screen.findByTestId("harness-unified-trigger"));
+		fireEvent.click(await screen.findByTestId("harness-unified-preset-standard"));
+		fireEvent.change(screen.getByTestId("harness-unified-batch-input"), { target: { value: "no-tasks" } });
+		expect(await screen.findByText(/Chưa có task nào/)).toHaveTextContent("3A.1");
+		for (const preset of ["standard", "full-studio"]) {
+			fireEvent.click(screen.getByTestId("harness-unified-preset-" + preset));
+			expect(screen.queryByTestId("harness-unified-brief-input")).toBeNull();
+			expect(screen.getByTestId("harness-unified-start-btn")).toBeDisabled();
+		}
+		expect(startPayloads).toEqual([]);
+	});
+
 	it("submits preset=quick x runMode=step with selected sessionIds, offers no integration task, and hides Run Mode / mode badge", async () => {
 		renderBar();
 		expect(await screen.findByTestId("harness-unified-pack-badge")).toHaveTextContent("web-fullstack");
@@ -302,9 +325,7 @@ describe("HarnessUnifiedRunBar", () => {
 		expect(screen.queryByTestId("harness-unified-mode-unattended")).not.toBeInTheDocument();
 		expect(screen.queryByTestId("harness-unified-overnight-options")).not.toBeInTheDocument();
 
-		fireEvent.change(screen.getByTestId("harness-unified-brief-input"), {
-			target: { value: "Build V2 dashboard filters" },
-		});
+		expect(screen.queryByTestId("harness-unified-brief-input")).toBeNull();
 		fireEvent.change(screen.getByTestId("harness-unified-max-parallel-input"), {
 			target: { value: "3" },
 		});
@@ -314,7 +335,6 @@ describe("HarnessUnifiedRunBar", () => {
 			expect(startPayloads).toContainEqual({
 				preset: "standard",
 				runMode: "step",
-				brief: "Build V2 dashboard filters",
 				maxParallel: 3,
 			});
 		});
@@ -322,7 +342,7 @@ describe("HarnessUnifiedRunBar", () => {
 		expect(screen.queryByTestId("harness-unified-mode-badge")).not.toBeInTheDocument();
 	});
 
-	it("shows Step/Overnight in full-studio, submits Overnight guardrails with brief and maxParallel, and renders mode badge", async () => {
+	it("shows Step/Overnight in full-studio, submits Overnight guardrails with maxParallel and no extra description, and renders mode badge", async () => {
 		renderBar();
 		fireEvent.click(await screen.findByTestId("harness-unified-trigger"));
 
@@ -334,9 +354,7 @@ describe("HarnessUnifiedRunBar", () => {
 		fireEvent.click(screen.getByTestId("harness-unified-mode-unattended"));
 		expect(screen.getByTestId("harness-unified-overnight-options")).toBeInTheDocument();
 
-		fireEvent.change(screen.getByTestId("harness-unified-brief-input"), {
-			target: { value: "Overnight full studio batch" },
-		});
+		expect(screen.queryByTestId("harness-unified-brief-input")).toBeNull();
 		fireEvent.change(screen.getByTestId("harness-unified-max-parallel-input"), {
 			target: { value: "3" },
 		});
@@ -353,7 +371,6 @@ describe("HarnessUnifiedRunBar", () => {
 			expect(startPayloads).toContainEqual({
 				preset: "full-studio",
 				runMode: "unattended",
-				brief: "Overnight full studio batch",
 				maxParallel: 3,
 				maxRepairIterations: 4,
 				maxTokenBudget: 250000,

@@ -475,6 +475,7 @@ func TestHarnessStudioDAGBridge_C8FailClosedAndH7SurfaceManifest(t *testing.T) {
 	}
 }
 
+// Empty runs are refused before review, while planned runs preserve descriptions and resume normally.
 func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t *testing.T) {
 	ctx := context.Background()
 	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
@@ -538,18 +539,10 @@ func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t 
 	}
 	defer dagSvc.WaitAll()
 
-	// 1. Negative Proof: fresh standard / full-studio run with 0 DAG nodes, no brief, and no Orchestrator prompt -> ErrHarnessBriefRequired (NOT ErrStudioDAGBatchNotFound!).
-	for _, preset := range []string{sqlitestore.HarnessUnifiedPresetStandard, sqlitestore.HarnessUnifiedPresetFullStudio} {
-		if _, err := dagSvc.StartUnifiedRun(ctx, controllers.StartUnifiedRunInput{
-			ProjectID: pid,
-			Preset:    preset,
-			RunMode:   sqlitestore.HarnessUnifiedRunModeStep,
-		}); !errors.Is(err, controllers.ErrHarnessBriefRequired) {
-			t.Fatalf("StartUnifiedRun(%s) without brief/prompt = %v, want ErrHarnessBriefRequired", preset, err)
-		}
-	}
+	checkEmptyStudioRuns(t, dagSvc, pid, &specQACalls)
 
-	// 2. Positive Proof: fresh full-studio run with explicit Brief and 0 DAG nodes starts & pauses cleanly after Phase 1.
+	// An explicit description accompanies a planned task through intake and review.
+	seedSpecialistTask(t, store, pid, "inventory")
 	explicitSt, err := dagSvc.StartUnifiedRun(ctx, controllers.StartUnifiedRunInput{
 		ProjectID: pid,
 		Preset:    sqlitestore.HarnessUnifiedPresetFullStudio,
@@ -567,10 +560,10 @@ func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t 
 		t.Fatalf("expected paused after phase 1, got %+v", paused1)
 	}
 
-	// 3. ContinueUnifiedRun on a 0-node batch paused after Phase 1 MUST NOT fail with ErrStudioDAGBatchNotFound and MUST rebuild hooks cleanly!
+	// Continue must rebuild the reviewer callback, including on a non-transient failure.
 	failSpecQA = true
 	if _, err := dagSvc.ContinueUnifiedRun(ctx, pid, explicitSt.BatchID); err != nil {
-		t.Fatalf("ContinueUnifiedRun after phase 1 (0 DAG nodes): %v", err)
+		t.Fatalf("ContinueUnifiedRun after phase 1: %v", err)
 	}
 	failed2, err := dagSvc.WaitUnifiedRun(ctx, explicitSt.BatchID)
 	if err != nil {
@@ -583,7 +576,7 @@ func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t 
 		t.Fatalf("expected SpecQAFn called once on ContinueUnifiedRun, got %d", specQACalls)
 	}
 
-	// 4. ReplayUnifiedRun after Phase 2 failure with 0 DAG nodes MUST NOT fail with ErrStudioDAGBatchNotFound and MUST rebuild SpecQAFn!
+	// Replay from the failed review must preserve the task and call its reviewer again.
 	failSpecQA = false
 	if _, err := dagSvc.ReplayUnifiedRun(ctx, controllers.ReplayUnifiedRunInput{
 		ProjectID: pid,
@@ -592,7 +585,7 @@ func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t 
 		RunMode:   sqlitestore.HarnessUnifiedRunModeStep,
 		Note:      "retry phase 2 after fix",
 	}); err != nil {
-		t.Fatalf("ReplayUnifiedRun fromPhase=2 (0 DAG nodes): %v", err)
+		t.Fatalf("ReplayUnifiedRun fromPhase=2: %v", err)
 	}
 	replayed2, err := dagSvc.WaitUnifiedRun(ctx, explicitSt.BatchID)
 	if err != nil {
@@ -618,7 +611,9 @@ func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t 
 	if err != nil {
 		t.Fatalf("create orchestrator: %v", err)
 	}
+	seedSpecialistTask(t, store, pid, "goblin-raid")
 	orchRun, err := dagSvc.StartUnifiedRun(ctx, controllers.StartUnifiedRunInput{
+		BatchID:   "goblin-raid",
 		ProjectID: pid,
 		Preset:    sqlitestore.HarnessUnifiedPresetStandard,
 		RunMode:   sqlitestore.HarnessUnifiedRunModeStep,
@@ -644,6 +639,7 @@ func TestHarnessUnifiedBridge_FreshRunsBriefFallbackAndZeroNodeContinueReplay(t 
 	}
 }
 
+// Each planned batch retains its own root and settings when resumed or replayed.
 func TestHarnessUnifiedBridge_RequestIntegrity(t *testing.T) {
 	ctx := context.Background()
 	log := slog.New(slog.DiscardHandler)
@@ -693,6 +689,7 @@ func TestHarnessUnifiedBridge_RequestIntegrity(t *testing.T) {
 	svc := buildHarnessStudioDAGRunner(ctx, store, coord, defaults, nil, nil, log)
 	defer svc.WaitAll()
 	in := controllers.StartUnifiedRunInput{ProjectID: pid, RootSessionID: root, Brief: "original task", Preset: "standard", RunMode: "step"}
+	seedSpecialistTask(t, store, pid, "root-check")
 	t.Run("F07_root_project", func(t *testing.T) {
 		req := in
 		req.Brief = ""
@@ -708,6 +705,8 @@ func TestHarnessUnifiedBridge_RequestIntegrity(t *testing.T) {
 	})
 	for _, action := range []string{"continue", "replay_after_restart", "blank_override", "explicit_override"} {
 		t.Run("F06_"+action, func(t *testing.T) {
+			in.BatchID = "request-" + action
+			seedSpecialistTask(t, store, pid, in.BatchID)
 			st, err := svc.StartUnifiedRun(ctx, in)
 			if err != nil {
 				t.Fatal(err)
@@ -742,6 +741,8 @@ func TestHarnessUnifiedBridge_RequestIntegrity(t *testing.T) {
 		})
 	}
 	t.Run("F10_pack_validation", func(t *testing.T) {
+		in.BatchID = "pack-check"
+		seedSpecialistTask(t, store, pid, in.BatchID)
 		st, err := svc.StartUnifiedRun(ctx, in)
 		if err != nil {
 			t.Fatal(err)

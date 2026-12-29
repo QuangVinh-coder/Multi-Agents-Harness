@@ -1,0 +1,65 @@
+{
+  "provenance": {
+    "source": "protocol_shape",
+    "vendor": "claude-code",
+    "model": "claude-sonnet-5-6",
+    "recordedAt": "not_recorded_yet: Claude 2% weekly quota frozen",
+    "redactionNote": "Synthetic protocol-shape fixture only (never a real Claude Code recording). Models Claude ACP reviewer MCP tool allowlist checks and independent Phase 2 SPEC_QA fallback contract payload."
+  },
+  "reviewerMCPChecks": [
+    {
+      "name": "SPEC_QA allows qualified Claude ao contract_submit tool",
+      "role": "SPEC_QA",
+      "title": "",
+      "meta": {
+        "claudeCode": {
+          "toolName": "mcp__ao__contract_submit"
+        }
+      },
+      "expectedAllowed": true
+    },
+    {
+      "name": "QA_VERIFIER rejects SPEC_QA-only contract_submit tool",
+      "role": "QA_VERIFIER",
+      "title": "",
+      "meta": {
+        "claudeCode": {
+          "toolName": "mcp__ao__contract_submit"
+        }
+      },
+      "expectedAllowed": false
+    },
+    {
+      "name": "RED_TEAM rejects ao MCP tools completely",
+      "role": "RED_TEAM",
+      "title": "",
+      "meta": {
+        "claudeCode": {
+          "toolName": "mcp__ao__capabilities"
+        }
+      },
+      "expectedAllowed": false
+    },
+    {
+      "name": "QA_VERIFIER rejects mutating blender MCP server",
+      "role": "QA_VERIFIER",
+      "title": "",
+      "meta": {
+        "claudeCode": {
+          "toolName": "mcp__blender-antigravity__execute_blender_code"
+        }
+      },
+      "expectedAllowed": false
+    }
+  ],
+  "fallbackContract": {
+    "contractId": "claude-fallback-answer-contract",
+    "normalizedBrief": "Answer",
+    "acceptanceCriteria": [
+      {
+        "id": "answer",
+        "title": "Answer equals 42"
+      }
+    ]
+  }
+}

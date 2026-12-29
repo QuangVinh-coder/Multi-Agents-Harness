@@ -29,6 +29,13 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store, dataDirs ...string) func
 	return buildHarnessVerifyQARealAppFnWithRunner(store, harnessloop.RunLintTestWithEnv, dataDirs...)
 }
 
+// buildHarnessVerifyQARealAppFnWithRunner returns the daemon-side real-app verification callback run before accepting
+// a QA PASS verdict. When changed files require real-app verification or a project real_app_test_cmd is configured, it
+// runs the command inside an isolated temp data directory with an allowlisted environment, captures harness_runner
+// evidence, checks for worktree drift before and after execution, and records the verified round and revision in SQLite.
+//
+// WARNING: Keep the per-project lock around the entire run so two sessions never collide on local ports or data, and
+// never record verification when the command fails, artifacts fail redaction/capture, or the worktree revision drifts.
 func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessRealAppRunner, dataDirs ...string) func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
 	if runFn == nil {
 		runFn = harnessloop.RunLintTestWithEnv
@@ -75,7 +82,6 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			}
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
-		pol.IgnoreGlobs = effectiveStudioIgnoreGlobs(pol)
 		profile := cmp.Or(strings.TrimSpace(req.VerificationProfile), pol.VerificationProfile)
 		if realAppCmd == "" {
 			resolvedCmds := resolveEffectiveProjectHarnessCommands(ctx, store, sess.ProjectID, req.WorktreePath)

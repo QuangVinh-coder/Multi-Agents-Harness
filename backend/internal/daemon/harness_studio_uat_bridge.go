@@ -23,6 +23,12 @@ import (
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// runIndependentIntegratedUATReviewer resolves the independent UAT reviewer role (checking QA_VERIFIER, TESTER, then
+// REVIEWER), verifies read-only adapter enforcement, launches a headless ReviewerRoleIntegratedUAT session with the
+// verified on-disk SHA-256 evidence and real-app test output, and returns its parsed JSON verdict.
+//
+// WARNING: Only app-dispatched main turns count toward completion of this step; a provider helper sub-turn can finish
+// before its parent or keep running after it, so helper replies must never settle the Phase 4 UAT verdict.
 func runIndependentIntegratedUATReviewer(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -39,10 +45,19 @@ func runIndependentIntegratedUATReviewer(
 	verifiedEvidence []sqlitestore.HarnessEvidenceArtifact,
 ) (harnessloop.QAResult, error) {
 	var provider, model, effort string
-	if cfg, err := store.ResolveRoleConfig(ctx, string(inv.ProjectID), string(preferredSID), "TESTER"); err == nil {
-		provider = strings.TrimSpace(cfg.Provider)
-		model = strings.TrimSpace(cfg.Model)
-		effort = strings.TrimSpace(cfg.Effort)
+	for _, roleKey := range []string{"QA_VERIFIER", "TESTER", "REVIEWER"} {
+		roleConfig, resolveError := store.ResolveRoleConfig(ctx, string(inv.ProjectID), string(preferredSID), roleKey)
+		if resolveError != nil {
+			continue
+		}
+		resolvedProvider := strings.TrimSpace(roleConfig.Provider)
+		if resolvedProvider == "" {
+			continue
+		}
+		provider = resolvedProvider
+		model = strings.TrimSpace(roleConfig.Model)
+		effort = strings.TrimSpace(roleConfig.Effort)
+		break
 	}
 	if provider == "" {
 		return harnessloop.QAResult{}, errors.New("Integrated UAT reviewer provider (TESTER/QA_VERIFIER) is not configured")
@@ -174,7 +189,7 @@ func runIndependentIntegratedUATReviewer(
 			if convErr != nil {
 				return harnessloop.QAResult{}, false, nil
 			}
-			turn, turnErr := store.LatestConversationTurn(checkCtx, conv.ID)
+			turn, turnErr := store.LatestMainConversationTurn(checkCtx, conv.ID)
 			if turnErr != nil || !turn.State.Terminal() {
 				return harnessloop.QAResult{}, false, nil
 			}
@@ -185,13 +200,7 @@ func runIndependentIntegratedUATReviewer(
 			if loadErr != nil {
 				return harnessloop.QAResult{}, false, loadErr
 			}
-			var assistantText string
-			for i := len(snap.Messages) - 1; i >= 0; i-- {
-				if snap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(snap.Messages[i].Text) != "" {
-					assistantText = snap.Messages[i].Text
-					break
-				}
-			}
+			assistantText := mainTurnAssistantReply(snap.Messages, turn.ID)
 			verdict, pErr := parseHarnessQAVerdict(assistantText)
 			if pErr != nil {
 				return harnessloop.QAResult{}, false, pErr

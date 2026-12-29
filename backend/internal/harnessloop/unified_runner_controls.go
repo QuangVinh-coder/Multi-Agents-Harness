@@ -18,6 +18,7 @@ func (r *StudioDAGBatchRunner) ContinueBatchRun(ctx context.Context, projectID d
 }
 
 // ContinueBatchRunWithRequest resumes a step-mode Unified Run, optionally supplying refreshed hooks after restart.
+// WARNING: Check for specialist tasks before changing the run or its saved phase status.
 func (r *StudioDAGBatchRunner) ContinueBatchRunWithRequest(ctx context.Context, projectID domain.ProjectID, batchID string, overrideReq *UnifiedRunRequest) (UnifiedRunState, error) {
 	if r == nil || r.Orchestrator == nil || r.Orchestrator.Store == nil {
 		return UnifiedRunState{}, errors.New("unified batch runner store is required")
@@ -54,6 +55,9 @@ func (r *StudioDAGBatchRunner) ContinueBatchRunWithRequest(ctx context.Context, 
 
 	req := r.resolveUnifiedRequest(curState.HarnessUnifiedRun, overrideReq)
 	refusal := r.refuseUnsuitableRun(ctx, curState.ProjectID, req)
+	if refusal == nil {
+		refusal = r.requirePlannedTasks(ctx, req, false)
+	}
 	if refusal != nil {
 		return curState, refusal
 	}
@@ -148,6 +152,7 @@ func (r *StudioDAGBatchRunner) StopBatchRun(ctx context.Context, projectID domai
 //
 // When the last worker of a folder could not be stopped, it is tried once more here, before anything is reset. When that fails
 // again, the caller gets the reason, and the run and its tasks stay as they are.
+// WARNING: Check for specialist tasks before changing the run or its saved phase status.
 func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUnifiedRunRequest) (UnifiedRunState, error) {
 	if r == nil || r.Orchestrator == nil || r.Orchestrator.Store == nil {
 		return UnifiedRunState{}, errors.New("unified batch runner store is required")
@@ -174,6 +179,9 @@ func (r *StudioDAGBatchRunner) ReplayBatchRun(ctx context.Context, req ReplayUni
 	runRec := curState.HarnessUnifiedRun
 	storedReq := r.resolveUnifiedRequest(runRec, req.BaseRequest)
 	refusal := r.refuseUnsuitableRun(ctx, curState.ProjectID, storedReq)
+	if refusal == nil {
+		refusal = r.requirePlannedTasks(ctx, storedReq, false)
+	}
 	if refusal != nil {
 		return curState, refusal
 	}

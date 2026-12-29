@@ -31,6 +31,8 @@ type harnessStudioDAGService struct {
 	log          *slog.Logger
 }
 
+// buildHarnessStudioDAGRunner wires the installed reviewer catalog before accepting runs.
+// WARNING: Set callbacks during construction so concurrent runs only read them.
 func buildHarnessStudioDAGRunner(
 	daemonCtx context.Context,
 	store *sqlite.Store,
@@ -45,6 +47,13 @@ func buildHarnessStudioDAGRunner(
 	}
 	if daemonCtx == nil {
 		daemonCtx = context.Background()
+	}
+	defaults.batchRunner.ListSpecQAAlternatives = func(requestContext context.Context, projectID domain.ProjectID) []sqlitestore.HarnessRoleEndpoint {
+		var candidates []sqlitestore.HarnessRoleEndpoint
+		appendLiveCatalogCTOCandidates(requestContext, agentCatalog, projectID, func(provider, model, effort string) {
+			candidates = append(candidates, sqlitestore.HarnessRoleEndpoint{Provider: provider, Model: model})
+		})
+		return candidates
 	}
 	return &harnessStudioDAGService{
 		daemonCtx:    daemonCtx,
@@ -354,6 +363,13 @@ func (s *harnessStudioDAGService) buildSurfaceManifestFn(
 	}
 }
 
+// buildRedTeamRepairFn returns the Phase 5 repair callback that routes a reproducible red-team exploit back to the
+// owning guild's Phase 3 worker session, runs an automated fix under a workspace lease and active review lock, and
+// re-runs full verification until QA_PASS. It returns nil when the store, coordinator, or auto-fix hook is unavailable.
+//
+// WARNING: Keep the workspace lease and active review lock held across DefaultAutoFixFn, and route any fix failure
+// through LeaveFailedRepair before unlocking. Releasing early lets the stale watcher demote the session or lets another
+// task write into the same folder while the worker is still editing files.
 func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 	projectID domain.ProjectID,
 	batchID string,
@@ -381,7 +397,6 @@ func (s *harnessStudioDAGService) buildRedTeamRepairFn(
 			return "", fmt.Errorf("no session-bound Phase 3 DAG node found for owning guild %s", order.GuildID)
 		}
 		policy := resolveProjectStudioPolicy(ctx, s.store, projectID)
-		policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
 		// The worker's own folder: the project folder, or its copy in a project made of several repositories.
 		nodeWS := workspaceRoot
 		worker, found, readError := s.store.GetSession(ctx, targetNode.SessionID)

@@ -339,13 +339,15 @@ func (runner *StudioDAGBatchRunner) ReviewInFolderTurn(requestContext context.Co
 // beginReviewTurn makes a review look at the session's own work only: files of other tasks and older files of the user lie
 // in the same folder. The function it returns remembers, after the review, what the repairs have changed. Nothing of this is
 // needed for a session that had no turn outside a run, or that a run has taken over since; the runs compare in their own way.
+// WARNING: Compare the same project files at both ends of a review, including when the task was started from Chat.
 func (runner *StudioDAGBatchRunner) beginReviewTurn(requestContext context.Context, turn *FolderTurn, session domain.SessionRecord, folder string) (func(), error) {
 	nothingToRemember := func() {}
 	policy, policyError := runner.Orchestrator.Store.GetHarnessProjectPolicy(requestContext, session.ProjectID)
 	if policyError != nil {
 		return nothingToRemember, policyError
 	}
-	ignoreGlobs := IgnoreGlobsWithLeaseFile(policy.IgnoreGlobs)
+	policy.WorkspaceMode = store.HarnessWorkspaceModeInPlaceBranchLease
+	ignoreGlobs := EffectiveIgnoreGlobs(folder, policy, "")
 	ownWorkBase, baseError := runner.Orchestrator.compareWithOwnWork(requestContext, turn.snapshots, folder, session.ID, nil, policy, ignoreGlobs)
 	if baseError != nil || ownWorkBase == "" {
 		return nothingToRemember, baseError

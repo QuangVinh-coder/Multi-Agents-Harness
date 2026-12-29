@@ -132,18 +132,27 @@ func needsRealAppForProfile(verificationProfile string, changedFiles []string) b
 	}
 }
 
+// resolveProjectStudioPolicy loads a project's Harness studio policy (or defaults when unset), resolves its effective
+// WorkspaceMode for single-repo projects, and expands EffectiveIgnoreGlobs so diffs, contract checks, stale watching,
+// and live verification all evaluate the same set of workspace files.
+//
+// WARNING: Resolve WorkspaceMode before calling EffectiveIgnoreGlobs; the local lease file is ignored only for in-place
+// runs, so swapping this order causes false worktree revision drift between phases.
 func resolveProjectStudioPolicy(ctx context.Context, store *sqlite.Store, projectID domain.ProjectID) sqlitestore.HarnessProjectPolicy {
+	pol := sqlitestore.DefaultHarnessProjectPolicy(projectID)
 	if store == nil || strings.TrimSpace(string(projectID)) == "" {
-		return sqlitestore.DefaultHarnessProjectPolicy(projectID)
+		pol.IgnoreGlobs = effectiveStudioIgnoreGlobs(pol)
+		return pol
 	}
-	pol, err := store.GetHarnessProjectPolicy(ctx, projectID)
-	if err != nil {
-		return sqlitestore.DefaultHarnessProjectPolicy(projectID)
+	loadedPolicy, policyError := store.GetHarnessProjectPolicy(ctx, projectID)
+	if policyError == nil {
+		pol = loadedPolicy
 	}
 	project, found, readError := store.GetProject(ctx, string(projectID))
 	if readError == nil && found && project.Kind.WithDefault() == domain.ProjectKindSingleRepo {
 		pol.WorkspaceMode = harnessloop.LeaseModeIn(ctx, project, project.Path, pol)
 	}
+	pol.IgnoreGlobs = harnessloop.EffectiveIgnoreGlobs(project.Path, pol, "")
 	return pol
 }
 
@@ -371,6 +380,13 @@ func buildHarnessCheckInteractiveFn(
 	}
 }
 
+// waitForReviewerTurnWithWatchdog polls a headless reviewer session under profile-aware wall-time and stall limits
+// until checkVerdict produces a final verdict, the reviewer asks for interactive input (failing with ErrTurnNeedsInput),
+// or the reviewer exits early without a verdict.
+//
+// WARNING: Liveness probes must track only app-dispatched main-turn progress and active child processes; a provider
+// helper sub-turn can finish before its parent or keep running after it and must neither settle nor falsely keep alive
+// a stalled reviewer.
 func waitForReviewerTurnWithWatchdog[T any](
 	ctx context.Context,
 	store *sqlite.Store,
@@ -433,25 +449,22 @@ func waitForReviewerTurnWithWatchdog[T any](
 						finalVal = val2
 						return true, nil
 					}
+					if watchdogRole == harnessloop.WatchdogRoleSpecQA {
+						return true, errors.Errorf("%w: SPEC_QA reviewer exited before submitting verdict", harnessloop.ErrSpecQAContractMissing)
+					}
 					return true, errors.Errorf("%s reviewer exited before submitting verdict", watchdogRole)
 				}
 			}
 			return false, nil
 		},
 		func(probeCtx context.Context) harnessloop.LivenessProbeResult {
-			var parts []string
-			if store != nil && reviewSessionID != "" {
-				if conv, convErr := store.ConversationForReview(probeCtx, reviewSessionID); convErr == nil && conv.ID != "" {
-					if turn, tErr := store.LatestConversationTurn(probeCtx, conv.ID); tErr == nil {
-						parts = append(parts, turn.ID, string(turn.State))
-					}
-					if snap, sErr := store.LoadConversationSnapshot(probeCtx, conv.ID); sErr == nil {
-						parts = append(parts, fmt.Sprintf("msgs=%d:acts=%d:upd=%d",
-							len(snap.Messages), len(snap.Activities), snap.Conversation.UpdatedAt.Unix()))
-					}
+			token := ""
+			if store != nil {
+				conversation, readError := store.ConversationForReview(probeCtx, reviewSessionID)
+				if readError == nil && conversation.ID != "" {
+					token = mainTurnProgress(probeCtx, store, conversation.ID)
 				}
 			}
-			token := strings.Join(parts, "|")
 			activeChild := false
 			if (token == "" || token == prevToken) && strings.TrimSpace(workspacePath) != "" {
 				activeChild = harnessloop.HasActiveWorktreeProcessWithNames(probeCtx, workspacePath, activeProcessNames)

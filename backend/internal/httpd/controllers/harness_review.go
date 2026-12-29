@@ -157,7 +157,11 @@ func (c *HarnessReviewController) getReview(w http.ResponseWriter, r *http.Reque
 // the daemon does not try again by itself after a restart. In every other case the Owner has to approve first (409). The
 // models locked in the Grant count more than the ones in the request.
 //
-// An AI that asks again for files that are checked already gets the old result, unless an undo or a Restore came after it.
+// An AI that asks again while a live review is already running, or for files that were already checked without an undo
+// or Restore since, gets the current snapshot immediately instead of waiting on workspace locks.
+//
+// WARNING: Never coalesce a kept lock (StopNotConfirmed) before TriggerReview; kept locks must still reach FreeKeptFolder
+// so a stubborn worker is retried and surfaced to the caller.
 func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Request) {
 	if c.Coordinator == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/sessions/{sessionId}/harness-review/run")
@@ -310,19 +314,28 @@ func (c *HarnessReviewController) runReview(w http.ResponseWriter, r *http.Reque
 				in.ReviewerModel = qaCfg.Model
 			}
 		}
-		if fromAgent(r) && c.oldResultsCount(r.Context(), sid) {
-			if checker, ok := c.Store.(interface {
-				HasPostApprovalRoundOnRevision(context.Context, domain.SessionID, string) (bool, error)
-			}); ok {
-				if existingSnap, snapErr := c.Store.GetHarnessReviewSnapshot(r.Context(), sid); snapErr == nil {
-					checkRev := strings.TrimSpace(existingSnap.State.CurrentRevision)
-					if checkRev == "" {
-						checkRev = strings.TrimSpace(grant.BaseRevision)
-					}
-					if strings.TrimSpace(existingSnap.State.ActiveRunID) == "" && checkRev != "" {
-						if ran, err := checker.HasPostApprovalRoundOnRevision(r.Context(), sid, checkRev); err == nil && ran {
-							envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), existingSnap))
-							return
+		if fromAgent(r) {
+			existingSnapshot, snapshotError := c.Store.GetHarnessReviewSnapshot(r.Context(), sid)
+			if snapshotError == nil {
+				if strings.TrimSpace(existingSnapshot.State.ActiveRunID) != "" && !existingSnapshot.State.StopNotConfirmed {
+					envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), existingSnapshot))
+					return
+				}
+				if c.oldResultsCount(r.Context(), sid) {
+					checker, hasChecker := c.Store.(interface {
+						HasPostApprovalRoundOnRevision(context.Context, domain.SessionID, string) (bool, error)
+					})
+					if hasChecker {
+						checkRevision := strings.TrimSpace(existingSnapshot.State.CurrentRevision)
+						if checkRevision == "" {
+							checkRevision = strings.TrimSpace(grant.BaseRevision)
+						}
+						if strings.TrimSpace(existingSnapshot.State.ActiveRunID) == "" && checkRevision != "" {
+							alreadyReviewed, checkError := checker.HasPostApprovalRoundOnRevision(r.Context(), sid, checkRevision)
+							if checkError == nil && alreadyReviewed {
+								envelope.WriteJSON(w, http.StatusOK, c.snapshotDTOWithEvidence(r.Context(), existingSnapshot))
+								return
+							}
 						}
 					}
 				}

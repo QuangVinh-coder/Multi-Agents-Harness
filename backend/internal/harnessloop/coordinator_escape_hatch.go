@@ -164,6 +164,7 @@ func extractBalancedJSONObjects(text string) []string {
 // evidence paths, appends a TraceStepEscapeHatch event, releases any active review lock, and
 // transitions the session to BLOCKED_WITH_EVIDENCE WITHOUT incrementing lint_attempts,
 // qa_fail_count, or redteam_fail_count.
+// Exclude the evidence just written when recording the blocked revision.
 func (c *Coordinator) ReportBlockedWithEvidence(ctx context.Context, in ReportBlockedWithEvidenceInput) (store.HarnessReviewSnapshot, error) {
 	if c == nil || c.Store == nil {
 		return store.HarnessReviewSnapshot{}, errors.New("review store is required")
@@ -251,7 +252,17 @@ func (c *Coordinator) ReportBlockedWithEvidence(ctx context.Context, in ReportBl
 	// Preserve existing revision so AcquireHarnessRun never resets lint_attempts or counters.
 	rev := strings.TrimSpace(snapBefore.State.CurrentRevision)
 	if rev == "" && worktreePath != "" {
-		if computed, _, rErr := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, nil); rErr == nil && computed != "" {
+		policy := store.DefaultHarnessProjectPolicy(projectID)
+		policyStore, available := c.Store.(StudioReviewStore)
+		if available {
+			loaded, readError := policyStore.GetHarnessProjectPolicy(ctx, projectID)
+			if readError == nil {
+				policy = loaded
+			}
+		}
+		exclusions := EffectiveIgnoreGlobs(worktreePath, policy, "")
+		computed, _, revisionError := ComputeWorktreeRevisionWithOptions(ctx, worktreePath, exclusions)
+		if revisionError == nil && computed != "" {
 			rev = computed
 		}
 	}

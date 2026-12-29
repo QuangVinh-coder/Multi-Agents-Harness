@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
@@ -589,12 +590,20 @@ func TestHarnessReviewController_QASubmit_DelayedCleanupReturnsRunBusyThenSuccee
 
 	<-cleanupStarted
 
-	// Re-run while Reviewer cleanup is still running must fail with 409 HARNESS_RUN_BUSY.
+	// Re-run while Reviewer cleanup is still running must fail with 409 HARNESS_RUN_BUSY for Owner callers,
+	// while an agent caller (fromAgent=true) coalesces immediately with 200 OK and the active run ID.
 	busyReq := httptest.NewRequest(http.MethodPost, "/sessions/"+sid+"/harness-review/run", bytes.NewReader(runBody))
 	busyRec := httptest.NewRecorder()
 	r.ServeHTTP(busyRec, busyReq)
 	require.Equal(t, http.StatusConflict, busyRec.Code, busyRec.Body.String())
 	require.Contains(t, busyRec.Body.String(), "HARNESS_RUN_BUSY")
+
+	agentCoalesceReq := httptest.NewRequest(http.MethodPost, "/sessions/"+sid+"/harness-review/run", bytes.NewReader(runBody))
+	agentCoalesceReq.Header.Set(caller.Header, "orch-parent")
+	agentCoalesceRec := httptest.NewRecorder()
+	r.ServeHTTP(agentCoalesceRec, agentCoalesceReq)
+	require.Equal(t, http.StatusOK, agentCoalesceRec.Code, agentCoalesceRec.Body.String())
+	require.Contains(t, agentCoalesceRec.Body.String(), snapResp.State.ActiveRunID)
 
 	close(releaseCleanup)
 	require.Equal(t, http.StatusConflict, <-qaDone)

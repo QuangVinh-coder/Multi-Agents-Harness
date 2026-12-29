@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -17,6 +18,11 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
+
+// defaultUnifiedRunLeaseWaitTimeout bounds how long Phase 3 and Phase 4 of a daemon Unified Run wait for a workspace
+// lease handoff before failing. Phase 3 releases its workspace lease immediately before Phase 4 acquires the same
+// workspace key, so a zero wait timeout causes brief handoff races to fail the entire run.
+const defaultUnifiedRunLeaseWaitTimeout = 30 * time.Second
 
 // Compile-time assertions confirming *harnessStudioDAGService satisfies both legacy DAG and V2 Unified services.
 var (
@@ -326,6 +332,9 @@ func (s *harnessStudioDAGService) buildUnifiedRunRequest(ctx context.Context, in
 	return s.prepareUnifiedRunRequest(ctx, in, false)
 }
 
+// prepareUnifiedRunRequest binds the supplied batch or the latest plan to the run.
+// WARNING: Refuse missing work before model discovery, even for saved runs.
+// A launch description alone cannot create specialist tasks.
 func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, in controllers.StartUnifiedRunInput, resuming bool) (harnessloop.UnifiedRunRequest, error) {
 	pid := domain.ProjectID(strings.TrimSpace(string(in.ProjectID)))
 	if pid == "" {
@@ -345,7 +354,14 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		return harnessloop.UnifiedRunRequest{}, err
 	}
 	policy := resolveProjectStudioPolicy(ctx, s.store, pid)
-	policy.IgnoreGlobs = effectiveStudioIgnoreGlobs(policy)
+	if strings.TrimSpace(in.PackID) != "" && !strings.EqualFold(in.PackID, policy.PackID) {
+		savedPolicy, readError := s.store.GetHarnessProjectPolicy(ctx, pid)
+		if readError != nil {
+			return harnessloop.UnifiedRunRequest{}, readError
+		}
+		savedPolicy.WorkspaceMode = policy.WorkspaceMode
+		policy.IgnoreGlobs = harnessloop.EffectiveIgnoreGlobs(workspaceRoot, savedPolicy, in.PackID)
+	}
 
 	preset := strings.ToLower(strings.TrimSpace(in.Preset))
 	if preset == "" {
@@ -367,33 +383,26 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 	}
 
 	batchID := strings.TrimSpace(in.BatchID)
-	var existingRun *sqlitestore.HarnessUnifiedRun
-	if batchID != "" && !strings.EqualFold(batchID, "latest") {
-		if r, rErr := s.store.GetHarnessUnifiedRun(ctx, batchID); rErr == nil && (r.ProjectID == "" || r.ProjectID == pid) {
-			rCopy := r
-			existingRun = &rCopy
-		}
+	if strings.EqualFold(batchID, "latest") {
+		batchID = ""
 	}
-
-	if batchID == "" || strings.EqualFold(batchID, "latest") {
-		if preset == sqlitestore.HarnessUnifiedPresetQuick {
-			batchID = "unified-quick-" + uuid.NewString()[:8]
-		} else if latestSnap, sErr := s.store.GetHarnessProductionDAGSnapshot(ctx, pid, ""); sErr == nil && strings.TrimSpace(latestSnap.BatchID) != "" {
-			batchID = latestSnap.BatchID
-			if r, rErr := s.store.GetHarnessUnifiedRun(ctx, batchID); rErr == nil && (r.ProjectID == "" || r.ProjectID == pid) {
-				rCopy := r
-				existingRun = &rCopy
-			}
-		} else if strings.TrimSpace(in.Brief) != "" || rootPrompt != "" {
-			batchID = "studio-batch-" + uuid.NewString()[:8]
-		} else {
-			return harnessloop.UnifiedRunRequest{}, controllers.ErrHarnessBriefRequired
-		}
+	if batchID == "" && preset == sqlitestore.HarnessUnifiedPresetQuick {
+		batchID = "unified-quick-" + uuid.NewString()[:8]
 	}
-
 	existingSnap, snapErr := s.store.GetHarnessProductionDAGSnapshot(ctx, pid, batchID)
 	if snapErr != nil {
 		return harnessloop.UnifiedRunRequest{}, snapErr
+	}
+	batchID = existingSnap.BatchID
+	if (preset == sqlitestore.HarnessUnifiedPresetStandard || preset == sqlitestore.HarnessUnifiedPresetFullStudio) && !harnessloop.HasSpecialistTasks(existingSnap.Nodes) {
+		// Branch protection remains the first actionable refusal on a shared project folder.
+		if proj.TasksShareFolder() && s.defaults.batchRunner.RefuseBranchFn != nil {
+			branchError := s.defaults.batchRunner.RefuseBranchFn(ctx, proj)
+			if branchError != nil {
+				return harnessloop.UnifiedRunRequest{}, branchError
+			}
+		}
+		return harnessloop.UnifiedRunRequest{}, controllers.ErrHarnessDAGTasksRequired
 	}
 
 	if !resuming && rootSID == "" {
@@ -415,10 +424,6 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 	}
 	if !resuming && brief == "" {
 		brief = rootPrompt
-	}
-
-	if preset != sqlitestore.HarnessUnifiedPresetQuick && len(existingSnap.Nodes) == 0 && existingRun == nil && brief == "" {
-		return harnessloop.UnifiedRunRequest{}, controllers.ErrHarnessBriefRequired
 	}
 
 	if activeSt, ok, _ := s.defaults.batchRunner.GetUnifiedRunState(ctx, pid, batchID); ok &&
@@ -517,6 +522,7 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		MaxTokenBudget:               in.MaxTokenBudget,
 		QuarantineOnStuck:            quarantineOnStuck,
 		DisableQuarantine:            disableQuarantine,
+		LeaseWaitTimeout:             defaultUnifiedRunLeaseWaitTimeout,
 		LintCmd:                      lintCmd,
 		TestCmd:                      testCmd,
 		EnforceTrustedProducerLayer2: enforceLayer2,

@@ -11,6 +11,7 @@ import {
 	useHarnessReviews,
 	useHarnessRoleConfigs,
 	useHarnessUnifiedRunMutations,
+	useHarnessStudioDag,
 	useHarnessWorkplace,
 	useProjectHarnessPacks,
 	useProjectHarnessUnifiedRuns,
@@ -33,6 +34,23 @@ export interface StartUnifiedRunRequestOptions {
 	includeOvernightGuardrails?: boolean;
 }
 
+/** A description cannot create specialist tasks until one-message planning is available. */
+const TASKS_REQUIRED_NOTICE =
+	"Chưa có task nào để chạy. Hãy nhắn với Orchestrator ở chế độ Chat để tạo task trước. Tính năng tự tách task từ một tin nhắn sẽ có ở 3A.1.";
+
+/** Both launch surfaces check the selected batch, or the latest plan when the field is blank.
+ * WARNING: Loading and failed reads are unknown, not proof of an empty plan. The daemon
+ * checks the current plan again before it saves a run.
+ */
+export function useSpecialistTaskNotice(projectId: string, batchId: string, enabled: boolean) {
+	const plan = useHarnessStudioDag(projectId, enabled, batchId.trim() || undefined);
+	if (!enabled || !plan.isSuccess) return null;
+	const specialistPhase = 3;
+	if (plan.data.some((node) => node.phaseNo === specialistPhase)) return null;
+	return TASKS_REQUIRED_NOTICE;
+}
+
+/** Keeps task availability in sync with the selected project and batch in the composer. */
 export function useHarnessUnifiedRunController({
 	projectId,
 	enabled = true,
@@ -55,6 +73,7 @@ export function useHarnessUnifiedRunController({
 	const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
 	const [nowMs, setNowMs] = useState(() => Date.now());
 
+	const taskNotice = useSpecialistTaskNotice(effectiveProjectId, batchIdInput, active);
 	const packsQuery = useProjectHarnessPacks(effectiveProjectId, active);
 	const runsQuery = useProjectHarnessUnifiedRuns(effectiveProjectId, active);
 	const { start, continueRun, stop } = useHarnessUnifiedRunMutations(effectiveProjectId);
@@ -219,6 +238,7 @@ export function useHarnessUnifiedRunController({
 	);
 
 	return {
+		taskNotice,
 		projectId: effectiveProjectId,
 		packsData: packsQuery.data,
 		projectPolicy: policyQuery.data,

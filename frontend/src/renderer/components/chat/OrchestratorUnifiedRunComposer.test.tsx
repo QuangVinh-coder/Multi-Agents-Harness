@@ -106,6 +106,7 @@ describe("OrchestratorUnifiedRunComposer", () => {
 	const origES = globalThis.EventSource;
 	const origFetch = globalThis.fetch;
 
+	let specialistTasksAvailable: boolean;
 	let mockPacks: ProjectHarnessPacksResponse;
 	let mockRuns: HarnessUnifiedRun[];
 	let mockTraces: HarnessBatchTrace[];
@@ -143,6 +144,7 @@ describe("OrchestratorUnifiedRunComposer", () => {
 		const nowIso = "2026-12-21T12:00:00Z";
 		startPayloads = [];
 		startErrorResponse = null;
+		specialistTasksAvailable = true;
 		mockRuns = [];
 		mockTraces = [];
 		mockLeases = [];
@@ -179,6 +181,13 @@ describe("OrchestratorUnifiedRunComposer", () => {
 		fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 			const url = String(input);
 			const method = (init?.method ?? "GET").toUpperCase();
+			if (url.includes("/api/v1/projects/proj-1/harness-dag/") && method === "GET") {
+				const nodes = [{ id: "intake", phaseNo: 1, phaseKind: "INTAKE_DAG" }];
+				if (specialistTasksAvailable && !url.endsWith("/no-tasks")) {
+					nodes.push({ id: "delivery", phaseNo: 3, phaseKind: "SPECIALIST_EXEC" });
+				}
+				return jsonResp({ projectId: "proj-1", nodes });
+			}
 			if (url.endsWith("/api/v1/projects/proj-1/harness-packs") && method === "GET") return jsonResp(mockPacks);
 			if (url.includes("/api/v1/projects/proj-1/harness-runs/") && url.endsWith("/continue") && method === "POST") {
 				const updated: HarnessUnifiedRun = { ...mockRuns[0]!, status: "RUNNING", pausedAtPhase: 0, currentPhase: 3 };
@@ -277,6 +286,26 @@ describe("OrchestratorUnifiedRunComposer", () => {
 		await waitFor(() => expect(onSendSpy).toHaveBeenCalledTimes(1));
 		expect(onSendSpy.mock.calls[0]?.[0]).toBe("Hello orchestrator");
 		expect(startPayloads).toEqual([]);
+	});
+
+	it("keeps a Chat draft across both empty plan notices without launching a run", async () => {
+		specialistTasksAvailable = false;
+		renderHarness();
+		const editor = screen.getByLabelText("Message the agent") as HTMLElement;
+		const draft = "Plan a release for Friday";
+		await typeInLexicalEditor(editor, draft);
+		for (const mode of ["standard", "full-studio"]) {
+			fireEvent.click(screen.getByTestId("orchestrator-mode-" + mode));
+			expect(await screen.findByText(/Chưa có task nào/)).toHaveTextContent("3A.1");
+			expect(screen.getByTestId("orchestrator-unified-submit-btn")).toBeDisabled();
+			fireEvent.keyDown(editor, { key: "Enter" });
+			expect(lexicalEditorText(editor)).toContain(draft);
+		}
+		fireEvent.click(screen.getByTestId("orchestrator-mode-chat"));
+		expect(screen.queryByText(/Chưa có task nào/)).toBeNull();
+		expect(lexicalEditorText(editor)).toContain(draft);
+		expect(startPayloads).toEqual([]);
+		expect(onSendSpy).not.toHaveBeenCalled();
 	});
 
 	it("runs Quick mode on empty submit even while chat turn is running, hides Step/Overnight and mode badge", async () => {

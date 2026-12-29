@@ -1,0 +1,29 @@
+{
+  "provenance": {
+    "source": "protocol_shape",
+    "vendor": "codex",
+    "model": "gpt-6.3-astra",
+    "recordedAt": "not_recorded_yet: Codex account out of credits",
+    "redactionNote": "Synthetic protocol-shape fixture only (never a real Codex recording). Models an AO-dispatched main turn remaining running while a provider-adopted Codex helper subagent turn completes early on the same conversation."
+  },
+  "mainTurn": {
+    "turnId": "codex-main-turn-1",
+    "providerTurnId": "codex-provider-main-1",
+    "userMessageId": "codex-main-user-1",
+    "clientMessageId": "client-codex-main-1",
+    "prompt": "Implement answer.txt and run checks",
+    "assistantMessageId": "codex-main-assistant-1",
+    "assistantProviderItemId": "codex-item-main-assistant-1",
+    "assistantText": "{\"status\":\"QA_PASS\",\"summary\":\"main turn verified\"}"
+  },
+  "adoptedHelperTurn": {
+    "turnId": "codex-helper-turn-1",
+    "providerTurnId": "codex-provider-helper-1",
+    "userMessageId": "codex-helper-user-1",
+    "userProviderItemId": "codex-item-helper-user-1",
+    "prompt": "Helper subagent background inspection",
+    "assistantMessageId": "codex-helper-assistant-1",
+    "assistantProviderItemId": "codex-item-helper-assistant-1",
+    "assistantText": "{\"status\":\"QA_FAIL\",\"summary\":\"helper subagent finished early\"}"
+  }
+}

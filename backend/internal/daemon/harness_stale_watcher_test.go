@@ -412,3 +412,32 @@ func TestStaleWatcher_LeavesOutTheSameFilesAsAReview(test *testing.T) {
 		}
 	}
 }
+
+func TestStaleWatcher_IgnoresQAArtifactsWithoutExplicitPolicyIgnore(test *testing.T) {
+	opened := openWatchedStore(test)
+	approvals := newWatchedApprovals(test, opened, 0)
+	task := seedDaemonHarnessSession(test, approvals.store, approvals.folder, approvals.git(test, "rev-parse", "HEAD"))
+	_, policyError := approvals.store.UpsertHarnessProjectPolicy(context.Background(), sqlitestore.UpsertHarnessProjectPolicyInput{
+		ProjectID:   "proj-restart",
+		IgnoreGlobs: nil,
+	})
+	if policyError != nil {
+		test.Fatal(policyError)
+	}
+	approvals.accept(test, task)
+	approvals.tick()
+	approvals.requireStatus(test, task, sqlitestore.HarnessReviewStatusQAPass, "before writing QA_Artifacts")
+
+	approvals.write(test, "QA_Artifacts/uat-screenshot.png", "png-bytes")
+	approvals.tick()
+	approvals.tick()
+	approvals.tick()
+	approvals.requireStatus(test, task, sqlitestore.HarnessReviewStatusQAPass, "after writing QA_Artifacts with default policy")
+
+	// Control: writing a real source file still demotes the accepted task to STALE on the second round.
+	approvals.write(test, "README.md", "real source edit\n")
+	approvals.tick()
+	approvals.requireStatus(test, task, sqlitestore.HarnessReviewStatusQAPass, "after first round on source edit")
+	approvals.tick()
+	approvals.requireStatus(test, task, sqlitestore.HarnessReviewStatusStale, "after second round on source edit")
+}

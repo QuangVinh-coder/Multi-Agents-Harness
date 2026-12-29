@@ -135,11 +135,8 @@ func judgeAcceptedTask(requestContext context.Context, store *sqlite.Store, logg
 	}
 }
 
-// watcherIgnoreGlobs returns the ignore list with which the task was checked. It gives the same list as resolveProjectStudioPolicy
-// and effectiveStudioIgnoreGlobs, without starting Git for every accepted task in every round.
-//
-// WARNING: change these three together. A review reads the folder with their list. If the list here is another one, the watcher
-// finds another revision for the same files, and accepted tasks lose their approval although nobody changed anything.
+// watcherIgnoreGlobs reproduces the review exclusions using the cached lease mode.
+// WARNING: Running Git for each accepted task on every idle tick would repeatedly launch processes.
 func watcherIgnoreGlobs(requestContext context.Context, store *sqlite.Store, snapshots *harnessloop.TaskSnapshots, projectID domain.ProjectID) []string {
 	policy, policyError := store.GetHarnessProjectPolicy(requestContext, projectID)
 	if policyError != nil {
@@ -149,5 +146,5 @@ func watcherIgnoreGlobs(requestContext context.Context, store *sqlite.Store, sna
 	if policyError == nil && projectError == nil && found && project.Kind.WithDefault() == domain.ProjectKindSingleRepo {
 		policy.WorkspaceMode = snapshots.LeaseModeForWatcher(requestContext, project, policy)
 	}
-	return effectiveStudioIgnoreGlobs(policy)
+	return harnessloop.EffectiveIgnoreGlobs(project.Path, policy, "")
 }

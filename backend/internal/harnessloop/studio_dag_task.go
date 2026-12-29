@@ -93,6 +93,7 @@ func (o *StudioDAGOrchestrator) forgetCheckFailures(ctx context.Context, req Stu
 
 // beginNodeTask is the one place where a task begins, in every preset. It returns the tree the gates compare with;
 // empty means the base revision of the Grant.
+// WARNING: Keep generated evidence out of task rollback snapshots as well as review diffs.
 func (o *StudioDAGOrchestrator) beginNodeTask(
 	ctx context.Context,
 	task *folderTask,
@@ -113,10 +114,7 @@ func (o *StudioDAGOrchestrator) beginNodeTask(
 			start.grantKey = strings.TrimSpace(g.OwnerOLID) + "|" + strings.TrimSpace(g.Scope)
 		}
 	}
-	packGlobs := policy.IgnoreGlobs
-	if activePack != nil {
-		packGlobs = activePack.Workspace.IgnoreGlobs
-	}
+	packGlobs := effectivePackIgnoreGlobs(policy, activePack)
 	diffOpts := DiffScopeOptions{IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts}
 	start.spec = folderSpec{
 		BuildGlobs:  append(wholeFolderGlobs(packGlobs), path.Dir(HarnessLeaseRelPath)+"/**"),

@@ -201,6 +201,7 @@ func (o *StudioDAGOrchestrator) ReplayBatchRun(ctx context.Context, req ReplayUn
 }
 
 // StartUnifiedRun persists and launches an asynchronous Unified DAG Engine run.
+// WARNING: Check for specialist tasks before changing the run or its saved phase status.
 func (r *StudioDAGBatchRunner) StartUnifiedRun(ctx context.Context, req UnifiedRunRequest) (UnifiedRunState, error) {
 	if r == nil || r.Orchestrator == nil || r.Orchestrator.Store == nil {
 		return UnifiedRunState{}, errors.New("unified batch runner orchestrator and store are required")
@@ -233,6 +234,9 @@ func (r *StudioDAGBatchRunner) StartUnifiedRun(ctx context.Context, req UnifiedR
 	}
 	req.ProjectID, req.BatchID, req.Preset, req.RunMode = pid, batchID, preset, runMode
 	refusal := r.refuseUnsuitableRun(ctx, pid, req)
+	if refusal == nil {
+		refusal = r.requirePlannedTasks(ctx, req, true)
+	}
 	if refusal != nil {
 		return UnifiedRunState{}, refusal
 	}

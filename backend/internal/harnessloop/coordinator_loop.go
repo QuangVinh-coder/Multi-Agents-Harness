@@ -120,6 +120,10 @@ func (c *Coordinator) TriggerReview(ctx context.Context, in TriggerReviewInput) 
 //   - the CTO sent the work back and it was repaired once more, perhaps by another model: the next attempt checks it;
 //   - the task had been undone while it was locked for the CTO. This attempt gave it to its worker and stopped there: the
 //     next one asks the CTO, who then judges finished work and not the folder without it.
+//
+// WARNING: Duplicate agent triggers (CoalesceDuplicate=true) must coalesce BEFORE acquireTriggerWorkspaceLease and again
+// AFTER acquiring the lease (before AcquireHarnessRun). Waiting on the workspace lease first lets a duplicate orchestrator
+// trigger park behind Phase 3, wake up as soon as Phase 3 releases the lease, steal the lease, and crash Phase 4 UAT.
 func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReviewInput) (store.HarnessReviewSnapshot, string, *TriggerReviewInput, error) {
 	sid := domain.SessionID(strings.TrimSpace(string(in.SessionID)))
 
@@ -188,6 +192,9 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	}
 	studioCtx := c.resolveStudioRuntimeContext(ctx, projectID, sid, worktreePath, grant, snap.State, in)
 	dagNodeID := studioCtx.DAGNodeID
+	if in.CoalesceDuplicate && strings.TrimSpace(snap.State.ActiveRunID) != "" && !snap.State.StopNotConfirmed {
+		return snap, "", nil, nil
+	}
 
 	// WARNING: a task that was undone goes to its worker first. The lock for the CTO stays and counts right after that turn;
 	// if it came first, the CTO could approve a folder in which the task has not been done.
@@ -262,6 +269,13 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		}
 	}
 
+	if in.CoalesceDuplicate {
+		coalescedSnapshot, shouldCoalesce := c.coalesceDuplicateReview(ctx, sid, initRev, studioCtx, in)
+		if shouldCoalesce {
+			return coalescedSnapshot, "", nil, nil
+		}
+	}
+
 	usesInitStage := willRunInitialExec
 	acquireStage := store.HarnessStageLint
 	if usesInitStage {
@@ -274,6 +288,18 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	}
 	if activeLease != nil {
 		defer func() { _ = activeLease.Release(context.WithoutCancel(ctx)) }()
+	}
+	if in.CoalesceDuplicate && activeLease != nil {
+		postLeaseWorktreeSnapshot, postLeaseRevisionError := captureWorktreeSnapshotWithOptions(ctx, worktreePath, studioCtx.IgnoreGlobs)
+		if postLeaseRevisionError != nil {
+			return store.HarnessReviewSnapshot{}, dagNodeID, nil, postLeaseRevisionError
+		}
+		initSnap = postLeaseWorktreeSnapshot
+		initRev = postLeaseWorktreeSnapshot.Revision
+		coalescedSnapshot, shouldCoalesce := c.coalesceDuplicateReview(ctx, sid, initRev, studioCtx, in)
+		if shouldCoalesce {
+			return coalescedSnapshot, "", nil, nil
+		}
 	}
 	comparesWithStart := studioCtx.InProjectFolder || strings.HasPrefix(strings.TrimSpace(grant.BaseRevision), "snap:") || strings.EqualFold(studioCtx.WorkspaceMode, store.HarnessWorkspaceModeInPlaceBranchLease)
 	if studioCtx.BaseTreeSHA == "" && willRunInitialExec && comparesWithStart {
@@ -296,7 +322,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	}
 	if in.CoalesceDuplicate && acqRound.RunID != runID {
 		outSnap, outErr := c.Store.GetHarnessReviewSnapshot(ctx, sid)
-		return outSnap, dagNodeID, nil, outErr
+		return outSnap, "", nil, outErr
 	}
 
 	st := &triggerLoopState{
@@ -402,6 +428,90 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	}
 }
 
+type postApprovalRevisionChecker interface {
+	HasPostApprovalRoundOnRevision(requestContext context.Context, sessionID domain.SessionID, revision string) (bool, error)
+}
+
+// coalesceDuplicateReview reports whether a duplicate agent-triggered review should return the current review snapshot
+// without acquiring a workspace lease or starting another QA round. It returns true when another live review is already
+// active, when the session's DAG node belongs to a currently RUNNING or STOPPING Unified Run, or when the live revision
+// already has a post-approval QA round that has not been invalidated by an undo or Restore.
+//
+// WARNING: Never coalesce a kept lock (StopNotConfirmed) or a task invalidated by an undo/Restore, and always invoke this
+// check both before acquireTriggerWorkspaceLease and again after acquiring the lease (before AcquireHarnessRun) to close
+// the workspace-lease steal race between Phase 3 and Phase 4.
+func (coordinator *Coordinator) coalesceDuplicateReview(
+	requestContext context.Context,
+	sessionID domain.SessionID,
+	liveRevision string,
+	studioContext studioRuntimeContext,
+	input TriggerReviewInput,
+) (store.HarnessReviewSnapshot, bool) {
+	if !input.CoalesceDuplicate {
+		return store.HarnessReviewSnapshot{}, false
+	}
+	currentSnapshot, snapshotError := coordinator.Store.GetHarnessReviewSnapshot(requestContext, sessionID)
+	if snapshotError != nil {
+		return store.HarnessReviewSnapshot{}, false
+	}
+	if strings.TrimSpace(currentSnapshot.State.ActiveRunID) != "" && !currentSnapshot.State.StopNotConfirmed {
+		return currentSnapshot, true
+	}
+	if strings.TrimSpace(studioContext.BatchID) != "" {
+		unifiedStore, hasUnifiedStore := coordinator.Store.(UnifiedRunStore)
+		if hasUnifiedStore {
+			unifiedRun, runError := unifiedStore.GetHarnessUnifiedRun(requestContext, studioContext.BatchID)
+			if runError == nil && (unifiedRun.Status == store.HarnessUnifiedStatusRunning || unifiedRun.Status == store.HarnessUnifiedStatusStopping) {
+				return currentSnapshot, true
+			}
+		}
+	}
+	if input.UndoneAttempt != nil {
+		return store.HarnessReviewSnapshot{}, false
+	}
+	checkRevision := strings.TrimSpace(liveRevision)
+	if checkRevision == "" {
+		checkRevision = strings.TrimSpace(currentSnapshot.State.CurrentRevision)
+	}
+	if checkRevision == "" {
+		return store.HarnessReviewSnapshot{}, false
+	}
+	checker, hasChecker := coordinator.Store.(postApprovalRevisionChecker)
+	if !hasChecker {
+		return store.HarnessReviewSnapshot{}, false
+	}
+	concernedByUndo, undoCheckError := coordinator.isConcernedByUndo(requestContext, sessionID)
+	if undoCheckError != nil || concernedByUndo {
+		return store.HarnessReviewSnapshot{}, false
+	}
+	alreadyReviewed, checkError := checker.HasPostApprovalRoundOnRevision(requestContext, sessionID, checkRevision)
+	if checkError == nil && alreadyReviewed {
+		return currentSnapshot, true
+	}
+	return store.HarnessReviewSnapshot{}, false
+}
+
+// isConcernedByUndo reports whether an undo or Restore invalidates earlier review results for sessionID so duplicate-
+// review coalescing never skips a task that must be re-run or re-checked.
+//
+// WARNING: If the snapshot store cannot be read, return the error so callers fail safe and allow the review to proceed.
+func (coordinator *Coordinator) isConcernedByUndo(requestContext context.Context, sessionID domain.SessionID) (bool, error) {
+	dagStore, hasDAGStore := coordinator.Store.(StudioDAGStore)
+	if !hasDAGStore {
+		return false, nil
+	}
+	batchRunner := &StudioDAGBatchRunner{
+		Orchestrator: &StudioDAGOrchestrator{Store: dagStore},
+	}
+	return batchRunner.ConcernedByUndo(requestContext, sessionID)
+}
+
+// acquireTriggerWorkspaceLease acquires the workspace and hardware mutex lease required for an in-place review run
+// when the caller did not already pass an active lease's environment variables. It records the lease env vars, mutex
+// keys, and pre-lease base tree SHA onto studioCtx.
+//
+// WARNING: Callers must coalesce duplicate triggers before calling this function; waiting on a held workspace lease for a
+// duplicate request can steal the lease right as an active Phase 3 run hands off to Phase 4.
 func (c *Coordinator) acquireTriggerWorkspaceLease(
 	ctx context.Context,
 	projectID string,

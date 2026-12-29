@@ -169,6 +169,9 @@ func (c *HarnessStudioController) getSessionContract(w http.ResponseWriter, r *h
 	envelope.WriteJSON(w, http.StatusOK, HarnessQualityContractResponse{ProjectID: sess.ProjectID, Contract: &qc})
 }
 
+// submitContract locks the Phase 2 QualityContract submitted by an authorized SPEC_QA
+// reviewer after confirming the project folder has not changed since review began.
+// WARNING: Compare the same project folder and exclusions the architect reviewed before saving a contract.
 func (c *HarnessStudioController) submitContract(w http.ResponseWriter, r *http.Request) {
 	if c == nil || c.Store == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/sessions/{sessionId}/harness-review/contract-submit")
@@ -214,7 +217,18 @@ func (c *HarnessStudioController) submitContract(w http.ResponseWriter, r *http.
 
 	if expRev := strings.TrimSpace(in.ExpectedRevision); expRev != "" && strings.TrimSpace(sess.Metadata.WorkspacePath) != "" {
 		pol, _ := c.Store.GetHarnessProjectPolicy(r.Context(), sess.ProjectID)
-		if _, drifted, revErr := harnessloop.VerifyWorktreeRevisionWithOptions(r.Context(), sess.Metadata.WorkspacePath, expRev, pol.IgnoreGlobs); revErr == nil && drifted {
+		reviewFolder := sess.Metadata.WorkspacePath
+		projectFolder := c.resolveEvidenceProjectPath(r.Context(), sess.ProjectID)
+		if projectFolder != "" {
+			reviewFolder = projectFolder
+		}
+		exclusions := effectiveEvidenceIgnoreGlobs(reviewFolder, pol, projectFolder != "")
+		_, drifted, revisionError := harnessloop.VerifyWorktreeRevisionWithOptions(r.Context(), reviewFolder, expRev, exclusions)
+		if revisionError != nil {
+			writeHarnessStudioError(w, r, revisionError)
+			return
+		}
+		if drifted {
 			envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_PRE_CONTRACT_WORKSPACE_MUTATED", harnessloop.ErrPreContractWorkspaceMutated.Error(), nil)
 			return
 		}

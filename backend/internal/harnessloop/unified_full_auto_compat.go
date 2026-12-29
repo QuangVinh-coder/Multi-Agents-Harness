@@ -258,6 +258,13 @@ func (m *UnifiedFullAutoCompat) RecoverOnStartup(ctx context.Context) error {
 	return nil
 }
 
+// recoverLegacyFullAutoSnapshot migrates one interrupted legacy Full Auto run snapshot into V2 Unified Quick DAG nodes
+// on daemon startup, marks the legacy row STOPPED so it is not re-migrated, verifies completed items against live
+// worktree revisions (marking drifted items STALE and blocking dependent worktree tasks), and resumes the batch through
+// StartUnifiedRun. Runs that violate current folder or branch rules are stopped and recorded without running tasks.
+//
+// WARNING: Recovery must compute and compare accepted revisions with the exact same workspace mode and ignore globs
+// used by active tasks; otherwise healthy completed items look modified and get falsely marked STALE on restart.
 func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 	ctx context.Context,
 	runner *StudioDAGBatchRunner,
@@ -270,7 +277,6 @@ func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 	}
 	pol, _ := m.Store.GetHarnessProjectPolicy(ctx, pid)
 	diffOpts := DiffScopeOptions{
-		IgnoreGlobs:         ensureInPlaceLeaseIgnoreGlobs(pol.WorkspaceMode, pol.IgnoreGlobs),
 		AutoPairSidecarExts: pol.AutoPairSidecarExts,
 	}
 	workspaceRoot := ""
@@ -282,6 +288,8 @@ func (m *UnifiedFullAutoCompat) recoverLegacyFullAutoSnapshot(
 		pCopy := p
 		activePack = &pCopy
 	}
+	pol.WorkspaceMode = runner.Orchestrator.leaseModeInRun(ctx, pid, workspaceRoot, pol)
+	diffOpts.IgnoreGlobs = effectivePackIgnoreGlobs(pol, activePack)
 	defaultGuild := defaultQuickModeGuildID(activePack)
 
 	// Mark legacy table row superseded so it will not be recovered twice.

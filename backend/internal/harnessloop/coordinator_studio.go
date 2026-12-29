@@ -216,6 +216,9 @@ func (c *Coordinator) effectiveLeaseManager() *WorkspaceLeaseManager {
 	return nil
 }
 
+// resolveStudioRuntimeContext builds the effective policy, pack exclusions, guild rules,
+// and contract inputs shared by every gate of one task review.
+// WARNING: Scope checks, review and final acceptance must compare the same set of files.
 func (c *Coordinator) resolveStudioRuntimeContext(
 	ctx context.Context,
 	projectID string,
@@ -337,9 +340,6 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 		if len(rc.TrustedProducerEvidenceKinds) == 0 {
 			rc.TrustedProducerEvidenceKinds = TrustedProducerEvidenceKindsFromPack(&packCopy)
 		}
-		if len(rc.IgnoreGlobs) == 0 && len(activePack.Workspace.IgnoreGlobs) > 0 {
-			rc.IgnoreGlobs = append([]string(nil), activePack.Workspace.IgnoreGlobs...)
-		}
 		if len(rc.ActiveProcessNames) == 0 && len(activePack.Workspace.ActiveProcessNames) > 0 {
 			rc.ActiveProcessNames = append([]string(nil), activePack.Workspace.ActiveProcessNames...)
 		}
@@ -351,10 +351,7 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 	}
 
 	if strings.EqualFold(rc.VerificationProfile, store.HarnessVerificationProfileUnity3DStudio) {
-		defIgnore, defSidecars, defProcs := store.Unity3DStudioProfileDefaults()
-		if len(rc.IgnoreGlobs) == 0 {
-			rc.IgnoreGlobs = defIgnore
-		}
+		_, defSidecars, defProcs := store.Unity3DStudioProfileDefaults()
 		if len(rc.AutoPairSidecarExts) == 0 {
 			rc.AutoPairSidecarExts = defSidecars
 		}
@@ -365,7 +362,12 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 	if len(rc.AutoPairSidecarExts) == 0 {
 		rc.AutoPairSidecarExts = DefaultAutoPairSidecarExts()
 	}
-	rc.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(rc.WorkspaceMode, rc.IgnoreGlobs)
+	revisionPolicy := pol
+	revisionPolicy.IgnoreGlobs = rc.IgnoreGlobs
+	revisionPolicy.WorkspaceMode = rc.WorkspaceMode
+	revisionPolicy.VerificationProfile = rc.VerificationProfile
+	revisionPolicy.ProtectedVerificationGlobs = mergeGlobSlices(pol.ProtectedVerificationGlobs, rc.ProtectedVerificationGlobs)
+	rc.IgnoreGlobs = effectivePackIgnoreGlobs(revisionPolicy, rc.ActivePack)
 
 	if hasStudioStore {
 		var node store.HarnessProductionDAGNode

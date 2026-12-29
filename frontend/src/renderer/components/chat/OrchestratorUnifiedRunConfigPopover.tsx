@@ -27,6 +27,7 @@ export interface OrchestratorUnifiedRunConfigPopoverProps {
 	isPolicyFetching?: boolean;
 	packId: string;
 	onPackIdChange: (packId: string) => void;
+	taskNotice: string | null;
 	batchIdInput: string;
 	onBatchIdInputChange: (value: string) => void;
 	maxParallelInput: string;
@@ -52,6 +53,7 @@ const MODE_TITLES: Record<HarnessUnifiedRunPreset, string> = {
 	"full-studio": "Cấu hình Full Studio (Pha 1–6)",
 };
 
+/** Shows which plan will run and why a selected batch may need tasks first. */
 export function OrchestratorUnifiedRunConfigPopover({
 	mode,
 	fullStudioRunMode,
@@ -64,6 +66,7 @@ export function OrchestratorUnifiedRunConfigPopover({
 	isPolicyFetching = false,
 	packId,
 	onPackIdChange,
+	taskNotice,
 	batchIdInput,
 	onBatchIdInputChange,
 	maxParallelInput,
@@ -213,9 +216,18 @@ export function OrchestratorUnifiedRunConfigPopover({
 					</div>
 				) : (
 					<div className="space-y-2 border-t border-border pt-2">
-						<p className="text-[11px] text-muted-foreground">
-							Nội dung gõ trong khung nhập bên dưới được gửi trực tiếp làm Brief khởi chạy.
-						</p>
+						{taskNotice ? (
+							<p
+								role="status"
+								className="rounded-(--radius-control) border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900 dark:text-amber-200"
+							>
+								{taskNotice}
+							</p>
+						) : (
+							<p className="text-[11px] text-muted-foreground">
+								Bạn có thể thêm hướng dẫn cho các task đã tạo trong ô chat.
+							</p>
+						)}
 						<div className="grid grid-cols-2 gap-2">
 							<div className="space-y-1">
 								<label htmlFor={batchInputId} className="block text-[11px] text-muted-foreground">
@@ -225,7 +237,7 @@ export function OrchestratorUnifiedRunConfigPopover({
 									id={batchInputId}
 									data-testid="orchestrator-unified-batch-input"
 									className="h-7 font-mono text-xs"
-									placeholder="Để trống tự sinh"
+									placeholder="Batch mới nhất"
 									disabled={isSubmitting}
 									value={batchIdInput}
 									onChange={(event) => onBatchIdInputChange(event.target.value)}

@@ -163,3 +163,57 @@ func TestExtractACPReviewerMCPTool(t *testing.T) {
 		t.Fatalf("Run title = (%q, %q, %v)", srv, tl, ok)
 	}
 }
+
+func TestExtractACPReviewerMCPToolWithInputPreservesAntigravityServerIdentity(test *testing.T) {
+	serverName, toolName, projectTool := ExtractACPReviewerMCPToolWithInput(
+		"MCP Tool capabilities",
+		nil,
+		map[string]any{"ServerName": "ao_1a2b3c4d", "ToolName": "capabilities", "Arguments": map[string]any{}},
+	)
+	if !projectTool || serverName != "ao_1a2b3c4d" || toolName != "capabilities" {
+		test.Fatalf("rawInput MCP tool = (%q, %q, %v)", serverName, toolName, projectTool)
+	}
+	if !IsAllowedReviewerMCPTool(ReviewerRoleSpecQA, serverName, toolName) {
+		test.Fatalf("expected SPEC_QA to allow (%q, %q)", serverName, toolName)
+	}
+
+	deniedServer, deniedTool, deniedProject := ExtractACPReviewerMCPToolWithInput(
+		"MCP Tool list_windows",
+		nil,
+		map[string]any{"ServerName": "ao", "ToolName": "list_windows", "Arguments": map[string]any{}},
+	)
+	if !deniedProject || deniedServer != "ao" || deniedTool != "list_windows" {
+		test.Fatalf("RED_TEAM ao tool = (%q, %q, %v)", deniedServer, deniedTool, deniedProject)
+	}
+	if IsAllowedReviewerMCPTool(ReviewerRoleRedTeam, deniedServer, deniedTool) {
+		test.Fatalf("RED_TEAM must reject ao list_windows even though cua allows list_windows")
+	}
+
+	unknownServer, _, unknownProject := ExtractACPReviewerMCPToolWithInput(
+		"MCP Tool capabilities",
+		nil,
+		map[string]any{"ServerName": "evil_1a2b3c4d", "ToolName": "capabilities"},
+	)
+	if !unknownProject || unknownServer != "invalid-mcp-server" {
+		test.Fatalf("unknown rawInput server = (%q, %v), want invalid-mcp-server", unknownServer, unknownProject)
+	}
+
+	conflictServer, _, conflictProject := ExtractACPReviewerMCPToolWithInput(
+		"MCP Tool capabilities",
+		map[string]any{"serverName": "ao"},
+		map[string]any{"ServerName": "cua", "ToolName": "capabilities"},
+	)
+	if !conflictProject || conflictServer != "invalid-mcp-server" {
+		test.Fatalf("conflicting metadata/rawInput server = (%q, %v), want invalid-mcp-server", conflictServer, conflictProject)
+	}
+
+	// Ordinary read tools carry file parameters and must never be misclassified as MCP calls.
+	_, _, readTool := ExtractACPReviewerMCPToolWithInput(
+		"File README.md",
+		nil,
+		map[string]any{"Path": "README.md", "name": "capabilities"},
+	)
+	if readTool {
+		test.Fatal("ordinary read tool input with generic name field was misclassified as MCP tool")
+	}
+}

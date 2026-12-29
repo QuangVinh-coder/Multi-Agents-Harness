@@ -40,6 +40,19 @@ func NormalizeReviewerRole(role string) string {
 	}
 }
 
+// Antigravity adds an eight-hex-digit instance identifier to a running server.
+// WARNING: Strip it only on permission requests. Configured connectors and guild
+// grants must still be matched against the original list of trusted aliases.
+var reviewerServerInstance = regexp.MustCompile("(?i)[_-][0-9a-f]{8}$")
+
+// The single-underscore spelling embeds the server instance before the tool name.
+var qualifiedReviewerInstance = regexp.MustCompile("(?i)^[_-][0-9a-f]{8}_")
+
+// canonicalReviewerToolServer resolves a tool call to its configured verification server.
+func canonicalReviewerToolServer(serverName string) string {
+	return CanonicalReviewerMCPServer(reviewerServerInstance.ReplaceAllString(strings.TrimSpace(serverName), ""))
+}
+
 // CanonicalReviewerMCPServer maps an MCP server name or alias to its canonical
 // read-only verification server identifier, or "" when the server is not an
 // approved reviewer verification server.
@@ -303,6 +316,7 @@ func AllowedReviewerMCPToolsForRole(role string) []string {
 // IsAllowedReviewerMCPTool reports whether (serverName, toolName) is an
 // explicitly allowlisted read-only verification MCP tool for role.
 //
+// WARNING: Only a running tool call may carry an Antigravity instance suffix.
 // When serverName is empty, toolName may be either a qualified identifier
 // (`mcp__<server>__<tool>`, `mcp_<server>_<tool>`, `<server>/<tool>`,
 // `<server>:<tool>`) or a clean bare tool identifier reported by an ACP adapter.
@@ -322,7 +336,7 @@ func IsAllowedReviewerMCPTool(role, serverName, toolName string) bool {
 		}
 	}
 	if serverName != "" {
-		canon := CanonicalReviewerMCPServer(serverName)
+		canon := canonicalReviewerToolServer(serverName)
 		if canon == "" {
 			return false
 		}
@@ -339,89 +353,141 @@ func IsAllowedReviewerMCPTool(role, serverName, toolName string) bool {
 	return false
 }
 
-func splitQualifiedMCPToolName(raw string) (serverName, toolName string, ok bool) {
+// splitQualifiedMCPToolName decodes the provider's server and tool pair.
+// WARNING: A malformed qualified name must never fall back to a bare tool.
+func splitQualifiedMCPToolName(raw string) (serverName, toolName string, qualified bool) {
 	raw = strings.TrimSpace(raw)
-	if rest, hasPrefix := strings.CutPrefix(raw, "mcp__"); hasPrefix {
-		srv, tl, found := strings.Cut(rest, "__")
-		if !found || strings.TrimSpace(srv) == "" || strings.TrimSpace(tl) == "" {
+	rest, hasPrefix := strings.CutPrefix(raw, "mcp__")
+	if hasPrefix {
+		server, tool, found := strings.Cut(rest, "__")
+		if !found || strings.TrimSpace(server) == "" || strings.TrimSpace(tool) == "" {
 			return "invalid-mcp-server", raw, true
 		}
-		return strings.TrimSpace(srv), strings.TrimSpace(tl), true
+		return strings.TrimSpace(server), strings.TrimSpace(tool), true
 	}
 	lower := strings.ToLower(raw)
 	if strings.HasPrefix(lower, "mcp_") {
 		for _, entry := range knownUnderscoreMCPPrefixes {
-			if strings.HasPrefix(lower, entry.prefix) {
-				tl := strings.TrimSpace(raw[len(entry.prefix):])
-				if tl != "" {
-					return entry.canonicalServer, tl, true
-				}
+			prefix := strings.TrimSuffix(entry.prefix, "_")
+			if !strings.HasPrefix(lower, prefix) {
+				continue
+			}
+			suffix := raw[len(prefix):]
+			instance := qualifiedReviewerInstance.FindString(suffix)
+			if instance != "" {
+				return entry.canonicalServer, strings.TrimPrefix(suffix, instance), true
+			}
+			if strings.HasPrefix(suffix, "_") {
+				return entry.canonicalServer, suffix[1:], true
 			}
 		}
 		return "unapproved-mcp-server", raw, true
 	}
-	for _, sep := range []string{"/", ":"} {
-		if srv, tl, found := strings.Cut(raw, sep); found {
-			srv = strings.TrimSpace(srv)
-			tl = strings.TrimSpace(tl)
-			if srv != "" && tl != "" && !strings.ContainsAny(srv, " \t") && mcpBareToolIdentifier.MatchString(tl) {
-				return srv, tl, true
-			}
+	for _, separator := range []string{"/", ":"} {
+		server, tool, found := strings.Cut(raw, separator)
+		server = strings.TrimSpace(server)
+		tool = strings.TrimSpace(tool)
+		if found && server != "" && !strings.ContainsAny(server, " \t") && mcpBareToolIdentifier.MatchString(tool) {
+			return server, tool, true
 		}
 	}
 	return "", "", false
 }
 
-// ExtractACPReviewerMCPTool extracts an MCP (serverName, toolName) identity from
-// an ACP tool permission request's Title and Meta payload. Non-MCP built-in
-// tools (such as "Bash", "Edit", "Write") return ok=false.
-func ExtractACPReviewerMCPTool(title string, meta map[string]any) (serverName, toolName string, ok bool) {
-	if claude, _ := meta["claudeCode"].(map[string]any); claude != nil {
-		if name, _ := claude["toolName"].(string); strings.TrimSpace(name) != "" {
-			name = strings.TrimSpace(name)
-			if srv, tl, qualified := splitQualifiedMCPToolName(name); qualified {
-				return srv, tl, true
+// ExtractACPReviewerMCPTool pairs a provider's permission title with its server metadata.
+// WARNING: Keep unknown or conflicting servers attached to a denied tool. Dropping the
+// server could authorize the same bare name on a different server or as a built-in read.
+func ExtractACPReviewerMCPTool(title string, metadata map[string]any) (serverName, toolName string, projectTool bool) {
+	return ExtractACPReviewerMCPToolWithInput(title, metadata, nil)
+}
+
+// ExtractACPReviewerMCPToolWithInput extracts a reviewer MCP server and tool name from
+// ACP permission metadata, the provider's raw tool input, and the request title.
+// Real Antigravity execute requests place ServerName and ToolName inside RawInput while
+// leaving Meta empty, so reading only Meta would lose the server identity and fail open
+// on bare tool names shared across roles.
+// WARNING: Inspect only explicit MCP envelope keys in rawInput (never generic "name",
+// "tool", or "server") so built-in read tools are not misclassified as project MCP calls,
+// and keep unknown or conflicting servers attached to a denied tool.
+func ExtractACPReviewerMCPToolWithInput(title string, metadata map[string]any, rawInput any) (serverName, toolName string, projectTool bool) {
+	claudeMetadata := nestedStringMap(metadata, "claudeCode")
+	metadataContainers := []map[string]any{
+		claudeMetadata,
+		nestedStringMap(metadata, "mcp"),
+		nestedStringMap(metadata, "antigravity"),
+		metadata,
+	}
+	for _, container := range metadataContainers {
+		for _, key := range []string{"serverName", "ServerName", "server", "mcpServer", "mcp_server"} {
+			rawServer, present := container[key]
+			if !present {
+				continue
 			}
-			return "", "", false
+			server, valid := rawServer.(string)
+			if !valid || canonicalReviewerToolServer(server) == "" {
+				return "invalid-mcp-server", "", true
+			}
+			if serverName != "" && canonicalReviewerToolServer(serverName) != canonicalReviewerToolServer(server) {
+				return "invalid-mcp-server", "", true
+			}
+			serverName = strings.TrimSpace(server)
+		}
+		candidate := firstNonEmptyString(container, "toolName", "ToolName", "tool_name", "mcpToolName", "tool", "name")
+		if candidate != "" {
+			if toolName != "" && candidate != toolName {
+				return "invalid-mcp-server", "", true
+			}
+			toolName = candidate
 		}
 	}
-	for _, container := range []map[string]any{
-		nestedStringMap(meta, "mcp"),
-		nestedStringMap(meta, "antigravity"),
-		meta,
-	} {
-		if container == nil {
-			continue
-		}
-		srv := firstNonEmptyString(container, "serverName", "server", "mcpServer", "mcp_server")
-		tl := firstNonEmptyString(container, "toolName", "tool_name", "mcpToolName", "tool", "name")
-		if srv != "" && tl != "" {
-			return srv, tl, true
-		}
-		if tl != "" {
-			if qSrv, qTl, qualified := splitQualifiedMCPToolName(tl); qualified {
-				return qSrv, qTl, true
+	inputMap, hasInputMap := rawInput.(map[string]any)
+	if hasInputMap {
+		for _, key := range []string{"ServerName", "serverName", "mcpServer", "mcp_server"} {
+			rawServer, present := inputMap[key]
+			if !present {
+				continue
 			}
-			if mcpBareToolIdentifier.MatchString(tl) && !isKnownBuiltInNonMCPTool(tl) {
-				return "", tl, true
+			server, valid := rawServer.(string)
+			if !valid || canonicalReviewerToolServer(server) == "" {
+				return "invalid-mcp-server", "", true
+			}
+			if serverName != "" && canonicalReviewerToolServer(serverName) != canonicalReviewerToolServer(server) {
+				return "invalid-mcp-server", "", true
+			}
+			serverName = strings.TrimSpace(server)
+		}
+		inputTool := firstNonEmptyString(inputMap, "ToolName", "toolName", "tool_name", "mcpToolName")
+		if inputTool != "" {
+			if toolName != "" && inputTool != toolName {
+				return "invalid-mcp-server", "", true
+			}
+			toolName = inputTool
+		}
+	}
+	if toolName == "" {
+		toolName = strings.TrimSpace(title)
+		for _, prefix := range []string{"MCP Tool ", "MCP: ", "Run ", "Call ", "Use ", "Invoke "} {
+			if len(toolName) >= len(prefix) && strings.EqualFold(toolName[:len(prefix)], prefix) {
+				toolName = strings.TrimSpace(toolName[len(prefix):])
+				break
 			}
 		}
 	}
-	trimmedTitle := strings.TrimSpace(title)
-	for _, prefix := range []string{"Run ", "Call ", "Use ", "Invoke "} {
-		if rest, cut := strings.CutPrefix(trimmedTitle, prefix); cut {
-			trimmedTitle = strings.TrimSpace(rest)
-			break
+	qualifiedServer, qualifiedTool, qualified := splitQualifiedMCPToolName(toolName)
+	if qualified {
+		if serverName != "" && canonicalReviewerToolServer(serverName) != canonicalReviewerToolServer(qualifiedServer) {
+			return "invalid-mcp-server", "", true
 		}
+		return qualifiedServer, qualifiedTool, true
 	}
-	if trimmedTitle == "" {
+	if firstNonEmptyString(claudeMetadata, "toolName") != "" {
 		return "", "", false
 	}
-	if srv, tl, qualified := splitQualifiedMCPToolName(trimmedTitle); qualified {
-		return srv, tl, true
+	if serverName != "" {
+		return serverName, toolName, true
 	}
-	if mcpBareToolIdentifier.MatchString(trimmedTitle) && !isKnownBuiltInNonMCPTool(trimmedTitle) {
-		return "", trimmedTitle, true
+	if mcpBareToolIdentifier.MatchString(toolName) && !isKnownBuiltInNonMCPTool(toolName) {
+		return "", toolName, true
 	}
 	return "", "", false
 }

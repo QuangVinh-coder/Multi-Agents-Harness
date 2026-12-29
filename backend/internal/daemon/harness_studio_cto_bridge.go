@@ -89,6 +89,13 @@ func isAuthorizedFallbackExecutorTarget(
 	return false
 }
 
+// buildHarnessAutoFixFreshSessionFn returns the CTO clean-session recovery callback that selects the next 4-polar-
+// independent fallback executor, interrupts any stuck turn, renews write confinement, starts a fresh conversation turn
+// (switching provider or branching before turn 1), syncs the locked EXECUTOR role in SQLite, and waits for completion.
+// It returns nil when neither sessionSvc nor chatDriver is available, and refuses READ_ONLY audit grants.
+//
+// WARNING: Only app-dispatched main turns count toward completion of this step; a provider helper sub-turn can finish
+// before its parent or keep running after it, so waiting on helper turns would end recovery prematurely.
 func buildHarnessAutoFixFreshSessionFn(
 	dataDir string,
 	store *sqlite.Store,
@@ -182,7 +189,7 @@ func buildHarnessAutoFixFreshSessionFn(
 		if store != nil {
 			if conv, cErr := store.ConversationForSession(ctx, req.SessionID); cErr == nil {
 				convID = conv.ID
-				if turn, tErr := store.LatestConversationTurn(ctx, convID); tErr == nil {
+				if turn, tErr := store.LatestMainConversationTurn(ctx, convID); tErr == nil {
 					prevTurnID = turn.ID
 					if !turn.State.Terminal() {
 						_ = waitForConversationTurnTerminal(ctx, store, convID, "", 30*time.Second)

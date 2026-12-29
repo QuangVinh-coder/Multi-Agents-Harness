@@ -25,7 +25,7 @@ const MODE_OPTIONS: ReadonlyArray<{
 }> = [
 	{ value: "chat", label: "Chat", hint: "Trò chuyện bình thường với Orchestrator", Icon: MessageSquare },
 	{ value: "quick", label: "Quick", hint: "Chạy nhanh Pha 3 cho các task đã Grant", Icon: Zap },
-	{ value: "standard", label: "Standard", hint: "Chạy liền mạch Pha 1–4 từ Brief hoặc DAG sẵn", Icon: Layers },
+	{ value: "standard", label: "Standard", hint: "Chạy liền mạch Pha 1–4 cho các task đã tạo", Icon: Layers },
 	{ value: "full-studio", label: "Full Studio", hint: "Chạy đủ Pha 1–6 (Step hoặc Overnight)", Icon: Workflow },
 ];
 
@@ -40,6 +40,7 @@ export interface OrchestratorUnifiedRunBarProps {
 	onOrchestratorRestarted?: (newSessionId: string) => void;
 }
 
+/** Keeps the batch picker and composer aligned on the same specialist plan. */
 export function OrchestratorUnifiedRunBar({
 	mode,
 	onModeChange,
@@ -191,6 +192,7 @@ export function OrchestratorUnifiedRunBar({
 							isPolicyFetching={controller.isPolicyFetching}
 							packId={controller.packId}
 							onPackIdChange={controller.setPackId}
+							taskNotice={controller.taskNotice}
 							batchIdInput={controller.batchIdInput}
 							onBatchIdInputChange={controller.setBatchIdInput}
 							maxParallelInput={controller.maxParallelInput}

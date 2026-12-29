@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Activity, ChevronDown, CircleStop, Clock, Lock, Package, Play } from "@/components/app-icons";
+import { useSpecialistTaskNotice } from "../hooks/useHarnessUnifiedRunController";
 import { useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
 import {
 	effectiveReviewStage,
@@ -38,6 +39,7 @@ import { CloseButton } from "./ui/close-button";
 import { Popover, PopoverTrigger } from "./ui/popover";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./ui/sheet";
 
+/** Launches a selected plan from the board. Quick uses approved sessions instead. */
 export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 	const [popoverOpen, setPopoverOpen] = useState(false);
 	const [traceOpen, setTraceOpen] = useState(false);
@@ -45,7 +47,6 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 	const [packId, setPackId] = useState("");
 	const [preset, setPreset] = useState<HarnessUnifiedRunPreset>("quick");
 	const [runMode, setRunMode] = useState<HarnessUnifiedRunMode>("step");
-	const [brief, setBrief] = useState("");
 	const [batchIdInput, setBatchIdInput] = useState("");
 	const [maxParallelInput, setMaxParallelInput] = useState("2");
 	const [maxRepairInput, setMaxRepairInput] = useState("3");
@@ -54,6 +55,7 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 	const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([]);
 	const [nowMs, setNowMs] = useState(() => Date.now());
 
+	const taskNotice = useSpecialistTaskNotice(projectId, batchIdInput, popoverOpen && preset !== "quick");
 	const packsQuery = useProjectHarnessPacks(projectId, Boolean(projectId));
 	const runsQuery = useProjectHarnessUnifiedRuns(projectId, Boolean(projectId));
 	const { start, continueRun, stop } = useHarnessUnifiedRunMutations(projectId);
@@ -68,6 +70,7 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		setSelectedSessionIds([]);
 		setSelectedTraceBatchId("");
 		setPackId("");
+		setBatchIdInput("");
 	}, [projectId]);
 
 	const runs = runsQuery.data ?? [];
@@ -149,7 +152,9 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		(stop.error instanceof Error ? stop.error.message : null) ??
 		(latestRun?.status === "FAILED" ? (latestRun.errorMessage ?? null) : null);
 
+	// The board submits the selected plan and leaves the main chat draft alone.
 	const handleStartRun = () => {
+		if (taskNotice) return;
 		const effectiveRunMode: HarnessUnifiedRunMode = preset === "full-studio" ? runMode : "step";
 		const payload: StartHarnessUnifiedRunPayload = {
 			preset,
@@ -159,7 +164,6 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 		if (preset === "quick") {
 			if (effectiveSelectedSessionIds.length > 0) payload.sessionIds = effectiveSelectedSessionIds;
 		} else {
-			if (brief.trim()) payload.brief = brief.trim();
 			if (batchIdInput.trim()) payload.batchId = batchIdInput.trim();
 			const maxP = Number(maxParallelInput);
 			if (Number.isFinite(maxP) && maxP > 0) payload.maxParallel = Math.floor(maxP);
@@ -332,8 +336,7 @@ export function HarnessUnifiedRunBar({ projectId }: { projectId: string }) {
 					onPresetChange={setPreset}
 					runMode={runMode}
 					onRunModeChange={setRunMode}
-					brief={brief}
-					onBriefChange={setBrief}
+					taskNotice={taskNotice}
 					batchIdInput={batchIdInput}
 					onBatchIdInputChange={setBatchIdInput}
 					maxParallelInput={maxParallelInput}

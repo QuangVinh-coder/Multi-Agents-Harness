@@ -155,6 +155,12 @@ func buildHarnessCTOCandidates(
 	return out
 }
 
+// runHarnessCTOCandidate launches one independent read-only CTO arbitration candidate with the escalated session's
+// structured diff, QualityContract, evidence artifacts, and failure history, waits under the CTO watchdog, and parses
+// its JSON decision (RETRY_FIX, CTO_APPROVE, or ESCALATE_OWNER).
+//
+// WARNING: Only app-dispatched main turns count toward completion of this step; a provider helper sub-turn can finish
+// before its parent or keep running after it, so helper messages must never supply the CTO decision.
 func runHarnessCTOCandidate(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -247,7 +253,7 @@ func runHarnessCTOCandidate(
 		pol.ActiveProcessNames,
 		func(checkCtx context.Context) (harnessloop.CTOResult, bool, error) {
 			if conv, convErr := store.ConversationForReview(checkCtx, reviewSessionID); convErr == nil {
-				if turn, turnErr := store.LatestConversationTurn(checkCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
+				if turn, turnErr := store.LatestMainConversationTurn(checkCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
 					if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
 						return harnessloop.CTOResult{}, false, errors.Errorf("CTO arbitrator turn ended in state %s", turn.State)
 					}
@@ -255,13 +261,7 @@ func runHarnessCTOCandidate(
 					if loadErr != nil {
 						return harnessloop.CTOResult{}, false, loadErr
 					}
-					var assistantText string
-					for i := len(convSnap.Messages) - 1; i >= 0; i-- {
-						if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
-							assistantText = convSnap.Messages[i].Text
-							break
-						}
-					}
+					assistantText := mainTurnAssistantReply(convSnap.Messages, turn.ID)
 					parsed, parseErr := parseHarnessCTODecision(assistantText)
 					if parseErr != nil {
 						return harnessloop.CTOResult{}, false, parseErr

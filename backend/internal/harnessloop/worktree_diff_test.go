@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 func TestEnforceWorktreeDiffScope_StagedUnstagedUntrackedDeletedAndRename(t *testing.T) {
@@ -150,4 +152,70 @@ func TestWorktreeDiff_UnityMetaSidecarAutoPairingAndIgnoreGlobs(t *testing.T) {
 	res, err = EnforceWorktreeDiffScopeWithOptions(ctx, dir, baseSHA, "Assets/Scripts/Combat/*.cs", opts)
 	require.ErrorIs(t, err, ErrScopeViolation)
 	require.Equal(t, []string{"Assets/Forbidden/Secret.cs.meta"}, res.ViolatingFiles)
+}
+
+func TestEffectiveIgnoreGlobsIncludesQAArtifactsAndPreservesProtectedGlobs(test *testing.T) {
+	requestContext := context.Background()
+	folder := test.TempDir()
+	runGit(test, folder, "init")
+	runGit(test, folder, "config", "user.email", "ignore@example.com")
+	runGit(test, folder, "config", "user.name", "Ignore Test")
+	require.NoError(test, os.MkdirAll(filepath.Join(folder, "src"), 0o755))
+	require.NoError(test, os.WriteFile(filepath.Join(folder, "src", "app.go"), []byte("package src\n"), 0o644))
+
+	packDirectory := filepath.Join(folder, ".agents", "packs")
+	require.NoError(test, os.MkdirAll(packDirectory, 0o755))
+	packYAML := `apiVersion: harness.v2/pack
+id: qa-ignore-pack
+displayName: QA Ignore Pack
+legacyVerificationProfile: generic
+workspace:
+  defaultMode: WORKTREE
+  protectedBranches: ["main", "master"]
+  ignoreGlobs: ["dist/**"]
+verification:
+  protectedVerificationGlobs: ["tests/holdout/**"]
+guilds:
+  - id: core
+    departmentNo: 1
+    displayName: Core
+    allowedWriteGlobs: ["src/**"]
+`
+	require.NoError(test, os.WriteFile(filepath.Join(packDirectory, "qa-ignore-pack.yaml"), []byte(packYAML), 0o644))
+	runGit(test, folder, "add", ".")
+	runGit(test, folder, "commit", "-m", "base")
+	baseRevision := runGit(test, folder, "rev-parse", "HEAD")[:40]
+
+	policy := store.HarnessProjectPolicy{
+		ProjectID:     "proj-ignore",
+		PackID:        "qa-ignore-pack",
+		WorkspaceMode: store.HarnessWorkspaceModeInPlaceBranchLease,
+	}
+	exclusions := EffectiveIgnoreGlobs(folder, policy, "qa-ignore-pack")
+	require.True(test, MatchesAnyIgnoreGlob("QA_Artifacts/report.json", exclusions))
+	require.True(test, MatchesAnyIgnoreGlob("dist/bundle.js", exclusions))
+	require.True(test, MatchesAnyIgnoreGlob(HarnessLeaseRelPath, exclusions))
+
+	beforeRevision, _, beforeError := ComputeWorktreeRevisionWithOptions(requestContext, folder, exclusions)
+	require.NoError(test, beforeError)
+	require.NoError(test, os.MkdirAll(filepath.Join(folder, "QA_Artifacts"), 0o755))
+	require.NoError(test, os.WriteFile(filepath.Join(folder, "QA_Artifacts", "report.json"), []byte(`{"ok":true}`), 0o644))
+	require.NoError(test, os.MkdirAll(filepath.Join(folder, "dist"), 0o755))
+	require.NoError(test, os.WriteFile(filepath.Join(folder, "dist", "bundle.js"), []byte("console.log(1)\n"), 0o644))
+
+	afterRevision, drifted, verifyError := VerifyWorktreeRevisionWithOptions(requestContext, folder, beforeRevision, exclusions)
+	require.NoError(test, verifyError)
+	require.False(test, drifted)
+	require.Equal(test, beforeRevision, afterRevision)
+
+	scopeResult, scopeError := EnforceWorktreeDiffScopeWithOptions(requestContext, folder, baseRevision, "src/**", DiffScopeOptions{IgnoreGlobs: exclusions})
+	require.NoError(test, scopeError)
+	require.Empty(test, scopeResult.ChangedFiles)
+	require.Empty(test, scopeResult.ViolatingFiles)
+
+	// Hinge 1 DENY > ALLOW: a protected verification glob inside QA_Artifacts/** must prevent QA_Artifacts/** from hiding it.
+	protectedPolicy := policy
+	protectedPolicy.ProtectedVerificationGlobs = []string{"QA_Artifacts/holdout.json"}
+	protectedExclusions := EffectiveIgnoreGlobs(folder, protectedPolicy, "qa-ignore-pack")
+	require.False(test, MatchesAnyIgnoreGlob("QA_Artifacts/holdout.json", protectedExclusions))
 }

@@ -517,6 +517,27 @@ type DeviceAgentAccountIdentity struct {
 	Color     sql.NullString
 }
 
+type HarnessBatchTrace struct {
+	Seq         int64
+	ID          string
+	ProjectID   string
+	BatchID     string
+	NodeID      string
+	SessionID   string
+	RunID       string
+	RoundID     string
+	PhaseNo     int64
+	StepKind    string
+	Status      string
+	ActorRole   string
+	Provider    string
+	Model       string
+	Revision    string
+	DurationMs  int64
+	PayloadJson string
+	CreatedAt   time.Time
+}
+
 type HarnessEvidenceArtifact struct {
 	ID               string
 	ProjectID        string
@@ -532,6 +553,7 @@ type HarnessEvidenceArtifact struct {
 	MetricsJson      string
 	VerifiedRevision string
 	CreatedAt        time.Time
+	Producer         string
 }
 
 type HarnessExperienceMemory struct {
@@ -605,17 +627,24 @@ type HarnessProductionDagNode struct {
 }
 
 type HarnessProjectPolicy struct {
-	ProjectID               string
-	AutonomyMode            string
-	WorkspaceMode           string
-	ProtectedBranchesJson   string
-	VerificationProfile     string
-	IgnoreGlobsJson         string
-	AutoPairSidecarExtsJson string
-	ActiveProcessNamesJson  string
-	MaxRedteamRounds        int64
-	MaxRepairIterations     int64
-	UpdatedAt               time.Time
+	ProjectID                      string
+	AutonomyMode                   string
+	WorkspaceMode                  string
+	ProtectedBranchesJson          string
+	VerificationProfile            string
+	IgnoreGlobsJson                string
+	AutoPairSidecarExtsJson        string
+	ActiveProcessNamesJson         string
+	MaxRedteamRounds               int64
+	MaxRepairIterations            int64
+	UpdatedAt                      time.Time
+	PackID                         string
+	ProtectedVerificationGlobsJson string
+	HoldoutVerificationDir         string
+	HoldoutVerificationCmd         string
+	MaxFilesPerNode                int64
+	MaxDiffLines                   int64
+	SliceEnforcement               string
 }
 
 type HarnessQualityContract struct {
@@ -713,26 +742,27 @@ type HarnessRoleConfig struct {
 }
 
 type HarnessSessionGrant struct {
-	SessionID             string
-	Scope                 string
-	Role                  string
-	Model                 string
-	OwnerOlID             string
-	Phase                 string
-	ApprovalStatus        string
-	DecisionNote          string
-	DecidedAt             sql.NullTime
-	UpdatedAt             time.Time
-	BaseRevision          string
-	LockedRoleConfigsJson string
-	QaDispatchStatus      string
-	QaDispatchToken       string
-	QaDispatchOwner       string
-	GuildID               string
-	DagNodeID             string
-	QualityContractID     string
-	WorkspaceMode         string
-	AutonomyLeaseID       string
+	SessionID                       string
+	Scope                           string
+	Role                            string
+	Model                           string
+	OwnerOlID                       string
+	Phase                           string
+	ApprovalStatus                  string
+	DecisionNote                    string
+	DecidedAt                       sql.NullTime
+	UpdatedAt                       time.Time
+	BaseRevision                    string
+	LockedRoleConfigsJson           string
+	QaDispatchStatus                string
+	QaDispatchToken                 string
+	QaDispatchOwner                 string
+	GuildID                         string
+	DagNodeID                       string
+	QualityContractID               string
+	WorkspaceMode                   string
+	AutonomyLeaseID                 string
+	AllowProtectedVerificationWrite int64
 }
 
 type HarnessStudioGuild struct {
@@ -751,6 +781,33 @@ type HarnessStudioGuild struct {
 	Effort                    string
 	FallbacksJson             string
 	UpdatedAt                 time.Time
+	PackID                    string
+}
+
+type HarnessUnifiedRun struct {
+	BatchID                string
+	ProjectID              string
+	PackID                 string
+	Preset                 string
+	RunMode                string
+	Status                 string
+	CurrentPhase           int64
+	CompletedPhase         int64
+	PausedAtPhase          int64
+	SelectedSessionIdsJson string
+	IntegrationSessionID   string
+	DeadlineAt             sql.NullTime
+	MaxRepairIterations    int64
+	MaxTokenBudget         int64
+	TokensUsed             int64
+	QuarantineOnStuck      int64
+	RoleSummaryJson        string
+	FinalRevision          string
+	ErrorMessage           string
+	StartedAt              time.Time
+	StoppedAt              sql.NullTime
+	FinishedAt             sql.NullTime
+	UpdatedAt              time.Time
 }
 
 type KeptArtifact struct {

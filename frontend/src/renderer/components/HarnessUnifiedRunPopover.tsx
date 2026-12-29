@@ -20,8 +20,7 @@ export interface HarnessUnifiedRunPopoverProps {
 	onPresetChange: (preset: HarnessUnifiedRunPreset) => void;
 	runMode: HarnessUnifiedRunMode;
 	onRunModeChange: (mode: HarnessUnifiedRunMode) => void;
-	brief: string;
-	onBriefChange: (value: string) => void;
+	taskNotice: string | null;
 	batchIdInput: string;
 	onBatchIdInputChange: (value: string) => void;
 	maxParallelInput: string;
@@ -50,14 +49,16 @@ const PRESETS: ReadonlyArray<{ value: HarnessUnifiedRunPreset; label: string; hi
 	{ value: "full-studio", label: "Full Studio", hint: "Pha 1–6" },
 ];
 
+/** Configures pack, preset, batch, and safety limits before starting a Unified Run from the Board, and warns upfront when the target batch has no specialist tasks.
+ * WARNING: Keep the popover height bounded with vertical scroll so the bottom configured-roles list never clips on shorter windows.
+ */
 export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 	const { packsData, packId, onPackIdChange, preset, onPresetChange, runMode, onRunModeChange,
-		brief, onBriefChange, batchIdInput, onBatchIdInputChange, maxParallelInput, onMaxParallelInputChange,
+		taskNotice, batchIdInput, onBatchIdInputChange, maxParallelInput, onMaxParallelInputChange,
 		maxRepairInput, onMaxRepairInputChange, maxTokenBudgetInput,
 		onMaxTokenBudgetInputChange, quarantineOnStuck, onQuarantineOnStuckChange, eligibleSessions,
 		selectedSessionIds, onToggleSession, onClearSelectedSessions, roleRows, heldLeases, isActive, isSubmitting, errorMessage, onStart } = props;
 	const packSelectId = useId();
-	const briefInputId = useId();
 	const batchInputId = useId();
 
 	const packs = packsData?.packs ?? [];
@@ -65,7 +66,11 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 	const resolvedCmds = packsData?.resolvedCommands;
 
 	return (
-		<PopoverContent align="end" className="w-96 p-3" data-testid="harness-unified-popover">
+		<PopoverContent
+			align="end"
+			className="max-h-[min(var(--radix-popover-content-available-height),75vh,36rem)] w-96 overflow-y-auto p-3"
+			data-testid="harness-unified-popover"
+		>
 			<div className="flex flex-col gap-2.5 text-xs">
 				<div className="flex items-center justify-between gap-2">
 					<span className="font-semibold text-foreground">Điều khiển Unified Run</span>
@@ -220,21 +225,14 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 					</div>
 				) : (
 					<div className="space-y-2 border-t border-border pt-2">
-						<div className="space-y-1">
-							<label htmlFor={briefInputId} className="block text-[11px] font-medium text-muted-foreground">
-								Mô tả mục tiêu (Brief)
-							</label>
-							<textarea
-								id={briefInputId}
-								data-testid="harness-unified-brief-input"
-								rows={2}
-								disabled={isSubmitting}
-								placeholder="Mô tả ngắn yêu cầu cho batch…"
-								value={brief}
-								onChange={(e) => onBriefChange(e.target.value)}
-								className="w-full rounded-(--radius-control) border border-border bg-background px-2 py-1.5 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-							/>
-						</div>
+						{taskNotice ? (
+							<p
+								role="status"
+								className="rounded-(--radius-control) border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900 dark:text-amber-200"
+							>
+								{taskNotice}
+							</p>
+						) : null}
 						<div className="grid grid-cols-2 gap-2">
 							<div className="space-y-1">
 								<label htmlFor={batchInputId} className="block text-[11px] text-muted-foreground">
@@ -244,10 +242,10 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 									id={batchInputId}
 									data-testid="harness-unified-batch-input"
 									className="h-7 font-mono text-xs"
-									placeholder="Để trống tự sinh"
+									placeholder="Batch mới nhất"
 									disabled={isSubmitting}
 									value={batchIdInput}
-									onChange={(e) => onBatchIdInputChange(e.target.value)}
+									onChange={(event) => onBatchIdInputChange(event.target.value)}
 								/>
 							</div>
 							<div className="space-y-1">
@@ -325,7 +323,7 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 					variant="primary"
 					className="w-full"
 					data-testid="harness-unified-start-btn"
-					disabled={isSubmitting || isActive}
+					disabled={isSubmitting || isActive || Boolean(taskNotice)}
 					onClick={onStart}
 				>
 					<Play className="size-3.5" aria-hidden="true" />

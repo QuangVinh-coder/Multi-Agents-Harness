@@ -106,6 +106,9 @@ func (c *HarnessStudioController) listSessionEvidence(w http.ResponseWriter, r *
 	})
 }
 
+// registerSessionEvidence validates an on-disk verification artifact, derives its trusted
+// producer from the caller identity, and stamps it against the live code revision.
+// WARNING: Stamp the code revision independently of the evidence file being registered.
 func (c *HarnessStudioController) registerSessionEvidence(w http.ResponseWriter, r *http.Request) {
 	if c == nil || c.Store == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/sessions/{sessionId}/harness-evidence")
@@ -256,7 +259,7 @@ func (c *HarnessStudioController) registerSessionEvidence(w http.ResponseWriter,
 		pol, _ := c.Store.GetHarnessProjectPolicy(r.Context(), sess.ProjectID)
 		revWorktree, isProjectFolder := c.folderOfEvidence(r.Context(), sess, resolvedPath)
 		if revWorktree != "" {
-			ignoreGlobs := effectiveEvidenceIgnoreGlobs(pol, isProjectFolder)
+			ignoreGlobs := effectiveEvidenceIgnoreGlobs(revWorktree, pol, isProjectFolder)
 			if rev, _, revErr := harnessloop.ComputeWorktreeRevisionWithOptions(r.Context(), revWorktree, ignoreGlobs); revErr == nil && strings.TrimSpace(rev) != "" {
 				verifiedRev = strings.TrimSpace(rev)
 			}

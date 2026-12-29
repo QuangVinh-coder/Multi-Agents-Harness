@@ -20,6 +20,13 @@ import (
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// buildHarnessAutoQAFn returns the automated QA review callback that validates the session's approved Grant, assembles
+// the structured diff, QualityContract, evidence artifacts, executor reply, and LINT_TEST output, and tries each
+// independent read-only QA reviewer candidate in order until one produces a verdict. It returns nil when store or
+// launcher is unavailable.
+//
+// WARNING: Only app-dispatched main turns may supply the executor chat excerpt, and every fallback candidate must
+// pass read-only and role-independence checks before spawning so an author model can never review its own work.
 func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roChecker reviewcore.ReadOnlyChecker, baseURLFn func() string) func(ctx context.Context, req harnessloop.QARequest) (harnessloop.QAResult, error) {
 	if store == nil || launcher == nil {
 		return nil
@@ -77,18 +84,21 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 			}
 		}
 		if conv, convErr := store.ConversationForSession(ctx, req.SessionID); convErr == nil {
-			if convSnap, snapErr := store.LoadConversationSnapshot(ctx, conv.ID); snapErr == nil {
-				for i := len(convSnap.Messages) - 1; i >= 0; i-- {
-					if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
-						latestChat := strings.TrimSpace(convSnap.Messages[i].Text)
-						if len(latestChat) > 2500 {
-							latestChat = latestChat[len(latestChat)-2500:]
+			mainTurn, turnError := store.LatestMainConversationTurn(ctx, conv.ID)
+			if turnError == nil {
+				snapshot, snapshotError := store.LoadConversationSnapshot(ctx, conv.ID)
+				if snapshotError == nil {
+					latestChat := strings.TrimSpace(mainTurnAssistantReply(snapshot.Messages, mainTurn.ID))
+					if latestChat != "" {
+						// Limit the executor excerpt in the review prompt to its most recent bytes.
+						const maximumChatBytes = 2500
+						if len(latestChat) > maximumChatBytes {
+							latestChat = latestChat[len(latestChat)-maximumChatBytes:]
 						}
 						if reportSummary != "" {
 							reportSummary += "\n\n"
 						}
 						reportSummary += "Latest Executor Chat Update:\n" + latestChat
-						break
 					}
 				}
 			}
@@ -251,6 +261,12 @@ func parseHarnessQAFallback(raw string, defaultHarness domain.ReviewerHarness) (
 	}, true
 }
 
+// runHarnessQACandidate spawns one independent read-only QA reviewer candidate with the session's diff, QualityContract,
+// evidence artifacts, and scoped submit token, persists its runtime handle for crash recovery, waits under the QA
+// watchdog, and submits any inline JSON verdict through the daemon's QA endpoint.
+//
+// WARNING: Persist the active reviewer handle before waiting so startup recovery can stop orphaned reviewers, and count
+// only app-dispatched main turns toward completion because a provider helper can finish before or continue after its parent.
 func runHarnessQACandidate(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -371,7 +387,7 @@ func runHarnessQACandidate(
 				return harnessloop.QAResult{}, false, errors.New("QA run finished without round record")
 			}
 			if conv, convErr := store.ConversationForReview(checkCtx, reviewSessionID); convErr == nil {
-				if turn, turnErr := store.LatestConversationTurn(checkCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
+				if turn, turnErr := store.LatestMainConversationTurn(checkCtx, conv.ID); turnErr == nil && turn.State.Terminal() {
 					if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
 						return harnessloop.QAResult{}, false, errors.Errorf("QA reviewer turn ended in state %s", turn.State)
 					}
@@ -379,13 +395,7 @@ func runHarnessQACandidate(
 					if loadErr != nil {
 						return harnessloop.QAResult{}, false, loadErr
 					}
-					var assistantText string
-					for i := len(convSnap.Messages) - 1; i >= 0; i-- {
-						if convSnap.Messages[i].Role == domain.MessageRoleAssistant && strings.TrimSpace(convSnap.Messages[i].Text) != "" {
-							assistantText = convSnap.Messages[i].Text
-							break
-						}
-					}
+					assistantText := mainTurnAssistantReply(convSnap.Messages, turn.ID)
 					verdict, parseErr := parseHarnessQAVerdict(assistantText)
 					if parseErr != nil {
 						return harnessloop.QAResult{}, false, parseErr

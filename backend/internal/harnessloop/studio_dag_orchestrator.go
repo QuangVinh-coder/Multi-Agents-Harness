@@ -16,6 +16,7 @@ import (
 )
 
 // Execute runs the full 6-Phase Studio DAG pipeline from Phase 1 INTAKE_DAG through Phase 6 RELEASE_DISTILL.
+// WARNING: Use the same exclusions before intake and after the contract review to detect real edits.
 func (o *StudioDAGOrchestrator) Execute(ctx context.Context, req StudioDAGRunRequest) (StudioDAGRunResult, error) {
 	if o == nil || o.Store == nil {
 		return StudioDAGRunResult{}, errors.New("studio DAG orchestrator store is required")
@@ -43,7 +44,7 @@ func (o *StudioDAGOrchestrator) Execute(ctx context.Context, req StudioDAGRunReq
 		return out, err
 	}
 	policy.WorkspaceMode = o.leaseModeInRun(ctx, pid, req.WorkspaceRoot, policy)
-	policy.IgnoreGlobs = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, policy.IgnoreGlobs)
+	policy.IgnoreGlobs = EffectiveIgnoreGlobs(req.WorkspaceRoot, policy, req.PackID)
 	out.Policy = policy
 
 	roles, err := o.resolveAndValidateFourPolarRoles(ctx, req)
@@ -264,6 +265,11 @@ func (o *StudioDAGOrchestrator) RunPhase1IntakeDAG(ctx context.Context, req Stud
 		}
 	}
 
+	// WARNING: An empty plan cannot finish intake or consume a contract review.
+	if !req.quick && !HasSpecialistTasks(snap.Nodes) {
+		return snap, ErrHarnessNoSpecialistTasks
+	}
+
 	// Mark any explicit Phase 1 INTAKE_DAG nodes as DONE now that the DAG is validated & committed
 	// (including batches whose nodes were pre-upserted before triggering the run).
 	markedPhase1 := false
@@ -286,6 +292,7 @@ func (o *StudioDAGOrchestrator) RunPhase1IntakeDAG(ctx context.Context, req Stud
 
 // RunPhase2QualityContract runs SPEC_QA under profile-aware watchdog protection and locks
 // harness_quality_contracts in SQLite before any Phase 3 Specialist writes files.
+// WARNING: Only the attempt loop may retry a reviewer. Persistence errors stop the phase.
 func (o *StudioDAGOrchestrator) RunPhase2QualityContract(
 	ctx context.Context,
 	req StudioDAGRunRequest,
@@ -332,21 +339,10 @@ func (o *StudioDAGOrchestrator) RunPhase2QualityContract(
 			return store.HarnessQualityContract{}, err
 		}
 
-		watchCfg := ProfileWatchdogConfig(policy.VerificationProfile, WatchdogRoleSpecQA)
-		watchCfg.ActiveProcessNames = NormalizeActiveProcessNames(policy.ActiveProcessNames)
-		watchCfg.CheckInteractive = req.CheckInteractiveFn
-
-		specOut, err := RunWithRoleWatchdog(ctx, watchCfg, func(turnCtx context.Context) (SpecQAOutput, error) {
-			return req.SpecQAFn(turnCtx, SpecQAInvocation{
-				ProjectID:         req.ProjectID,
-				BatchID:           req.BatchID,
-				RootSessionID:     req.RootSessionID,
-				Brief:             req.Brief,
-				DAGNodes:          nodes,
-				ArchitectProvider: archProv,
-				ArchitectModel:    archModel,
-			})
-		}, nil, nil)
+		specOut, err := o.requestQualityContract(ctx, req, policy, roles, SpecQAInvocation{
+			ProjectID: req.ProjectID, BatchID: req.BatchID, RootSessionID: req.RootSessionID,
+			Brief: req.Brief, DAGNodes: nodes, ArchitectProvider: archProv, ArchitectModel: archModel,
+		})
 		if err != nil {
 			return store.HarnessQualityContract{}, fmt.Errorf("phase 2 SPEC_QA failed: %w", err)
 		}
@@ -450,6 +446,11 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 		snap, err := o.Store.GetHarnessProductionDAGSnapshot(ctx, req.ProjectID, req.BatchID)
 		if err != nil {
 			return reports, resolvedDefects, latestRev, err
+		}
+		// A saved plan may have changed since intake. Completing a phase with
+		// no specialist would let an empty batch reach release.
+		if !req.quick && !HasSpecialistTasks(snap.Nodes) {
+			return reports, resolvedDefects, latestRev, ErrHarnessNoSpecialistTasks
 		}
 		var (
 			pendingPhase3           []store.HarnessProductionDAGNode

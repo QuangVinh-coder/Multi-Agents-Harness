@@ -14,20 +14,13 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
-// effectiveEvidenceIgnoreGlobs returns the files that do not count for the revision of a folder. The app itself writes the
-// lease file into the project folder, so there it is one of them.
-func effectiveEvidenceIgnoreGlobs(policy store.HarnessProjectPolicy, isProjectFolder bool) []string {
-	globs := append([]string(nil), policy.IgnoreGlobs...)
-	if strings.EqualFold(strings.TrimSpace(policy.VerificationProfile), store.HarnessVerificationProfileUnity3DStudio) && len(globs) == 0 {
-		defIgnore, _, _ := store.Unity3DStudioProfileDefaults()
-		globs = append(globs, defIgnore...)
-	}
+// effectiveEvidenceIgnoreGlobs ties the evidence stamp to the files checked by review.
+// WARNING: An in-place lease can appear while evidence is being registered.
+func effectiveEvidenceIgnoreGlobs(folder string, policy store.HarnessProjectPolicy, isProjectFolder bool) []string {
 	if isProjectFolder {
-		if !harnessloop.MatchesAnyIgnoreGlob(harnessloop.HarnessLeaseRelPath, globs) {
-			globs = append(globs, "Library/AntigravityBridgeV2/**")
-		}
+		policy.WorkspaceMode = store.HarnessWorkspaceModeInPlaceBranchLease
 	}
-	return globs
+	return harnessloop.EffectiveIgnoreGlobs(folder, policy, "")
 }
 
 func (controller *HarnessStudioController) resolveEvidenceProjectPath(ctx context.Context, projectID domain.ProjectID) string {

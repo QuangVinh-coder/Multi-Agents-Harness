@@ -20,6 +20,9 @@ export interface OrchestratorUnifiedRunComposerResult {
 	traceSheet?: ReactNode;
 }
 
+/** Keeps a draft editable while explaining how to plan tasks in Chat.
+ * WARNING: The existing Stop action must stay available even when a batch is empty.
+ */
 export function useOrchestratorUnifiedRunComposer({
 	projectId,
 	sessionId,
@@ -71,6 +74,8 @@ export function useOrchestratorUnifiedRunComposer({
 	const startRun = controller.startRun;
 	const isActive = controller.isActive;
 	const isPending = controller.start.isPending;
+	const needsPlan = mode === "standard" || mode === "full-studio";
+	const taskNotice = needsPlan && !isActive ? controller.taskNotice : null;
 	const effectiveError = submitError ?? controller.startError;
 	const stopMutate = controller.stop.mutate;
 	const activeBatchId = isActive ? controller.latestRun?.batchId : undefined;
@@ -93,7 +98,7 @@ export function useOrchestratorUnifiedRunComposer({
 				...stopOverride,
 				mode: "quick",
 				allowEmpty: true,
-				disabled: isActive,
+				disabled: isActive || Boolean(taskNotice),
 				pending: isPending,
 				placeholder: isActive
 					? ACTIVE_RUN_PLACEHOLDER
@@ -125,11 +130,11 @@ export function useOrchestratorUnifiedRunComposer({
 				...stopOverride,
 				mode: "standard",
 				allowEmpty: true,
-				disabled: isActive,
+				disabled: isActive || Boolean(taskNotice),
 				pending: isPending,
 				placeholder: isActive
 					? ACTIVE_RUN_PLACEHOLDER
-					: "Nhập mục tiêu (Brief) để chạy Standard (Pha 1–4), hoặc để trống nếu dự án đã có batch/DAG sẵn…",
+					: "Chạy các task đã tạo qua Pha 1–4. Bạn có thể thêm hướng dẫn ở đây.",
 				submitLabel: "Chạy Standard (Pha 1–4)",
 				pendingLabel: "Đang khởi chạy Standard…",
 				error: effectiveError,
@@ -154,17 +159,16 @@ export function useOrchestratorUnifiedRunComposer({
 		}
 
 		const isOvernight = fullStudioRunMode === "unattended";
+		const fullStudioPlaceholder = isOvernight
+			? "Chạy các task đã tạo qua Pha 1–6 với giới hạn an toàn."
+			: "Chạy các task đã tạo qua Pha 1–6 và dừng để duyệt từng pha.";
 		return {
 			...stopOverride,
 			mode: "full-studio",
 			allowEmpty: true,
-			disabled: isActive,
+			disabled: isActive || Boolean(taskNotice),
 			pending: isPending,
-			placeholder: isActive
-				? ACTIVE_RUN_PLACEHOLDER
-				: isOvernight
-					? "Nhập mục tiêu (Brief) để chạy Full Studio Overnight (Pha 1–6 tự chạy kèm trần an toàn)…"
-					: "Nhập mục tiêu (Brief) để chạy Full Studio Step (Pha 1–6 dừng duyệt từng pha)…",
+			placeholder: isActive ? ACTIVE_RUN_PLACEHOLDER : fullStudioPlaceholder,
 			submitLabel: isOvernight
 				? "Chạy Full Studio Overnight (Pha 1–6)"
 				: "Chạy Full Studio Step (Pha 1–6)",
@@ -188,7 +192,7 @@ export function useOrchestratorUnifiedRunComposer({
 				}
 			},
 		};
-	}, [activeBatchId, effectiveError, enabled, fullStudioRunMode, isActive, isPending, isStopping, mode, startRun, stopMutate]);
+	}, [activeBatchId, effectiveError, enabled, fullStudioRunMode, isActive, isPending, isStopping, mode, startRun, stopMutate, taskNotice]);
 
 	if (!enabled) {
 		return {};
@@ -208,11 +212,21 @@ export function useOrchestratorUnifiedRunComposer({
 			/>
 		),
 		statusStrip: (
-			<OrchestratorUnifiedRunStatusStrip
-				mode={mode}
-				controller={controller}
-				onOpenTrace={openTrace}
-			/>
+			<>
+				{taskNotice ? (
+					<p
+						role="status"
+						className="rounded-(--radius-control) border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900 dark:text-amber-200"
+					>
+						{taskNotice}
+					</p>
+				) : null}
+				<OrchestratorUnifiedRunStatusStrip
+					mode={mode}
+					controller={controller}
+					onOpenTrace={openTrace}
+				/>
+			</>
 		),
 		submitOverride,
 		traceSheet: (

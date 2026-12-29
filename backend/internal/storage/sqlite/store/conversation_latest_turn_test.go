@@ -282,3 +282,75 @@ func TestConversationQueueHeldByFailedTurnFollowsTheActiveBranch(t *testing.T) {
 		t.Fatalf("failure on an inactive branch = %v, %v, want it ignored", got, err)
 	}
 }
+
+func TestLatestMainConversationTurnSkipsAdoptedHelperTurns(test *testing.T) {
+	requestContext := context.Background()
+	database, session, conversation := seededChatConversation(test)
+	if _, readError := database.LatestMainConversationTurn(requestContext, conversation.ID); !errors.Is(readError, domain.ErrNoConversationTurn) {
+		test.Fatalf("empty conversation main turn = %v, want ErrNoConversationTurn", readError)
+	}
+
+	mainTurnTime := testNow
+	appendBranchPrompt(test, database, session, conversation, "generation-root", "main", "Run review")
+	if bindError := database.BindTurnToProvider(requestContext, "turn-main", "provider-main", mainTurnTime.Add(time.Second)); bindError != nil {
+		test.Fatal(bindError)
+	}
+
+	helperTime := mainTurnTime.Add(2 * time.Second)
+	if adoptError := database.AdoptProviderTurn(requestContext, conversation.ID, session.ID, "generation-root", "turn-helper", "provider-helper", helperTime); adoptError != nil {
+		test.Fatal(adoptError)
+	}
+	if importError := database.AppendImportedUserMessage(requestContext, conversation.ID, "provider-helper", domain.ConversationMessage{
+		ID:             "msg-helper-user",
+		TurnID:         "turn-helper",
+		Role:           domain.MessageRoleUser,
+		Origin:         domain.MessageOriginProvider,
+		Text:           "Helper subagent prompt",
+		ProviderItemID: "provider-user-item-helper",
+		CreatedAt:      helperTime,
+		UpdatedAt:      helperTime,
+	}, helperTime); importError != nil {
+		test.Fatal(importError)
+	}
+	if settleMessageError := database.SettleAssistantMessage(
+		requestContext,
+		conversation.ID,
+		"provider-assistant-item-helper",
+		"provider-helper",
+		`{"status":"QA_PASS","summary":"helper completed early"}`,
+		"msg-helper-assistant",
+		helperTime.Add(time.Second),
+	); settleMessageError != nil {
+		test.Fatal(settleMessageError)
+	}
+	if settleError := database.SettleTurnByID(requestContext, "turn-helper", domain.TurnStateCompleted, "", helperTime.Add(2*time.Second)); settleError != nil {
+		test.Fatal(settleError)
+	}
+
+	latestAny, anyError := database.LatestConversationTurn(requestContext, conversation.ID)
+	if anyError != nil || latestAny.ID != "turn-helper" || latestAny.State != domain.TurnStateCompleted {
+		test.Fatalf("LatestConversationTurn = (%+v, %v), want completed helper turn", latestAny, anyError)
+	}
+	latestMain, mainError := database.LatestMainConversationTurn(requestContext, conversation.ID)
+	if mainError != nil || latestMain.ID != "turn-main" || latestMain.State != domain.TurnStateRunning {
+		test.Fatalf("LatestMainConversationTurn = (%+v, %v), want running main turn", latestMain, mainError)
+	}
+
+	// Forking before turn-main must hide both turn-main and turn-helper on the child branch.
+	childBranch := domain.ConversationBranch{
+		ID:                     "main-turn-child",
+		ConversationID:         conversation.ID,
+		SessionID:              session.ID,
+		ProviderConversationID: "thread-main-turn-child",
+		ParentBranchID:         conversation.ActiveBranchID,
+		ReplacedTurnID:         "turn-main",
+		ForkAfterSequence:      0,
+	}
+	if createError := database.CreateConversationBranch(requestContext, childBranch, helperTime.Add(3*time.Second)); createError != nil {
+		test.Fatal(createError)
+	}
+	activateTestBranch(test, database, session, conversation, childBranch.ID, childBranch.ProviderConversationID, "generation-child")
+	if _, cutoffError := database.LatestMainConversationTurn(requestContext, conversation.ID); !errors.Is(cutoffError, domain.ErrNoConversationTurn) {
+		test.Fatalf("child branch cutoff leaked main turn: %v", cutoffError)
+	}
+}

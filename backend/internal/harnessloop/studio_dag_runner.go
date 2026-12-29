@@ -73,8 +73,11 @@ type activeStudioBatchRun struct {
 // StudioDAGBatchRunner coordinates single-flight asynchronous 6-Phase Studio DAG runs per batchId
 // with context cancellation, live phase progress updates (harness_dag_updated CDC), and node summaries.
 type StudioDAGBatchRunner struct {
-	Orchestrator *StudioDAGOrchestrator
-	NowFn        func() time.Time
+	// ListSpecQAAlternatives consults installed models only after the primary
+	// reviewer has exhausted its attempts and no configured fallback qualifies.
+	ListSpecQAAlternatives func(requestContext context.Context, projectID domain.ProjectID) []store.HarnessRoleEndpoint
+	Orchestrator           *StudioDAGOrchestrator
+	NowFn                  func() time.Time
 	// RefuseBranchFn returns why no run may write in the project folder now, for example because "main" is checked out there.
 	// WARNING: the daemon has to set it. Without it a run writes on whatever branch is checked out.
 	RefuseBranchFn func(requestContext context.Context, project domain.ProjectRecord) error

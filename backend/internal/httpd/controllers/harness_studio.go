@@ -685,6 +685,11 @@ func (c *HarnessStudioController) handleUpsertStudioGuild(w http.ResponseWriter,
 	envelope.WriteJSON(w, http.StatusOK, toStudioGuildDTO(updated))
 }
 
+// ErrHarnessDAGTasksRequired reports a missing task plan on either run endpoint.
+var ErrHarnessDAGTasksRequired = harnessloop.ErrHarnessNoSpecialistTasks
+
+// writeHarnessStudioError preserves a distinct conflict for an empty plan so
+// clients can point the owner to Chat without requesting another description.
 func writeHarnessStudioError(w http.ResponseWriter, r *http.Request, err error) {
 	if writeWorkplaceRefusal(w, r, err) {
 		return
@@ -721,6 +726,8 @@ func writeHarnessStudioError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_VERDICT_CONFLICT", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessRunBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
+	case stderrors.Is(err, ErrHarnessDAGTasksRequired):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_DAG_TASKS_REQUIRED", err.Error(), nil)
 	case stderrors.Is(err, ErrHarnessBriefRequired):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_BRIEF_REQUIRED", err.Error(), nil)
 	case stderrors.Is(err, harnessloop.ErrUnknownStudioGuild):

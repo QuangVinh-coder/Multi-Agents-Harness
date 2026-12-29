@@ -961,7 +961,8 @@ func TestEvidenceRegister_StampsLivePostEditRevisionOverStaleReviewState(t *test
 	require.NoError(t, os.MkdirAll(filepath.Join(projRoot, "QA_Artifacts"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(projRoot, filepath.FromSlash(evRel)), evBytes, 0o644))
 
-	wantLiveRev, dirty, err := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, projRoot, []string{"Temp/**", "Library/AntigravityBridgeV2/**"})
+	// Exclude generated QA_Artifacts/** alongside project ignores and the in-place lease file so evidence files never alter the stamped code revision.
+	wantLiveRev, dirty, err := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, projRoot, []string{"Temp/**", "QA_Artifacts/**", "Library/AntigravityBridgeV2/**"})
 	require.NoError(t, err)
 	require.True(t, dirty)
 	require.True(t, strings.HasPrefix(wantLiveRev, "snap:"), "expected live dirty revision snap:..., got %q", wantLiveRev)

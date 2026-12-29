@@ -129,12 +129,14 @@ func (turns harnessFirstTurns) NoteStart(requestContext context.Context, session
 	return snapshots.NoteStart(requestContext, project.Path, session.ID, ignoreGlobs)
 }
 
+// First turns write in the project folder. Their saved baseline must match subsequent reviews.
 func (turns harnessFirstTurns) ignoreGlobs(requestContext context.Context, project domain.ProjectRecord) ([]string, error) {
 	policy, readError := turns.store.GetHarnessProjectPolicy(requestContext, domain.ProjectID(project.ID))
 	if readError != nil {
 		return nil, readError
 	}
-	return harnessloop.IgnoreGlobsWithLeaseFile(policy.IgnoreGlobs), nil
+	policy.WorkspaceMode = sqlitestore.HarnessWorkspaceModeInPlaceBranchLease
+	return harnessloop.EffectiveIgnoreGlobs(project.Path, policy, ""), nil
 }
 
 // Unfinished lists the workers whose first turn, or whose review, had not ended when the daemon stopped.
