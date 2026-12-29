@@ -1,6 +1,7 @@
 package review
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -152,6 +153,8 @@ Steps:
 	return prompt, systemPrompt
 }
 
+// buildPackAwareHarnessSpecQAPrompt asks for criteria owned by real specialists
+// in this batch and uses the selected pack's evidence and inspection rules.
 func buildPackAwareHarnessSpecQAPrompt(
 	spec LaunchSpec,
 	sq *HarnessSpecQASpec,
@@ -186,13 +189,7 @@ You are the independent Phase 2 Shift-Left SpecQA Architect for Multi-Agents-Har
 		fmt.Fprintf(&contextLines, "- Planned AllowedFiles Scope: `%s`\n", strings.TrimSpace(sq.AllowedFiles))
 	}
 
-	guildExample := strings.TrimSpace(packCtx.GuildID)
-	if guildExample == "" {
-		guildExample = strings.TrimSpace(sq.GuildID)
-	}
-	if guildExample == "" {
-		guildExample = "guild.app_code"
-	}
+	guildExample := writeContractPlan(&contextLines, packCtx, sq)
 	evKindExample := ""
 	evKindGuide := "`\"\"` for pure unit/code checks or a normalized pack evidence slug"
 	if len(requiredKinds) > 0 {
@@ -216,7 +213,7 @@ Instructions:
 %[8]s
 2. Decompose the full original prompt into concrete, testable Acceptance Criteria (`+"`AC-1..AC-N`"+`). Every criterion MUST define:
    - `+"`id`"+`: sequential identifier (`+"`\"AC-1\"`"+`, `+"`\"AC-2\"`"+`, ...)
-   - `+"`guildId`"+`: owning guild for this task (use `+"`%[9]q`"+`)
+   - `+"`guildId`"+`: use the corresponding planned task owner (example `+"`%[9]q`"+`)
    - `+"`title`"+` & `+"`description`"+`: exact behavioral and technical invariant
    - `+"`verificationMethod`"+`: objective machine or read-only verification procedure QA will execute
    - `+"`antiMockRule`"+`: %[10]s
@@ -278,4 +275,69 @@ Instructions:
 		guidanceBlock,
 	)
 	return prompt, systemPrompt
+}
+
+// writeContractPlan shows the architect the actual work and the guilds it can
+// assign. The example must describe a scheduled owner whenever there is one.
+// WARNING: Keep HTML escaping off so display names with ampersands (such as
+// "01 - Game Design & Economy") never turn into \u0026 in plain-text prompts.
+func writeContractPlan(builder *strings.Builder, packContext *PackPromptContext, specification *HarnessSpecQASpec) string {
+	var guilds []PackGuildPromptSpec
+	var preferredGuild string
+	if packContext != nil {
+		guilds = packContext.Guilds
+		preferredGuild = strings.TrimSpace(packContext.GuildID)
+	}
+	if preferredGuild == "" {
+		preferredGuild = strings.TrimSpace(specification.GuildID)
+	}
+	encoder := json.NewEncoder(builder)
+	encoder.SetEscapeHTML(false)
+	if len(guilds) > 0 {
+		builder.WriteString("\nActive Domain Pack Guilds (valid guildId values):\n")
+		if encodeError := encoder.Encode(guilds); encodeError != nil {
+			builder.WriteString("[]\n")
+		}
+	}
+	if len(specification.PlannedTasks) > 0 {
+		builder.WriteString("\nPlanned Phase 3 Tasks in This Batch:\n")
+		if encodeError := encoder.Encode(specification.PlannedTasks); encodeError != nil {
+			builder.WriteString("[]\n")
+		}
+	}
+	if len(guilds) > 0 || len(specification.PlannedTasks) > 0 {
+		builder.WriteString("Cover each planned task. Use only guildId values declared by the active pack. Every mandatory criterion must name the guildId of a planned Phase 3 task in this batch. An advisory criterion may leave guildId empty to apply to every task.\n")
+	}
+	for _, task := range specification.PlannedTasks {
+		taskGuild := strings.TrimSpace(task.GuildID)
+		if taskGuild != "" && taskGuild == preferredGuild {
+			return preferredGuild
+		}
+	}
+	for _, task := range specification.PlannedTasks {
+		taskGuild := strings.TrimSpace(task.GuildID)
+		if taskGuild != "" {
+			return taskGuild
+		}
+	}
+	for _, guild := range guilds {
+		if guild.ID == preferredGuild {
+			return preferredGuild
+		}
+	}
+	for _, guild := range guilds {
+		if strings.EqualFold(guild.DefaultRoleTier, "EXECUTOR") || guild.DefaultRoleTier == "" {
+			return guild.ID
+		}
+	}
+	if len(guilds) > 0 {
+		return guilds[0].ID
+	}
+	if preferredGuild != "" {
+		return preferredGuild
+	}
+	if packContext != nil && packContext.PackID != "" && packContext.PackID != "generic" {
+		return "<declared guildId>"
+	}
+	return "guild.app_code"
 }

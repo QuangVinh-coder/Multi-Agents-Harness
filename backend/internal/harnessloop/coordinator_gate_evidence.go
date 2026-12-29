@@ -47,6 +47,7 @@ func TrustedProducerEvidenceKindsFromPack(pack *packs.DomainPack) map[string]boo
 // any mandatory evidence kind with requireTrustedProducerLayer2 == true MUST have at least one
 // on-disk SHA-256-verified artifact produced by harness_runner or independent_qa (never executor-only).
 func verifyLayer2TrustedEvidence(
+	contractScope ContractScope,
 	wt string,
 	currentRevision string,
 	guildID string,
@@ -56,6 +57,7 @@ func verifyLayer2TrustedEvidence(
 	trustedKinds map[string]bool,
 ) AntimockResult {
 	violations := inspectMandatoryEvidenceArtifacts(wt, AntimockInput{
+		ContractScope:                contractScope,
 		WorktreePath:                 wt,
 		CurrentRevision:              currentRevision,
 		GuildID:                      guildID,
@@ -127,7 +129,7 @@ func (c *Coordinator) verifySubmitQALayer2Evidence(
 	if !enforceLayer2 {
 		return AntimockResult{Passed: true}, false
 	}
-	if len(studioCtx.AcceptanceCriteria) == 0 && len(studioCtx.RequiredEvidenceKinds) == 0 {
+	if len(studioCtx.ContractScope.ContractAcceptanceCriteria) == 0 && len(studioCtx.AcceptanceCriteria) == 0 && len(studioCtx.RequiredEvidenceKinds) == 0 {
 		return AntimockResult{Passed: true}, false
 	}
 	trustedKinds := in.TrustedProducerEvidenceKinds
@@ -136,6 +138,7 @@ func (c *Coordinator) verifySubmitQALayer2Evidence(
 	}
 	evidenceInputs := c.collectSessionEvidenceInputs(ctx, sid, runID, expectedRev, studioCtx.EvidenceArtifacts)
 	res := verifyLayer2TrustedEvidence(
+		studioCtx.ContractScope,
 		worktreePath,
 		expectedRev,
 		studioCtx.GuildID,

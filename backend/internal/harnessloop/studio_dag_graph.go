@@ -10,6 +10,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
+	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -221,17 +222,17 @@ func DeriveStudioDAGCurrentPhase(nodes []store.HarnessProductionDAGNode, hasLock
 // StudioSpecialistContext bundles the guild-isolated MCP allowlist, top-6 ExperienceMemory prompt block,
 // QualityContract acceptance criteria, mandatory evidence kinds, and lease environment prepared for a Phase 3 node.
 type StudioSpecialistContext struct {
-	ProjectID             domain.ProjectID                 `json:"projectId"`
-	BatchID               string                           `json:"batchId"`
-	Node                  store.HarnessProductionDAGNode   `json:"node"`
-	Guild                 store.HarnessStudioGuild         `json:"guild"`
-	AllowedMCPServers     []string                         `json:"allowedMcpServers"`
-	BlockedMCPServers     []string                         `json:"blockedMcpServers,omitempty"`
-	TopExperienceMemories []store.HarnessExperienceMemory  `json:"topExperienceMemories,omitempty"`
-	ExperiencePromptBlock string                           `json:"experiencePromptBlock,omitempty"`
+	ProjectID             domain.ProjectID                   `json:"projectId"`
+	BatchID               string                             `json:"batchId"`
+	Node                  store.HarnessProductionDAGNode     `json:"node"`
+	Guild                 store.HarnessStudioGuild           `json:"guild"`
+	AllowedMCPServers     []string                           `json:"allowedMcpServers"`
+	BlockedMCPServers     []string                           `json:"blockedMcpServers,omitempty"`
+	TopExperienceMemories []store.HarnessExperienceMemory    `json:"topExperienceMemories,omitempty"`
+	ExperiencePromptBlock string                             `json:"experiencePromptBlock,omitempty"`
 	AcceptanceCriteria    []store.HarnessAcceptanceCriterion `json:"acceptanceCriteria,omitempty"`
-	RequiredEvidenceKinds []string                         `json:"requiredEvidenceKinds,omitempty"`
-	InjectedPrompt        string                           `json:"injectedPrompt"`
+	RequiredEvidenceKinds []string                           `json:"requiredEvidenceKinds,omitempty"`
+	InjectedPrompt        string                             `json:"injectedPrompt"`
 }
 
 // BuildSpecialistExecutionContext prepares the guild-scoped execution context for a Phase 3 DAG node.
@@ -285,63 +286,55 @@ func BuildSpecialistExecutionContextWithPack(
 		return StudioSpecialistContext{}, err
 	}
 
-	var guildACs []store.HarnessAcceptanceCriterion
-	evSeen := make(map[string]struct{})
-	var reqEvKinds []string
-	addEv := func(k string) {
-		if trimmed := strings.ToLower(strings.TrimSpace(k)); trimmed != "" {
-			if _, dup := evSeen[trimmed]; !dup {
-				evSeen[trimmed] = struct{}{}
-				reqEvKinds = append(reqEvKinds, trimmed)
-			}
+	var guildCriteria []store.HarnessAcceptanceCriterion
+	seenKinds := make(map[string]struct{})
+	var requiredKinds []string
+	addEvidenceKind := func(kind string) {
+		trimmed := strings.ToLower(strings.TrimSpace(kind))
+		_, duplicate := seenKinds[trimmed]
+		if trimmed != "" && !duplicate {
+			seenKinds[trimmed] = struct{}{}
+			requiredKinds = append(requiredKinds, trimmed)
 		}
 	}
-	for _, k := range guild.RequiredEvidenceKinds {
-		addEv(k)
+	for _, kind := range guild.RequiredEvidenceKinds {
+		addEvidenceKind(kind)
 	}
 	if contract != nil {
-		for _, ac := range contract.AcceptanceCriteria {
-			if strings.TrimSpace(ac.GuildID) == "" || strings.EqualFold(strings.TrimSpace(ac.GuildID), resolvedGuildID) {
-				guildACs = append(guildACs, ac)
-				if ac.Mandatory && strings.TrimSpace(ac.RequiredEvidenceKind) != "" {
-					addEv(ac.RequiredEvidenceKind)
-				}
+		guildCriteria = FilterAcceptanceCriteriaForGuild(pack, contract.AcceptanceCriteria, resolvedGuildID)
+		for _, criterion := range guildCriteria {
+			if criterion.Mandatory {
+				addEvidenceKind(criterion.RequiredEvidenceKind)
 			}
 		}
 	}
 
-	var pb strings.Builder
-	fmt.Fprintf(&pb, "[STUDIO PHASE 3 SPECIALIST_EXEC — %s (%s)]\n", guild.DisplayName, guild.GuildID)
-	fmt.Fprintf(&pb, "Node: %s — %s\n", node.ID, node.Title)
-	fmt.Fprintf(&pb, "AllowedFilesScope: %s\n", node.AllowedFilesScope)
-	fmt.Fprintf(&pb, "AllowedMCPServers: %s\n", strings.Join(allowedMCP, ", "))
-	if len(reqEvKinds) > 0 {
-		fmt.Fprintf(&pb, "RequiredEvidenceKinds (SHA-256 verified): %s\n", strings.Join(reqEvKinds, ", "))
+	var promptBuilder strings.Builder
+	fmt.Fprintf(&promptBuilder, "[STUDIO PHASE 3 SPECIALIST_EXEC — %s (%s)]\n", guild.DisplayName, guild.GuildID)
+	fmt.Fprintf(&promptBuilder, "Node: %s — %s\n", node.ID, node.Title)
+	fmt.Fprintf(&promptBuilder, "AllowedFilesScope: %s\n", node.AllowedFilesScope)
+	fmt.Fprintf(&promptBuilder, "AllowedMCPServers: %s\n", strings.Join(allowedMCP, ", "))
+	if len(requiredKinds) > 0 {
+		fmt.Fprintf(&promptBuilder, "RequiredEvidenceKinds (SHA-256 verified): %s\n", strings.Join(requiredKinds, ", "))
 	}
-	pb.WriteString("\n### Task Assignment\n" + strings.TrimSpace(node.TaskPrompt) + "\n")
-	if len(guildACs) > 0 {
-		pb.WriteString("\n### Shift-Left QualityContract Acceptance Criteria\n")
-		for _, ac := range guildACs {
-			evTag := ""
-			if ac.RequiredEvidenceKind != "" {
-				evTag = fmt.Sprintf(" [evidence=%s]", ac.RequiredEvidenceKind)
-			}
-			fmt.Fprintf(&pb, "- %s: %s%s\n", ac.ID, firstNonEmptyStr(ac.Title, ac.Description), evTag)
-		}
+	promptBuilder.WriteString("\n### Task Assignment\n" + strings.TrimSpace(node.TaskPrompt) + "\n")
+	if len(guildCriteria) > 0 {
+		promptBuilder.WriteString("\n### Shift-Left QualityContract Acceptance Criteria\n")
+		promptBuilder.WriteString(review.FormatAcceptanceCriteria(ReviewAcceptanceCriteria(guildCriteria)))
 	}
 	if impactSection := FormatExecutorImpactAuditAndPrecedenceSection(contract); impactSection != "" {
-		pb.WriteString("\n" + impactSection + "\n")
+		promptBuilder.WriteString("\n" + impactSection + "\n")
 	}
 	if expBlock != "" {
-		pb.WriteString("\n" + expBlock + "\n")
+		promptBuilder.WriteString("\n" + expBlock + "\n")
 	}
 
 	return StudioSpecialistContext{
 		ProjectID: node.ProjectID, BatchID: node.BatchID, Node: node, Guild: guild,
 		AllowedMCPServers: allowedMCP, BlockedMCPServers: blockedMCP,
 		TopExperienceMemories: memories, ExperiencePromptBlock: expBlock,
-		AcceptanceCriteria: guildACs, RequiredEvidenceKinds: reqEvKinds,
-		InjectedPrompt: strings.TrimSpace(pb.String()),
+		AcceptanceCriteria: guildCriteria, RequiredEvidenceKinds: requiredKinds,
+		InjectedPrompt: strings.TrimSpace(promptBuilder.String()),
 	}, nil
 }
 

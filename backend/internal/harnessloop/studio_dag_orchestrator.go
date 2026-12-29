@@ -303,7 +303,13 @@ func (o *StudioDAGOrchestrator) RunPhase2QualityContract(
 	var locked store.HarnessQualityContract
 	var found bool
 
+	contractScope := ResolveContractScope(req.WorkspaceRoot, policy, req.PackID, nodes, true)
 	if req.QualityContract != nil {
+		// WARNING: Validate before the upsert. Once locked, the contract can start workers.
+		criteria, validationError := contractScope.ValidateAcceptanceCriteria(req.QualityContract.AcceptanceCriteria)
+		if validationError != nil {
+			return store.HarnessQualityContract{}, validationError
+		}
 		archProv := firstNonEmptyStr(req.QualityContract.ArchitectProvider, roles.QAVerifier.Provider, "spec-qa")
 		archModel := firstNonEmptyStr(req.QualityContract.ArchitectModel, roles.QAVerifier.Model, "spec-qa-model")
 		if err := store.CheckRoleIndependence(roles.Executor.Provider, roles.Executor.Model, archProv, archModel); err != nil {
@@ -320,7 +326,7 @@ func (o *StudioDAGOrchestrator) RunPhase2QualityContract(
 			BatchID:            req.BatchID,
 			RootSessionID:      firstNonEmptySessionID(req.QualityContract.RootSessionID, req.RootSessionID),
 			NormalizedBrief:    firstNonEmptyStr(req.QualityContract.NormalizedBrief, req.Brief, "Studio Quality Contract"),
-			AcceptanceCriteria: req.QualityContract.AcceptanceCriteria,
+			AcceptanceCriteria: criteria,
 			Rubric:             req.QualityContract.Rubric,
 			InterfaceContracts: req.QualityContract.InterfaceContracts,
 			ArchitectProvider:  archProv,
@@ -341,6 +347,7 @@ func (o *StudioDAGOrchestrator) RunPhase2QualityContract(
 
 		specOut, err := o.requestQualityContract(ctx, req, policy, roles, SpecQAInvocation{
 			ProjectID: req.ProjectID, BatchID: req.BatchID, RootSessionID: req.RootSessionID,
+			PackID: req.PackID, WorkspaceRoot: req.WorkspaceRoot,
 			Brief: req.Brief, DAGNodes: nodes, ArchitectProvider: archProv, ArchitectModel: archModel,
 		})
 		if err != nil {
@@ -374,7 +381,12 @@ func (o *StudioDAGOrchestrator) RunPhase2QualityContract(
 	} else {
 		existing, err := o.Store.GetLatestHarnessQualityContractForBatch(ctx, req.ProjectID, req.BatchID)
 		if err == nil && existing.ID != "" && !existing.LockedAt.IsZero() {
+			criteria, validationError := contractScope.ValidateAcceptanceCriteria(existing.AcceptanceCriteria)
+			if validationError != nil {
+				return store.HarnessQualityContract{}, validationError
+			}
 			locked = existing
+			locked.AcceptanceCriteria = criteria
 			found = true
 		}
 	}
@@ -446,6 +458,17 @@ func (o *StudioDAGOrchestrator) RunPhase3SpecialistExec(
 		snap, err := o.Store.GetHarnessProductionDAGSnapshot(ctx, req.ProjectID, req.BatchID)
 		if err != nil {
 			return reports, resolvedDefects, latestRev, err
+		}
+		// WARNING: Recheck the persisted plan before each wave. Removing or skipping
+		// the last task for an owner must stop execution before another worker writes.
+		if !req.quick {
+			req.contractScope = ResolveContractScope(req.WorkspaceRoot, policy, req.PackID, snap.Nodes, true)
+			criteria, validationError := req.contractScope.ValidateAcceptanceCriteria(contract.AcceptanceCriteria)
+			if validationError != nil {
+				return reports, resolvedDefects, latestRev, validationError
+			}
+			contract.AcceptanceCriteria = criteria
+			req.contractScope.ContractAcceptanceCriteria = criteria
 		}
 		// A saved plan may have changed since intake. Completing a phase with
 		// no specialist would let an empty batch reach release.

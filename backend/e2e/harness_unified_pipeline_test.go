@@ -22,6 +22,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -55,6 +56,11 @@ guilds:
     displayName: Core
     allowedWriteGlobs: ["answer.txt"]
     requiredEvidenceKinds: []
+  - id: backup
+    departmentNo: 2
+    displayName: Backup
+    allowedWriteGlobs: ["backup.txt"]
+    requiredEvidenceKinds: []
 `
 	pipelineCheck = `const filesystem = require("node:fs");
 const check = process.argv[2];
@@ -71,9 +77,11 @@ console.log("1 test passed");
 type pipelineService struct {
 	controllers.HarnessUnifiedRunService
 	controllers.HarnessTaskUndoService
-	runner   *harnessloop.StudioDAGBatchRunner
-	request  harnessloop.UnifiedRunRequest
-	attempts atomic.Int32
+	runner         *harnessloop.StudioDAGBatchRunner
+	request        harnessloop.UnifiedRunRequest
+	attempts       atomic.Int32
+	workerPrompt   string
+	reviewerPrompt string
 }
 
 // StartUnifiedRun passes the selected batch and cadence through the production admission checks.
@@ -154,6 +162,14 @@ func newPipeline(test *testing.T) (*fullAutoProject, *pipelineService) {
 		}},
 		SurfaceManifest: harnessloop.SurfaceManifest{ProjectID: string(fullAutoProjectID), PlaytestRPCAddr: strings.TrimPrefix(server.URL, "http://")},
 		SpecQAFn: func(requestContext context.Context, invocation harnessloop.SpecQAInvocation) (harnessloop.SpecQAOutput, error) {
+			contractScope := harnessloop.ResolveContractScope(invocation.WorkspaceRoot, policy, invocation.PackID, invocation.DAGNodes, true)
+			tasks := contractScope.PlannedTasks()
+			if invocation.PackID != pipelinePack || invocation.WorkspaceRoot != project.folder || len(tasks) != len(service.request.InitialNodes) {
+				return harnessloop.SpecQAOutput{}, errors.New("the architect did not receive the selected pack and plan")
+			}
+			if tasks[0].GuildID != "core" || tasks[0].NodeID != pipelineTask || tasks[0].TaskPrompt != "Write 42" {
+				return harnessloop.SpecQAOutput{}, errors.New("the architect received another task")
+			}
 			attempt := service.attempts.Add(1)
 			if attempt < expectedContractAttempts {
 				if invocation.ArchitectProvider != roles.QAVerifier.Provider {
@@ -167,9 +183,16 @@ func newPipeline(test *testing.T) (*fullAutoProject, *pipelineService) {
 			if invocation.ArchitectProvider != roles.BlackBoxHacker.Provider || invocation.ArchitectModel != roles.BlackBoxHacker.Model {
 				return harnessloop.SpecQAOutput{}, errors.New("wrong contract reviewer")
 			}
-			return harnessloop.SpecQAOutput{ContractID: "answer-contract", NormalizedBrief: "Answer", AcceptanceCriteria: []store.HarnessAcceptanceCriterion{{ID: "answer", Title: "Answer equals 42"}}}, nil
+			return harnessloop.SpecQAOutput{ContractID: "answer-contract", NormalizedBrief: "Answer", AcceptanceCriteria: []store.HarnessAcceptanceCriterion{
+				{ID: "answer", Title: "Answer equals 42", GuildID: "core", Mandatory: true,
+					Description:        "Write exactly two digits, with no newline.",
+					VerificationMethod: "Compare both bytes of answer.txt to 42.",
+					AntiMockRule:       "Read the file produced by the task."},
+				{ID: "backup", Title: "Other guild only", GuildID: "backup"},
+			}}, nil
 		},
 		SpecialistExecFn: func(requestContext context.Context, invocation harnessloop.SpecialistTurnInvocation) (harnessloop.SpecialistTurnOutput, error) {
+			service.workerPrompt = invocation.Context.InjectedPrompt
 			reportFolder := filepath.Join(invocation.WorkspaceRoot, "QA_Artifacts")
 			folderError := os.MkdirAll(reportFolder, 0o755)
 			if folderError != nil {
@@ -181,10 +204,24 @@ func newPipeline(test *testing.T) (*fullAutoProject, *pipelineService) {
 			}
 			return harnessloop.SpecialistTurnOutput{}, os.WriteFile(filepath.Join(invocation.WorkspaceRoot, pipelineFile), []byte(pipelineResult), 0o644)
 		},
-		GuildQAFn: func(context.Context, harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) {
+		GuildQAFn: func(requestContext context.Context, invocation harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) {
+			qualityContract := &review.QualityContractSpec{
+				Criteria:               harnessloop.ReviewAcceptanceCriteria(invocation.Contract.AcceptanceCriteria),
+				AcceptanceCriteriaJSON: invocation.Contract.AcceptanceCriteriaJSON,
+			}
+			service.reviewerPrompt, _ = review.BuildHarnessQAPrompt(review.LaunchSpec{
+				HarnessQA: &review.HarnessQASpec{GuildID: invocation.Guild.GuildID, QualityContract: qualityContract},
+			})
+			if qualityContract.AcceptanceCriteriaJSON != "" {
+				return harnessloop.QAResult{}, errors.New("raw batch criteria leaked into guild review")
+			}
 			return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "Answer checked"}, nil
 		},
 		IntegratedUATFn: func(requestContext context.Context, invocation harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
+			const expectedBatchCriteria = 2
+			if len(invocation.Contract.AcceptanceCriteria) != expectedBatchCriteria {
+				return harnessloop.IntegratedUATOutput{}, errors.New("integrated review lost a criterion")
+			}
 			result, commandError := harnessloop.RunLintTestWithEnv(requestContext, invocation.WorkspaceRoot, "", commands.RealAppCmd, invocation.LeaseEnvVars, pipelineTimeout, nil)
 			if commandError != nil {
 				return harnessloop.IntegratedUATOutput{}, commandError
@@ -227,6 +264,31 @@ func TestHarnessUnifiedPipeline(test *testing.T) {
 		require.Empty(test, runs)
 		require.Zero(test, service.attempts.Load())
 	})
+	test.Run("contract refusals leave no locked rows", func(test *testing.T) {
+		project, service := newPipeline(test)
+		_, planError := project.store.UpsertHarnessProductionDAGNodes(test.Context(), fullAutoProjectID, start.BatchID, service.request.InitialNodes)
+		require.NoError(test, planError)
+		for _, sample := range []struct{ owner, code string }{
+			{"guild.app_code", "HARNESS_UNKNOWN_STUDIO_GUILD"},
+			{"", "HARNESS_CONTRACT_CRITERION_UNOWNED"},
+			{"backup", "HARNESS_CONTRACT_CRITERION_UNOWNED"},
+		} {
+			test.Run("owner "+sample.owner, func(test *testing.T) {
+				request := controllers.UpsertHarnessQualityContractRequest{
+					BatchID: start.BatchID, NormalizedBrief: "Answer", ArchitectProvider: "agy", ArchitectModel: "gemini-helium-medium",
+					AcceptanceCriteria: []store.HarnessAcceptanceCriterion{{ID: "answer", GuildID: sample.owner, Title: "Answer equals 42", Mandatory: true}},
+				}
+				var refusal envelope.APIError
+				status, callError := project.call(http.MethodPost, "/projects/"+string(fullAutoProjectID)+"/harness-contracts", request, &refusal)
+				require.NoError(test, callError)
+				require.Equal(test, http.StatusBadRequest, status)
+				require.Equal(test, sample.code, refusal.Code)
+				contracts, listError := project.store.ListHarnessQualityContracts(test.Context(), fullAutoProjectID)
+				require.NoError(test, listError)
+				require.Empty(test, contracts)
+			})
+		}
+	})
 	test.Run("six phases and evidence", func(test *testing.T) {
 		project, service := newPipeline(test)
 		var result controllers.HarnessUnifiedRunDTO
@@ -238,6 +300,11 @@ func TestHarnessUnifiedPipeline(test *testing.T) {
 		require.Equal(test, store.HarnessDAGPhaseNoReleaseDistill, result.CompletedPhase)
 		require.NotEmpty(test, result.FinalRevision)
 		require.Contains(test, result.DoneNodes, pipelineTask)
+		const fullRequirement = "- **answer** (`MANDATORY` [guild=core]): Answer equals 42\n  - Requirement: Write exactly two digits, with no newline.\n  - `verificationMethod`: Compare both bytes of answer.txt to 42.\n  - `antiMockRule`: Read the file produced by the task."
+		for _, prompt := range []string{service.workerPrompt, service.reviewerPrompt} {
+			require.Contains(test, prompt, fullRequirement)
+			require.NotContains(test, prompt, "Other guild only")
+		}
 		traces, traceError := project.store.ListHarnessBatchTraces(test.Context(), store.ListHarnessBatchTracesFilter{BatchID: start.BatchID})
 		require.NoError(test, traceError)
 		var completed []int

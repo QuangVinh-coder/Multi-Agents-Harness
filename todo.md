@@ -81,11 +81,11 @@
   - **Seen live (real Codex and Claude, two chained web tasks):** in one folder task B imported the uncommitted code of task A, both passed, and Phase 4 called the real server on the joined code. With a copy per task, B did not find A's file and stopped, and Phase 4 tested the old code and ended with "revision drifted".
   - **Do:** all tasks of a run work one after another in the project folder on the Owner's work branch. Every prompt and card carries the same sentence from the daemon: folder, branch, and that older uncommitted work is visible.
   - **Proof:** a second task uses the first one's uncommitted code; a write outside the stated folder is refused.
-- [ ] **S1.4 A real run that reaches the end** (`[G1]`, `2A.2b`):
+- [x] **S1.4 A real run that reaches the end** (`[G1]`, `2A.2b`; verified 2026-12-29, committed `4be6880`; promises and limits in [findings.md](findings.md) section 12):
   - **Now:** no real run has passed Phase 4 yet. Causes: Antigravity's request for a project tool is taken for a shell command (`agyacp/driver.go:L275`); a helper agent's turn is taken for the main one (`LatestConversationTurn`); one empty answer ends Phase 2; a run without tasks reports Phases 1 and 3 as done; evidence saved under `QA_Artifacts/**` counts as a code change.
   - **Do:** fix these five. Then keep one tiny job on a small sample project, at low effort, that goes through all phases, one undo, and one Stop. It must pass before any package that touches the pipeline is closed. Rotate the vendors until each has served in every role, and keep their real requests as test samples.
   - **Proof:** without any one of the fixes the job ends RED; with all of them it ends GREEN.
-- [ ] **S1.5 Criteria reach the people who need them** (`[G2]`):
+- [x] **S1.5 Criteria reach the people who need them** (`[G2]`; verified 2026-12-30, pending Owner commit; promises and limits in [findings.md](findings.md) section 13):
   - **Now:** the contract writer is told a guild name that the game pack does not have, workers see only the title of a criterion, and the gate skips criteria without an owner; an excellent 9-point contract reached `0` of `12` guilds.
   - **Do:** give the writer the pack's real guilds and the planned tasks; refuse a contract that names an unknown guild or leaves a mandatory criterion without a task; worker and reviewer read the same full text.
   - **Proof:** an unknown guild is refused; both sides receive exactly their criteria, word for word.

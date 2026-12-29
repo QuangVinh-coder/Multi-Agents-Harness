@@ -73,7 +73,7 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
 		diffSummary, diffFiles := buildHarnessStructuredDiffForPrompt(ctx, req.WorktreePath, grant.BaseRevision, pol.IgnoreGlobs)
-		qualityContract := resolveHarnessQualityContractSpec(ctx, store, sess.ProjectID, req.SessionID, req.QualityContractID, grant)
+		qualityContract := resolveHarnessQualityContractSpecForGuild(ctx, store, sess.ProjectID, req.SessionID, req.QualityContractID, grant, req.WorktreePath, req.GuildID)
 		evidenceArtifacts := resolveHarnessEvidenceArtifactSpecs(ctx, store, req.SessionID, req.RunID, req.Revision)
 		reportSummary := ""
 		if reports, rErr := store.ListReportsBySession(ctx, req.SessionID); rErr == nil && len(reports) > 0 {

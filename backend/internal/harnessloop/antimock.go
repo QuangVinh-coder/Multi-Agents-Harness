@@ -68,6 +68,7 @@ type AntimockViolation struct {
 
 // AntimockInput configures RunAntimockGate for a single worktree revision.
 type AntimockInput struct {
+	ContractScope                ContractScope
 	WorktreePath                 string
 	BaseRevision                 string
 	TargetTreeSHA                string

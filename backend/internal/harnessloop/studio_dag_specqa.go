@@ -42,6 +42,7 @@ func (orchestrator *StudioDAGOrchestrator) requestQualityContract(
 	if request.WorkspaceRoot != "" {
 		baseline, _, baselineError = ComputeWorktreeRevisionWithOptions(requestContext, request.WorkspaceRoot, ignoreGlobs)
 	}
+	contractScope := ResolveContractScope(request.WorkspaceRoot, policy, request.PackID, invocation.DAGNodes, true)
 	var attemptError error
 	for attempt := 1; attempt <= maximumContractAttempts; attempt++ {
 		if requestContext.Err() != nil {
@@ -73,8 +74,12 @@ func (orchestrator *StudioDAGOrchestrator) requestQualityContract(
 				return SpecQAOutput{}, readError
 			}
 			if locked.ID != "" && !locked.LockedAt.IsZero() {
+				criteria, validationError := contractScope.ValidateAcceptanceCriteria(locked.AcceptanceCriteria)
+				if validationError != nil {
+					return SpecQAOutput{}, validationError
+				}
 				return SpecQAOutput{
-					ContractID: locked.ID, NormalizedBrief: locked.NormalizedBrief, AcceptanceCriteria: locked.AcceptanceCriteria,
+					ContractID: locked.ID, NormalizedBrief: locked.NormalizedBrief, AcceptanceCriteria: criteria,
 					Rubric: locked.Rubric, InterfaceContracts: locked.InterfaceContracts,
 					ArchitectProvider: locked.ArchitectProvider, ArchitectModel: locked.ArchitectModel,
 				}, nil
@@ -90,18 +95,24 @@ func (orchestrator *StudioDAGOrchestrator) requestQualityContract(
 			return request.SpecQAFn(turnContext, invocation)
 		}, nil, nil)
 		if turnError == nil {
-			if answer.ContractID != "" || len(answer.AcceptanceCriteria) > 0 {
+			// A reviewer can correct an invalid inline answer within the same retry budget.
+			if answer.ContractID == "" && len(answer.AcceptanceCriteria) == 0 {
+				turnError = ErrSpecQAContractMissing
+			} else {
+				answer.AcceptanceCriteria, turnError = contractScope.ValidateAcceptanceCriteria(answer.AcceptanceCriteria)
+			}
+			if turnError == nil {
 				answer.ArchitectProvider = firstNonEmptyStr(answer.ArchitectProvider, invocation.ArchitectProvider)
 				answer.ArchitectModel = firstNonEmptyStr(answer.ArchitectModel, invocation.ArchitectModel)
 				return answer, nil
 			}
-			turnError = ErrSpecQAContractMissing
 		}
 		if errors.Is(turnError, ErrPreContractWorkspaceMutated) || errors.Is(turnError, context.Canceled) ||
 			errors.Is(turnError, ErrCutoffReached) || strings.Contains(turnError.Error(), "HARNESS_PRE_CONTRACT_WORKSPACE_MUTATED") {
 			return SpecQAOutput{}, turnError
 		}
-		if baselineError != nil || (!errors.Is(turnError, ErrSpecQAContractMissing) && !IsTransientHarnessError(turnError)) {
+		invalidOwner := errors.Is(turnError, ErrUnknownStudioGuild) || errors.Is(turnError, ErrMandatoryCriterionWithoutTask)
+		if baselineError != nil || (!invalidOwner && !errors.Is(turnError, ErrSpecQAContractMissing) && !IsTransientHarnessError(turnError)) {
 			return SpecQAOutput{}, turnError
 		}
 		attemptError = turnError

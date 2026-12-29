@@ -14,7 +14,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/agyacp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -53,6 +55,60 @@ type agyRecordingFixture struct {
 		RawInput         map[string]any `json:"rawInput"`
 		ExpectedDecision string         `json:"expectedDecision"`
 	} `json:"permissionCases"`
+}
+
+// codexLiveRecordingFixture holds a redacted real Codex worker turn captured
+// against the live daemon and SQLite store during multi-guild Phase 3 execution.
+// Keeping this beside codex_helper_turn_protocol_shape.json protects both real
+// main-turn persistence and synthetic helper-subagent isolation without live AI
+// calls during standing CI runs.
+// WARNING: Keep redaction intact; never store personal user paths, raw lease
+// tokens, or unredacted session UUIDs in testdata fixtures.
+type codexLiveRecordingFixture struct {
+	Provenance fixtureProvenance `json:"provenance"`
+	Session    struct {
+		Harness string `json:"harness"`
+		Model   string `json:"model"`
+		Effort  string `json:"effort"`
+	} `json:"session"`
+	Conversation struct {
+		TurnID         string `json:"turnId"`
+		ProviderTurnID string `json:"providerTurnId"`
+		State          string `json:"state"`
+		DiffFiles      []struct {
+			Path      string `json:"path"`
+			Status    string `json:"status"`
+			Additions int    `json:"additions"`
+			Deletions int    `json:"deletions"`
+		} `json:"diffFiles"`
+		UserMessage struct {
+			ID             string `json:"id"`
+			Role           string `json:"role"`
+			Origin         string `json:"origin"`
+			ProviderItemID string `json:"providerItemId"`
+			CriteriaBlock  string `json:"criteriaBlock"`
+			Text           string `json:"text"`
+		} `json:"userMessage"`
+		GuildCriteria []store.HarnessAcceptanceCriterion `json:"guildCriteria"`
+		Activities    []struct {
+			Sequence    int    `json:"sequence"`
+			Kind        string `json:"kind"`
+			Status      string `json:"status"`
+			Summary     string `json:"summary"`
+			Server      string `json:"server"`
+			ToolName    string `json:"toolName"`
+			ExitCode    int    `json:"exitCode"`
+			Output      string `json:"output"`
+			ReportState string `json:"reportState"`
+		} `json:"activities"`
+		AssistantMessage struct {
+			ID             string `json:"id"`
+			Role           string `json:"role"`
+			Origin         string `json:"origin"`
+			ProviderItemID string `json:"providerItemId"`
+			Text           string `json:"text"`
+		} `json:"assistantMessage"`
+	} `json:"conversation"`
 }
 
 type codexHelperTurnFixture struct {
@@ -206,6 +262,128 @@ func runPipelineFixtureChecks(test *testing.T) {
 		require.NoError(test, mainError)
 		require.Equal(test, fixture.MainTurn.TurnID, latestMain.ID)
 		require.Equal(test, domain.TurnStateRunning, latestMain.State)
+	})
+
+	test.Run("codex real recording main turn settlement and criteria parity", func(test *testing.T) {
+		rawBytes, readError := os.ReadFile(filepath.Join("testdata", "codex_live_turn_recording.json"))
+		require.NoError(test, readError)
+		rawFixtureText := string(rawBytes)
+		for _, forbiddenToken := range []string{"C:\\Users\\", "C:/Users/", "aoa_", "Bearer ", "HARNESS_LEASE_TOKEN"} {
+			require.NotContains(test, rawFixtureText, forbiddenToken)
+		}
+
+		liveFixture := loadPipelineFixture[codexLiveRecordingFixture](test, "codex_live_turn_recording.json")
+		require.Equal(test, "real_recording", liveFixture.Provenance.Source)
+		require.Equal(test, "codex", liveFixture.Provenance.Vendor)
+		require.Equal(test, "gpt-5.6-luna", liveFixture.Provenance.Model)
+		require.Equal(test, "medium", liveFixture.Session.Effort)
+		require.NotEmpty(test, liveFixture.Provenance.RedactionNote)
+		recordedTimestamp, parseError := time.Parse(time.RFC3339, liveFixture.Provenance.RecordedAt)
+		require.NoError(test, parseError)
+		require.False(test, recordedTimestamp.IsZero())
+
+		require.Equal(test, "completed", liveFixture.Conversation.State)
+		require.Equal(test, "user", liveFixture.Conversation.UserMessage.Role)
+		require.Equal(test, "automation", liveFixture.Conversation.UserMessage.Origin)
+		require.Empty(test, liveFixture.Conversation.UserMessage.ProviderItemID)
+		require.NotEmpty(test, liveFixture.Conversation.GuildCriteria)
+		require.NotEmpty(test, liveFixture.Conversation.DiffFiles)
+		require.Equal(test, "alpha.txt", liveFixture.Conversation.DiffFiles[0].Path)
+
+		formattedCriteriaBlock := review.FormatAcceptanceCriteria(
+			harnessloop.ReviewAcceptanceCriteria(liveFixture.Conversation.GuildCriteria),
+		)
+		require.Equal(test, liveFixture.Conversation.UserMessage.CriteriaBlock, formattedCriteriaBlock)
+		require.Contains(test, liveFixture.Conversation.UserMessage.Text, formattedCriteriaBlock)
+		require.NotContains(test, formattedCriteriaBlock, "guild.beta")
+		require.NotContains(test, formattedCriteriaBlock, "AC-3")
+
+		hasConnectorList := false
+		hasFileChange := false
+		hasVerificationCommand := false
+		hasDoneReport := false
+		for _, activityRecord := range liveFixture.Conversation.Activities {
+			require.Equal(test, "completed", activityRecord.Status)
+			if activityRecord.Kind == "mcp_tool" && activityRecord.Server == "ao" && activityRecord.ToolName == "connector_list" {
+				hasConnectorList = true
+			}
+			if activityRecord.Kind == "file_change" && strings.Contains(activityRecord.Summary, "alpha.txt") {
+				hasFileChange = true
+			}
+			if activityRecord.Kind == "command" && activityRecord.ExitCode == 0 && strings.Contains(activityRecord.Output, "lint ok: 1 check passed") {
+				hasVerificationCommand = true
+			}
+			if activityRecord.Kind == "mcp_tool" && activityRecord.Server == "ao" && activityRecord.ToolName == "report" && activityRecord.ReportState == "done" {
+				hasDoneReport = true
+			}
+		}
+		require.True(test, hasConnectorList)
+		require.True(test, hasFileChange)
+		require.True(test, hasVerificationCommand)
+		require.True(test, hasDoneReport)
+
+		project, _ := newPipeline(test)
+		requestContext := test.Context()
+		startedAt := recordedTimestamp.UTC()
+		sessionRecord, sessionError := project.store.CreateSession(requestContext, domain.SessionRecord{
+			ProjectID: fullAutoProjectID,
+			Kind:      domain.KindWorker,
+			Harness:   domain.HarnessCodex,
+			Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: startedAt},
+			Metadata:  domain.SessionMetadata{Branch: "work", WorkspacePath: project.folder, Model: liveFixture.Session.Model},
+			CreatedAt: startedAt,
+			UpdatedAt: startedAt,
+		})
+		require.NoError(test, sessionError)
+		conversationRecord, conversationError := project.store.CreateConversation(
+			requestContext,
+			"conv-codex-live-recording",
+			domain.ConversationScopeSession,
+			fullAutoProjectID,
+			sessionRecord.ID,
+			startedAt,
+		)
+		require.NoError(test, conversationError)
+
+		createdUserTurn, appendError := project.store.AppendUserMessage(requestContext, conversationRecord.ID, sessionRecord.ID, "gen-live-1", domain.ConversationMessage{
+			ID:     liveFixture.Conversation.UserMessage.ID,
+			Origin: domain.MessageOriginAutomation,
+			Text:   liveFixture.Conversation.UserMessage.Text,
+		}, liveFixture.Conversation.TurnID, startedAt.Add(time.Second))
+		require.NoError(test, appendError)
+		require.True(test, createdUserTurn)
+		require.NoError(test, project.store.BindTurnToProvider(
+			requestContext,
+			liveFixture.Conversation.TurnID,
+			liveFixture.Conversation.ProviderTurnID,
+			startedAt.Add(2*time.Second),
+		))
+		require.NoError(test, project.store.SettleAssistantMessage(
+			requestContext,
+			conversationRecord.ID,
+			liveFixture.Conversation.AssistantMessage.ProviderItemID,
+			liveFixture.Conversation.ProviderTurnID,
+			liveFixture.Conversation.AssistantMessage.Text,
+			liveFixture.Conversation.AssistantMessage.ID,
+			startedAt.Add(3*time.Second),
+		))
+		require.NoError(test, project.store.SettleTurnByID(
+			requestContext,
+			liveFixture.Conversation.TurnID,
+			domain.TurnStateCompleted,
+			"",
+			startedAt.Add(4*time.Second),
+		))
+
+		latestAnyTurn, latestAnyError := project.store.LatestConversationTurn(requestContext, conversationRecord.ID)
+		require.NoError(test, latestAnyError)
+		require.Equal(test, liveFixture.Conversation.TurnID, latestAnyTurn.ID)
+		require.Equal(test, domain.TurnStateCompleted, latestAnyTurn.State)
+
+		latestMainTurn, latestMainError := project.store.LatestMainConversationTurn(requestContext, conversationRecord.ID)
+		require.NoError(test, latestMainError)
+		require.Equal(test, liveFixture.Conversation.TurnID, latestMainTurn.ID)
+		require.Equal(test, domain.TurnStateCompleted, latestMainTurn.State)
 	})
 
 	test.Run("claude-code protocol shape reviewer policy and fallback payload", func(test *testing.T) {

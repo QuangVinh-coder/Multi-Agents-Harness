@@ -38,7 +38,7 @@ describe("HarnessStudioContractSection — Pre-Execution Impact & Hazard Audit",
 
 	let mockContract: Record<string, unknown>;
 
-	function renderSection() {
+	function renderSection(targetContractId = "contract-1") {
 		const qc = new QueryClient({
 			defaultOptions: { queries: { retry: false } },
 		});
@@ -47,7 +47,7 @@ describe("HarnessStudioContractSection — Pre-Execution Impact & Hazard Audit",
 				<HarnessStudioContractSection
 					projectId="proj-1"
 					sessionId="sess-1"
-					targetContractId="contract-1"
+					targetContractId={targetContractId}
 					activeStage="PENDING"
 					failedAcIds={new Set<string>()}
 				/>
@@ -87,6 +87,27 @@ describe("HarnessStudioContractSection — Pre-Execution Impact & Hazard Audit",
 		cleanup();
 		globalThis.EventSource = origES;
 		globalThis.fetch = origFetch;
+	});
+
+	it("shows the verification method from the worker's single batch contract before the grant is stamped", async () => {
+		mockContract.rootSessionId = "other-root";
+		mockContract.acceptanceCriteria = [
+			{ id: "AC-1", title: "Check the file", verificationMethod: "Read the complete file and compare both lines." },
+			{ id: "AC-2", title: "No procedure", verificationMethod: "  " },
+		];
+		renderSection("");
+		expect(await screen.findByTestId("quality-ac-verification-AC-1")).toHaveTextContent(
+			"Read the complete file and compare both lines.",
+		);
+		expect(screen.queryByTestId("quality-ac-verification-AC-2")).not.toBeInTheDocument();
+	});
+
+	it("keeps the exact contract when multiple sessions share one project", async () => {
+		const otherContract = { ...mockContract, id: "other-contract", normalizedBrief: "Unrelated contract" };
+		globalThis.fetch = vi.fn(async () => jsonResp({ contracts: [otherContract, mockContract] }));
+		renderSection();
+		expect(await screen.findByTestId("harness-quality-contract")).toHaveTextContent(String(mockContract.normalizedBrief));
+		expect(screen.queryByText("Unrelated contract")).not.toBeInTheDocument();
 	});
 
 	it("renders Impact & Hazard Audit with both string and object items when present", async () => {

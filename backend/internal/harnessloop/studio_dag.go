@@ -18,8 +18,8 @@ var (
 	ErrPreContractWorkspaceMutated = errors.New("workspace mutated before Phase 2 QualityContract was locked")
 	// ErrStudioDAGBlocked is returned when one or more DAG nodes fail verification or remain blocked by failed dependencies.
 	ErrStudioDAGBlocked = errors.New("studio production DAG blocked before completion")
-	// ErrUnknownStudioGuild is returned when a DAG node references a guild outside the 12 canonical Studio Guilds (01..12).
-	ErrUnknownStudioGuild = errors.New("unknown studio guild id (must be one of 01..12 canonical studio guilds)")
+	// ErrUnknownStudioGuild means a task or criterion names a guild unavailable in this project.
+	ErrUnknownStudioGuild = errors.New("unknown studio guild id")
 	// ErrStudioDAGBatchBusy is returned when StartAsyncBatch is invoked for a batchId that already has an active RUNNING batch.
 	ErrStudioDAGBatchBusy = errors.New("studio production DAG batch is already running")
 	// ErrStudioDAGBatchNotFound is returned when querying or cancelling an unknown Studio DAG batch run.
@@ -70,6 +70,8 @@ type StudioDAGStore interface {
 
 // SpecQAInvocation is passed to Phase 2 SPEC_QA to lock the Shift-Left QualityContract before any file write.
 type SpecQAInvocation struct {
+	PackID            string
+	WorkspaceRoot     string
 	ProjectID         domain.ProjectID
 	BatchID           string
 	RootSessionID     domain.SessionID
@@ -115,6 +117,7 @@ type SpecialistTurnOutput struct {
 
 // GuildQAInvocation describes a Phase 3 read-only GuildQA verification turn on a verified revision.
 type GuildQAInvocation struct {
+	PackID            string
 	ProjectID         domain.ProjectID
 	BatchID           string
 	Node              store.HarnessProductionDAGNode
@@ -243,6 +246,8 @@ type StudioDAGRunRequest struct {
 
 	onPhaseProgress func(currentPhase, completedPhase int, snap store.HarnessProductionDAGSnapshot)
 
+	// contractScope carries the exact plan checked before this wave into the evidence gate.
+	contractScope ContractScope
 	// quick marks the Quick preset: chosen sessions with their Grants and no QualityContract.
 	quick bool
 	// folderTurn is the run's hold on its folder, from its first phase to its pause or end. Nil when every task takes the

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
@@ -311,4 +313,88 @@ func TestIntegratedUATReviewer_ResolvesQAVerifierAliasAndPreparedLeaseTimeout(te
 	if preparedRequest.LeaseWaitTimeout != expectedLeaseWaitTimeout {
 		test.Fatalf("prepared LeaseWaitTimeout = %v, want %v", preparedRequest.LeaseWaitTimeout, expectedLeaseWaitTimeout)
 	}
+}
+
+func TestStudioContractArchitectAndRepairsUseTheSelectedPack(test *testing.T) {
+	requestContext := test.Context()
+	database, openError := openStore(config.Config{DataDir: test.TempDir()}, slog.New(slog.DiscardHandler))
+	require.NoError(test, openError)
+	test.Cleanup(func() { require.NoError(test, database.Close()) })
+	folder, _ := initTestGitWorktree(test)
+	const projectID = domain.ProjectID("contract-repairs")
+	const batchID = "contract-batch"
+	const executorModel = "gpt-5.6-luna"
+	now := time.Now().UTC().Truncate(time.Second)
+	require.NoError(test, database.UpsertProject(requestContext, domain.ProjectRecord{ID: string(projectID), Path: folder, RegisteredAt: now}))
+	session, sessionError := database.CreateSession(requestContext, domain.SessionRecord{
+		ProjectID: projectID, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{WorkspacePath: folder, Model: executorModel, Effort: "medium"},
+		CreatedAt: now, UpdatedAt: now,
+	})
+	require.NoError(test, sessionError)
+	launcher := &realSQLiteReviewLauncher{store: database, onSpawn: func(context.Context, reviewcore.LaunchSpec) (string, error) {
+		return `{"status":"CONTRACT_LOCKED","normalizedBrief":"Answer","acceptanceCriteria":[{"id":"owned","title":"Byte count","description":"Exactly two digits","verificationMethod":"Read answer.go","antiMockRule":"No placeholder","guildId":"guild.netcode_backend","mandatory":true},{"id":"other","title":"Other guild only","guildId":"guild.gameplay_ui"},{"id":"shared","title":"Shared advice"}]}`, nil
+	}}
+	nodes := []store.HarnessProductionDAGNode{
+		{ID: "api-node", GuildID: "backend", PhaseNo: store.HarnessDAGPhaseNoSpecialistExec, Title: "Handler", AllowedFilesScope: "answer.go", TaskPrompt: "Serve the answer", ProjectID: projectID, SessionID: session.ID},
+		{ID: "skipped", GuildID: "ui", PhaseNo: store.HarnessDAGPhaseNoSpecialistExec, Title: "Skipped task", TaskPrompt: "Skip this task", AllowedFilesScope: "skip.go", Status: store.HarnessDAGNodeSkipped},
+	}
+	architect := buildHarnessSpecQAFn(database, launcher, fakeReadOnlyChecker{}, nil, nil)
+	answer, turnError := architect(requestContext, harnessloop.SpecQAInvocation{
+		ProjectID: projectID, BatchID: batchID, RootSessionID: session.ID, WorkspaceRoot: folder, PackID: "go-daemon",
+		ArchitectProvider: "agy", ArchitectModel: "gemini-helium-medium", DAGNodes: nodes,
+	})
+	require.NoError(test, turnError)
+	require.NotEmpty(test, launcher.spawned)
+	architectPrompt, _ := reviewcore.BuildHarnessSpecQAPrompt(launcher.spawned[0])
+	for _, fragment := range []string{"go-daemon", "guild.pipeline_tooling", "Serve the answer", "api-node", "answer.go", `"guildId": "guild.netcode_backend"`} {
+		require.Contains(test, architectPrompt, fragment)
+	}
+	require.NotContains(test, architectPrompt, "guild.app_code")
+	require.NotContains(test, architectPrompt, "Skipped task")
+	policy, policyError := database.UpsertHarnessProjectPolicy(requestContext, store.UpsertHarnessProjectPolicyInput{ProjectID: projectID, PackID: "go-daemon"})
+	require.NoError(test, policyError)
+	locked, lockError := database.UpsertHarnessQualityContract(requestContext, store.UpsertHarnessQualityContractInput{
+		ProjectID: projectID, BatchID: batchID, NormalizedBrief: answer.NormalizedBrief, AcceptanceCriteria: answer.AcceptanceCriteria,
+		ArchitectProvider: "agy", ArchitectModel: "gemini-helium-medium",
+	})
+	require.NoError(test, lockError)
+	_, roleError := database.UpsertRoleConfig(requestContext, store.UpsertRoleConfigInput{ScopeType: store.HarnessRoleScopeProject, ScopeID: string(projectID), Role: "EXECUTOR", Provider: "codex", Model: executorModel, Effort: "medium"})
+	require.NoError(test, roleError)
+	_, grantError := database.UpsertHarnessGrant(requestContext, store.UpsertHarnessGrantInput{
+		SessionID: session.ID, Scope: "answer.go", Role: "EXECUTOR", Model: executorModel, OwnerOLID: "OL-CONTRACT-REPAIR", Phase: store.HarnessPhase2,
+		GuildID: "guild.netcode_backend", QualityContractID: locked.ID,
+	})
+	require.NoError(test, grantError)
+	grant, approvalError := database.ApproveHarnessGrantWithBaseRevision(requestContext, session.ID, "approved", "HEAD")
+	require.NoError(test, approvalError)
+	sessionService := &fakeGrantConfigSessionService{sess: domain.Session{SessionRecord: session}}
+	repair := buildHarnessAutoFixFn(database, sessionService, nil)
+	require.NoError(test, repair(requestContext, harnessloop.FixRequest{
+		SessionID: session.ID, WorktreePath: folder, Stage: store.HarnessStageQA, Revision: "HEAD",
+		ExecutorProvider: "codex", ExecutorModel: executorModel, ExecutorEffort: "medium",
+	}))
+	require.NotEmpty(test, sessionService.sentMessages)
+	freshPrompt := buildHarnessFreshSessionFixPrompt(requestContext, database, policy, projectID, folder, grant, harnessloop.FreshSessionFixRequest{SessionID: session.ID}, store.HarnessRoleEndpoint{}, false)
+	reviewContract := resolveHarnessQualityContractSpecForGuild(requestContext, database, projectID, session.ID, locked.ID, grant, folder, "backend")
+	require.NotNil(test, reviewContract)
+	reviewerPrompt, _ := reviewcore.BuildHarnessQAPrompt(reviewcore.LaunchSpec{HarnessQA: &reviewcore.HarnessQASpec{QualityContract: reviewContract}})
+	scope := harnessloop.ResolveContractScope(folder, policy, "go-daemon", nodes, true)
+	worker, workerError := harnessloop.BuildSpecialistExecutionContextWithPack(requestContext, database, nil, scope.ActivePack, nodes[0], &locked, nil, harnessloop.DefaultExperienceTopK)
+	require.NoError(test, workerError)
+	expected := reviewcore.FormatAcceptanceCriteria(reviewContract.Criteria)
+	require.Contains(test, expected, "Read answer.go")
+	require.Contains(test, expected, "Shared advice")
+	for _, prompt := range []string{worker.InjectedPrompt, sessionService.sentMessages[0], freshPrompt, reviewerPrompt} {
+		require.Contains(test, prompt, expected)
+		require.NotContains(test, prompt, "Other guild only")
+	}
+	locked.AcceptanceCriteria = locked.AcceptanceCriteria[:2]
+	empty := toReviewQualityContractSpecForGuild(locked, scope.ActivePack, "tooling")
+	require.Empty(test, empty.Criteria)
+	require.Empty(test, empty.AcceptanceCriteriaJSON)
+	integrated := toReviewQualityContractSpec(locked)
+	require.Len(test, integrated.Criteria, len(locked.AcceptanceCriteria))
+	require.NotEmpty(test, integrated.AcceptanceCriteriaJSON)
 }

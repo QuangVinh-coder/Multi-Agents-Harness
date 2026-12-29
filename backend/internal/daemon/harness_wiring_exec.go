@@ -356,11 +356,12 @@ func buildHarnessAutoFixFn(store *sqlite.Store, sessionSvc controllers.SessionSe
 				fixProjectID = sessRec.ProjectID
 			}
 		}
+		contract := resolveHarnessQualityContractSpecForGuild(ctx, store, fixProjectID, req.SessionID, req.QualityContractID, grant, req.WorktreePath, req.GuildID)
 		appendExecutorLayer1AndLeaseContext(
 			&b, ctx, store, fixProjectID, req.SessionID, req.WorktreePath,
 			cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)),
 			req.AllowedMCPServers, req.RequiredEvidenceKinds, req.LeaseEnvVars,
-			"", false,
+			repairCriteriaPrompt(contract), false,
 		)
 		if log != nil {
 			log.Info("harness auto-fix sending prompt", "sessionId", req.SessionID, "convId", convID, "prevTurnId", prevTurnID)

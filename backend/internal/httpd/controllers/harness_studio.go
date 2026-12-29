@@ -730,6 +730,8 @@ func writeHarnessStudioError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_DAG_TASKS_REQUIRED", err.Error(), nil)
 	case stderrors.Is(err, ErrHarnessBriefRequired):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_BRIEF_REQUIRED", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrMandatoryCriterionWithoutTask):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_CONTRACT_CRITERION_UNOWNED", err.Error(), nil)
 	case stderrors.Is(err, harnessloop.ErrUnknownStudioGuild):
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_UNKNOWN_STUDIO_GUILD", err.Error(), nil)
 	default:

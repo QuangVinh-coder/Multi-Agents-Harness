@@ -149,7 +149,10 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 				}
 			}
 			allArts = mergeEvidenceArtifactInputs(allArts, uatOut.EvidenceArtifacts)
+			// Integrated review checks every owner and every required artifact across the batch.
+			contractScope := ResolveContractScope(req.WorkspaceRoot, policy, req.PackID, snap.Nodes, true)
 			l2Res := verifyLayer2TrustedEvidence(
+				contractScope,
 				req.WorkspaceRoot, "", "", QualityContractACsFromStore(contract.AcceptanceCriteria), uatRequiredKinds, allArts, trustedKinds,
 			)
 			evStatus := TraceStatusPass

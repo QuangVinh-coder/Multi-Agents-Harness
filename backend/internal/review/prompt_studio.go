@@ -90,6 +90,7 @@ func parseContractRubric(contract *QualityContractSpec) []RubricCriterionSpec {
 	return nil
 }
 
+// formatQualityContractSection renders the supplied review scope, including the full grading instructions.
 func formatQualityContractSection(contract *QualityContractSpec) string {
 	if contract == nil {
 		return ""
@@ -106,42 +107,7 @@ func formatQualityContractSection(contract *QualityContractSpec) string {
 	}
 	if len(criteria) > 0 {
 		b.WriteString("\nAcceptance Criteria (`AC-1..N`):\n")
-		for idx, ac := range criteria {
-			acID := strings.TrimSpace(ac.ID)
-			if acID == "" {
-				acID = strings.TrimSpace(ac.ACID)
-			}
-			if acID == "" {
-				acID = fmt.Sprintf("AC-%d", idx+1)
-			}
-			badge := "MANDATORY"
-			if !ac.Mandatory {
-				badge = "ADVISORY"
-			}
-			guildTag := ""
-			if strings.TrimSpace(ac.GuildID) != "" {
-				guildTag = fmt.Sprintf(" [guild=%s]", strings.TrimSpace(ac.GuildID))
-			}
-			headline := strings.TrimSpace(ac.Title)
-			desc := strings.TrimSpace(ac.Description)
-			if headline == "" {
-				headline = desc
-				desc = ""
-			}
-			fmt.Fprintf(&b, "- **%s** (`%s`%s): %s\n", acID, badge, guildTag, headline)
-			if desc != "" {
-				fmt.Fprintf(&b, "  - Requirement: %s\n", desc)
-			}
-			if strings.TrimSpace(ac.VerificationMethod) != "" {
-				fmt.Fprintf(&b, "  - `verificationMethod`: %s\n", strings.TrimSpace(ac.VerificationMethod))
-			}
-			if strings.TrimSpace(ac.AntiMockRule) != "" {
-				fmt.Fprintf(&b, "  - `antiMockRule`: %s\n", strings.TrimSpace(ac.AntiMockRule))
-			}
-			if strings.TrimSpace(ac.RequiredEvidenceKind) != "" {
-				fmt.Fprintf(&b, "  - `requiredEvidenceKind`: `%s`\n", strings.TrimSpace(ac.RequiredEvidenceKind))
-			}
-		}
+		b.WriteString(FormatAcceptanceCriteria(criteria))
 	} else if strings.TrimSpace(contract.AcceptanceCriteriaJSON) != "" {
 		fmt.Fprintf(&b, "\nAcceptance Criteria JSON:\n```json\n%s\n```\n", strings.TrimSpace(contract.AcceptanceCriteriaJSON))
 	}
@@ -543,6 +509,7 @@ You are the independent Phase 2 Shift-Left SpecQA Architect for Multi-Agents-Har
 		return buildPackAwareHarnessSpecQAPrompt(spec, sq, packCtx, guidanceBlock, taskBlock, memoriesBlock, existingBlock)
 	}
 
+	guildExample := writeContractPlan(&contextLines, nil, sq)
 	sessionLabel := sq.SessionID
 	if sessionLabel == "" {
 		sessionLabel = spec.WorkerID
@@ -555,7 +522,7 @@ Instructions:
 %[8]s
 2. Decompose the full original prompt into concrete, testable Acceptance Criteria (`+"`AC-1..AC-N`"+`). Every criterion MUST define:
    - `+"`id`"+`: sequential identifier (`+"`\"AC-1\"`"+`, `+"`\"AC-2\"`"+`, ...)
-   - `+"`guildId`"+`: owning studio guild (e.g. `+"`\"guild.3d_techart\"`"+`, `+"`\"guild.vfx_rendering\"`"+`, `+"`\"guild.gameplay_ui\"`"+`, `+"`\"guild.netcode_backend\"`"+`)
+   - `+"`guildId`"+`: use the corresponding planned task owner (example `+"`%[10]q`"+`)
    - `+"`title`"+` & `+"`description`"+`: exact behavioral/visual/technical invariant
    - `+"`verificationMethod`"+`: objective machine, MCP, or multimodal visual verification procedure QA will execute
    - `+"`antiMockRule`"+`: explicit prohibition against mocks/stubs/fakes in live/PlayMode/UAT paths, skipped tests (`+"`[Ignore]`"+`/`+"`t.Skip`"+`/`+"`.skip`"+`), hardcoded outputs, or placeholder geometry/materials/audio
@@ -576,7 +543,7 @@ Instructions:
   "acceptanceCriteria": [
     {
       "id": "AC-1",
-      "guildId": "guild.gameplay_ui",
+      "guildId": %[10]q,
       "title": "<short criterion title>",
       "description": "<measurable acceptance requirement>",
       "verificationMethod": "<independent verification steps + MCP/multimodal check>",
@@ -611,6 +578,7 @@ Instructions:
 		existingBlock,
 		inspectStep,
 		guidanceBlock,
+		guildExample,
 	)
 	return prompt, systemPrompt
 }

@@ -3,8 +3,8 @@
 > Live state only, 60 lines at most. Plan: `todo.md`. History: `progress.md`. Known gaps: `findings.md`. Link to them, never copy them.
 > Replace old lines, do not append. Update this file first and the handoff file last.
 
-- Updated: 2026-12-29 by AGY
-- Branch: `Vinh_dev`; the last package is S1.4 (built on `82ddfd3`, verified, pending Owner commit)
+- Updated: 2026-12-30 by AGY
+- Branch: `Vinh_dev`; the last package is S1.5 (verified PASS, pending Owner commit; previous commit `4be6880`)
 
 ## In Progress
 
@@ -16,16 +16,16 @@
 
 ## Next
 
-1. S1.5 (criteria reach the people who need them, `[G2]`) in `todo.md`, starting with its contract
+1. S1.6 (commands run in the shell they were written for, `[A1]`) in `todo.md`, after Owner commits S1.5
 
 ## Waiting for the Owner
 
-- Pending commit on `Vinh_dev`: S1.4 (a real run that reaches the end, `[G1]`, `2A.2b`)
 - Left for later (Owner, 2026-12-27): `flake.nix` has no Python; CI does not run `scripts/guarded_run_test.py` (needs Windows)
 
 ## Last accepted
 
-- 2026-12-29: S1.4 (a real run that reaches the end, `[G1]`, `2A.2b`), Verifier `PASS` in round 2 after 1 repair turn (pending Owner commit)
+- 2026-12-30: S1.5 (criteria reach the people who need them, `[G2]`), Verifier `PASS` in round 1 (`0` blocking defects, `0` advisories), pending Owner commit
+- 2026-12-29: S1.4 (a real run that reaches the end, `[G1]`, `2A.2b`), Verifier `PASS` in round 2 after 1 repair turn, commit `4be6880`
 - 2026-12-28: Hardening Pack 1, Commit 2 (the folder is read less often, and freed only after its worker has stopped), Verifier `PASS` in round 2, no repair
 - 2026-12-27: Hardening Pack 1, Commit 1 (guarded test runs, and no test program starts itself), Verifier `PASS` in round 1, commit `afea5e0`
 - 2026-12-26: S1.3 (one folder, and every role knows it), Verifier `PASS` in round 3, commit `1916ead`

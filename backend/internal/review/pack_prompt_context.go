@@ -3,22 +3,36 @@ package review
 import (
 	"fmt"
 	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 )
 
-// PackPromptContext carries the compact, lazy-loaded Domain Pack and single active
-// guild context injected into Harness QA, SpecQA, and Red-Team prompts.
+// PackGuildPromptSpec is the pack's public description of a potential criterion owner.
+type PackGuildPromptSpec = packs.PackGuildPromptSpec
+
+// PlannedTaskSpec identifies one scheduled specialist and the exact work the architect must cover.
+type PlannedTaskSpec struct {
+	NodeID            string `json:"nodeId"`
+	GuildID           string `json:"guildId"`
+	Title             string `json:"title"`
+	AllowedFilesScope string `json:"allowedFilesScope"`
+	TaskPrompt        string `json:"taskPrompt"`
+}
+
+// PackPromptContext carries pack rules for review. Only the contract author sees the guild catalog.
 type PackPromptContext struct {
-	PackID                 string   `json:"packId,omitempty"`
-	PackDisplayName        string   `json:"packDisplayName,omitempty"`
-	GuildID                string   `json:"guildId,omitempty"`
-	GuildDisplayName       string   `json:"guildDisplayName,omitempty"`
-	RequiredEvidenceKinds  []string `json:"requiredEvidenceKinds,omitempty"`
-	VisualEvidenceKinds    []string `json:"visualEvidenceKinds,omitempty"`
-	AntiMockRules          []string `json:"antiMockRules,omitempty"`
-	AllowedMCPServers      []string `json:"allowedMcpServers,omitempty"`
-	RedTeamMode            string   `json:"redTeamMode,omitempty"`
-	AllowCodexLoopbackHTTP bool     `json:"allowCodexLoopbackHttp,omitempty"`
-	RedTeamPromptRules     []string `json:"redTeamPromptRules,omitempty"`
+	Guilds                 []PackGuildPromptSpec `json:"guilds,omitempty"`
+	PackID                 string                `json:"packId,omitempty"`
+	PackDisplayName        string                `json:"packDisplayName,omitempty"`
+	GuildID                string                `json:"guildId,omitempty"`
+	GuildDisplayName       string                `json:"guildDisplayName,omitempty"`
+	RequiredEvidenceKinds  []string              `json:"requiredEvidenceKinds,omitempty"`
+	VisualEvidenceKinds    []string              `json:"visualEvidenceKinds,omitempty"`
+	AntiMockRules          []string              `json:"antiMockRules,omitempty"`
+	AllowedMCPServers      []string              `json:"allowedMcpServers,omitempty"`
+	RedTeamMode            string                `json:"redTeamMode,omitempty"`
+	AllowCodexLoopbackHTTP bool                  `json:"allowCodexLoopbackHttp,omitempty"`
+	RedTeamPromptRules     []string              `json:"redTeamPromptRules,omitempty"`
 }
 
 func resolvePackPromptContext(primary, fallback *PackPromptContext) *PackPromptContext {

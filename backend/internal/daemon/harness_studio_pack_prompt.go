@@ -11,8 +11,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
-// resolveDaemonPackPromptContext builds the compact lazy-loaded Pack + single Guild prompt context
-// passed to Harness QA, SpecQA, IntegratedUAT, and Red-Team launchers.
+// resolveDaemonPackPromptContext supplies the selected pack's rules to reviewers
+// and its guild catalog when the architect plans a whole batch.
 func resolveDaemonPackPromptContext(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -34,18 +34,19 @@ func resolveDaemonPackPromptContext(
 		}
 		pack = resolved
 	}
-	pc := packs.BuildPackPromptContext(pack, strings.TrimSpace(guildID))
+	promptContext := packs.BuildPackPromptContext(pack, strings.TrimSpace(guildID))
 	return &reviewcore.PackPromptContext{
-		PackID:                 pc.PackID,
-		PackDisplayName:        pc.PackDisplayName,
-		GuildID:                pc.GuildID,
-		GuildDisplayName:       pc.GuildDisplayName,
-		RequiredEvidenceKinds:  pc.RequiredEvidenceKinds,
-		VisualEvidenceKinds:    pc.VisualEvidenceKinds,
-		AntiMockRules:          pc.AntiMockRules,
-		AllowedMCPServers:      pc.AllowedMCPServers,
-		RedTeamMode:            pc.RedTeamPolicy.Mode,
-		AllowCodexLoopbackHTTP: pc.RedTeamPolicy.AllowCodexLoopbackHttpProbe,
-		RedTeamPromptRules:     pc.RedTeamPolicy.PromptRules,
+		Guilds:                 promptContext.Guilds,
+		PackID:                 promptContext.PackID,
+		PackDisplayName:        promptContext.PackDisplayName,
+		GuildID:                promptContext.GuildID,
+		GuildDisplayName:       promptContext.GuildDisplayName,
+		RequiredEvidenceKinds:  promptContext.RequiredEvidenceKinds,
+		VisualEvidenceKinds:    promptContext.VisualEvidenceKinds,
+		AntiMockRules:          promptContext.AntiMockRules,
+		AllowedMCPServers:      promptContext.AllowedMCPServers,
+		RedTeamMode:            promptContext.RedTeamPolicy.Mode,
+		AllowCodexLoopbackHTTP: promptContext.RedTeamPolicy.AllowCodexLoopbackHttpProbe,
+		RedTeamPromptRules:     promptContext.RedTeamPolicy.PromptRules,
 	}
 }

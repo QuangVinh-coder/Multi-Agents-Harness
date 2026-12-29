@@ -8,6 +8,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
@@ -93,6 +94,56 @@ func (c *HarnessStudioController) resolveSessionContractID(ctx context.Context, 
 	return ""
 }
 
+// validatedContractCriteria checks ownership against the run's pack and the
+// project's saved tasks. A session submission without a node uses the latest
+// batch, while a project template stays independent of the current plan.
+func (controller *HarnessStudioController) validatedContractCriteria(
+	requestContext context.Context, projectID domain.ProjectID, sessionID domain.SessionID,
+	batchID string, criteria []store.HarnessAcceptanceCriterion,
+) (string, []store.HarnessAcceptanceCriterion, error) {
+	policy, policyError := controller.Store.GetHarnessProjectPolicy(requestContext, projectID)
+	if policyError != nil {
+		return "", nil, policyError
+	}
+	batchID = strings.TrimSpace(batchID)
+	if batchID == "" && sessionID != "" {
+		node, nodeError := controller.Store.GetHarnessProductionDAGNodeBySession(requestContext, sessionID)
+		if nodeError != nil && !errors.Is(nodeError, store.ErrHarnessDAGNodeNotFound) {
+			return "", nil, nodeError
+		}
+		batchID = strings.TrimSpace(node.BatchID)
+	}
+	var nodes []store.HarnessProductionDAGNode
+	if batchID != "" || sessionID != "" {
+		snapshot, snapshotError := controller.Store.GetHarnessProductionDAGSnapshot(requestContext, projectID, batchID)
+		if snapshotError != nil {
+			return "", nil, snapshotError
+		}
+		nodes = snapshot.Nodes
+		if batchID == "" {
+			batchID = snapshot.BatchID
+		}
+	}
+	var requestedPackID string
+	runs, available := controller.Store.(interface {
+		GetHarnessUnifiedRun(context.Context, string) (store.HarnessUnifiedRun, error)
+	})
+	if available && batchID != "" {
+		run, readError := runs.GetHarnessUnifiedRun(requestContext, batchID)
+		if readError != nil && !errors.Is(readError, store.ErrHarnessUnifiedRunNotFound) {
+			return "", nil, readError
+		}
+		if run.ProjectID == projectID {
+			requestedPackID = run.PackID
+		}
+	}
+	projectRoot := controller.resolveEvidenceProjectPath(requestContext, projectID)
+	scope := harnessloop.ResolveContractScope(projectRoot, policy, requestedPackID, nodes, batchID != "")
+	normalized, validationError := scope.ValidateAcceptanceCriteria(criteria)
+	return batchID, normalized, validationError
+}
+
+// upsertProjectContract stores a reusable project contract or one assigned to a batch.
 func (c *HarnessStudioController) upsertProjectContract(w http.ResponseWriter, r *http.Request) {
 	if c == nil || c.Store == nil {
 		apispec.NotImplemented(w, r, http.MethodPost, "/api/v1/projects/{projectId}/harness-contracts")
@@ -111,13 +162,19 @@ func (c *HarnessStudioController) upsertProjectContract(w http.ResponseWriter, r
 		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
 		return
 	}
+	// WARNING: An upsert locks the contract immediately, so reject invalid criteria first.
+	batchID, criteria, validationError := c.validatedContractCriteria(r.Context(), pid, "", in.BatchID, in.AcceptanceCriteria)
+	if validationError != nil {
+		writeHarnessStudioError(w, r, validationError)
+		return
+	}
 	qc, err := c.Store.UpsertHarnessQualityContract(r.Context(), store.UpsertHarnessQualityContractInput{
 		ID:                 strings.TrimSpace(in.ID),
 		ProjectID:          pid,
-		BatchID:            strings.TrimSpace(in.BatchID),
+		BatchID:            batchID,
 		RootSessionID:      in.RootSessionID,
 		NormalizedBrief:    strings.TrimSpace(in.NormalizedBrief),
-		AcceptanceCriteria: in.AcceptanceCriteria,
+		AcceptanceCriteria: criteria,
 		Rubric:             in.Rubric,
 		InterfaceContracts: in.InterfaceContracts,
 		ArchitectProvider:  strings.TrimSpace(in.ArchitectProvider),
@@ -234,11 +291,11 @@ func (c *HarnessStudioController) submitContract(w http.ResponseWriter, r *http.
 		}
 	}
 
-	batchID := strings.TrimSpace(in.BatchID)
-	if batchID == "" {
-		if node, nErr := c.Store.GetHarnessProductionDAGNodeBySession(r.Context(), sid); nErr == nil {
-			batchID = node.BatchID
-		}
+	// WARNING: Keep the review open on refusal so its author can correct the same submission.
+	batchID, criteria, validationError := c.validatedContractCriteria(r.Context(), sess.ProjectID, sid, in.BatchID, in.AcceptanceCriteria)
+	if validationError != nil {
+		writeHarnessStudioError(w, r, validationError)
+		return
 	}
 	qc, err := c.Store.UpsertHarnessQualityContract(r.Context(), store.UpsertHarnessQualityContractInput{
 		ID:                 strings.TrimSpace(in.ID),
@@ -246,7 +303,7 @@ func (c *HarnessStudioController) submitContract(w http.ResponseWriter, r *http.
 		BatchID:            batchID,
 		RootSessionID:      sid,
 		NormalizedBrief:    strings.TrimSpace(in.NormalizedBrief),
-		AcceptanceCriteria: in.AcceptanceCriteria,
+		AcceptanceCriteria: criteria,
 		Rubric:             in.Rubric,
 		InterfaceContracts: in.InterfaceContracts,
 		ArchitectProvider:  strings.TrimSpace(in.ArchitectProvider),

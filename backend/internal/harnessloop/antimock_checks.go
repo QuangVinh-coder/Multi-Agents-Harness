@@ -336,20 +336,28 @@ type requiredEvidenceSpec struct {
 	kind string
 }
 
+// inspectMandatoryEvidenceArtifacts rejects invalid contract owners before
+// checking the required files, hashes and trusted producers for this reviewer.
 func inspectMandatoryEvidenceArtifacts(wt string, in AntimockInput) []AntimockViolation {
 	var required []requiredEvidenceSpec
-	guildFilter := strings.TrimSpace(in.GuildID)
-
-	for _, ac := range in.AcceptanceCriteria {
-		kind := strings.TrimSpace(ac.RequiredEvidenceKind)
-		if !ac.Mandatory || kind == "" {
-			continue
+	criteria, validationError := evidenceCriteria(wt, in)
+	if validationError != nil {
+		code := "HARNESS_UNKNOWN_STUDIO_GUILD"
+		if errors.Is(validationError, ErrMandatoryCriterionWithoutTask) {
+			code = "HARNESS_CONTRACT_CRITERION_UNOWNED"
 		}
-		if guildFilter != "" && strings.TrimSpace(ac.GuildID) != "" && !strings.EqualFold(strings.TrimSpace(ac.GuildID), guildFilter) {
+		return []AntimockViolation{{
+			Code: code, Title: validationError.Error(), Description: validationError.Error(),
+			Suggestion: "Assign the criterion to a declared guild with a planned specialist task.",
+		}}
+	}
+	for _, criterion := range criteria {
+		kind := strings.TrimSpace(criterion.RequiredEvidenceKind)
+		if !criterion.Mandatory || kind == "" {
 			continue
 		}
 		required = append(required, requiredEvidenceSpec{
-			acID: strings.TrimSpace(ac.ID),
+			acID: strings.TrimSpace(criterion.ID),
 			kind: kind,
 		})
 	}

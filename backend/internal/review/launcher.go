@@ -318,6 +318,8 @@ func (s LaunchSpec) FilteredMCPServers() []ports.ChatMCPServerConfig {
 
 // HarnessSpecQASpec configures a Phase 2 Shift-Left Quality Contract builder session.
 type HarnessSpecQASpec struct {
+	// PlannedTasks lists the specialists who can own mandatory criteria in this batch.
+	PlannedTasks        []PlannedTaskSpec
 	SessionID           domain.SessionID
 	ProjectID           domain.ProjectID
 	BatchID             string

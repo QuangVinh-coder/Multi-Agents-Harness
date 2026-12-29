@@ -139,19 +139,20 @@ type GuildSpec struct {
 	AntiMockRules         []string `yaml:"antiMockRules" json:"antiMockRules"`
 }
 
-// PromptContext is the compact lazy-loaded context injected into Executor/QA/RedTeam prompts
-// containing ONLY the active pack and single active guild.
+// PromptContext supplies a single guild to task reviewers or the active pack's
+// catalog to the architect assigning criteria across a batch.
 type PromptContext struct {
-	PackID                     string            `json:"packId"`
-	PackDisplayName            string            `json:"packDisplayName"`
-	LegacyVerificationProfile  string            `json:"legacyVerificationProfile"`
-	GuildID                    string            `json:"guildId,omitempty"`
-	GuildDisplayName           string            `json:"guildDisplayName,omitempty"`
-	RequiredEvidenceKinds      []string          `json:"requiredEvidenceKinds,omitempty"`
-	VisualEvidenceKinds        []string          `json:"visualEvidenceKinds,omitempty"`
-	TrustedLayer2EvidenceKinds []string          `json:"trustedLayer2EvidenceKinds,omitempty"`
-	AllowedMCPServers          []string          `json:"allowedMcpServers,omitempty"`
-	AntiMockRules              []string          `json:"antiMockRules,omitempty"`
-	ProtectedVerificationGlobs []string          `json:"protectedVerificationGlobs,omitempty"`
-	RedTeamPolicy              RedTeamPolicySpec `json:"redTeamPolicy"`
+	Guilds                     []PackGuildPromptSpec `json:"guilds,omitempty"`
+	PackID                     string                `json:"packId"`
+	PackDisplayName            string                `json:"packDisplayName"`
+	LegacyVerificationProfile  string                `json:"legacyVerificationProfile"`
+	GuildID                    string                `json:"guildId,omitempty"`
+	GuildDisplayName           string                `json:"guildDisplayName,omitempty"`
+	RequiredEvidenceKinds      []string              `json:"requiredEvidenceKinds,omitempty"`
+	VisualEvidenceKinds        []string              `json:"visualEvidenceKinds,omitempty"`
+	TrustedLayer2EvidenceKinds []string              `json:"trustedLayer2EvidenceKinds,omitempty"`
+	AllowedMCPServers          []string              `json:"allowedMcpServers,omitempty"`
+	AntiMockRules              []string              `json:"antiMockRules,omitempty"`
+	ProtectedVerificationGlobs []string              `json:"protectedVerificationGlobs,omitempty"`
+	RedTeamPolicy              RedTeamPolicySpec     `json:"redTeamPolicy"`
 }

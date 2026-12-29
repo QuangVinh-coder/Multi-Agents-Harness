@@ -16,12 +16,15 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// buildHarnessFreshSessionFixPrompt gives the replacement worker the arbitration
+// decision, its guild's original criteria and the boundaries of the failed task.
 func buildHarnessFreshSessionFixPrompt(
 	ctx context.Context,
 	store *sqlite.Store,
@@ -127,10 +130,11 @@ func buildHarnessFreshSessionFixPrompt(
 		b.WriteString("\n")
 	}
 
+	contract := resolveHarnessQualityContractSpecForGuild(ctx, store, projectID, req.SessionID, req.QualityContractID, grant, worktreePath, req.GuildID)
 	appendExecutorLayer1AndLeaseContext(
 		&b, ctx, store, projectID, req.SessionID, worktreePath,
 		cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID)),
-		req.AllowedMCPServers, nil, req.LeaseEnvVars, "", false,
+		req.AllowedMCPServers, nil, req.LeaseEnvVars, repairCriteriaPrompt(contract), false,
 	)
 
 	b.WriteString("\nApply the root-cause fix strictly within AllowedFiles scope, run local verification and Layer 1 real-app/engine UAT, register real on-disk sha256 evidence, record completion via `ao report --done --note \"<summary>\"`, and stop for independent re-verification.")
@@ -211,7 +215,13 @@ func buildHarnessGuildQAFn(
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
 		baseRev := cmp.Or(strings.TrimSpace(inv.Node.CheckpointRevision), "HEAD")
 		diffSummary, diffFiles := buildHarnessStructuredDiffForPrompt(ctx, inv.WorkspaceRoot, baseRev, pol.IgnoreGlobs)
-		qcSpec := toReviewQualityContractSpec(inv.Contract)
+		guildID := cmp.Or(inv.Guild.GuildID, inv.Node.GuildID)
+		var activePack *packs.DomainPack
+		loadedPack, packFound := harnessloop.ResolveActiveDomainPack(inv.WorkspaceRoot, pol, inv.PackID)
+		if packFound {
+			activePack = &loadedPack
+		}
+		guildContract := toReviewQualityContractSpecForGuild(inv.Contract, activePack, guildID)
 		evSpecs := make([]reviewcore.EvidenceArtifactSpec, 0, len(inv.EvidenceArtifacts))
 		for _, a := range inv.EvidenceArtifacts {
 			evSpecs = append(evSpecs, reviewcore.EvidenceArtifactSpec{
@@ -256,7 +266,7 @@ func buildHarnessGuildQAFn(
 			return harnessloop.QAResult{}, fmt.Errorf("persist GuildQA review record: %w", recErr)
 		}
 
-		packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, inv.WorkspaceRoot, inv.Guild.GuildID, "")
+		packContext := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, inv.WorkspaceRoot, guildID, inv.PackID)
 		spec := reviewcore.LaunchSpec{
 			RunID:             inv.RunID,
 			BatchID:           cmp.Or(inv.BatchID, inv.RunID),
@@ -269,15 +279,15 @@ func buildHarnessGuildQAFn(
 			WorkspacePath:     inv.WorkspaceRoot,
 			TargetSHA:         inv.Revision,
 			ReviewerRole:      reviewcore.ReviewerRoleQAVerifier,
-			QualityContract:   qcSpec,
+			QualityContract:   guildContract,
 			EvidenceArtifacts: evSpecs,
 			DiffFiles:         diffFiles,
-			PackContext:       packCtx,
+			PackContext:       packContext,
 			ProjectEnv:        buildReviewerGitAndTokenEnv(tokSecret),
 			HarnessQA: &reviewcore.HarnessQASpec{
 				SessionID:           inv.Node.SessionID,
 				RunID:               inv.RunID,
-				GuildID:             inv.Guild.GuildID,
+				GuildID:             guildID,
 				VerificationProfile: pol.VerificationProfile,
 				ReviewerRole:        reviewcore.ReviewerRoleQAVerifier,
 				ExpectedRevision:    inv.Revision,
@@ -288,9 +298,9 @@ func buildHarnessGuildQAFn(
 				TaskSummary:         inv.Node.Title,
 				DiffSummary:         diffSummary,
 				DiffFiles:           diffFiles,
-				QualityContract:     qcSpec,
+				QualityContract:     guildContract,
 				EvidenceArtifacts:   evSpecs,
-				PackContext:         packCtx,
+				PackContext:         packContext,
 				DaemonURL:           daemonURL,
 				AccessToken:         tokSecret,
 			},

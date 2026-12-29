@@ -167,6 +167,7 @@ func collectTriedExecutorsSinceLastPass(
 }
 
 type studioRuntimeContext struct {
+	ContractScope                ContractScope
 	BatchID                      string
 	PackID                       string
 	ProjectRoot                  string
@@ -409,11 +410,42 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 				}
 			}
 		}
-		if len(rc.AcceptanceCriteria) == 0 && rc.QualityContractID != "" {
-			if qc, err := studioSt.GetHarnessQualityContract(ctx, rc.QualityContractID); err == nil {
-				rc.AcceptanceCriteria = QualityContractACsFromStore(qc.AcceptanceCriteria)
+	}
+
+	// The gate checks the complete saved contract. A guild with no criteria must
+	// still see shared advisories without inheriting another specialist's work.
+	fullCriteria := criteriaFromGate(rc.AcceptanceCriteria)
+	if hasStudioStore && rc.QualityContractID != "" {
+		qualityContract, contractError := studioSt.GetHarnessQualityContract(ctx, rc.QualityContractID)
+		if contractError == nil {
+			fullCriteria = qualityContract.AcceptanceCriteria
+			rc.BatchID = firstNonEmptyStr(rc.BatchID, qualityContract.BatchID)
+		}
+	}
+	if len(fullCriteria) > 0 {
+		var plannedNodes []store.HarnessProductionDAGNode
+		planStore, available := c.Store.(StudioDAGStore)
+		if rc.BatchID != "" && available {
+			// WARNING: Missing plans leave no eligible owners. Never treat a failed read as an unbound template.
+			plan, planError := planStore.GetHarnessProductionDAGSnapshot(ctx, domain.ProjectID(projectID), rc.BatchID)
+			if planError == nil {
+				plannedNodes = plan.Nodes
 			}
 		}
+		requestedPackID := in.PackID
+		runs, supportsRuns := c.Store.(interface {
+			GetHarnessUnifiedRun(context.Context, string) (store.HarnessUnifiedRun, error)
+		})
+		if requestedPackID == "" && rc.BatchID != "" && supportsRuns {
+			run, readError := runs.GetHarnessUnifiedRun(ctx, rc.BatchID)
+			if readError == nil && string(run.ProjectID) == projectID {
+				requestedPackID = run.PackID
+			}
+		}
+		rc.ContractScope = ResolveContractScope(rc.ProjectRoot, pol, requestedPackID, plannedNodes, rc.BatchID != "")
+		rc.ContractScope.ContractAcceptanceCriteria = fullCriteria
+		selected := FilterAcceptanceCriteriaForGuild(rc.ContractScope.ActivePack, fullCriteria, rc.GuildID)
+		rc.AcceptanceCriteria = QualityContractACsFromStore(selected)
 	}
 
 	if rc.ExperiencePromptBlock == "" && rc.GuildID != "" && projectID != "" {

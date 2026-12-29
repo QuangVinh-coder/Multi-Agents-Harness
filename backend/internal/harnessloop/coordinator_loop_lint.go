@@ -292,7 +292,8 @@ func (c *Coordinator) runAntimockPhase(ctx context.Context, st *triggerLoopState
 		antiPriorLinters = st.studioCtx.ActivePack.Verification.AntiPriorLinters
 	}
 	antimockRes, amErr := st.runAntimock(ctx, AntimockInput{
-		WorktreePath: st.worktreePath, BaseRevision: antimockBase, TargetTreeSHA: targetTreeSHA,
+		ContractScope: st.studioCtx.ContractScope,
+		WorktreePath:  st.worktreePath, BaseRevision: antimockBase, TargetTreeSHA: targetTreeSHA,
 		CurrentRevision: qaRev, AllowedScope: st.grant.Scope, IgnoreGlobs: st.studioCtx.IgnoreGlobs,
 		AutoPairSidecarExts: st.studioCtx.AutoPairSidecarExts, GuildID: st.studioCtx.GuildID,
 		AcceptanceCriteria: st.studioCtx.AcceptanceCriteria, RequiredEvidenceKinds: st.studioCtx.RequiredEvidenceKinds,

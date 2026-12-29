@@ -100,6 +100,7 @@ function deriveCriterionStatus(
 	return "PENDING";
 }
 
+/** Shows the locked requirements and verification instructions for the selected session. */
 export function HarnessStudioContractSection({
 	projectId,
 	sessionId,
@@ -124,10 +125,15 @@ export function HarnessStudioContractSection({
 		if (list.length === 0) return null;
 		const normalizedTarget = targetContractId?.trim();
 		if (normalizedTarget) {
-			const exact = list.find((c) => c.id === normalizedTarget);
+			const exact = list.find((contract) => contract.id === normalizedTarget);
 			if (exact) return exact;
 		}
-		return list.find((c) => c.rootSessionId === sessionId) ?? null;
+		const rootedContract = list.find((contract) => contract.rootSessionId === sessionId);
+		if (rootedContract) return rootedContract;
+		// A worker can receive its batch contract before the grant carries its ID.
+		// WARNING: Never substitute a different contract for an explicit selection.
+		if (!normalizedTarget && sessionId && list.length === 1) return list[0];
+		return null;
 	}, [contractsQuery.data, sessionId, targetContractId]);
 
 	const impactAudit = useMemo(
@@ -170,76 +176,85 @@ export function HarnessStudioContractSection({
 			) : null}
 
 			<ul className="space-y-1.5" data-testid="harness-quality-contract-list">
-				{activeContract.acceptanceCriteria.map((ac) => {
-					const acStatus = deriveCriterionStatus(ac, activeStage, failedAcIds);
-					const acGuild = studioGuildInfo(ac.guildId);
+				{activeContract.acceptanceCriteria.map((criterion) => {
+					const criterionStatus = deriveCriterionStatus(criterion, activeStage, failedAcIds);
+					const criterionGuild = studioGuildInfo(criterion.guildId);
 					return (
 						<li
-							key={ac.id}
+							key={criterion.id}
 							className="space-y-1 rounded border border-border bg-background/70 p-2 text-[11px]"
-							data-testid={`quality-contract-ac-${ac.id}`}
+							data-testid={`quality-contract-ac-${criterion.id}`}
 						>
 							<div className="flex flex-wrap items-center justify-between gap-1.5">
 								<div className="flex flex-wrap items-center gap-1.5">
-									<span className="font-mono font-semibold text-foreground">{ac.id}</span>
-									{acGuild ? (
+									<span className="font-mono font-semibold text-foreground">{criterion.id}</span>
+									{criterionGuild ? (
 										<span
 											className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-foreground"
-											data-testid={`quality-ac-guild-${ac.id}`}
+											data-testid={`quality-ac-guild-${criterion.id}`}
 										>
-											{acGuild.code} · {acGuild.id}
+											{criterionGuild.code} · {criterionGuild.id}
 										</span>
 									) : null}
 									<span
 										className={`rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-											ac.mandatory
+											criterion.mandatory
 												? "border-sky-500/40 bg-sky-500/15 text-sky-900 dark:text-sky-200"
 												: "border-border bg-surface text-muted-foreground"
 										}`}
-										data-testid={`quality-ac-mandatory-${ac.id}`}
+										data-testid={`quality-ac-mandatory-${criterion.id}`}
 									>
-										{ac.mandatory ? "Bắt buộc" : "Tùy chọn"}
+										{criterion.mandatory ? "Bắt buộc" : "Tùy chọn"}
 									</span>
 								</div>
 
 								<span
 									className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-										acStatus === "PASS"
+										criterionStatus === "PASS"
 											? "border-emerald-500/45 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
-											: acStatus === "FAIL"
+											: criterionStatus === "FAIL"
 												? "border-rose-500/45 bg-rose-500/15 text-rose-900 dark:text-rose-200"
 												: "border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200"
 									}`}
-									data-testid={`quality-ac-status-${ac.id}`}
+									data-testid={`quality-ac-status-${criterion.id}`}
 								>
-									{acStatus === "PASS" ? (
+									{criterionStatus === "PASS" ? (
 										<Check className="size-2.5 shrink-0" aria-hidden="true" />
-									) : acStatus === "FAIL" ? (
+									) : criterionStatus === "FAIL" ? (
 										<X className="size-2.5 shrink-0" aria-hidden="true" />
 									) : (
 										<CircleDashed className="size-2.5 shrink-0" aria-hidden="true" />
 									)}
-									<span>{acStatus}</span>
+									<span>{criterionStatus}</span>
 								</span>
 							</div>
 
-							{ac.title ? <p className="font-medium text-foreground">{ac.title}</p> : null}
-							{ac.description && ac.description !== ac.title ? (
-								<p className="text-muted-foreground">{ac.description}</p>
+							{criterion.title ? <p className="font-medium text-foreground">{criterion.title}</p> : null}
+							{criterion.description && criterion.description !== criterion.title ? (
+								<p className="text-muted-foreground">{criterion.description}</p>
 							) : null}
 
-							{ac.antiMockRule ? (
+							{criterion.verificationMethod?.trim() ? (
 								<p
-									className="text-[10px] text-amber-950 dark:text-amber-200"
-									data-testid={`quality-ac-antimock-${ac.id}`}
+									className="whitespace-pre-wrap break-words text-muted-foreground"
+									data-testid={`quality-ac-verification-${criterion.id}`}
 								>
-									Anti-Mock: {ac.antiMockRule}
+									Cách kiểm tra: {criterion.verificationMethod}
 								</p>
 							) : null}
 
-							{ac.requiredEvidenceKind ? (
+							{criterion.antiMockRule ? (
+								<p
+									className="text-[10px] text-amber-950 dark:text-amber-200"
+									data-testid={`quality-ac-antimock-${criterion.id}`}
+								>
+									Anti-Mock: {criterion.antiMockRule}
+								</p>
+							) : null}
+
+							{criterion.requiredEvidenceKind ? (
 								<p className="font-mono text-[10px] text-muted-foreground">
-									Bằng chứng: {evidenceKindLabel(ac.requiredEvidenceKind)}
+									Bằng chứng: {evidenceKindLabel(criterion.requiredEvidenceKind)}
 								</p>
 							) : null}
 						</li>

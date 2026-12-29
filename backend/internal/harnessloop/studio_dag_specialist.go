@@ -384,7 +384,8 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 			antiPriorLinters = activePack.Verification.AntiPriorLinters
 		}
 		antimockRes, amErr := runAntimock(ctx, AntimockInput{
-			WorktreePath: wsRoot, BaseRevision: baseTreeSHA, TargetTreeSHA: postTreeSHA, CurrentRevision: verifiedRev,
+			ContractScope: req.contractScope,
+			WorktreePath:  wsRoot, BaseRevision: baseTreeSHA, TargetTreeSHA: postTreeSHA, CurrentRevision: verifiedRev,
 			AllowedScope: specCtx.Node.AllowedFilesScope, IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts,
 			GuildID: specCtx.Guild.GuildID, AcceptanceCriteria: QualityContractACsFromStore(specCtx.AcceptanceCriteria),
 			RequiredEvidenceKinds: specCtx.RequiredEvidenceKinds, EvidenceArtifacts: mergedEvidence,
@@ -422,11 +423,16 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 			qaWatch := ProfileWatchdogConfig(policy.VerificationProfile, WatchdogRoleQA)
 			qaWatch.ActiveProcessNames = NormalizeActiveProcessNames(policy.ActiveProcessNames)
 			qaWatch.CheckInteractive = req.CheckInteractiveFn
+			// WARNING: An empty filtered slice must never expose the raw batch JSON.
+			guildContract := contract
+			guildContract.AcceptanceCriteria = specCtx.AcceptanceCriteria
+			guildContract.AcceptanceCriteriaJSON = ""
 			qaRes, qaErr := RunWithRoleWatchdog(ctx, qaWatch, func(turnCtx context.Context) (QAResult, error) {
 				return req.GuildQAFn(turnCtx, GuildQAInvocation{
+					PackID:    req.PackID,
 					ProjectID: req.ProjectID, BatchID: req.BatchID, Node: specCtx.Node, Guild: specCtx.Guild,
 					RunID: runID, RoundNo: attempt, WorkspaceRoot: wsRoot, Revision: verifiedRev,
-					Contract: contract, EvidenceArtifacts: storedArts,
+					Contract: guildContract, EvidenceArtifacts: storedArts,
 					ReviewerProvider: roles.QAVerifier.Provider, ReviewerModel: roles.QAVerifier.Model,
 				})
 			}, nil, nil)

@@ -91,10 +91,22 @@ func ResolveGuildInPack(pack DomainPack, guildIDOrCode string) (GuildSpec, bool)
 	return GuildSpec{}, false
 }
 
-// BuildPackPromptContext creates a compact lazy-loaded prompt context containing ONLY the active pack
-// and the single requested guild (never dumping unrelated guilds or other domain packs).
+// PackGuildPromptSpec lists the responsibilities and verification rules an
+// architect needs to assign work to a guild declared by the active pack.
+type PackGuildPromptSpec struct {
+	ID                    string   `json:"id"`
+	DepartmentNo          int      `json:"departmentNo"`
+	DisplayName           string   `json:"displayName"`
+	DefaultRoleTier       string   `json:"defaultRoleTier"`
+	AllowedWriteGlobs     []string `json:"allowedWriteGlobs"`
+	RequiredEvidenceKinds []string `json:"requiredEvidenceKinds"`
+	AntiMockRules         []string `json:"antiMockRules"`
+}
+
+// BuildPackPromptContext describes the requested guild or, without a guild,
+// the choices available to the batch architect in this pack.
 func BuildPackPromptContext(pack DomainPack, guildID string) PromptContext {
-	ctx := PromptContext{
+	promptContext := PromptContext{
 		PackID:                    pack.ID,
 		PackDisplayName:           pack.DisplayName,
 		LegacyVerificationProfile: pack.LegacyVerificationProfile,
@@ -110,42 +122,55 @@ func BuildPackPromptContext(pack DomainPack, guildID string) PromptContext {
 		},
 	}
 
+	// Only the batch architect needs the catalog. A single-guild prompt stays local.
+	if strings.TrimSpace(guildID) == "" {
+		for _, guild := range pack.Guilds {
+			promptContext.Guilds = append(promptContext.Guilds, PackGuildPromptSpec{
+				ID: guild.ID, DepartmentNo: guild.DepartmentNo, DisplayName: guild.DisplayName,
+				DefaultRoleTier:       guild.DefaultRoleTier,
+				AllowedWriteGlobs:     append([]string(nil), guild.AllowedWriteGlobs...),
+				RequiredEvidenceKinds: append([]string(nil), guild.RequiredEvidenceKinds...),
+				AntiMockRules:         append([]string(nil), guild.AntiMockRules...),
+			})
+		}
+	}
+
 	evByID := make(map[string]EvidenceKindSpec, len(pack.Verification.EvidenceKinds))
 	for _, ev := range pack.Verification.EvidenceKinds {
 		evByID[strings.ToLower(strings.TrimSpace(ev.ID))] = ev
 	}
 
 	if g, ok := ResolveGuildInPack(pack, guildID); ok {
-		ctx.GuildID = g.ID
-		ctx.GuildDisplayName = g.DisplayName
-		ctx.RequiredEvidenceKinds = append([]string(nil), g.RequiredEvidenceKinds...)
-		ctx.AllowedMCPServers = append([]string(nil), g.AllowedMCPServers...)
-		ctx.AntiMockRules = append([]string(nil), g.AntiMockRules...)
+		promptContext.GuildID = g.ID
+		promptContext.GuildDisplayName = g.DisplayName
+		promptContext.RequiredEvidenceKinds = append([]string(nil), g.RequiredEvidenceKinds...)
+		promptContext.AllowedMCPServers = append([]string(nil), g.AllowedMCPServers...)
+		promptContext.AntiMockRules = append([]string(nil), g.AntiMockRules...)
 		for _, reqKind := range g.RequiredEvidenceKinds {
 			ev, found := evByID[strings.ToLower(strings.TrimSpace(reqKind))]
 			if !found {
 				continue
 			}
 			if ev.Visual {
-				ctx.VisualEvidenceKinds = append(ctx.VisualEvidenceKinds, ev.ID)
+				promptContext.VisualEvidenceKinds = append(promptContext.VisualEvidenceKinds, ev.ID)
 			}
 			if ev.RequireTrustedProducerLayer2 {
-				ctx.TrustedLayer2EvidenceKinds = append(ctx.TrustedLayer2EvidenceKinds, ev.ID)
+				promptContext.TrustedLayer2EvidenceKinds = append(promptContext.TrustedLayer2EvidenceKinds, ev.ID)
 			}
 		}
-		return ctx
+		return promptContext
 	}
 
-	ctx.AllowedMCPServers = append([]string(nil), pack.RedTeamPolicy.AllowedMCPServers...)
+	promptContext.AllowedMCPServers = append([]string(nil), pack.RedTeamPolicy.AllowedMCPServers...)
 	for _, ev := range pack.Verification.EvidenceKinds {
 		if ev.Visual {
-			ctx.VisualEvidenceKinds = append(ctx.VisualEvidenceKinds, ev.ID)
+			promptContext.VisualEvidenceKinds = append(promptContext.VisualEvidenceKinds, ev.ID)
 		}
 		if ev.RequireTrustedProducerLayer2 {
-			ctx.TrustedLayer2EvidenceKinds = append(ctx.TrustedLayer2EvidenceKinds, ev.ID)
+			promptContext.TrustedLayer2EvidenceKinds = append(promptContext.TrustedLayer2EvidenceKinds, ev.ID)
 		}
 	}
-	return ctx
+	return promptContext
 }
 
 // IsTrustedProducerRequiredForKind reports whether kind requires a trusted Layer-2 producer

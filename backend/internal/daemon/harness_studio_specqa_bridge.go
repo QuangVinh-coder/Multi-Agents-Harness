@@ -72,9 +72,12 @@ func buildHarnessSpecQAFn(
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
 		// The contract is written for the project folder: the tasks work there and the later phases test it. An orchestrator
 		// from an older version may still live in a copy, where the uncommitted files of the project are missing.
-		var workspacePath string
-		if project, found, readError := store.GetProject(ctx, string(inv.ProjectID)); readError == nil && found {
-			workspacePath = strings.TrimSpace(project.Path)
+		workspacePath := strings.TrimSpace(inv.WorkspaceRoot)
+		if workspacePath == "" {
+			project, found, readError := store.GetProject(ctx, string(inv.ProjectID))
+			if readError == nil && found {
+				workspacePath = strings.TrimSpace(project.Path)
+			}
 		}
 		if workspacePath == "" && inv.RootSessionID != "" {
 			if sess, found, err := store.GetSession(ctx, inv.RootSessionID); err == nil && found {
@@ -83,7 +86,8 @@ func buildHarnessSpecQAFn(
 		}
 		baseRev := "HEAD"
 		if workspacePath != "" {
-			if rev, _, rErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, workspacePath, pol.IgnoreGlobs); rErr == nil && rev != "" {
+			ignoreGlobs := harnessloop.EffectiveIgnoreGlobs(workspacePath, pol, inv.PackID)
+			if rev, _, rErr := harnessloop.ComputeWorktreeRevisionWithOptions(ctx, workspacePath, ignoreGlobs); rErr == nil && rev != "" {
 				baseRev = rev
 			}
 		}
@@ -123,7 +127,11 @@ func buildHarnessSpecQAFn(
 			return harnessloop.SpecQAOutput{}, errors.Errorf("persist SPEC_QA review record: %w", recErr)
 		}
 
-		packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, workspacePath, "", "")
+		contractScope := harnessloop.ResolveContractScope(workspacePath, pol, inv.PackID, inv.DAGNodes, true)
+		if contractScope.ActivePack == nil {
+			return harnessloop.SpecQAOutput{}, errors.New("the selected contract pack is unavailable")
+		}
+		packContext := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, workspacePath, "", inv.PackID)
 		spec := reviewcore.LaunchSpec{
 			RunID:           runID,
 			BatchID:         cmp.Or(inv.BatchID, runID),
@@ -136,7 +144,7 @@ func buildHarnessSpecQAFn(
 			WorkspacePath:   workspacePath,
 			TargetSHA:       baseRev,
 			ReviewerRole:    reviewcore.ReviewerRoleSpecQA,
-			PackContext:     packCtx,
+			PackContext:     packContext,
 			ProjectEnv:      buildReviewerGitAndTokenEnv(tokSecret),
 			HarnessSpecQA: &reviewcore.HarnessSpecQASpec{
 				SessionID:           inv.RootSessionID,
@@ -147,8 +155,9 @@ func buildHarnessSpecQAFn(
 				TaskTitle:           "Phase 2 Shift-Left Quality Contract",
 				TaskPrompt:          inv.Brief,
 				AllowedFiles:        summarizeSpecQAAllowedFiles(inv.DAGNodes),
+				PlannedTasks:        contractScope.PlannedTasks(),
 				ExperienceMemories:  expMems,
-				PackContext:         packCtx,
+				PackContext:         packContext,
 				DaemonURL:           daemonURL,
 				AccessToken:         tokSecret,
 			},
@@ -215,33 +224,28 @@ func buildHarnessSpecQAFn(
 	}
 }
 
+// summarizeSpecQAAllowedFiles lists writable scopes for scheduled specialists.
+// Read-only phases and skipped tasks cannot own implementation work.
 func summarizeSpecQAAllowedFiles(nodes []sqlitestore.HarnessProductionDAGNode) string {
-	collect := func(phase3Only bool) []string {
-		seen := make(map[string]struct{}, len(nodes))
-		out := make([]string, 0, len(nodes))
-		for _, n := range nodes {
-			if phase3Only && n.PhaseNo != sqlitestore.HarnessDAGPhaseNoSpecialistExec {
-				continue
-			}
-			scope := strings.TrimSpace(strings.ReplaceAll(n.AllowedFilesScope, "`", ""))
-			if scope == "" || strings.EqualFold(scope, "READ_ONLY") {
-				continue
-			}
-			entry := scope
-			if title := strings.TrimSpace(strings.ReplaceAll(n.Title, "`", "")); title != "" {
-				entry = fmt.Sprintf("%s (%s)", scope, title)
-			}
-			if _, dup := seen[entry]; dup {
-				continue
-			}
-			seen[entry] = struct{}{}
-			out = append(out, entry)
+	seen := make(map[string]bool, len(nodes))
+	entries := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		if node.PhaseNo != sqlitestore.HarnessDAGPhaseNoSpecialistExec || strings.EqualFold(strings.TrimSpace(node.Status), sqlitestore.HarnessDAGNodeSkipped) {
+			continue
 		}
-		return out
-	}
-	entries := collect(true)
-	if len(entries) == 0 {
-		entries = collect(false)
+		scope := strings.TrimSpace(strings.ReplaceAll(node.AllowedFilesScope, "`", ""))
+		if scope == "" || strings.EqualFold(scope, "READ_ONLY") {
+			continue
+		}
+		entry := scope
+		title := strings.TrimSpace(strings.ReplaceAll(node.Title, "`", ""))
+		if title != "" {
+			entry = fmt.Sprintf("%s (%s)", scope, title)
+		}
+		if !seen[entry] {
+			seen[entry] = true
+			entries = append(entries, entry)
+		}
 	}
 	return strings.Join(entries, "; ")
 }

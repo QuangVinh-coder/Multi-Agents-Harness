@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -156,73 +158,107 @@ func resolveProjectStudioPolicy(ctx context.Context, store *sqlite.Store, projec
 	return pol
 }
 
-func resolveHarnessQualityContractSpec(
-	ctx context.Context,
-	store *sqlite.Store,
-	projectID domain.ProjectID,
-	sessionID domain.SessionID,
-	explicitContractID string,
-	grant sqlitestore.HarnessGrant,
+// resolveHarnessQualityContractSpecForGuild finds the session's locked contract
+// for review or repair, including workers whose grant has not yet been stamped.
+func resolveHarnessQualityContractSpecForGuild(
+	requestContext context.Context, database *sqlite.Store, projectID domain.ProjectID,
+	sessionID domain.SessionID, explicitContractID string, grant sqlitestore.HarnessGrant,
+	worktreePath, guildID string,
 ) *reviewcore.QualityContractSpec {
-	if store == nil {
+	if database == nil {
 		return nil
 	}
-	var qc sqlitestore.HarnessQualityContract
-	var found bool
-
-	for _, cid := range []string{strings.TrimSpace(explicitContractID), strings.TrimSpace(grant.QualityContractID)} {
-		if cid == "" {
+	guildID = cmp.Or(strings.TrimSpace(guildID), strings.TrimSpace(grant.GuildID))
+	var batchID string
+	if sessionID != "" {
+		node, nodeError := database.GetHarnessProductionDAGNodeBySession(requestContext, sessionID)
+		if nodeError == nil && node.ProjectID == projectID {
+			batchID = node.BatchID
+			guildID = cmp.Or(guildID, node.GuildID)
+		}
+	}
+	var qualityContract sqlitestore.HarnessQualityContract
+	contractIDs := []string{explicitContractID, grant.QualityContractID}
+	if sessionID != "" {
+		snapshot, readError := database.GetHarnessReviewSnapshot(requestContext, sessionID)
+		if readError == nil {
+			contractIDs = append(contractIDs, snapshot.State.QualityContractID)
+		}
+	}
+	for _, contractID := range contractIDs {
+		if strings.TrimSpace(contractID) == "" {
 			continue
 		}
-		if loaded, err := store.GetHarnessQualityContract(ctx, cid); err == nil {
-			qc = loaded
-			found = true
+		loaded, readError := database.GetHarnessQualityContract(requestContext, strings.TrimSpace(contractID))
+		if readError == nil && loaded.ProjectID == projectID {
+			qualityContract = loaded
 			break
 		}
 	}
-	if !found && sessionID != "" {
-		if snap, err := store.GetHarnessReviewSnapshot(ctx, sessionID); err == nil && strings.TrimSpace(snap.State.QualityContractID) != "" {
-			if loaded, lErr := store.GetHarnessQualityContract(ctx, strings.TrimSpace(snap.State.QualityContractID)); lErr == nil {
-				qc = loaded
-				found = true
+	if qualityContract.ID == "" && projectID != "" {
+		if batchID != "" {
+			loadedContract, readError := database.GetLatestHarnessQualityContractForBatch(requestContext, projectID, batchID)
+			if readError == nil {
+				qualityContract = loadedContract
+			}
+		} else {
+			loadedContract, readError := database.GetLatestHarnessQualityContractForProject(requestContext, projectID)
+			if readError == nil {
+				qualityContract = loadedContract
 			}
 		}
 	}
-	if !found && sessionID != "" && projectID != "" {
-		if node, nErr := store.GetHarnessProductionDAGNodeBySession(ctx, sessionID); nErr == nil && strings.TrimSpace(node.BatchID) != "" {
-			if loaded, lErr := store.GetLatestHarnessQualityContractForBatch(ctx, projectID, node.BatchID); lErr == nil {
-				qc = loaded
-				found = true
-			}
-		}
-	}
-	if !found && projectID != "" {
-		if loaded, lErr := store.GetLatestHarnessQualityContractForProject(ctx, projectID); lErr == nil {
-			qc = loaded
-			found = true
-		}
-	}
-	if !found {
+	if qualityContract.ID == "" {
 		return nil
 	}
-	return toReviewQualityContractSpec(qc)
+	policy := resolveProjectStudioPolicy(requestContext, database, projectID)
+	workspaceRoot := strings.TrimSpace(worktreePath)
+	if workspaceRoot == "" && projectID != "" {
+		project, projectFound, projectError := database.GetProject(requestContext, string(projectID))
+		if projectError == nil && projectFound {
+			workspaceRoot = strings.TrimSpace(project.Path)
+		}
+	}
+	var requestedPackID string
+	if qualityContract.BatchID != "" {
+		run, readError := database.GetHarnessUnifiedRun(requestContext, qualityContract.BatchID)
+		if readError == nil && run.ProjectID == projectID {
+			requestedPackID = run.PackID
+		}
+	}
+	// WARNING: Keep activePack nil when resolution fails; an empty non-nil pack
+	// would reject every guild lookup instead of falling back cleanly.
+	var activePack *packs.DomainPack
+	loadedPack, packFound := harnessloop.ResolveActiveDomainPack(workspaceRoot, policy, requestedPackID)
+	if packFound {
+		activePack = &loadedPack
+	}
+	return toReviewQualityContractSpecForGuild(qualityContract, activePack, guildID)
 }
 
-func toReviewQualityContractSpec(qc sqlitestore.HarnessQualityContract) *reviewcore.QualityContractSpec {
-	criteria := make([]reviewcore.AcceptanceCriterionSpec, 0, len(qc.AcceptanceCriteria))
-	for _, ac := range qc.AcceptanceCriteria {
-		criteria = append(criteria, reviewcore.AcceptanceCriterionSpec{
-			ID:                   ac.ID,
-			ACID:                 ac.ID,
-			GuildID:              ac.GuildID,
-			Title:                ac.Title,
-			Description:          ac.Description,
-			VerificationMethod:   ac.VerificationMethod,
-			AntiMockRule:         ac.AntiMockRule,
-			RequiredEvidenceKind: ac.RequiredEvidenceKind,
-			Mandatory:            ac.Mandatory,
-		})
+// repairCriteriaPrompt restores the original checks after a failed review,
+// including when the replacement worker starts with no conversation history.
+func repairCriteriaPrompt(contract *reviewcore.QualityContractSpec) string {
+	if contract == nil || len(contract.Criteria) == 0 {
+		return ""
 	}
+	return "### Shift-Left QualityContract Acceptance Criteria\n" + reviewcore.FormatAcceptanceCriteria(contract.Criteria)
+}
+
+// toReviewQualityContractSpecForGuild limits grading to the same criteria the worker received.
+func toReviewQualityContractSpecForGuild(contract sqlitestore.HarnessQualityContract, activePack *packs.DomainPack, guildID string) *reviewcore.QualityContractSpec {
+	contract.AcceptanceCriteria = harnessloop.FilterAcceptanceCriteriaForGuild(activePack, contract.AcceptanceCriteria, guildID)
+	if strings.TrimSpace(guildID) != "" {
+		// WARNING: An empty selection otherwise falls back to the raw JSON of every guild.
+		contract.AcceptanceCriteriaJSON = ""
+	}
+	return toReviewQualityContractSpec(contract)
+}
+
+// toReviewQualityContractSpec preserves the supplied criteria and rubric.
+// Integrated review passes the complete contract to grade the entire batch.
+func toReviewQualityContractSpec(qc sqlitestore.HarnessQualityContract) *reviewcore.QualityContractSpec {
+	criteria := harnessloop.ReviewAcceptanceCriteria(qc.AcceptanceCriteria)
 	var rubricSpecs []reviewcore.RubricCriterionSpec
 	for dim, rawVal := range qc.Rubric {
 		spec := reviewcore.RubricCriterionSpec{Dimension: dim}
