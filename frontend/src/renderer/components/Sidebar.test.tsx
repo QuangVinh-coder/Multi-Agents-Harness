@@ -43,6 +43,7 @@ import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { useRemoteWorkspaces } from "../hooks/useWorkspaceQuery";
 import { clearOptimisticSessionKill, trackOptimisticSessionKill } from "../hooks/optimistic-session-kills";
 import { useRemoteUnpinStore } from "../stores/remote-unpin-store";
+import { HARNESS_GRANTS_QUERY_KEY } from "../lib/harness-grant-api";
 import { sessionUiKey } from "../lib/hosts";
 import { resetPRTabs, usePRTabs } from "../lib/pr-tabs";
 
@@ -194,7 +195,10 @@ vi.mock("../hooks/useSettings", () => ({
 
 vi.mock("../lib/api-client", () => ({
 	apiClient: { GET: getMock, POST: postMock },
+	getApiBaseUrl: () => "http://127.0.0.1:3001",
+	eventStreamBaseUrl: () => "http://127.0.0.1:3001",
 	hasTrustedApiBaseUrl: () => trustedApi.current,
+	subscribeApiBaseUrl: () => () => {},
 	apiErrorCode: (error: unknown) =>
 		typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string"
 			? (error as { code: string }).code
@@ -854,6 +858,53 @@ describe("Sidebar", () => {
 			scope: "project", projectId: "proj-1", section: "agents",
 		}));
 		expect(navigateMock).not.toHaveBeenCalled();
+	});
+
+	it("surfaces a global error toast when local orchestrator spawn fails (H-07)", async () => {
+		const user = userEvent.setup();
+		useUiStore.setState({ openOrchestratorOnProjectClick: false });
+		useUiStore.getState().clearGlobalToast();
+		const error = new Error("spawn daemon refused");
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		spawnMock.mockRejectedValueOnce(error);
+		renderSidebar();
+
+		await user.click(screen.getByRole("button", { name: "Spawn Project One orchestrator" }));
+
+		await waitFor(() => expect(console.error).toHaveBeenCalledWith("Failed to spawn orchestrator:", error));
+		expect(useUiStore.getState().globalToast).toMatchObject({
+			body: "spawn daemon refused",
+			tone: "error",
+		});
+	});
+
+	it("syncs local Sidebar session indicator with cached Harness grant state (H-05)", () => {
+		renderSidebar({
+			workspaces: [{ ...workspace, sessions: [{ ...session, status: "idle" }] }],
+			seed: (client) => {
+				client.setQueryData(HARNESS_GRANTS_QUERY_KEY, new Map([
+					[
+						"proj-1-1",
+						{
+							sessionId: "proj-1-1",
+							scope: "WORKSPACE_WRITE",
+							role: "EXECUTOR",
+							model: "gpt-5.4",
+							ownerOlId: "OL-1",
+							phase: "PHASE_2",
+							approvalStatus: "PENDING_APPROVAL",
+							decisionNote: "",
+							updatedAt: "2026-01-01T00:00:00Z",
+						},
+					],
+				]));
+			},
+		});
+
+		const openRow = screen.getByLabelText("Open fix login");
+		const statusEl = openRow.querySelector("[data-session-status]");
+		expect(statusEl).toBeInTheDocument();
+		expect(statusEl).toHaveAttribute("data-session-status", "needs_input");
 	});
 
 	// The sidebar owns its own openOrchestrator, separate from
@@ -1880,11 +1931,9 @@ describe("Sidebar", () => {
 		mockAgentReadinessResponse({
 			data: {
 				agents: [
-					agentReadiness("goose", "Goose"),
-					agentReadiness("devin", "Devin"),
-					agentReadiness("aider", "Aider"),
-					agentReadiness("opencode", "OpenCode"),
-					agentReadiness("cursor", "Cursor"),
+					agentReadiness("agy", "AGY"),
+					agentReadiness("codex", "Codex"),
+					agentReadiness("claude-code", "Claude Code"),
 				],
 			},
 			error: undefined,
@@ -1897,14 +1946,13 @@ describe("Sidebar", () => {
 		expect(screen.queryByRole("combobox", { name: "Worker agent" })).not.toBeInTheDocument();
 
 		await user.click(screen.getByRole("button", { name: "Create and start" }));
-		// Cursor leads AO's priority among these but is not an unattended-safe
-		// reviewer; OpenCode is the best one installed, so it reviews.
+		// Claude Code leads AO's priority among the supported agents.
 		await waitFor(() =>
 			expect(onCreateProject).toHaveBeenCalledWith(
 				expect.objectContaining({
-					workerAgent: "cursor",
-					orchestratorAgent: "cursor",
-					reviewerAgent: "opencode",
+					workerAgent: "claude-code",
+					orchestratorAgent: "claude-code",
+					reviewerAgent: "claude-code",
 				}),
 			),
 		);
@@ -2323,9 +2371,9 @@ describe("Sidebar", () => {
 		mockAgentReadinessResponse({
 			data: {
 				agents: [
-					agentReadiness("cursor", "Cursor", { authentication: "unauthorized" }),
-					agentReadiness("aider", "Aider", { installation: "not_installed", authentication: "unknown" }),
-					agentReadiness("opencode", "OpenCode"),
+					agentReadiness("claude-code", "Claude Code", { authentication: "unauthorized" }),
+					agentReadiness("codex", "Codex", { installation: "not_installed", authentication: "unknown" }),
+					agentReadiness("agy", "AGY"),
 				],
 			},
 			error: undefined,
@@ -2339,9 +2387,9 @@ describe("Sidebar", () => {
 
 		await waitFor(() =>
 			expect(onCreateProject).toHaveBeenCalledWith(expect.objectContaining({
-				workerAgent: "opencode",
-				orchestratorAgent: "opencode",
-				reviewerAgent: "opencode",
+				workerAgent: "agy",
+				orchestratorAgent: "agy",
+				reviewerAgent: "agy",
 			})),
 		);
 	});

@@ -10,6 +10,9 @@ export function sessionBranchPresentation(session?: WorkspaceSession): { branch?
 		&& (session.provisionSteps?.some((step) => step.id === "worktree" && step.status !== "done")
 			|| (!session.provisionSteps?.length && (session.provisionState === "provisioning" || session.provisionState === "failed")));
 	const pendingName = Boolean(session?.branchNaming && !session.isTerminated && session.provisionState !== "failed");
+	// A task that waits for the project folder works on the branch that is checked out there: nothing is being named.
+	const usesProjectFolder = session?.provisionSteps?.some((step) => step.id === "folder") ?? false;
+	if (unfinished && usesProjectFolder) return { branch: undefined, naming: false };
 	return {
 		branch: unfinished || pendingName ? undefined : session?.branch,
 		naming: pendingName || Boolean(unfinished && session?.provisionState !== "failed" && !session?.isTerminated

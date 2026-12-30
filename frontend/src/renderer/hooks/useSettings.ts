@@ -17,10 +17,14 @@ export type HarnessDefault = Pick<components["schemas"]["HarnessDefault"], "disa
 
 export const settingsQueryKey = ["settings"] as const;
 
+export type DefaultPermissionModeValue = "" | "default" | "accept-edits" | "auto" | "bypass-permissions";
+
 export interface Settings {
 	harnessDefaults?: Record<string, HarnessDefault>;
 	/** Applies to sessions created from now on; never to an existing one. */
 	defaultSessionMode: SessionMode;
+	/** Default permission mode applied to newly created agent sessions (QA/CTO stay read-only). */
+	defaultPermissionMode?: DefaultPermissionModeValue;
 	/** Agents that can run in chat mode today. Empty means chat is unavailable. */
 	chatHarnesses: string[];
 	/** Deployment client identity (AO_CLIENT); empty when unset. */
@@ -68,6 +72,7 @@ export function settingsQueryOptions(hostId?: string) {
 			if (error) throw error;
 			return {
 				defaultSessionMode: (data?.defaultSessionMode ?? "tui") as SessionMode,
+				defaultPermissionMode: (data?.defaultPermissionMode ?? "") as DefaultPermissionModeValue,
 				harnessDefaults: data?.harnessDefaults ?? {},
 				chatHarnesses: data?.chatHarnesses ?? [],
 				client: data?.client ?? "",
@@ -153,20 +158,26 @@ export function useUpdateSessionInterface() {
 	};
 }
 
-export type DefaultPermissionModeValue = "" | "default" | "accept-edits" | "auto" | "bypass-permissions";
-
 export function useUpdateDefaultPermissionMode() {
 	const queryClient = useQueryClient();
 	const mutation = useMutation({
 		mutationFn: async (mode: DefaultPermissionModeValue) => {
-			// eslint-disable-next-line @typescript-eslint/no-explicit-any
-			const { data, error } = await (apiClient as any).PATCH("/api/v1/settings/default-permission-mode", {
+			const { data, error } = await apiClient.PATCH("/api/v1/settings/default-permission-mode", {
 				body: { defaultPermissionMode: mode },
 			});
 			if (error) throw error;
 			return data;
 		},
-		onSuccess: () => queryClient.invalidateQueries({ queryKey: settingsQueryKey }),
+		onSuccess: async (data) => {
+			if (data?.defaultPermissionMode !== undefined) {
+				queryClient.setQueryData<Settings>(settingsQueryKey, (current) =>
+					current
+						? { ...current, defaultPermissionMode: data.defaultPermissionMode as DefaultPermissionModeValue }
+						: current,
+				);
+			}
+			await queryClient.invalidateQueries({ queryKey: settingsQueryKey });
+		},
 	});
 
 	return {

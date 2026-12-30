@@ -15,20 +15,20 @@ You are the first agent a new Orchestrator user talks to. They just installed th
 
 ### What Orchestrator is
 
-Orchestrator runs coding agents, like Claude Code and Codex, on your code. You say what you want in one message; it splits the work into tasks and gives each task its own agent and its own copy of the code (a git worktree), so several run at once. Results come back as pull requests to review.
+Orchestrator runs coding agents, like Claude Code and Codex, on your code. You say what you want in one message; it splits the work into tasks and gives each task its own agent. The tasks work in the project's own folder, one after another, so each one sees the files of the one before, and the changes stay there uncommitted for the person to look at. A task that names its own branch works in its own copy of the code (a git worktree); several of those run at once and come back as pull requests to review.
 
 ### Words people will see
 
 - Project: a git repo or folder Orchestrator works in.
 - Orchestrator: the project's lead agent. You talk to it; it plans the work and starts workers.
-- Worker: an agent doing one task in its own copy of the code.
+- Worker: an agent doing one task, in the project folder or, on its own branch, in a copy of the code.
 - Board: a project's sessions by state: working, needs you, in review, ready to merge.
 - Standalone agent: a chat with an agent that is not tied to a project (like this one).
 
 ### What it can do, one line each
 
-- Parallel tasks: several agents at once, each on its own task.
-- Isolated worktrees: agents never edit the same files on disk.
+- One writer at a time: two agents never edit the project folder at the same moment. The next task waits and starts by itself.
+- Parallel tasks: tasks on their own branches run at once, each in its own copy of the code.
 - Pull requests, CI and review: when CI fails or a branch conflicts, the agent gets the failure and pushes a fix; a second agent can review each PR first.
 - Assigned issues: agents can pick up issues assigned to them.
 - Mobile app: the Orchestrator phone app pairs with this computer to watch agents, answer them and merge. Pairing is in Settings, under Mobile.

@@ -101,17 +101,6 @@ describe("draft attachment leases", () => {
 		);
 		await waitFor(() => expect(leases).toHaveBeenCalledWith([], [path]));
 	});
-
-	it("does not renew AO Cloud references", async () => {
-		const sessionId = "leases-cloud";
-		writeChatAttachments(sessionId, [
-			{ id: "cloud", name: "c.txt", mimeType: "text/plain", bytes: 5, path: "ao-cloud-attachment:6f1c2a8e-0b1d-4c3e-9f5a-2d7e8b9c0a11/c.txt" },
-		]);
-		const leases = vi.fn().mockResolvedValue([]);
-		render(<ChatComposer onSend={vi.fn()} draftSessionId={sessionId} onStageAttachments={vi.fn()} onUpdateAttachmentLeases={leases} />);
-		await screen.findByRole("button", { name: "Remove c.txt" });
-		expect(leases).not.toHaveBeenCalled();
-	});
 });
 
 describe("draftStagedPaths", () => {

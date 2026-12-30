@@ -92,9 +92,19 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 		}
 		pattern := rctx.RoutePattern()
 		if who.Grant.Harness != nil {
-			if r.Method != http.MethodPost || pattern != "/api/v1/sessions/{sessionId}/harness-review/qa-submit" {
+			allowedActionID, allowedPattern, roleOK := who.Grant.Harness.AllowedSubmitTarget()
+			if !roleOK {
 				writeGrantRefused(w, r, &access.Refusal{Reason: access.ReasonCatalog,
-					Message: "this QA harness token is restricted to POST /api/v1/sessions/{sessionId}/harness-review/qa-submit"})
+					Message: fmt.Sprintf("this harness token carries unknown role %q", who.Grant.Harness.Role)})
+				return
+			}
+			role := who.Grant.Harness.EffectiveRole()
+			evidenceAllowed := r.Method == http.MethodPost &&
+				pattern == "/api/v1/sessions/{sessionId}/harness-evidence" &&
+				(role == access.HarnessRoleQAVerifier || role == access.HarnessRoleRedTeam)
+			if !evidenceAllowed && (r.Method != http.MethodPost || pattern != allowedPattern) {
+				writeGrantRefused(w, r, &access.Refusal{Reason: access.ReasonCatalog,
+					Message: fmt.Sprintf("this %s harness token is restricted to POST %s", role, allowedPattern)})
 				return
 			}
 			reqSessionID := rctx.URLParam("sessionId")
@@ -104,8 +114,8 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 				}
 			}
 			if who.Grant.Harness.SessionID == "" || who.Grant.Harness.RunID == "" || who.Grant.Harness.Revision == "" || reqSessionID != who.Grant.Harness.SessionID {
-				writeGrantRefused(w, r, &access.Refusal{Action: "harness-review.qa-submit", Level: access.LevelOperate, Reason: access.ReasonProject,
-					Message: "this QA harness token does not match the target session or lacks complete run/revision binding"})
+				writeGrantRefused(w, r, &access.Refusal{Action: allowedActionID, Level: access.LevelOperate, Reason: access.ReasonProject,
+					Message: fmt.Sprintf("this %s harness token does not match the target session or lacks complete run/revision binding", role)})
 				return
 			}
 		}
@@ -113,17 +123,29 @@ func (g *accessGate) middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		action, found := access.ActionForRoute(r.Method, pattern)
-		if !found && r.Method == http.MethodPost && pattern == "/api/v1/sessions/{sessionId}/harness-review/qa-submit" && who.Grant.Harness != nil {
-			action = access.Action{
-				ID:      "harness-review.qa-submit",
-				Level:   access.LevelOperate,
-				Method:  http.MethodPost,
-				Path:    pattern,
-				Project: access.ProjectSession,
-				Key:     "sessionId",
+		var (
+			action access.Action
+			found  bool
+		)
+		if who.Grant.Harness != nil {
+			action, found = access.HarnessReviewerActionForRoute(r.Method, pattern, who.Grant.Harness)
+			if !found && r.Method == http.MethodPost && pattern == "/api/v1/sessions/{sessionId}/harness-evidence" {
+				role := who.Grant.Harness.EffectiveRole()
+				if role == access.HarnessRoleQAVerifier || role == access.HarnessRoleRedTeam {
+					allowedActionID, _, _ := who.Grant.Harness.AllowedSubmitTarget()
+					action = access.Action{
+						ID:      allowedActionID,
+						Level:   access.LevelOperate,
+						Method:  http.MethodPost,
+						Path:    "/api/v1/sessions/{sessionId}/harness-evidence",
+						Project: access.ProjectSession,
+						Key:     "sessionId",
+					}
+					found = true
+				}
 			}
-			found = true
+		} else {
+			action, found = access.ActionForRoute(r.Method, pattern)
 		}
 		if !found {
 			writeGrantRefused(w, r, catalogRefusal(r.Method, pattern))
@@ -176,7 +198,11 @@ func (g *accessGate) check(w http.ResponseWriter, r *http.Request) {
 	if grant != nil {
 		out.Grant = grant.Level
 	}
-	if action, found := access.ActionForRoute(method, pattern); found {
+	action, found := access.ActionForRoute(method, pattern)
+	if !found && grant != nil && grant.Harness != nil {
+		action, found = access.HarnessReviewerActionForRoute(method, pattern, grant.Harness)
+	}
+	if found {
 		out.Action, out.Level = action.ID, action.Level
 		session, project, known, err := g.target(probe, rctx, action)
 		limited := grant != nil && len(grant.Projects) > 0

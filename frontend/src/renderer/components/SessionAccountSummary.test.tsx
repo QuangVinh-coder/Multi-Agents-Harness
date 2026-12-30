@@ -194,3 +194,36 @@ it("follows the binding once it is read again after a move, whatever the host's 
 	queryClient.clear();
 	await new Promise((resolve) => setTimeout(resolve, 0));
 });
+
+it("renders nothing for a live AGY session when POL-02 disables AGY multi-accounts", async () => {
+	getMock.mockImplementation((path: string) => Promise.resolve({ data:
+		path === "/api/v1/agents/accounts"
+			? { accounts: [{ id: "acct-a", provider: "claude", email: "a@example.com", signedIn: true }], supportedProviders: ["claude", "codex"] }
+			: {} }));
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const { queryByTestId, unmount } = render(<QueryClientProvider client={queryClient}>
+		<SessionAccountSummary session={session("s-agy", { provider: "agy" })} />
+	</QueryClientProvider>);
+
+	expect(queryByTestId("session-account-summary")).not.toBeInTheDocument();
+	await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+	expect(queryByTestId("session-account-summary")).not.toBeInTheDocument();
+	unmount();
+	queryClient.clear();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+it("renders nothing instead of a blank Account row when daemon returns no accounts for the provider", async () => {
+	getMock.mockImplementation((path: string) => Promise.resolve({ data:
+		path === "/api/v1/agents/accounts" ? { accounts: [], supportedProviders: ["claude", "codex"] } : {} }));
+	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const { queryByTestId, unmount } = render(<QueryClientProvider client={queryClient}>
+		<SessionAccountSummary session={session("s-empty")} />
+	</QueryClientProvider>);
+
+	await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+	expect(queryByTestId("session-account-summary")).not.toBeInTheDocument();
+	unmount();
+	queryClient.clear();
+	await new Promise((resolve) => setTimeout(resolve, 0));
+});

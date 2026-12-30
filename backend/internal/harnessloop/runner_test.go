@@ -312,6 +312,80 @@ func TestSplitCommandArgs_PreservesQuotedArguments(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestComputeWorktreeRevisionAndWatcher_IgnoreGlobsPreventsFalseStale(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	runGit(t, dir, "init")
+	runGit(t, dir, "config", "user.email", "studio@example.com")
+	runGit(t, dir, "config", "user.name", "Studio Test")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Assets", "Scripts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Hero.cs"), []byte("v1\n"), 0o644))
+	// Commit a tracked .csproj to prove even tracked ignored files don't trigger false dirty/STALE!
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "GameProject3D.csproj"), []byte("<Project>v1</Project>\n"), 0o644))
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "init")
+	headSHA := strings.TrimSpace(runGit(t, dir, "rev-parse", "HEAD"))
+
+	ignoreGlobs := DefaultUnity3DStudioIgnoreGlobs()
+
+	// Modify tracked .csproj + create untracked Library/**, Temp/**, Logs/**, QA_Artifacts/**, *.blend1.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "GameProject3D.csproj"), []byte("<Project>v2-unity-regen</Project>\n"), 0o644))
+	for _, rel := range []string{
+		"Library/AntigravityBridgeV2/harness_lease.json",
+		"Temp/UnityLockfile",
+		"Logs/Editor.log",
+		"Obj/Debug/build.cache",
+		"UserSettings/Layouts/default.dwlt",
+		"GameProject3D.sln",
+		"ArtSource/Staging/hero [v1].blend1",
+		"QA_Artifacts/contact_sheet_6view.png",
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte("transient-noise"), 0o644))
+	}
+
+	// With ignoreGlobs, revision stays cleanly at HEAD!
+	rev, dirty, err := ComputeWorktreeRevisionWithOptions(ctx, dir, ignoreGlobs)
+	require.NoError(t, err)
+	require.False(t, dirty)
+	require.Equal(t, headSHA, rev)
+
+	// Modifying a real source file changes revision to snap:<hex>, and further QA_Artifacts writes keep snap:<hex> stable.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Hero.cs"), []byte("v2\n"), 0o644))
+	revDirty1, dirty, err := ComputeWorktreeRevisionWithOptions(ctx, dir, ignoreGlobs)
+	require.NoError(t, err)
+	require.True(t, dirty)
+	require.True(t, strings.HasPrefix(revDirty1, "snap:"))
+
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+	staleCh := make(chan string, 1)
+	go WatchSessionWorktreeWithOptions(watchCtx, dir, revDirty1, 25*time.Millisecond, ignoreGlobs, func(newRev string) {
+		staleCh <- newRev
+	})
+
+	// Writing new QA screenshots during QA must NOT trigger onStale!
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "QA_Artifacts", "playmode_01.png"), []byte("shot-1"), 0o644))
+	time.Sleep(90 * time.Millisecond)
+	select {
+	case unexpected := <-staleCh:
+		t.Fatalf("ignored QA_Artifacts write triggered false STALE: %s", unexpected)
+	default:
+	}
+
+	// Writing a real non-ignored file MUST trigger onStale!
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Hero.cs"), []byte("v3-real-drift\n"), 0o644))
+	select {
+	case driftedRev := <-staleCh:
+		require.NotEqual(t, revDirty1, driftedRev)
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected WatchSessionWorktreeWithOptions to detect real source drift")
+	}
+}
+
 func runGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)

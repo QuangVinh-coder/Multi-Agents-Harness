@@ -14,6 +14,12 @@ import {
 } from "./TabContextMenu";
 import { TooltipProvider } from "./ui/tooltip";
 
+const spawnOrchestratorMock = vi.hoisted(() => vi.fn(async () => "orch-new-1"));
+
+vi.mock("../lib/spawn-orchestrator", () => ({
+	spawnOrchestrator: spawnOrchestratorMock,
+}));
+
 vi.mock("../lib/bridge", () => ({
 	aoBridge: {
 		editorHandoff: { getState: async () => ({ workspaceAvailable: true, targets: [] }) },
@@ -176,5 +182,36 @@ describe("tab menus", () => {
 	it("keeps Split rows out of both menus while split panes are off", async () => {
 		const { contextRows, dropdownRows } = await renderBoth(file("src/app.ts"), undefined, false);
 		expect([...contextRows, ...dropdownRows].some((row) => row.includes("Split"))).toBe(false);
+	});
+
+	it("shows New orchestrator on Orchestrator tab menus (not worker tabs) and calls spawnOrchestrator(projectId, 'tab_menu', true)", async () => {
+		spawnOrchestratorMock.mockClear();
+		const orchestratorSession = {
+			...session,
+			id: "orch-1",
+			kind: "orchestrator",
+			title: "Orchestrator",
+		} as unknown as WorkspaceSession;
+		const orchestratorSpec: TabMenuSpec = {
+			kind: "session",
+			tabKey: "session",
+			session: orchestratorSession,
+			onRename: vi.fn(),
+			canArchive: false,
+		};
+
+		// Worker tab does not include New orchestrator.
+		const workerResult = await renderBoth(sessionSpec, undefined, false);
+		expect(workerResult.dropdownRows.some((row) => row.includes("New orchestrator"))).toBe(false);
+		cleanup();
+
+		// Orchestrator tab lists New orchestrator identically in both right-click and ⋮ menus.
+		const { contextRows, dropdownRows } = await renderBoth(orchestratorSpec, undefined, false);
+		expect(dropdownRows).toEqual(contextRows);
+		expect(dropdownRows).toContain("menuitem|New orchestrator|enabled");
+
+		const user = userEvent.setup({ pointerEventsCheck: 0 });
+		await user.click(screen.getByRole("menuitem", { name: "New orchestrator" }));
+		expect(spawnOrchestratorMock).toHaveBeenCalledWith("proj-1", "tab_menu", true);
 	});
 });

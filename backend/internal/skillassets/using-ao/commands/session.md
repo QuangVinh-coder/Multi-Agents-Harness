@@ -359,7 +359,7 @@ ao session resume-agent mer-3
 ### ao session switch
 
 Change a session's agent, model, effort, or permission mode in place. The
-session keeps its worktree, branch, and conversation. Works for Chat and
+session keeps its folder, branch, and conversation. Works for Chat and
 Terminal UI sessions on this machine, including one whose agent exited.
 
 Name an agent to move the session to it. The new agent starts from a handoff
@@ -427,6 +427,7 @@ ao session switch --from claude codex --force -m "Claude is down. Take over."
 ### ao session cleanup
 
 Clean up terminated sessions by reclaiming eligible workspaces. Dirty worktrees are skipped by the daemon.
+Only copies of the project are removed. For a task that worked in the project folder nothing is deleted there.
 
 **Syntax:**
 ```
@@ -482,6 +483,10 @@ PR away from another active session; if the claim is refused, report it
 instead of retrying without the flag.
 
 Claiming changes ownership metadata only; it does not check out the PR branch.
+A task that works in the project folder never switches the branch there: it can
+continue a PR only when the PR's branch is the one checked out, and otherwise
+reports the branch, so that a task with its own `--branch` can take over. The
+rest of this paragraph is for a task with its own worktree.
 For implementation, preserve local edits, fetch the PR, and switch the session's
 registered worktree using the provider's verified full head commit SHA. Do not
 use `FETCH_HEAD` as a checkout target: a local branch with that name can make

@@ -18,6 +18,7 @@ import (
 	acpsdk "github.com/coder/acp-go-sdk"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/backgroundtasks"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/launchcheck"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/processenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -54,9 +55,13 @@ type LaunchConfig struct {
 	// a binding can migrate provider-side history into a fresh process home.
 	// Empty on first start.
 	ProviderConversationID string
-	// SkillSessionID is the session whose shared skills the agent gets; a side
-	// conversation's host uses its session's.
+	// SkillSessionID is the session that the agent works for: it gets the shared
+	// skills of this session and is confined like it. A side conversation runs in
+	// a host of its own and names its session here.
 	SkillSessionID domain.SessionID
+	// ReadOnlyFork marks a fork that its caller wants to be read-only. This driver
+	// does not enforce that for a fork; only the launch check is told.
+	ReadOnlyFork bool
 }
 
 // UpdateRewriter rewrites one session update into the updates to process in
@@ -353,6 +358,8 @@ type SessionOption struct {
 
 // Driver opens ACP conversations for a single harness.
 type Driver struct {
+	// Gate asks the app before every start of a process (see connectProcess).
+	launchcheck.Gate
 	cfg         Config
 	log         *slog.Logger
 	spawn       spawnFunc // short-lived catalog discovery only
@@ -542,11 +549,15 @@ func (d *Driver) SupportsReadOnly() bool { return d.cfg.ReadOnly != nil }
 
 // sessionPolicy picks the mode mapping and permission policy for a launch.
 func (d *Driver) sessionPolicy(
+	conv *conversation,
 	cfg LaunchConfig,
 	init acpsdk.InitializeResponse,
 ) (func(ports.PermissionMode) string, PermissionPolicy) {
 	if !cfg.ReadOnly || d.cfg.ReadOnly == nil {
-		return d.sessionMode(init), d.cfg.PermissionPolicy
+		if conv.proc.startedWith != nil {
+			cfg.Env = launchcheck.WithWriteFolders(cfg.Env, conv.proc.startedWith)
+		}
+		return d.sessionMode(init), confineWrites(cfg, d.cfg.PermissionPolicy)
 	}
 	session := d.cfg.ReadOnly(cfg)
 	return func(ports.PermissionMode) string { return session.Mode }, session.PermissionPolicy
@@ -693,7 +704,7 @@ func (d *Driver) openNewSession(
 	if resp.SessionId == "" {
 		return errors.New("ACP session/new returned no session id")
 	}
-	modeFor, permissionFor := d.sessionPolicy(launchCfg, init)
+	modeFor, permissionFor := d.sessionPolicy(conv, launchCfg, init)
 	conv.start(
 		string(resp.SessionId), conversationCapabilities(d.cfg.Capabilities, init, steeringFor(d.cfg)),
 		modeFor, d.cfg.SessionOptions, permissionFor,
@@ -845,7 +856,7 @@ func (d *Driver) Resume(ctx context.Context, cfg ports.ChatResumeConfig) (ports.
 		// frames still file under their launches. Restored before the reader
 		// gate opens, ahead of any frame.
 		conv.restoreAnnouncedSubagents(live.ClientState)
-		modeFor, permissionFor := d.sessionPolicy(launchCfg, init)
+		modeFor, permissionFor := d.sessionPolicy(conv, launchCfg, init)
 		conv.start(
 			cfg.ProviderConversationID, conversationCapabilities(d.cfg.Capabilities, init, steeringFor(d.cfg)),
 			modeFor, d.cfg.SessionOptions, permissionFor,
@@ -947,7 +958,7 @@ func (d *Driver) resumeSession(
 		}
 	}
 	conv.hasDurableTurns = cfg.HasPriorTurns
-	modeFor, permissionFor := d.sessionPolicy(launchCfg, init)
+	modeFor, permissionFor := d.sessionPolicy(conv, launchCfg, init)
 	conv.start(
 		cfg.ProviderConversationID, conversationCapabilities(d.cfg.Capabilities, init, steeringFor(d.cfg)),
 		modeFor, d.cfg.SessionOptions, permissionFor,
@@ -1250,13 +1261,16 @@ func (d *Driver) connectProcess(
 		Protocol: persistenthost.ProtocolACP, OwnershipFingerprint: identity,
 		ReconnectOnly: cfg.ReconnectOnly,
 		Prepare: func(prepareCtx context.Context) (persistenthost.PreparedProvider, error) {
-			if prepareEnv != nil {
-				env, err := prepareEnv(prepareCtx)
-				if err != nil {
-					return persistenthost.PreparedProvider{}, err
-				}
-				cfg.Env = env
+			// WARNING: the launch check stays here, where every start of a process
+			// passes and no reconnect does. No process starts when it fails.
+			environment, launchError := d.EnvironmentFor(prepareCtx, ports.ChatLaunch{
+				Harness: d.cfg.Harness, SessionID: cfg.SkillSessionID, WorkspacePath: cfg.WorkspacePath,
+				Environment: cfg.Env, ReadOnly: cfg.ReadOnly || cfg.ReadOnlyFork,
+			}, prepareEnv)
+			if launchError != nil {
+				return persistenthost.PreparedProvider{}, launchError
 			}
+			cfg.Env = environment
 			// Binary resolution, generated provider files, and credential rotation
 			// are launch-only effects. None run when reconnecting to a live host.
 			launch, err := d.cfg.Launch(prepareCtx, cfg)
@@ -1289,6 +1303,9 @@ func (d *Driver) connectProcess(
 	proc := &process{
 		stdin: transport.Stdin, stdout: gate, gate: gate,
 		reconnected: transport.Reconnected, acpState: transport.ACPState,
+	}
+	if !transport.Reconnected {
+		proc.startedWith = launchcheck.WithWriteFolders(nil, cfg.Env)
 	}
 	proc.stop = persistentStop(gate, transport.Stdin)
 	if d.cfg.QuickStop {

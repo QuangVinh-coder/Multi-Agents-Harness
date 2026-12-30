@@ -22,24 +22,24 @@ ON CONFLICT (id) DO UPDATE SET
     kind = excluded.kind;
 
 -- name: GetProject :one
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE id = ?;
 
 -- name: ListProjects :many
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE archived_at IS NULL ORDER BY id;
 
 -- Archived projects keep their session prefix: their old branches and
 -- worktrees were named after it, so a new project must not reuse it.
 -- name: ListArchivedProjects :many
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE archived_at IS NOT NULL ORDER BY id;
 
 -- name: CountProjectsIncludingArchived :one
 SELECT COUNT(*) FROM projects;
 
 -- name: FindProjectByPath :one
-SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind
+SELECT id, path, repo_origin_url, display_name, registered_at, archived_at, config, kind, lint_cmd, test_cmd, real_app_test_cmd
 FROM projects WHERE path = ? AND archived_at IS NULL;
 
 -- name: UpdateProjectSettings :execrows

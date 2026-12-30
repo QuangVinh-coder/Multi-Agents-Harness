@@ -5,7 +5,7 @@ import type { components } from "../../../api/schema";
 import { getAgentUILogin, type AgentLoginSnapshot } from "../../hooks/useAgentAuth";
 import type { AgentAccountColor } from "../../hooks/useAgentAccounts";
 import { useRefreshAfterEndpointChange, type AgentEndpointStatus } from "../../hooks/useAgentEndpoint";
-import { agentAccountLabel, agentAccountPerToken as perToken, agentAccountProviderFor, agentAccountProviderHarness as providerHarness, agentAccountProviderNames, agentAccountUsable, describeAccountProblem, useAgentAccountActions, useAgentAccounts, useAgentAccountUsage, withoutSameLogins, type AgentAccount, type AgentAccountLimitWindow, type AgentAccountLogin, type AgentAccountLoginRequest, type AgentAccountProvider } from "../../hooks/useAgentAccounts";
+import { agentAccountLabel, agentAccountPerToken as perToken, agentAccountProviderFor, agentAccountProviderHarness as providerHarness, agentAccountProviderNames, agentAccountUsable, describeAccountProblem, isAgentAccountProviderSupported, useAgentAccountActions, useAgentAccounts, useAgentAccountUsage, withoutSameLogins, type AgentAccount, type AgentAccountLimitWindow, type AgentAccountLogin, type AgentAccountLoginRequest, type AgentAccountProvider } from "../../hooks/useAgentAccounts";
 import type { TerminalSessionState } from "../../hooks/useTerminalSession";
 import { apiErrorCode, apiErrorDetails } from "../../lib/api-client";
 import { baseUrlForHost } from "../../lib/host-clients";
@@ -112,6 +112,7 @@ export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostI
 	const signInGeneration = useRef(0);
 	const harness = providerHarness[provider];
 	const tokensByAccount = new Map((usage.data ?? []).map((row) => [row.accountId, row.inputTokens + row.outputTokens]));
+	const providerSupported = accounts.isLoading || isAgentAccountProviderSupported(provider, accounts.data);
 	const providerAccounts = (accounts.data ?? []).filter((account) => account.provider === provider);
 	// Letters and colors are unique across all the provider's accounts, hidden twins included.
 	const letters = accountLetters(providerAccounts);
@@ -335,7 +336,7 @@ export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostI
 			title={t("settings.codexAccounts.title")}
 			action={<div className="flex items-center gap-1">
 				<Tooltip><TooltipTrigger asChild><Button type="button" size="icon-sm" variant="ghost" aria-label={t("settings.agentAccounts.refresh")} disabled={busy !== null} onClick={() => void run("refresh", actions.refresh)}>{busy === "refresh" ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <RefreshCw aria-hidden="true" />}</Button></TooltipTrigger><TooltipContent>{t("settings.agentAccounts.refresh")}</TooltipContent></Tooltip>
-				<Tooltip><TooltipTrigger asChild><Button type="button" size="icon-sm" variant="secondary" aria-label={t("settings.codexAccounts.add")} aria-expanded={signIn !== null && !signInTarget} data-terminal-focus-handoff="true" disabled={busy !== null || signIn !== null || signInBlocked} onClick={() => openSignIn()}><Plus aria-hidden="true" /></Button></TooltipTrigger><TooltipContent>{t("settings.codexAccounts.add")}</TooltipContent></Tooltip>
+				<Tooltip><TooltipTrigger asChild><Button type="button" size="icon-sm" variant="secondary" aria-label={t("settings.codexAccounts.add")} aria-expanded={signIn !== null && !signInTarget} data-terminal-focus-handoff="true" disabled={busy !== null || signIn !== null || signInBlocked || !providerSupported} onClick={() => openSignIn()}><Plus aria-hidden="true" /></Button></TooltipTrigger><TooltipContent>{t("settings.codexAccounts.add")}</TooltipContent></Tooltip>
 			</div>}
 		>
 			{/* A setting the user can change is a warning, like an account problem that needs them. */}
@@ -381,7 +382,7 @@ export function AgentAccountsPanel({ provider, cliLogin: cliLoginControls, hostI
 			{accounts.isError ? <p role="alert" className="px-3 py-2.5 text-xs text-error">{accounts.error.message}</p> : null}
 			{accounts.isLoading ? <p className="px-3 py-2.5 text-xs text-muted-foreground">{t("settings.agentAccounts.loading")}</p> : null}
 			{/* The CLI login does not wait on the list: a cold read can take a while, and a failed one has no row. */}
-			{cliLogin && !providerAccounts.some((account) => account.device) ? <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+			{cliLogin && providerSupported && !providerAccounts.some((account) => account.device) ? <div className="flex items-center justify-between gap-3 px-3 py-2.5">
 				<p className="truncate text-sm font-medium text-foreground">{t("settings.agentAccounts.cliLoginOf", { provider: providerNames[provider] })}</p>
 				<Button type="button" size="sm" variant="ghost" data-terminal-focus-handoff="true" disabled={busy !== null || cliLogin.disabled} onClick={cliLogin.onSignIn}>{t("settings.harness.login")}</Button>
 			</div> : null}

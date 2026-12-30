@@ -26,7 +26,7 @@ test("renderer: card moves columns when its status changes @T0 @BRD", async ({ p
 
 	await expect(page.locator(columnCard("needs_review", "mover"))).toBeVisible();
 	await expect(page.locator(columnCard("building", "mover"))).toHaveCount(0);
-	await expect(page.locator(columnCard("needs_review", "mover"))).toContainText("Input needed");
+	await expect(page.locator(columnCard("needs_review", "mover"))).toContainText("Chờ thao tác trong chat");
 });
 
 // #2483 BRD-006.

@@ -16,6 +16,7 @@ import (
 
 	workeragent "github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/reviewer/agentrestore"
+	"github.com/aoagents/agent-orchestrator/backend/internal/appfiles"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -164,6 +165,10 @@ func (r *Reviewer) PreLaunch(ctx context.Context, inv ports.ReviewInvocation) er
 	}); ok {
 		if err := hooks.GetAgentHooks(ctx, ports.WorkspaceHookConfig{WorkspacePath: inv.WorkspacePath}); err != nil {
 			return err
+		}
+		hideError := appfiles.HideHookSettings(ctx, inv.WorkspacePath)
+		if hideError != nil {
+			return hideError
 		}
 	}
 	pl, ok := r.agent.(interface {

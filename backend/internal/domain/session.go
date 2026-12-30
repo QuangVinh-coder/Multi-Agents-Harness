@@ -639,6 +639,8 @@ type SessionProvisionStepID string
 // stages it will actually run: a prepared worktree skips the fetch, and setup
 // appears only when the project has post-create commands.
 const (
+	// SessionProvisionStepFolder is the wait until no other task writes in the project folder. The task's card shows it.
+	SessionProvisionStepFolder   SessionProvisionStepID = "folder"
 	SessionProvisionStepFetch    SessionProvisionStepID = "fetch"
 	SessionProvisionStepWorktree SessionProvisionStepID = "worktree"
 	SessionProvisionStepSetup    SessionProvisionStepID = "setup"
@@ -657,10 +659,12 @@ const (
 
 // SessionProvisionStep is one row of a start's checklist.
 type SessionProvisionStep struct {
-	ID        SessionProvisionStepID     `json:"id" enum:"fetch,worktree,setup,agent"`
-	Status    SessionProvisionStepStatus `json:"status" enum:"pending,running,done"`
-	StartedAt *time.Time                 `json:"startedAt,omitempty"`
-	EndedAt   *time.Time                 `json:"endedAt,omitempty"`
+	ID     SessionProvisionStepID     `json:"id" enum:"folder,fetch,worktree,setup,agent"`
+	Status SessionProvisionStepStatus `json:"status" enum:"pending,running,done"`
+	// Detail names the task or run that writes in the project folder now, while the "folder" stage waits for it.
+	Detail    string     `json:"detail,omitempty"`
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	EndedAt   *time.Time `json:"endedAt,omitempty"`
 }
 
 // EligibleForChatHibernation is the cheap durable-fact filter. The chat service

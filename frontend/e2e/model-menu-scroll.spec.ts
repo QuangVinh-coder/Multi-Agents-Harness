@@ -4,9 +4,9 @@ import { installFakeAgent } from "./support/fake-bridge";
 
 const projectId = "model-scroll-proj";
 const models = Array.from({ length: 30 }, (_, index) => ({
-	id: `opencode-go/model-${index + 1}`,
-	label: `opencode-go/model-${index + 1}`,
-	provider: "opencode-go",
+	id: `codex/model-${index + 1}`,
+	label: `codex/model-${index + 1}`,
+	provider: "codex",
 	isDefault: index === 0,
 }));
 
@@ -18,7 +18,7 @@ test("renderer: hidden model-menu scrollbar keeps wheel scrolling functional @T0
 		if (pathname === "/api/v1/agents/readiness" || pathname === "/api/v1/agents/readiness/ensure") {
 			await route.fulfill({
 				json: {
-					agents: [agentReadiness("opencode", "OpenCode")],
+					agents: [agentReadiness("codex", "Codex")],
 				},
 			});
 			return;
@@ -29,17 +29,17 @@ test("renderer: hidden model-menu scrollbar keeps wheel scrolling functional @T0
 					status: "ok",
 					project: {
 						id: projectId,
-						agent: "opencode",
-						config: { worker: { agent: "opencode" } },
+						agent: "codex",
+						config: { worker: { agent: "codex" } },
 					},
 				},
 			});
 			return;
 		}
-		if (pathname === "/api/v1/agents/opencode/models") {
+		if (pathname === "/api/v1/agents/codex/models") {
 			await route.fulfill({
 				json: {
-					agent: "opencode",
+					agent: "codex",
 					selectionMode: "catalog",
 					models,
 					allowCustom: true,
@@ -58,7 +58,7 @@ test("renderer: hidden model-menu scrollbar keeps wheel scrolling functional @T0
 	const trigger = page.getByRole("button", { name: "Agent, model and reasoning effort for the next message" });
 	await trigger.click();
 	const menu = page.getByRole("menu");
-	await expect(menu.getByRole("radio", { name: "OpenCode", exact: true })).toHaveAttribute("aria-checked", "true");
+	await expect(menu.getByRole("radio", { name: "Codex", exact: true })).toHaveAttribute("aria-checked", "true");
 	const scroller = menu.locator(".model-menu-scroll");
 	await expect(scroller).toBeVisible();
 	const geometry = await scroller.evaluate((element) => ({

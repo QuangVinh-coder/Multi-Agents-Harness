@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"io"
+	"log"
 	"os"
 	"sync"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 )
 
 const (
@@ -113,18 +116,36 @@ func (d *deferredLogFile) attach(file io.Writer) {
 	d.mu.Unlock()
 }
 
-// teeLogWriter writes every record to stderr and the log file. A failing file
-// never drops the stderr copy, and a dead stderr pipe never drops the file copy.
+// teeLogWriter writes every record to stderr and the log file, with secrets
+// masked in both. A failing file never drops the stderr copy, and a dead stderr
+// pipe never drops the file copy.
 type teeLogWriter struct {
 	stderr io.Writer
 	file   io.Writer
 }
 
 func (w teeLogWriter) Write(p []byte) (int, error) {
-	_, stderrErr := w.stderr.Write(p)
-	_, fileErr := w.file.Write(p)
+	record := secretredact.Bytes(p)
+	_, stderrErr := w.stderr.Write(record)
+	_, fileErr := w.file.Write(record)
 	if stderrErr != nil && fileErr != nil {
 		return 0, stderrErr
 	}
 	return len(p), nil
+}
+
+// redactingWriter masks secrets in every record written through it.
+type redactingWriter struct{ out io.Writer }
+
+func (w redactingWriter) Write(p []byte) (int, error) {
+	if _, err := w.out.Write(secretredact.Bytes(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// redactStandardLog masks secrets in what packages write to stderr through the
+// standard logger or the default slog logger instead of the daemon's own.
+func redactStandardLog() {
+	log.SetOutput(redactingWriter{out: os.Stderr})
 }

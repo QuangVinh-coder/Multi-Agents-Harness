@@ -201,24 +201,46 @@ func New(plugin claudePlugin, log *slog.Logger, onAuthRejected func()) ports.Cha
 // adapters drop it from their mode list.
 func claudeReadOnlySession(cfg acpdriver.LaunchConfig) acpdriver.ReadOnlySession {
 	return acpdriver.ReadOnlySession{
-		Mode:             "default",
-		PermissionPolicy: reviewerPermissionPolicy(strings.TrimSpace(cfg.Env["AO_REVIEW_WORKER_SESSION_ID"])),
+		Mode: "default",
+		PermissionPolicy: reviewerPermissionPolicyWithRole(
+			strings.TrimSpace(cfg.Env["AO_REVIEW_WORKER_SESSION_ID"]),
+			strings.TrimSpace(cfg.Env["AO_REVIEW_ROLE"]),
+		),
 	}
 }
 
 // reviewerPermissionPolicy allows once the exact submit commands the review
-// prompt dictates and rejects every other request, as the reviewer pane's
+// prompt dictates and read-only verification MCP tools on the reviewer
+// allowlist, rejecting every other request as the reviewer pane's
 // PermissionRequest hook does. It handles every request, so none waits for a
-// human: without a usable option it cancels. Bash is the only tool Claude's ACP
-// adapter reports as an execute call.
+// human: without a usable option it cancels.
 func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy {
+	return reviewerPermissionPolicyWithRole(workerSessionID, "")
+}
+
+func reviewerPermissionPolicyWithRole(workerSessionID, reviewerRole string) acpdriver.PermissionPolicy {
 	return func(_ ports.PermissionMode, params acpsdk.RequestPermissionRequest) (acpsdk.PermissionOptionId, bool) {
-		if params.ToolCall.Kind != nil && *params.ToolCall.Kind == acpsdk.ToolKindExecute {
-			input, _ := params.ToolCall.RawInput.(map[string]any)
-			if command, _ := input["command"].(string); claudecode.ReviewerSubmitCommandAllowed(command, workerSessionID) {
-				if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
-					return id, true
+		if params.ToolCall.Kind != nil {
+			switch *params.ToolCall.Kind {
+			case acpsdk.ToolKindExecute:
+				input, _ := params.ToolCall.RawInput.(map[string]any)
+				if command, _ := input["command"].(string); claudecode.ReviewerSubmitCommandAllowed(command, workerSessionID) {
+					if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+						return id, true
+					}
 				}
+			case acpsdk.ToolKindEdit, acpsdk.ToolKindDelete, acpsdk.ToolKindMove, acpsdk.ToolKindSwitchMode:
+				// Always reject mutating built-in tool kinds.
+			default:
+				if reviewerMCPCallAllowed(reviewerRole, params.ToolCall) {
+					if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+						return id, true
+					}
+				}
+			}
+		} else if reviewerMCPCallAllowed(reviewerRole, params.ToolCall) {
+			if id, ok := permissionOption(params.Options, acpsdk.PermissionOptionKindAllowOnce); ok {
+				return id, true
 			}
 		}
 		for _, kind := range []acpsdk.PermissionOptionKind{acpsdk.PermissionOptionKindRejectOnce, acpsdk.PermissionOptionKindRejectAlways} {
@@ -229,6 +251,18 @@ func reviewerPermissionPolicy(workerSessionID string) acpdriver.PermissionPolicy
 		// Nothing to select: cancel rather than park the request for a human.
 		return acpdriver.CancelPermission, true
 	}
+}
+
+func reviewerMCPCallAllowed(reviewerRole string, call acpsdk.ToolCallUpdate) bool {
+	title := ""
+	if call.Title != nil {
+		title = *call.Title
+	}
+	srv, tl, ok := claudecode.ExtractACPReviewerMCPTool(title, call.Meta)
+	if !ok {
+		return false
+	}
+	return claudecode.IsAllowedReviewerMCPTool(reviewerRole, srv, tl)
 }
 
 func permissionOption(options []acpsdk.PermissionOption, kind acpsdk.PermissionOptionKind) (acpsdk.PermissionOptionId, bool) {
@@ -545,7 +579,7 @@ func claudeSessionMeta(cfg acpdriver.LaunchConfig) map[string]any {
 	} else if cfg.ReadOnly {
 		// The adapter passes these to Claude Code as --allowedTools and
 		// --disallowedTools; deny rules hold in every permission mode.
-		options["allowedTools"] = claudecode.ReviewerAllowedTools
+		options["allowedTools"] = claudecode.ReviewerAllowedToolsForRole(strings.TrimSpace(cfg.Env["AO_REVIEW_ROLE"]))
 		options["disallowedTools"] = claudecode.ReviewerDisallowedTools
 	}
 	if len(options) > 0 {

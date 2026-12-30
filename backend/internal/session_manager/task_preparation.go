@@ -9,6 +9,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/workplace"
 )
 
 const defaultTaskPreparationTTL = 5 * time.Minute
@@ -30,12 +31,27 @@ type taskPreparation struct {
 	promoted         bool
 	cancelled        bool
 	cleaning         bool
+	// inProjectFolder is true when the tasks of the project share its folder. There is nothing to prepare then: the hidden
+	// row only lets the New Task dialog read the project's files and store attachments.
+	//
+	// WARNING: nothing of the clean-up below may touch such a folder or its branch. They are the user's own.
+	inProjectFolder bool
 }
 
 // PrepareTaskWorkspace reserves the final session id and starts only the Git
 // worktree work. Provider startup and project post-create commands still wait
 // for an explicit Start Task action.
 func (m *Manager) PrepareTaskWorkspace(ctx context.Context, project domain.ProjectRecord) (domain.TaskPreparationToken, error) {
+	return m.prepareTask(ctx, project, false)
+}
+
+// PrepareTaskInProjectFolder reserves the final session id for a task that will work in the project folder. No worktree is
+// made; the New Task dialog can read the files of the project and store attachments under that id.
+func (manager *Manager) PrepareTaskInProjectFolder(requestContext context.Context, project domain.ProjectRecord) (domain.TaskPreparationToken, error) {
+	return manager.prepareTask(requestContext, project, true)
+}
+
+func (m *Manager) prepareTask(ctx context.Context, project domain.ProjectRecord, inProjectFolder bool) (domain.TaskPreparationToken, error) {
 	if project.ID == "" {
 		return "", nil
 	}
@@ -54,18 +70,23 @@ func (m *Manager) PrepareTaskWorkspace(ctx context.Context, project domain.Proje
 	projectID := domain.ProjectID(project.ID)
 	rec := m.seedRecord(ports.SpawnConfig{ProjectID: projectID, Kind: domain.KindWorker}, project.Config, now)
 	rec.IsTaskPreparation = true
+	if inProjectFolder {
+		rec.Metadata.WorkspacePath = filepath.Clean(strings.TrimSpace(project.Path))
+	}
 	rec.ProvisionState = domain.SessionProvisionProvisioning
 	rec, err := m.store.CreateSession(ctx, rec)
 	if err != nil {
 		m.taskPreparationsMu.Unlock()
 		return "", errors.Errorf("prepare task workspace: reserve session: %w", err)
 	}
-	branch := DefaultSpawnBranch(rec.ID, domain.KindWorker, sessionPrefix(project), project.Kind.WithDefault(), m.dataDir)
-	rec.Metadata.Branch = branch
-	if err := m.store.UpdateSession(ctx, rec); err != nil {
-		m.rollbackSpawnSeedRowAfterFailure(ctx, rec.ID)
-		m.taskPreparationsMu.Unlock()
-		return "", errors.Errorf("prepare task workspace: reserve branch: %w", err)
+	if !inProjectFolder {
+		branch := DefaultSpawnBranch(rec.ID, domain.KindWorker, sessionPrefix(project), project.Kind.WithDefault(), m.dataDir)
+		rec.Metadata.Branch = branch
+		if err := m.store.UpdateSession(ctx, rec); err != nil {
+			m.rollbackSpawnSeedRowAfterFailure(ctx, rec.ID)
+			m.taskPreparationsMu.Unlock()
+			return "", errors.Errorf("prepare task workspace: reserve branch: %w", err)
+		}
 	}
 
 	prepCtx, cancel := context.WithCancel(m.backgroundContext)
@@ -74,12 +95,18 @@ func (m *Manager) PrepareTaskWorkspace(ctx context.Context, project domain.Proje
 		project: project,
 		done:    make(chan struct{}),
 		cancel:  cancel,
+
+		inProjectFolder: inProjectFolder,
 	}
 	token := domain.TaskPreparationToken(rec.ID)
 	m.taskPreparations[token] = prep
 	m.scheduleTaskPreparationCleanup(token, prep)
 	m.taskPreparationsMu.Unlock()
 
+	if inProjectFolder {
+		close(prep.done)
+		return token, nil
+	}
 	m.runInBackground(func() { m.createTaskPreparation(prepCtx, prep) })
 	return token, nil
 }
@@ -139,19 +166,19 @@ func (m *Manager) createTaskPreparation(ctx context.Context, prep *taskPreparati
 
 // claimTaskPreparation atomically transfers cleanup ownership to Spawn. An
 // absent, expired, or wrong-project token is only a cache miss: Spawn falls
-// back to creating its own worktree.
-func (m *Manager) claimTaskPreparation(token domain.TaskPreparationToken, projectID domain.ProjectID) *taskPreparation {
+// back to creating its own worktree. A preparation for the project folder is of no use to a task that needs a copy.
+func (manager *Manager) claimTaskPreparation(token domain.TaskPreparationToken, projectID domain.ProjectID, inProjectFolder bool) *taskPreparation {
 	token = domain.TaskPreparationToken(strings.TrimSpace(string(token)))
 	if token == "" {
 		return nil
 	}
-	m.taskPreparationsMu.Lock()
-	defer m.taskPreparationsMu.Unlock()
-	prep := m.taskPreparations[token]
-	if prep == nil || prep.cancelled || prep.cleaning || domain.ProjectID(prep.project.ID) != projectID {
+	manager.taskPreparationsMu.Lock()
+	defer manager.taskPreparationsMu.Unlock()
+	prep := manager.taskPreparations[token]
+	if prep == nil || prep.cancelled || prep.cleaning || domain.ProjectID(prep.project.ID) != projectID || prep.inProjectFolder != inProjectFolder {
 		return nil
 	}
-	delete(m.taskPreparations, token)
+	delete(manager.taskPreparations, token)
 	prep.timer.Stop()
 	return prep
 }
@@ -255,8 +282,10 @@ func (m *Manager) cleanupTaskPreparation(ctx context.Context, prep *taskPreparat
 			return err
 		}
 	}
-	if err := m.deletePreparedBranches(ctx, prep.workspace, prep.workspaceProject); err != nil {
-		return err
+	if !prep.inProjectFolder {
+		if err := m.deletePreparedBranches(ctx, prep.workspace, prep.workspaceProject); err != nil {
+			return err
+		}
 	}
 	prep.workspace = ports.WorkspaceInfo{}
 	prep.workspaceProject = nil
@@ -323,6 +352,11 @@ func (m *Manager) cleanupTaskPreparationRecord(ctx context.Context, rec domain.S
 	}
 	project, err := m.loadProject(ctx, rec.ProjectID)
 	if err != nil {
+		return err
+	}
+	if workplace.SameFolder(rec.Metadata.WorkspacePath, project.Path) {
+		// The dialog looked at the project folder itself. The row goes, and nothing else.
+		_, err := m.store.DeleteTaskPreparation(ctx, rec.ID)
 		return err
 	}
 	if project.Kind.WithDefault() == domain.ProjectKindWorkspace {

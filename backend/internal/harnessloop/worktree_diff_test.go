@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 func TestEnforceWorktreeDiffScope_StagedUnstagedUntrackedDeletedAndRename(t *testing.T) {
@@ -103,4 +105,117 @@ func TestVerifyWorktreeRevision_DriftedAndMatch(t *testing.T) {
 	require.True(t, drifted)
 	require.NotEmpty(t, actual)
 	require.NotEqual(t, expected, actual)
+}
+
+func TestWorktreeDiff_UnityMetaSidecarAutoPairingAndIgnoreGlobs(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	runGit(t, dir, "init")
+	runGit(t, dir, "config", "user.email", "unity@example.com")
+	runGit(t, dir, "config", "user.name", "Unity Studio")
+
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Assets", "Scripts", "Combat"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Assets", "Forbidden"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat", "Slash.cs"), []byte("class Slash {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assembly-CSharp.csproj"), []byte("<Project>v1</Project>\n"), 0o644))
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "base")
+	baseSHA := string(runGit(t, dir, "rev-parse", "HEAD"))[:40]
+
+	// Modify allowed .cs file + add companion .cs.meta & folder .meta + touch ignored Unity/Blender/QA files.
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat", "Slash.cs"), []byte("class Slash { int dmg = 10; }\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat", "Slash.cs.meta"), []byte("guid: 111\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Scripts", "Combat.meta"), []byte("folderAsset: yes\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assembly-CSharp.csproj"), []byte("<Project>v2</Project>\n"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "Library", "ArtifactDB"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Library", "ArtifactDB", "cache.bin"), []byte("cache"), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "QA_Artifacts"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "QA_Artifacts", "shot.png"), []byte("png"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "hero.blend1"), []byte("backup"), 0o644))
+
+	opts := DiffScopeOptions{
+		IgnoreGlobs:         DefaultUnity3DStudioIgnoreGlobs(),
+		AutoPairSidecarExts: []string{".meta"},
+	}
+
+	res, err := EnforceWorktreeDiffScopeWithOptions(ctx, dir, baseSHA, "Assets/Scripts/Combat/*.cs", opts)
+	require.NoError(t, err)
+	require.Empty(t, res.ViolatingFiles)
+	require.ElementsMatch(t, []string{
+		"Assets/Scripts/Combat/Slash.cs",
+		"Assets/Scripts/Combat/Slash.cs.meta",
+		"Assets/Scripts/Combat.meta",
+	}, res.ChangedFiles)
+
+	// A .meta sidecar for an out-of-scope asset MUST still fail with ErrScopeViolation!
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Assets", "Forbidden", "Secret.cs.meta"), []byte("guid: 999\n"), 0o644))
+	res, err = EnforceWorktreeDiffScopeWithOptions(ctx, dir, baseSHA, "Assets/Scripts/Combat/*.cs", opts)
+	require.ErrorIs(t, err, ErrScopeViolation)
+	require.Equal(t, []string{"Assets/Forbidden/Secret.cs.meta"}, res.ViolatingFiles)
+}
+
+func TestEffectiveIgnoreGlobsIncludesQAArtifactsAndPreservesProtectedGlobs(test *testing.T) {
+	requestContext := context.Background()
+	folder := test.TempDir()
+	runGit(test, folder, "init")
+	runGit(test, folder, "config", "user.email", "ignore@example.com")
+	runGit(test, folder, "config", "user.name", "Ignore Test")
+	require.NoError(test, os.MkdirAll(filepath.Join(folder, "src"), 0o755))
+	require.NoError(test, os.WriteFile(filepath.Join(folder, "src", "app.go"), []byte("package src\n"), 0o644))
+
+	packDirectory := filepath.Join(folder, ".agents", "packs")
+	require.NoError(test, os.MkdirAll(packDirectory, 0o755))
+	packYAML := `apiVersion: harness.v2/pack
+id: qa-ignore-pack
+displayName: QA Ignore Pack
+legacyVerificationProfile: generic
+workspace:
+  defaultMode: WORKTREE
+  protectedBranches: ["main", "master"]
+  ignoreGlobs: ["dist/**"]
+verification:
+  protectedVerificationGlobs: ["tests/holdout/**"]
+guilds:
+  - id: core
+    departmentNo: 1
+    displayName: Core
+    allowedWriteGlobs: ["src/**"]
+`
+	require.NoError(test, os.WriteFile(filepath.Join(packDirectory, "qa-ignore-pack.yaml"), []byte(packYAML), 0o644))
+	runGit(test, folder, "add", ".")
+	runGit(test, folder, "commit", "-m", "base")
+	baseRevision := runGit(test, folder, "rev-parse", "HEAD")[:40]
+
+	policy := store.HarnessProjectPolicy{
+		ProjectID:     "proj-ignore",
+		PackID:        "qa-ignore-pack",
+		WorkspaceMode: store.HarnessWorkspaceModeInPlaceBranchLease,
+	}
+	exclusions := EffectiveIgnoreGlobs(folder, policy, "qa-ignore-pack")
+	require.True(test, MatchesAnyIgnoreGlob("QA_Artifacts/report.json", exclusions))
+	require.True(test, MatchesAnyIgnoreGlob("dist/bundle.js", exclusions))
+	require.True(test, MatchesAnyIgnoreGlob(HarnessLeaseRelPath, exclusions))
+
+	beforeRevision, _, beforeError := ComputeWorktreeRevisionWithOptions(requestContext, folder, exclusions)
+	require.NoError(test, beforeError)
+	require.NoError(test, os.MkdirAll(filepath.Join(folder, "QA_Artifacts"), 0o755))
+	require.NoError(test, os.WriteFile(filepath.Join(folder, "QA_Artifacts", "report.json"), []byte(`{"ok":true}`), 0o644))
+	require.NoError(test, os.MkdirAll(filepath.Join(folder, "dist"), 0o755))
+	require.NoError(test, os.WriteFile(filepath.Join(folder, "dist", "bundle.js"), []byte("console.log(1)\n"), 0o644))
+
+	afterRevision, drifted, verifyError := VerifyWorktreeRevisionWithOptions(requestContext, folder, beforeRevision, exclusions)
+	require.NoError(test, verifyError)
+	require.False(test, drifted)
+	require.Equal(test, beforeRevision, afterRevision)
+
+	scopeResult, scopeError := EnforceWorktreeDiffScopeWithOptions(requestContext, folder, baseRevision, "src/**", DiffScopeOptions{IgnoreGlobs: exclusions})
+	require.NoError(test, scopeError)
+	require.Empty(test, scopeResult.ChangedFiles)
+	require.Empty(test, scopeResult.ViolatingFiles)
+
+	// Hinge 1 DENY > ALLOW: a protected verification glob inside QA_Artifacts/** must prevent QA_Artifacts/** from hiding it.
+	protectedPolicy := policy
+	protectedPolicy.ProtectedVerificationGlobs = []string{"QA_Artifacts/holdout.json"}
+	protectedExclusions := EffectiveIgnoreGlobs(folder, protectedPolicy, "qa-ignore-pack")
+	require.False(test, MatchesAnyIgnoreGlob("QA_Artifacts/holdout.json", protectedExclusions))
 }

@@ -679,7 +679,7 @@ func TestHarnessFullAuto_RestartRecovery_ResumesAfterOldRunStopped(t *testing.T)
 		t.Fatalf("ReconcileCapturedRuns: %v", err)
 	}
 
-	mgr := &harnessloop.FullAutoManager{Store: store, Coordinator: coord}
+	mgr := &harnessloop.UnifiedFullAutoCompat{Store: store, Coordinator: coord}
 	if err := mgr.RecoverOnStartup(ctx); err != nil {
 		t.Fatalf("RecoverOnStartup: %v", err)
 	}
@@ -1205,15 +1205,15 @@ func TestHarnessVerifyQARealApp_SerializesSameProjectAllowsDifferentProjects(t *
 	sidB1, wtB1, revB1, roundB1 := seedSessionWithCommit("proj-b", "feat/b1", "frontend/b1.ts", "run-b1")
 
 	var (
-		activeProjA      atomic.Int32
-		maxActiveProjA   atomic.Int32
-		activeTotal      atomic.Int32
-		maxActiveTotal   atomic.Int32
-		enteredA1        = make(chan struct{})
-		releaseA1        = make(chan struct{})
-		enteredA2        = make(chan struct{})
-		enteredB1        = make(chan struct{})
-		releaseB1        = make(chan struct{})
+		activeProjA    atomic.Int32
+		maxActiveProjA atomic.Int32
+		activeTotal    atomic.Int32
+		maxActiveTotal atomic.Int32
+		enteredA1      = make(chan struct{})
+		releaseA1      = make(chan struct{})
+		enteredA2      = make(chan struct{})
+		enteredB1      = make(chan struct{})
+		releaseB1      = make(chan struct{})
 	)
 	recordMax := func(dst *atomic.Int32, v int32) {
 		for {
@@ -1566,7 +1566,7 @@ func TestHarnessFullAuto_RestartRecovery_InitialExecInFlight_KeepsLockUntilExecu
 		t.Fatalf("expected [%s] reconciled after stop, got %v", sid, reconciledAfterStop)
 	}
 
-	mgr := &harnessloop.FullAutoManager{Store: store, Coordinator: coord}
+	mgr := &harnessloop.UnifiedFullAutoCompat{Store: store, Coordinator: coord}
 	if err := mgr.RecoverOnStartup(ctx); err != nil {
 		t.Fatalf("RecoverOnStartup: %v", err)
 	}
@@ -1581,205 +1581,6 @@ func TestHarnessFullAuto_RestartRecovery_InitialExecInFlight_KeepsLockUntilExecu
 	}
 	if initCalls != 1 {
 		t.Fatalf("expected InitialExec to run ONCE after recovery (InitialExecDone=false), got %d", initCalls)
-	}
-}
-
-func TestBuildHarnessMergeBranchesFn_MergesExactHandoffSHA(t *testing.T) {
-	ctx := context.Background()
-	store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
-	if err != nil {
-		t.Fatalf("openStore: %v", err)
-	}
-	defer func() { _ = store.Close() }()
-
-	targetWT, _ := initTestGitWorktree(t)
-	wtA := filepath.Join(t.TempDir(), "wt-a")
-
-	runGit := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		out, gErr := cmd.CombinedOutput()
-		if gErr != nil {
-			t.Fatalf("git -C %s %v: %v\n%s", dir, args, gErr, string(out))
-		}
-		return strings.TrimSpace(string(out))
-	}
-
-	runGit(targetWT, "worktree", "add", "-b", "feat-a", wtA)
-	t.Cleanup(func() {
-		_ = exec.Command("git", "-C", targetWT, "worktree", "remove", "--force", wtA).Run()
-	})
-
-	if err := os.WriteFile(filepath.Join(wtA, "a1.txt"), []byte("qa-verified\n"), 0o644); err != nil {
-		t.Fatalf("write a1.txt: %v", err)
-	}
-	runGit(wtA, "add", "a1.txt")
-	runGit(wtA, "commit", "-m", "commit sha1 (QA pass)")
-	sha1 := runGit(wtA, "rev-parse", "HEAD")
-
-	// Advance wtA HEAD past QA-verified sha1 to sha2.
-	if err := os.WriteFile(filepath.Join(wtA, "a2.txt"), []byte("post-qa-unverified\n"), 0o644); err != nil {
-		t.Fatalf("write a2.txt: %v", err)
-	}
-	runGit(wtA, "add", "a2.txt")
-	runGit(wtA, "commit", "-m", "commit sha2 (post-QA)")
-	sha2 := runGit(wtA, "rev-parse", "HEAD")
-
-	const pid = domain.ProjectID("proj-merge-sha")
-	now := time.Now().UTC().Truncate(time.Second)
-	if err := store.UpsertProject(ctx, domain.ProjectRecord{
-		ID:           string(pid),
-		Path:         targetWT,
-		RegisteredAt: now,
-	}); err != nil {
-		t.Fatalf("upsert project: %v", err)
-	}
-	for _, s := range []struct {
-		id string
-		wt string
-	}{
-		{id: "sess-a", wt: wtA},
-		{id: "sess-int", wt: targetWT},
-	} {
-		if _, err := store.CreateSession(ctx, domain.SessionRecord{
-			ID:        domain.SessionID(s.id),
-			ProjectID: pid,
-			Kind:      domain.KindWorker,
-			Harness:   domain.HarnessCodex,
-			CreatedAt: now,
-			UpdatedAt: now,
-			Metadata:  domain.SessionMetadata{WorkspacePath: s.wt},
-		}); err != nil {
-			t.Fatalf("create session %s: %v", s.id, err)
-		}
-	}
-
-	batch, err := store.CreateHarnessFullAutoRun(ctx, sqlitestore.CreateHarnessFullAutoRunInput{
-		ID:                   "batch-merge-sha",
-		ProjectID:            pid,
-		Mode:                 sqlitestore.FullAutoModeUntilDone,
-		IntegrationSessionID: "sess-int",
-		Items: []sqlitestore.CreateHarnessFullAutoItemInput{
-			{SessionID: "sess-a", WorktreePath: wtA, SeqOrder: 1},
-			{SessionID: "sess-int", WorktreePath: targetWT, SeqOrder: 2, IsIntegration: true},
-		},
-	})
-	if err != nil {
-		t.Fatalf("CreateHarnessFullAutoRun: %v", err)
-	}
-	if err := store.SetFullAutoItemHandoffRevision(ctx, batch.Run.ID, "sess-a", sha1); err != nil {
-		t.Fatalf("SetFullAutoItemHandoffRevision: %v", err)
-	}
-	if _, err := store.CompleteFullAutoItem(ctx, batch.Run.ID, "sess-a", sqlitestore.FullAutoItemDone, ""); err != nil {
-		t.Fatalf("CompleteFullAutoItem: %v", err)
-	}
-
-	mergeFn := buildHarnessMergeBranchesFn(store, slog.New(slog.DiscardHandler))
-	if err := mergeFn(ctx, pid, []string{wtA}); err != nil {
-		t.Fatalf("mergeFn failed: %v", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(targetWT, "a1.txt")); err != nil {
-		t.Fatalf("expected a1.txt (sha1) in targetWT after merge: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(targetWT, "a2.txt")); !os.IsNotExist(err) {
-		t.Fatalf("expected a2.txt (sha2) NOT to enter targetWT, stat err=%v", err)
-	}
-	if err := exec.Command("git", "-C", targetWT, "merge-base", "--is-ancestor", sha1, "HEAD").Run(); err != nil {
-		t.Fatalf("expected sha1 (%s) to be ancestor of targetWT HEAD: %v", sha1, err)
-	}
-	if err := exec.Command("git", "-C", targetWT, "merge-base", "--is-ancestor", sha2, "HEAD").Run(); err == nil {
-		t.Fatalf("expected sha2 (%s) NOT to be ancestor of targetWT HEAD", sha2)
-	}
-}
-
-func TestBuildHarnessMergeBranchesFn_BlocksMissingOrInvalidHandoffRevision(t *testing.T) {
-	cases := []struct {
-		name            string
-		handoffRevision string
-		wantErrSubstr   string
-	}{
-		{
-			name:            "empty_handoff_revision",
-			handoffRevision: "",
-			wantErrSubstr:   "handoff revision is empty",
-		},
-		{
-			name:            "invalid_handoff_revision",
-			handoffRevision: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
-			wantErrSubstr:   "invalid handoff revision",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			store, err := openStore(config.Config{DataDir: t.TempDir()}, slog.New(slog.DiscardHandler))
-			if err != nil {
-				t.Fatalf("openStore: %v", err)
-			}
-			defer func() { _ = store.Close() }()
-
-			targetWT, _ := initTestGitWorktree(t)
-			wtA, _ := initTestGitWorktree(t)
-			pid := domain.ProjectID("proj-merge-err-" + tc.name)
-			now := time.Now().UTC().Truncate(time.Second)
-			if err := store.UpsertProject(ctx, domain.ProjectRecord{
-				ID:           string(pid),
-				Path:         targetWT,
-				RegisteredAt: now,
-			}); err != nil {
-				t.Fatalf("upsert project: %v", err)
-			}
-			for _, s := range []struct {
-				id string
-				wt string
-			}{
-				{id: "sess-a", wt: wtA},
-				{id: "sess-int", wt: targetWT},
-			} {
-				if _, err := store.CreateSession(ctx, domain.SessionRecord{
-					ID:        domain.SessionID(s.id),
-					ProjectID: pid,
-					Kind:      domain.KindWorker,
-					Harness:   domain.HarnessCodex,
-					CreatedAt: now,
-					UpdatedAt: now,
-					Metadata:  domain.SessionMetadata{WorkspacePath: s.wt},
-				}); err != nil {
-					t.Fatalf("create session %s: %v", s.id, err)
-				}
-			}
-
-			batch, err := store.CreateHarnessFullAutoRun(ctx, sqlitestore.CreateHarnessFullAutoRunInput{
-				ID:                   "batch-" + tc.name,
-				ProjectID:            pid,
-				Mode:                 sqlitestore.FullAutoModeUntilDone,
-				IntegrationSessionID: "sess-int",
-				Items: []sqlitestore.CreateHarnessFullAutoItemInput{
-					{SessionID: "sess-a", WorktreePath: wtA, SeqOrder: 1},
-					{SessionID: "sess-int", WorktreePath: targetWT, SeqOrder: 2, IsIntegration: true},
-				},
-			})
-			if err != nil {
-				t.Fatalf("CreateHarnessFullAutoRun: %v", err)
-			}
-			if tc.handoffRevision != "" {
-				if err := store.SetFullAutoItemHandoffRevision(ctx, batch.Run.ID, "sess-a", tc.handoffRevision); err != nil {
-					t.Fatalf("SetFullAutoItemHandoffRevision: %v", err)
-				}
-			}
-			if _, err := store.CompleteFullAutoItem(ctx, batch.Run.ID, "sess-a", sqlitestore.FullAutoItemDone, ""); err != nil {
-				t.Fatalf("CompleteFullAutoItem: %v", err)
-			}
-
-			mergeFn := buildHarnessMergeBranchesFn(store, slog.New(slog.DiscardHandler))
-			mErr := mergeFn(ctx, pid, []string{wtA})
-			if mErr == nil || !strings.Contains(mErr.Error(), tc.wantErrSubstr) {
-				t.Fatalf("expected error containing %q, got %v", tc.wantErrSubstr, mErr)
-			}
-		})
 	}
 }
 

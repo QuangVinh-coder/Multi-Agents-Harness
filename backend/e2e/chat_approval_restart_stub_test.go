@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// TestFakeApprovalACP is launched by the disposable opencode shim below. It
+// TestFakeApprovalACP is launched by the disposable agy shim below. It
 // deliberately leaves the prompt blocked until AO answers the approval.
 func TestFakeApprovalACP(t *testing.T) {
 	if os.Getenv("AO_E2E_FAKE_APPROVAL_ACP") != "1" {
@@ -74,7 +74,7 @@ func TestFakeApprovalACP(t *testing.T) {
 		record(frame.Method)
 		switch frame.Method {
 		case "initialize":
-			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}},"authMethods":[]}}`+"\n", frame.ID)
+			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.18"},"agentCapabilities":{"sessionCapabilities":{"resume":{}}},"authMethods":[]}}`+"\n", frame.ID)
 		case "session/new", "session/load", "session/resume":
 			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"fake-provider-session"}}`+"\n", frame.ID)
 		case "session/prompt":
@@ -101,13 +101,13 @@ func TestPendingACPApprovalSurvivesDaemonSIGKILL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim := "#!/bin/sh\ncase \"$1\" in\n  acp) exec \"$AO_E2E_TEST_BINARY\" -test.run='^TestFakeApprovalACP$' ;;\n  auth) printf '0 credentials\\n' ;;\n  --version) printf '1.0.0\\n' ;;\n  *) exit 2 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(binDir, "opencode"), []byte(shim), 0o700); err != nil {
+	shim := "#!/bin/sh\ncase \"$1\" in\n  acp) exec \"$AO_E2E_TEST_BINARY\" -test.run='^TestFakeApprovalACP$' ;;\n  --version) printf '1.5.18\\n' ;;\n  *) exit 2 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("OPENCODE_DATA_DIR", t.TempDir())
-	t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+	t.Setenv("GEMINI_HOME", t.TempDir())
+	t.Setenv("AO_AGY_ACP_SERVER_PATH", "")
 	t.Setenv("AO_E2E_TEST_BINARY", testBinary)
 	t.Setenv("AO_E2E_FAKE_APPROVAL_ACP", "1")
 	callsPath := filepath.Join(t.TempDir(), "provider-calls.log")
@@ -118,7 +118,7 @@ func TestPendingACPApprovalSurvivesDaemonSIGKILL(t *testing.T) {
 	project := seedProject(t, d, "fake-approval-restart")
 	setPermissions(t, d, project, "default")
 	session := spawn(t, d, map[string]any{
-		"projectId": project, "kind": "worker", "harness": "opencode", "mode": "chat",
+		"projectId": project, "kind": "worker", "harness": "agy", "mode": "chat",
 		"prompt": "Request approval, then finish.",
 	}).Session.ID
 	before := d.awaitConversation(session, 30*time.Second, "pending approval before restart", func(s snapshot) bool {
@@ -189,13 +189,13 @@ func TestFirstTaskStartupRetryAfterDaemonSIGKILL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shim := "#!/bin/sh\ncase \"$1\" in\n  acp) exec \"$AO_E2E_TEST_BINARY\" -test.run='^TestFakeApprovalACP$' ;;\n  auth) printf '0 credentials\\n' ;;\n  --version) printf '1.0.0\\n' ;;\n  *) exit 2 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(binDir, "opencode"), []byte(shim), 0o700); err != nil {
+	shim := "#!/bin/sh\ncase \"$1\" in\n  acp) exec \"$AO_E2E_TEST_BINARY\" -test.run='^TestFakeApprovalACP$' ;;\n  --version) printf '1.5.18\\n' ;;\n  *) exit 2 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("OPENCODE_DATA_DIR", t.TempDir())
-	t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+	t.Setenv("GEMINI_HOME", t.TempDir())
+	t.Setenv("AO_AGY_ACP_SERVER_PATH", "")
 	t.Setenv("AO_E2E_TEST_BINARY", testBinary)
 	t.Setenv("AO_E2E_FAKE_APPROVAL_ACP", "1")
 	callsPath := filepath.Join(t.TempDir(), "provider-calls.log")
@@ -211,7 +211,7 @@ func TestFirstTaskStartupRetryAfterDaemonSIGKILL(t *testing.T) {
 		"config": map[string]any{"postCreate": []string{postCreate}},
 	}, nil)
 	req := map[string]any{
-		"projectId": project, "kind": "worker", "harness": "opencode", "mode": "chat",
+		"projectId": project, "kind": "worker", "harness": "agy", "mode": "chat",
 		"prompt": "Request approval, then finish.", "clientRequestId": "first-task-retry",
 	}
 	done := make(chan struct{})

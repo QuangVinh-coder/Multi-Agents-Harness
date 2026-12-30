@@ -75,13 +75,29 @@ func (s *Service) SetSessionLookup(lookup func(ctx context.Context, sessionID st
 	s.sessionLookup = lookup
 }
 
+// SetSessionConnectorFilter sets an optional runtime allowlist filter enforced in both ForSession
+// and proxy admission (e.g., per-Guild AllowedMCPServers, READ_ONLY audit, and reviewer isolation).
+func (s *Service) SetSessionConnectorFilter(filter func(ctx context.Context, sessionID, projectID, connectorKey string) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionConnectorFilter = filter
+}
+
 // ForSession returns the tool servers a new or restored session gets, and records them for the session.
 func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatMCPServerConfig {
 	s.forgetClosed(ctx)
+	syncErr := s.SyncProjectMCPConfigs(ctx)
+	if syncErr != nil {
+		slog.Default().Warn("project MCP config sync failed before session start", "session", in.SessionID, "error", syncErr)
+	}
 	var native map[string]bool
 	if in.Native != nil && s.offers(in.ProjectID) {
 		native = in.Native()
 	}
+	s.mu.Lock()
+	filter := s.sessionConnectorFilter
+	s.mu.Unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in.SessionID == "" {
@@ -105,10 +121,16 @@ func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatM
 	use.keys, use.issued = use.keys[:0], s.now()
 	for i := range s.records {
 		rec := &s.records[i]
-		if !rec.Enabled || (rec.ProjectID != "" && rec.ProjectID != in.ProjectID) {
+		if syncErr != nil && rec.SourcePath != "" {
+			continue
+		}
+		if !rec.Enabled || !rec.isTrusted() || (rec.ProjectID != "" && rec.ProjectID != in.ProjectID) {
 			continue
 		}
 		if native[rec.Key] {
+			continue
+		}
+		if filter != nil && !filter(ctx, in.SessionID, in.ProjectID, rec.Key) {
 			continue
 		}
 		use.keys = append(use.keys, rec.Key)
@@ -129,16 +151,31 @@ func (s *Service) ForSession(ctx context.Context, in SessionInput) []ports.ChatM
 func (s *Service) ServeLaunch(w http.ResponseWriter, r *http.Request, sessionID, key string) {
 	rec, problem := s.admit(r, sessionID, key, TransportStdio)
 	if problem != "" {
-		status := http.StatusForbidden
-		if rec == nil {
-			status = http.StatusUnauthorized
-		}
-		http.Error(w, problem, status)
+		refuseAdmission(w, rec, problem)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(map[string]any{"command": rec.Command, "args": rec.Args, "env": rec.Env})
+}
+
+func refuseAdmission(w http.ResponseWriter, rec *record, problem string) {
+	status := http.StatusForbidden
+	if rec == nil {
+		status = http.StatusUnauthorized
+	}
+	if rec != nil && rec.ID != "" && !rec.isTrusted() {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":   "forbidden",
+			"code":    CodeConnectorTrustRequired,
+			"message": errTrustRequired(*rec).Error(),
+		})
+		return
+	}
+	http.Error(w, problem, status)
 }
 
 // SessionConnectors returns the connectors a session got and how it used them.
@@ -278,8 +315,10 @@ func (s *Service) ServeProxy(w http.ResponseWriter, r *http.Request, sessionID, 
 }
 
 func (s *Service) admit(r *http.Request, sessionID, key string, transport Transport) (*record, string) {
+	syncErr := s.SyncProjectMCPConfigs(r.Context())
 	s.mu.Lock()
 	lookup := s.sessionLookup
+	filter := s.sessionConnectorFilter
 	want, tokenErr := s.sessionToken(sessionID)
 	loadErr := s.load()
 	var rec *record
@@ -303,8 +342,16 @@ func (s *Service) admit(r *http.Request, sessionID, key string, transport Transp
 	switch {
 	case rec == nil || rec.Transport != transport || !reachable:
 		return &record{}, "This session has no connector named " + key + "."
+	case syncErr != nil && rec.SourcePath != "":
+		// Mark only the request's copy untrusted so launch also returns the trust error.
+		rec.TrustStatus = TrustStatusChangedReapprovalRequired
+		return rec, errTrustRequired(*rec).Error()
+	case !rec.isTrusted():
+		return rec, errTrustRequired(*rec).Error()
 	case !rec.Enabled:
 		return rec, rec.Name + " is turned off. Ask the user to open Settings, Connectors, and turn it on."
+	case filter != nil && !filter(r.Context(), sessionID, projectID, rec.Key):
+		return rec, "Connector " + key + " is blocked by this session's Harness Guild or Read-Only policy."
 	}
 	return rec, ""
 }
@@ -313,7 +360,7 @@ func (s *Service) offers(projectID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.load() == nil && slices.ContainsFunc(s.records, func(rec record) bool {
-		return rec.Enabled && (rec.ProjectID == "" || rec.ProjectID == projectID)
+		return rec.Enabled && rec.isTrusted() && (rec.ProjectID == "" || rec.ProjectID == projectID)
 	})
 }
 

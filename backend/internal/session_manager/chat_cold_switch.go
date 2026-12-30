@@ -93,6 +93,9 @@ func (m *Manager) LaunchColdChatSwitch(
 	if hasAgent {
 		m.augmentAgentRuntimeEnv(agent, env)
 	}
+	if checkError := m.confineWrites(env, rec, rec.Metadata.WorkspacePath); checkError != nil {
+		return errors.Errorf("switch %s: %w", id, chatStartRefused(checkError))
+	}
 	return start(ctx, ChatStart{
 		SessionID:               rec.ID,
 		ProjectID:               rec.ProjectID,
@@ -114,6 +117,9 @@ func (m *Manager) LaunchColdChatSwitch(
 			launch.tag(launchEnv)
 			if hasAgent {
 				m.augmentAgentRuntimeEnv(agent, launchEnv)
+			}
+			if checkError := m.confineWrites(launchEnv, rec, rec.Metadata.WorkspacePath); checkError != nil {
+				return nil, chatStartRefused(checkError)
 			}
 			return launchEnv, nil
 		},

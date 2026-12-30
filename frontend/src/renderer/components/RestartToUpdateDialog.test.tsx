@@ -166,7 +166,7 @@ it("links the generated nightly comparison without allowing arbitrary compare UR
 		version: "0.13.2-nightly.202609271025",
 		releaseNotes: [
 			`- 2 more linked changes are included in the [full comparison](${comparisonUrl}).`,
-			"- Do not trust [another comparison](https://github.com/another/repo/compare/v1.0.0...v1.1.0).",
+			"- Do not trust [another comparison](https://github.com/another/repo/compare/main...feature).",
 		].join("\n"),
 	});
 

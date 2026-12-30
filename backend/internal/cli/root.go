@@ -329,6 +329,7 @@ func NewRootCommand(deps Deps) *cobra.Command {
 	root.AddCommand(newTaskCommand(ctx))
 	root.AddCommand(newReportCommand(ctx))
 	root.AddCommand(newHarnessReviewCommand(ctx))
+	root.AddCommand(newHarnessStudioCommand(ctx))
 	root.AddCommand(newArtifactCommand(ctx))
 	root.AddCommand(newPreviewCommand(ctx))
 	root.AddCommand(newAppCommand(ctx))

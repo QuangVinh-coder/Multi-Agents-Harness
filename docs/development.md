@@ -9,13 +9,13 @@ How to set up, build, run, and test Agent Orchestrator locally.
 | Go         | 1.27.4          | `go version` to check; install via [go.dev](https://go.dev/dl/)        |
 | Node.js    | 24         | `node --version`; install via [nodejs.org](https://nodejs.org/)        |
 | npm        | 10              | Ships with Node.js                                                     |
+| Python     | 3.10            | Needed by `npm run lint`; has to start as `python` (`python --version`) |
 | Nix (opt.) | -               | `nix develop` drops you into a shell with all deps; see `../flake.nix` |
 
 Additional runtime dependencies for the daemon:
 
 - **git** (for worktree creation and agent integration)
-- **A running agent CLI** (Claude Code, Codex, Aider, etc.). See [the installation
-  guide](https://docs.orchestrator.inc/installation).
+- **A running agent CLI** (Claude Code, Codex, or Antigravity `agy`).
 
 For source terminal runs on macOS, install/configure tmux; packaged builds
 bundle it. New macOS/Linux sessions use detached native PTY hosts, while old
@@ -38,10 +38,10 @@ agent-orchestrator/
     src/                # Renderer, main, preload
     e2e/                # Playwright end-to-end tests
   packages/
-    mobile/             # React Native (Expo) mobile companion app
-    ao/                 # Legacy npm CLI package (frozen)
-  docs/                 # Architecture, ADRs, CLI docs, status
-  CONTRIBUTING.md       # Contribution guide
+    product-ui/         # Shared Kanban board & product UI components
+    shared/             # Shared TypeScript types & helpers
+  docs/                 # Architecture, ADRs, CLI docs, Harness plans/UAT
+  AGENTS.md             # Agent operating contract & Harness rules/skills
 ```
 
 ## Getting the code
@@ -126,11 +126,25 @@ go test -race ./...        # with race detection
 go test -v ./internal/cli/ # a specific package
 ```
 
+On Windows, start test runs through the guarded runner, one at a time. It ends a
+run at 128 processes, 12 GB of memory, or 20 minutes, so a broken test cannot take
+the computer down:
+
+```bash
+cd backend
+python ../scripts/guarded_run.py -- go test ./internal/cli/
+python ../scripts/guarded_run.py --help   # options and exit codes
+```
+
 ### Lint
 
 ```bash
 npm run lint
 ```
+
+This runs `go test ./...` through `scripts/guarded_run.py` and then golangci-lint, so
+it needs Python 3, reachable as `python`. Outside Windows the test command runs
+unchanged, after a notice that no limit applies.
 
 ### Code generation
 
@@ -176,15 +190,8 @@ npm run dev            # Electron dev mode
 npm run dev:web        # Web-only (no Electron, for quick UI iteration)
 ```
 
-`dev:web` answers `/api` and `/mux` with a 502 instead of reaching a daemon.
-`AO_DEV_API_TARGET` forwards them to one, for example
-`AO_DEV_API_TARGET=http://127.0.0.1:3002 npm run dev:web`. This does not let
-the browser renderer use that daemon: its same-origin requests carry
-`Sec-Fetch-Site`, and the daemon refuses them with `403 ORIGIN_FORBIDDEN`. Only
-tools that call the dev server's `/api` without browser headers (scripts,
-Node `fetch`) get through, and they reach that daemon's data, so use a dev or
-isolated daemon. To run the renderer against a real daemon, launch the
-desktop app (see `.agents/skills/ao-desktop-dev/SKILL.md`).
+By default, `dev:web` runs with `VITE_NO_ELECTRON=1` (mock preview workspace data in `frontend/src/renderer/lib/preview-mode.ts`) and answers `/api` and `/mux` with a 502 instead of reaching a daemon.
+Setting `AO_DEV_API_TARGET` forwards `/api` and `/mux` to a daemon for non-browser callers (`scripts`, Node `fetch`), whereas browser same-origin requests carrying `Sec-Fetch-Site` are rejected with `403 ORIGIN_FORBIDDEN` unless allowed. To connect the web renderer directly to a real isolated local daemon (disabling mock preview data), set `VITE_AO_API_BASE_URL` to the daemon URL and configure `AO_ALLOWED_ORIGINS` on the daemon for the Vite origin — or simply run `.\scripts\dev-harness.ps1 -Web` on Windows PowerShell. To run the full Electron desktop app against a real daemon, launch `.\scripts\dev-harness.ps1` or `npm run dev` (see `.agents/skills/ao-desktop-dev/SKILL.md`).
 
 ### Build
 
@@ -225,13 +232,6 @@ Or from repo root:
 ```bash
 npm run frontend:typecheck
 ```
-
-## Mobile companion app
-
-The Expo app lives in `packages/mobile/`. Its
-[README](../packages/mobile/README.md) covers prerequisites, turning on Connect
-Mobile on the desktop, building the dev client for a device or simulator,
-pairing, over-the-air updates, and store releases.
 
 ## Running end-to-end
 

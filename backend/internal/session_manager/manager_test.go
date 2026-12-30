@@ -47,6 +47,24 @@ func TestSeedRecordPreservesAutomationRunIdentity(t *testing.T) {
 	}
 }
 
+func TestSeedRecordReadOnlyClampsBypassPermissions(t *testing.T) {
+	rec := seedRecord(ports.SpawnConfig{
+		ProjectID:   "audit-proj",
+		Kind:        domain.KindWorker,
+		Harness:     domain.HarnessCodex,
+		ReadOnly:    true,
+		AgentConfig: domain.AgentConfig{Permissions: domain.PermissionModeBypassPermissions},
+	}, domain.ProjectConfig{
+		AgentConfig: domain.AgentConfig{Permissions: domain.PermissionModeBypassPermissions},
+	}, time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC))
+	if !rec.Metadata.ReadOnly {
+		t.Fatalf("ReadOnly = false, want true")
+	}
+	if rec.Metadata.Permissions != domain.PermissionModeDefault {
+		t.Fatalf("Permissions = %q, want %q for ReadOnly audit spawn", rec.Metadata.Permissions, domain.PermissionModeDefault)
+	}
+}
+
 func TestSeedRecordAutoInjectFollowsProjectDefaults(t *testing.T) {
 	now := time.Date(2026, time.November, 25, 9, 0, 0, 0, time.UTC)
 	cfg := ports.SpawnConfig{ProjectID: "app", Kind: domain.KindWorker}
@@ -1939,7 +1957,7 @@ func TestSpawn_OrchestratorPermissionCeiling(t *testing.T) {
 		{"project accept-edits blocks auto", domain.PermissionModeAcceptEdits, domain.PermissionModeBypassPermissions, domain.PermissionModeAuto, true, ""},
 		{"project auto allows stricter", domain.PermissionModeAuto, domain.PermissionModeBypassPermissions, domain.PermissionModeAcceptEdits, false, domain.PermissionModeAcceptEdits},
 		{"parent default blocks bypass when project is unset", "", domain.PermissionModeDefault, domain.PermissionModeBypassPermissions, true, ""},
-		{"default auto blocks bypass when project and parent are unset", "", "", domain.PermissionModeBypassPermissions, true, ""},
+		{"unset project and parent allow requested bypass", "", "", domain.PermissionModeBypassPermissions, false, domain.PermissionModeBypassPermissions},
 		{"parent auto allows equal when project is unset", "", domain.PermissionModeAuto, domain.PermissionModeAuto, false, domain.PermissionModeAuto},
 		{"parent mode fills an unset request", "", domain.PermissionModeAcceptEdits, "", false, domain.PermissionModeAcceptEdits},
 	} {

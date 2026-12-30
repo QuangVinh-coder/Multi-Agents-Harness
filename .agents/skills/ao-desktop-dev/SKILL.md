@@ -61,9 +61,10 @@ cd frontend
 env -u AO_DATA_DIR -u AO_RUN_FILE -u AO_PORT npm run dev
 ```
 
-On PowerShell:
+On PowerShell (always enforce `POL-02` with `$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"`, or launch the real Electron desktop app via `.\scripts\dev-harness.ps1` from the repo root — never downgrade desktop/preload/IPC verification to `-Web`):
 
 ```powershell
+$env:HARNESS_ENABLE_AGY_ACCOUNTS = "0"
 Set-Location frontend
 Remove-Item Env:AO_DATA_DIR, Env:AO_RUN_FILE, Env:AO_PORT -ErrorAction SilentlyContinue
 npm run dev
@@ -107,7 +108,7 @@ If several AO windows exist, identify the newest Electron main process belonging
 osascript -e 'tell application "System Events" to set frontmost of first process whose unix id is <verified-pid> to true'
 ```
 
-Do not claim real data from appearance alone. Verify the selected data directory and successful API responses. Do not claim visual success from compilation alone; interact with the requested flow in Electron or ask the user for a screenshot when screen capture is unavailable.
+Do not claim real data from appearance alone. Verify the selected data directory and successful API responses. Do not claim visual success from compilation alone; interact with the requested flow in Electron using **real unobstructed human input only** (real Playwright locator `.click()`, keyboard input, and `mouse.wheel` — NEVER `location.hash =`, `history.pushState`/`replaceState`, `page.goto` for in-app navigation, `{ force: true }` clicks, or mutating/clicking `page.evaluate` calls such as `.click()`, `.dispatchEvent`, `localStorage.setItem`, or `fetch`). Dismiss onboarding dialogs with real clicks first and assert `dialogCount === 0` and `viteOverlayCount === 0` before continuing (use `page.evaluate` strictly for read-only diagnostics). Capture BOTH GREEN valid flows and RED Negative Proof rejections (screenshots + live daemon/SSE logs), report the exact path of the UI driver script, and require BOTH Verifier and Coordinator to read the driver script `L1..EOF` (confirming `0` bypasses) AND visually inspect every screenshot (`read_file`) and live log before concluding `PASS` (file existence/`sha256` alone or any forbidden UI bypass = `BLOCKED`). If screen capture or live visual verification is unavailable, return **`BLOCKED_WITH_EVIDENCE`** (never report `PASS`) and ask the user only for the missing screenshot.
 
 ## Reload changes correctly
 
@@ -173,5 +174,5 @@ Report:
 - isolated or real-data mode and the non-sensitive data/run-file paths;
 - renderer and daemon addresses actually reported;
 - whether Electron was restarted for main/preload changes;
-- user flows exercised in the native window;
+- user flows exercised in the native window (with an Owner visual report embedding GREEN valid flows and RED Negative Proof screenshots, scenario table, and live HTTP/daemon log excerpts);
 - any remaining stale process, port, or visual-verification limitation.

@@ -20,9 +20,9 @@ export const sessionProposalsQueryKey = (sessionId: string, hostId?: string) => 
 const previewStamp = new Date(0).toISOString();
 
 const previewConnectors: Connector[] = [
-	{ id: "p1", key: "linear", name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp", args: [], envKeys: [], headerKeys: [], auth: "oauth", signedIn: true, enabled: true, status: "connected", tools: ["list_issues", "create_issue", "update_issue"], createdAt: previewStamp, updatedAt: previewStamp },
-	{ id: "p2", key: "sentry", name: "Sentry", transport: "http", url: "https://mcp.sentry.dev/mcp", args: [], envKeys: [], headerKeys: [], auth: "oauth", signedIn: false, enabled: true, status: "needs_signin", tools: [], createdAt: previewStamp, updatedAt: previewStamp },
-	{ id: "p3", key: "files", name: "files", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "~/notes"], envKeys: [], headerKeys: [], auth: "none", signedIn: false, enabled: false, status: "unchecked", tools: [], createdAt: previewStamp, updatedAt: previewStamp },
+	{ id: "p1", key: "linear", name: "Linear", transport: "http", url: "https://mcp.linear.app/mcp", args: [], envKeys: [], headerKeys: [], auth: "oauth", signedIn: true, enabled: true, status: "connected", tools: ["list_issues", "create_issue", "update_issue"], trustStatus: "trusted", trusted: true, createdAt: previewStamp, updatedAt: previewStamp },
+	{ id: "p2", key: "sentry", name: "Sentry", transport: "http", url: "https://mcp.sentry.dev/mcp", args: [], envKeys: [], headerKeys: [], auth: "oauth", signedIn: false, enabled: true, status: "needs_signin", tools: [], trustStatus: "trusted", trusted: true, createdAt: previewStamp, updatedAt: previewStamp },
+	{ id: "p3", key: "files", name: "files", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "~/notes"], envKeys: [], headerKeys: [], auth: "none", signedIn: false, enabled: false, status: "unchecked", tools: [], trustStatus: "trusted", trusted: true, createdAt: previewStamp, updatedAt: previewStamp },
 ];
 
 async function one(result: Promise<{ data?: { connector: Connector }; error?: unknown }>): Promise<Connector> {
@@ -44,6 +44,8 @@ export const connectorsApi = {
 	update: (connectorId: string, body: ConnectorInput) =>
 		one(apiClient.PATCH("/api/v1/connectors/{connectorId}", { params: { path: { connectorId } }, body })),
 	test: (connectorId: string) => one(apiClient.POST("/api/v1/connectors/{connectorId}/test", { params: { path: { connectorId } } })),
+	approveTrust: (connectorId: string) =>
+		one(apiClient.POST("/api/v1/connectors/{connectorId}/approve-trust", { params: { path: { connectorId } } })),
 	signOut: (connectorId: string) =>
 		one(apiClient.POST("/api/v1/connectors/{connectorId}/disconnect", { params: { path: { connectorId } } })),
 	async startOwnSignIn(sessionId: string, server: string, hostId?: string): Promise<components["schemas"]["ConversationMCPSignInResponse"]> {

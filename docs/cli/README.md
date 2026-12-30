@@ -353,8 +353,7 @@ not signed in; run `ao login`
 only by you. It does not add this machine to the account; `ao remote on` does.
 To move a machine to another account, sign in to that account with `ao login`,
 then run `ao remote on`. An agent without a terminal runs these in the
-background and reads their output; see
-[Set up a VM as an agent](../self-hosted-remote.md#set-up-a-vm-as-an-agent).
+background and reads their output; see [commands/hosts.md](../../backend/internal/skillassets/using-ao/commands/hosts.md).
 
 A `--host` call goes with your account sign-in, not with `AO_TOKEN`. The other
 machine takes it as you, with no limit. To hold a caller to a grant on another
@@ -542,7 +541,7 @@ Product commands use daemon HTTP routes. The offline `ao triage` and `ao import`
 
 ### Remote access
 
-For a self-hosted machine, use the [host setup command](../self-hosted-remote.md)
+For a self-hosted machine, see [commands/hosts.md](../../backend/internal/skillassets/using-ao/commands/hosts.md)
 to install the daemon with its Claude Chat runtime and start the OS user
 service. With `cloudflared` installed, setup `--tunnel` turns on tunnel-only
 access: its authenticated listener binds only to loopback. At a terminal it

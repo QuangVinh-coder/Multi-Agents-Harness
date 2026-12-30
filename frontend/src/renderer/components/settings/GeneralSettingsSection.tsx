@@ -77,7 +77,7 @@ function SessionInterfaceRow() {
 function DefaultPermissionModeRow() {
 	const { settings, isLoading, error } = useSettings();
 	const { update, saving, error: saveError } = useUpdateDefaultPermissionMode();
-	const currentMode = ((settings as { defaultPermissionMode?: string } | undefined)?.defaultPermissionMode ?? "auto") as DefaultPermissionModeValue;
+	const currentMode: DefaultPermissionModeValue = settings?.defaultPermissionMode || "auto";
 	const options = [
 		{ value: "bypass-permissions", label: "Full Access" },
 		{ value: "auto", label: "Auto" },

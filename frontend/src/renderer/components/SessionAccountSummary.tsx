@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AccountBadge } from "./AccountBadge";
 import { accountLetters } from "../lib/account-identity";
-import { agentAccountChoiceOption, agentAccountProviderFor, oneRowPerLogin, useAgentAccountActions, useAgentAccountLabel, useAgentAccounts, useSessionAgentAccounts } from "../hooks/useAgentAccounts";
+import { agentAccountChoiceOption, agentAccountProviderFor, isAgentAccountProviderSupported, oneRowPerLogin, useAgentAccountActions, useAgentAccountLabel, useAgentAccounts, useSessionAgentAccounts } from "../hooks/useAgentAccounts";
 import { interfaceTransitionIsActive, useSessionInterfaceTransitionStatus } from "../hooks/useSessionInterfaceTransition";
 import { LOCAL_HOST } from "../lib/hosts";
 import type { WorkspaceSession } from "../types/workspace";
@@ -97,14 +97,14 @@ export function useSessionAccountSwitch(session: WorkspaceSession, sessionHostId
 	// A signed-in subscription or an API key account with its key takes a session;
 	// the daemon refuses a move to a folder logged in some other way.
 	const choice = useMemo<AccountChoice | undefined>(() => {
-		if (!shown || !provider) return undefined;
+		if (!shown || !provider || !isAgentAccountProviderSupported(provider, accounts.data)) return undefined;
 		return {
 			options: options.map((option) => agentAccountChoiceOption(option, options, t, letters)),
 			value: currentId,
 			onPick: (id) => void moveRef.current(id),
 			disabled: moving || options.length < 2,
 		};
-	}, [currentId, letters, moving, options, provider, shown, t]);
+	}, [accounts.data, currentId, letters, moving, options, provider, shown, t]);
 
 	const dialog = confirming ? <ConfirmDialog open
 		title={t("settings.agentAccounts.stopAndMoveTitle")}
@@ -116,15 +116,28 @@ export function useSessionAccountSwitch(session: WorkspaceSession, sessionHostId
 		onOpenChange={(open) => { if (!open) setConfirming(null); }}
 	/> : null;
 
-	return { shown, choice, account, moving, status, dialog, error: message, clearError: () => setMessage("") };
+	return {
+		shown,
+		choice,
+		account,
+		accountsLoaded: accounts.data !== undefined,
+		currentLoaded: current.data !== undefined,
+		moving,
+		status,
+		dialog,
+		error: message,
+		clearError: () => setMessage(""),
+	};
 }
 
 /** The account the session's agent runs under, its limits, and the move to
  * another account. */
 export function SessionAccountSummary({ session, hostId }: { session: WorkspaceSession; hostId?: string }) {
 	const { t } = useTranslation();
-	const { shown, choice, account, moving, status, dialog, error } = useSessionAccountSwitch(session, hostId ?? session.hostId);
+	const { shown, choice, account, accountsLoaded, currentLoaded, moving, status, dialog, error } = useSessionAccountSwitch(session, hostId ?? session.hostId);
+	const selectedOption = choice?.options.find((option) => option.id === choice.value);
 	if (!shown || !choice) return null;
+	if (accountsLoaded && (choice.options.length === 0 || (choice.options.length < 2 && currentLoaded && !selectedOption))) return null;
 
 	return <section className="mt-3 border-t border-(--color-border-settings-input) pt-3" data-testid="session-account-summary">
 		<div className="flex items-center justify-between gap-3">

@@ -234,3 +234,8 @@ it("sends a refused device to the host settings instead of retrying", () => {
 	expect(openGlobalSettings).toHaveBeenCalledWith("remoteHosts", { preserveProject: true });
 	expect(mocks.retryRemoteHosts).not.toHaveBeenCalled();
 });
+
+it("does not render local Full Auto controls on a remote host board (H-01)", () => {
+	renderBoard("box-a");
+	expect(screen.queryByRole("button", { name: /Full Auto/i })).not.toBeInTheDocument();
+});

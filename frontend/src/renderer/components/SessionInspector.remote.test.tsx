@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { connectHost, disconnectHost } from "../lib/host-clients";
 import { sessionReviewsQueryKey } from "../lib/session-reviews";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
-import type { WorkspaceSession } from "../types/workspace";
+import { STANDALONE_WORKSPACE_ID, type WorkspaceSession } from "../types/workspace";
 import { SessionInspector } from "./SessionInspector";
 import { TooltipProvider } from "./ui/tooltip";
 
@@ -26,8 +26,14 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 	useNavigate: () => vi.fn(),
 }));
 // HarnessGrantPanel targets the local daemon's workspace/harness endpoints; keep
-// this remote-host isolation test focused on remote inspector mutations.
-vi.mock("./HarnessGrantPanel", () => ({ HarnessGrantPanel: () => null }));
+// this remote-host isolation test focused on remote inspector mutations and H-01 gating.
+const harnessGrantPanelRenderMock = vi.hoisted(() => vi.fn());
+vi.mock("./HarnessGrantPanel", () => ({
+	HarnessGrantPanel: (props: { sessionId: string }) => {
+		harnessGrantPanelRenderMock(props.sessionId);
+		return <div data-testid="mock-harness-grant-panel">{props.sessionId}</div>;
+	},
+}));
 
 function session(hostId: string): WorkspaceSession {
 	return {
@@ -94,4 +100,35 @@ it("sends inspector policy and review mutations to the selected host with equal 
 	await userEvent.click(await screen.findByRole("button", { name: "Resume agent" }));
 	await waitFor(() => expect(mutations).toContain("POST http://127.0.0.1:4000/api/v1/sessions/same-session/resume-agent"));
 	resumeView.unmount();
+	expect(harnessGrantPanelRenderMock).not.toHaveBeenCalled();
+});
+
+it("gates HarnessGrantPanel out of remote, orchestrator, and scratchpad inspectors (H-01)", () => {
+	harnessGrantPanelRenderMock.mockReset();
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+	const base = session("box-a");
+
+	const remote = render(<QueryClientProvider client={client}><TooltipProvider>
+		<SessionInspector hostId="box-a" session={base} />
+	</TooltipProvider></QueryClientProvider>);
+	expect(screen.queryByTestId("mock-harness-grant-panel")).not.toBeInTheDocument();
+	remote.unmount();
+
+	const orch = render(<QueryClientProvider client={client}><TooltipProvider>
+		<SessionInspector orchestrator session={{ ...base, hostId: undefined, kind: "orchestrator" }} />
+	</TooltipProvider></QueryClientProvider>);
+	expect(screen.queryByTestId("mock-harness-grant-panel")).not.toBeInTheDocument();
+	orch.unmount();
+
+	const scratch = render(<QueryClientProvider client={client}><TooltipProvider>
+		<SessionInspector session={{ ...base, hostId: undefined, workspaceId: STANDALONE_WORKSPACE_ID }} />
+	</TooltipProvider></QueryClientProvider>);
+	expect(screen.queryByTestId("mock-harness-grant-panel")).not.toBeInTheDocument();
+	scratch.unmount();
+
+	const localWorker = render(<QueryClientProvider client={client}><TooltipProvider>
+		<SessionInspector session={{ ...base, hostId: undefined }} />
+	</TooltipProvider></QueryClientProvider>);
+	expect(screen.getByTestId("mock-harness-grant-panel")).toHaveTextContent("same-session");
+	localWorker.unmount();
 });

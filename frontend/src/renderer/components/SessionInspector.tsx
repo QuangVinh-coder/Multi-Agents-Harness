@@ -1031,7 +1031,7 @@ const SummaryView = memo(function SummaryView({
 			footer={
 				<>
 					<SessionAccountSummary session={session} hostId={hostId} />
-					<HarnessGrantPanel sessionId={session.id} />
+					{!hostId && !orchestrator && !scratchpadSession ? <HarnessGrantPanel sessionId={session.id} /> : null}
 					<ResumeAgentControl
 						className="w-full"
 						containerClassName="mt-3 border-t border-(--color-border-settings-input) pt-3"

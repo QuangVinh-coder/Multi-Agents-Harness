@@ -31,16 +31,16 @@ func (s settingsStore) GetAppSettings(ctx context.Context) (settingssvc.Snapshot
 	return settingssvc.Snapshot{
 		DefaultSessionMode:    row.DefaultSessionMode,
 		DefaultPermissionMode: row.DefaultPermissionMode,
-		HarnessDefaults:      row.HarnessDefaults,
-		VersionRefresh:       row.VersionRefresh,
-		ComputerUse:          row.ComputerUse,
-		CommitAttribution:    row.CommitAttribution,
-		SkillSharing:         row.SkillSharing,
-		Canvas:               row.Canvas,
-		BotsExperience:       row.BotsExperience,
-		SessionRetentionDays: row.SessionRetentionDays,
-		AccountHandoff:       row.AccountHandoff,
-		UpdatedAt:            row.UpdatedAt,
+		HarnessDefaults:       row.HarnessDefaults,
+		VersionRefresh:        row.VersionRefresh,
+		ComputerUse:           row.ComputerUse,
+		CommitAttribution:     row.CommitAttribution,
+		SkillSharing:          row.SkillSharing,
+		Canvas:                row.Canvas,
+		BotsExperience:        row.BotsExperience,
+		SessionRetentionDays:  row.SessionRetentionDays,
+		AccountHandoff:        row.AccountHandoff,
+		UpdatedAt:             row.UpdatedAt,
 	}, nil
 }
 

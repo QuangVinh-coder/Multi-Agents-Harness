@@ -53,11 +53,21 @@ type DelegateTaskOutcome struct {
 	WorkerID       domain.SessionID
 }
 
-// PrepareTask starts the reversible worktree-only half of task creation.
+// projectFolderPreparer opens the New Task dialog on the project folder itself.
+type projectFolderPreparer interface {
+	PrepareTaskInProjectFolder(requestContext context.Context, project domain.ProjectRecord) (domain.TaskPreparationToken, error)
+}
+
+// PrepareTask starts the reversible worktree-only half of task creation. A task that will work in the project folder needs no
+// worktree, so the dialog gets the folder itself.
 func (s *Service) PrepareTask(ctx context.Context, projectID domain.ProjectID) (string, error) {
 	project, err := s.requireProject(ctx, projectID)
 	if err != nil {
 		return "", err
+	}
+	if preparer, preparesFolder := s.manager.(projectFolderPreparer); preparesFolder && project.TasksShareFolder() {
+		folderToken, folderError := preparer.PrepareTaskInProjectFolder(ctx, project)
+		return string(folderToken), folderError
 	}
 	token, err := s.manager.PrepareTaskWorkspace(ctx, project)
 	return string(token), err
@@ -128,8 +138,12 @@ func (s *Service) DelegateTask(ctx context.Context, in DelegateTaskInput) (Deleg
 		FastMode:          in.FastMode,
 		AutoCompactWindow: in.AutoCompactWindow,
 	}
+	// This path does not go through spawn, so it chooses the folder and runs the same checks itself.
+	placeError := s.placeInFolder(ctx, &spawnCfg, project)
+	if placeError != nil {
+		return DelegateTaskOutcome{}, placeError
+	}
 	s.applyHarnessRoleDefaults(ctx, &spawnCfg)
-	// This path does not go through spawn, so it runs the same check itself.
 	if err := refuseUnsupportedStartSettings(spawnCfg, project); err != nil {
 		return DelegateTaskOutcome{}, err
 	}

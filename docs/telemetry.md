@@ -2555,8 +2555,7 @@ total active users, count distinct people across the three, not the sum of
 events: someone active on two surfaces on the same day is one user. The current
 names carry `telemetry_schema_version = 3`; legacy clients sent
 `ao.cli.invoked` and `ao.app.active` under the same names without a version, so
-filter on the version when reading those two. See
-[PostHog cost controls](posthog-cost-controls.md) for the ingestion rules.
+filter on the version when reading those two. *(Note: PostHog remote export has been removed in Multi-Agents-Harness; this document is retained for local UI usage registry tests.)*
 
 Events were renamed in this release. A kill-switch entry in
 `AO_TELEMETRY_DISABLED_EVENTS` written against an old name still silences the

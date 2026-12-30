@@ -32,11 +32,15 @@ type record struct {
 	Status      Status            `json:"status"`
 	StatusStep  string            `json:"statusStep,omitempty"`
 	StatusError string            `json:"statusError,omitempty"`
-	Tools       []string          `json:"tools,omitempty"`
-	CheckedAt   time.Time         `json:"checkedAt,omitzero"`
-	CreatedAt   time.Time         `json:"createdAt"`
-	UpdatedAt   time.Time         `json:"updatedAt"`
-	OAuth       *oauthToken       `json:"oauth,omitempty"`
+	Tools              []string          `json:"tools,omitempty"`
+	SourcePath         string            `json:"sourcePath,omitempty"`
+	TrustStatus        TrustStatus       `json:"trustStatus,omitempty"`
+	TrustedFingerprint string            `json:"trustedFingerprint,omitempty"`
+	ApprovedAt         time.Time         `json:"approvedAt,omitzero"`
+	CheckedAt          time.Time         `json:"checkedAt,omitzero"`
+	CreatedAt          time.Time         `json:"createdAt"`
+	UpdatedAt          time.Time         `json:"updatedAt"`
+	OAuth              *oauthToken       `json:"oauth,omitempty"`
 }
 
 type oauthToken struct {

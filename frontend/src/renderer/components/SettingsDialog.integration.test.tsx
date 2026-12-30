@@ -58,13 +58,16 @@ function requireCodexLogin(client?: QueryClient) {
 	if (client) act(() => client.setQueryData(agentReadinessQueryKey, catalog));
 }
 
+let installers: Array<{ agentId: string; documentationUrl?: string; methods: Array<{ id: string; label: string; available: boolean; recommended?: boolean }> }> = [];
+
 beforeEach(() => {
 	useUiStore.setState({ settingsModal: null });
 	catalog = { agents: [agentReadiness("claude-code", "Claude Code"), agentReadiness("codex", "Codex")] };
+	installers = [];
 	vi.spyOn(apiClient, "GET").mockImplementation(async (path) => {
 		if (path === "/api/v1/projects/{id}") return { data: { status: "ok", project } } as never;
 		if (path === "/api/v1/agents/readiness") return { data: catalog } as never;
-		if (path === "/api/v1/agents/installers") return { data: { agents: [] } } as never;
+		if (path === "/api/v1/agents/installers") return { data: { agents: installers } } as never;
 		if (path === "/api/v1/agents/install-jobs") return { data: { jobs: [] } } as never;
 		if (path === "/api/v1/agents/auth-plans") return { data: { plans: [{ agentId: "codex", action: "login", available: true, launchMode: "terminal" }] } } as never;
 		if (path === "/api/v1/agents/accounts") return { data: { accounts: [] } } as never;
@@ -130,22 +133,21 @@ describe("Settings recovery modal integration", () => {
 	});
 
 	it("leaves focus on the targeted Harness action when readiness is already cached", async () => {
-		// Cursor has no subscription accounts, so Login is its Account tab's primary action.
-		catalog = { agents: [...catalog.agents, agentReadiness("cursor", "Cursor", { authentication: "unauthorized" })] };
+		// An uninstalled harness with a cached install method exposes Install as its Account tab's primary action.
+		installers = [{ agentId: "agy", documentationUrl: "https://example.com/install", methods: [{ id: "npm", label: "npm", available: true, recommended: true }] }];
+		catalog = { agents: [...catalog.agents, agentReadiness("agy", "AGY", { installation: "not_installed", authentication: "unknown" })] };
 		const client = renderDialogs();
 		act(() => {
 			client.setQueryData(agentReadinessQueryKey, catalog);
-			client.setQueryData(["agent-installers"], []);
+			client.setQueryData(["agent-installers"], installers);
 			client.setQueryData(["agent-install-jobs"], []);
-			client.setQueryData(agentAuthPlansQueryKey, [
-				{ agentId: "cursor", action: "login", available: true, launchMode: "terminal" },
-			]);
-			useUiStore.getState().openGlobalSettings("harness", { focusAgentId: "cursor" });
+			client.setQueryData(agentAuthPlansQueryKey, []);
+			useUiStore.getState().openGlobalSettings("harness", { focusAgentId: "agy" });
 		});
 
-		const row = (await screen.findByText("Cursor")).closest('[data-agent="cursor"]') as HTMLElement;
-		const login = await within(row).findByRole("button", { name: "Login" });
-		await waitFor(() => expect(document.activeElement).toBe(login));
+		const row = (await screen.findByText("AGY")).closest('[data-agent="agy"]') as HTMLElement;
+		const action = await within(row).findByRole("button", { name: "Install" });
+		await waitFor(() => expect(document.activeElement).toBe(action));
 	});
 
 	it("returns focus to the project selector after setup and refreshes its choices", async () => {

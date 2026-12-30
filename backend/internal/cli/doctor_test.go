@@ -179,20 +179,16 @@ func TestDoctorChecksHarnessVersions(t *testing.T) {
 		"git":    "/bin/git",
 		"claude": "/bin/claude",
 		"codex":  "/bin/codex",
-		"muse":   "/bin/muse",
-		"tau":    "/bin/tau",
+		"agy":    "/bin/agy",
 	}
 	c := doctorContext(t, cmdPath, func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch name {
 		case "/bin/git":
 			return []byte("git version 2.43.0\n"), nil
-		case "/bin/claude", "/bin/codex", "/bin/muse", "/bin/tau":
+		case "/bin/claude", "/bin/codex", "/bin/agy":
 			if len(args) == 1 && args[0] == "--version" {
-				if name == "/bin/muse" {
-					return []byte("Muse Code 0.1.0 (0.1.0-R708.1)\n"), nil
-				}
-				if name == "/bin/tau" {
-					return []byte("tau 0.4.7\n"), nil
+				if name == "/bin/agy" {
+					return []byte("agy 1.5.18\n"), nil
 				}
 				return []byte(strings.TrimPrefix(name, "/bin/") + " 1.2.3\n"), nil
 			}
@@ -209,49 +205,11 @@ func TestDoctorChecksHarnessVersions(t *testing.T) {
 	})
 
 	checks := c.runDoctor(context.Background())
-	for _, name := range []string{"claude-code", "codex", "muse", "tau"} {
+	for _, name := range []string{"claude-code", "codex", "agy"} {
 		check := findDoctorCheck(t, checks, name)
 		if check.Level != doctorPass || !strings.Contains(check.Message, "resolves to") {
 			t.Fatalf("%s check = %+v, want PASS with path/version", name, check)
 		}
-	}
-}
-
-func TestDoctorWarnsOnIncompatibleTauVersion(t *testing.T) {
-	setConfigEnv(t)
-	c := doctorContext(t, map[string]string{"git": "/bin/git", "tau": "/bin/tau"}, func(_ context.Context, name string, args ...string) ([]byte, error) {
-		switch name {
-		case "/bin/git":
-			return []byte("git version 2.43.0\n"), nil
-		case "/bin/tau":
-			if len(args) != 1 || args[0] != "--version" {
-				t.Fatalf("unexpected tau command: %s %v", name, args)
-			}
-			return []byte("tau 0.4.6\n"), nil
-		default:
-			t.Fatalf("unexpected command: %s %v", name, args)
-			return nil, nil
-		}
-	})
-
-	check := findDoctorCheck(t, c.runDoctor(context.Background()), "tau")
-	if check.Level != doctorWarn || !strings.Contains(check.Message, `reports "tau 0.4.6"`) || !strings.Contains(check.Message, "requires tau-ai 0.4.7 or newer") {
-		t.Fatalf("tau check = %+v, want WARN with found and minimum versions", check)
-	}
-}
-
-func TestDoctorRejectsUnrelatedMuseBinary(t *testing.T) {
-	setConfigEnv(t)
-	c := doctorContext(t, map[string]string{"git": "/bin/git", "muse": "/bin/muse"}, func(_ context.Context, name string, _ ...string) ([]byte, error) {
-		if name == "/bin/git" {
-			return []byte("git version 2.43.0\n"), nil
-		}
-		return []byte("unrelated muse 1.0\n"), nil
-	})
-
-	check := findDoctorCheck(t, c.runDoctor(context.Background()), "muse")
-	if check.Level != doctorWarn || !strings.Contains(check.Message, "does not identify the expected CLI") {
-		t.Fatalf("muse check = %+v, want WARN for unrelated binary", check)
 	}
 }
 
@@ -280,7 +238,7 @@ func TestDoctorTrustsDaemonForInstalledHarness(t *testing.T) {
 		case "/readyz":
 			_, _ = fmt.Fprintf(w, `{"status":"ready","service":"agent-orchestrator-daemon","pid":%d}`, os.Getpid())
 		case "/api/v1/agents/readiness/ensure":
-			_, _ = io.WriteString(w, readinessAgentsJSON("unreal-agent", "installed", "unauthorized"))
+			_, _ = io.WriteString(w, readinessAgentsJSON("agy", "installed", "unauthorized"))
 		default:
 			http.NotFound(w, r)
 		}
@@ -294,8 +252,8 @@ func TestDoctorTrustsDaemonForInstalledHarness(t *testing.T) {
 	c.deps.ProcessAlive = func(int) bool { return true }
 	checks := c.runDoctor(context.Background())
 
-	if check := findDoctorCheck(t, checks, "unreal-agent"); check.Level != doctorPass || !strings.Contains(check.Message, "installed according to the running daemon") {
-		t.Fatalf("unreal-agent check = %+v, want PASS from the daemon's inventory", check)
+	if check := findDoctorCheck(t, checks, "agy"); check.Level != doctorPass || !strings.Contains(check.Message, "installed according to the running daemon") {
+		t.Fatalf("agy check = %+v, want PASS from the daemon's inventory", check)
 	}
 	if check := findDoctorCheck(t, checks, "codex"); check.Level != doctorWarn || !strings.Contains(check.Message, "not found in PATH") {
 		t.Fatalf("codex check = %+v, want WARN missing binary", check)
@@ -329,8 +287,8 @@ func TestDoctorSaysWhenDaemonAgentListIsUnavailable(t *testing.T) {
 	if check := findDoctorCheck(t, checks, "agent-inventory"); check.Level != doctorWarn || !strings.Contains(check.Message, "this shell's PATH only") {
 		t.Fatalf("agent-inventory check = %+v, want WARN naming the fallback", check)
 	}
-	if check := findDoctorCheck(t, checks, "unreal-agent"); check.Level != doctorWarn {
-		t.Fatalf("unreal-agent check = %+v, want the PATH fallback", check)
+	if check := findDoctorCheck(t, checks, "agy"); check.Level != doctorWarn {
+		t.Fatalf("agy check = %+v, want the PATH fallback", check)
 	}
 }
 
@@ -627,15 +585,16 @@ func TestDoctorAllHarnessesPresent(t *testing.T) {
 // path (VersionArg == "") used by adapters such as cursor-agent that have no
 // stable --version flag. When the binary is found on PATH the check must pass
 // without invoking CommandOutput.
+// TestDoctorPathOnlyHarnessPassesOnFind verifies that a PATH-only harness
+// without a VersionArg (agy) resolves and passes without probing --version.
 func TestDoctorPathOnlyHarnessPassesOnFind(t *testing.T) {
 	setConfigEnv(t)
 	c := doctorContext(t,
 		map[string]string{
-			"git":          "/bin/git",
-			"cursor-agent": "/usr/local/bin/cursor-agent",
+			"git": "/bin/git",
+			"agy": "/usr/local/bin/agy",
 		},
 		func(_ context.Context, name string, _ ...string) ([]byte, error) {
-			// Only git version calls are expected; cursor-agent has no VersionArg.
 			if name == "/bin/git" {
 				return []byte("git version 2.43.0\n"), nil
 			}
@@ -644,74 +603,10 @@ func TestDoctorPathOnlyHarnessPassesOnFind(t *testing.T) {
 		},
 	)
 
-	check := findDoctorCheck(t, c.runDoctor(context.Background()), "cursor")
+	check := findDoctorCheck(t, c.runDoctor(context.Background()), "agy")
 	if check.Level != doctorPass || !strings.Contains(check.Message, "resolves to") {
-		t.Fatalf("cursor check = %+v, want PASS with path", check)
+		t.Fatalf("agy check = %+v, want PASS with path", check)
 	}
-}
-
-// The CLI probes Open Interpreter like every other harness, through PATH and
-// its version line, never through the adapter. The pinned Rust release passes;
-// the older Python CLI that also installs `interpreter` does not.
-func TestDoctorOpenInterpreterRequiresPinnedRustVersion(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		version string
-		want    doctorLevel
-		message string
-	}{
-		{"pinned Rust release", "interpreter 0.0.56\n", doctorPass, "interpreter resolves to /bin/interpreter (interpreter 0.0.56)"},
-		{"Python CLI collision", "Open Interpreter 0.4.3 Developer Preview\n", doctorWarn, "does not identify the expected CLI"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			setConfigEnv(t)
-			c := doctorContext(t,
-				map[string]string{"git": "/bin/git", "interpreter": "/bin/interpreter"},
-				func(_ context.Context, name string, args ...string) ([]byte, error) {
-					switch {
-					case name == "/bin/git":
-						return []byte("git version 2.43.0\n"), nil
-					case name == "/bin/interpreter" && len(args) == 1 && args[0] == "--version":
-						return []byte(tc.version), nil
-					}
-					t.Fatalf("unexpected CommandOutput call: %s %v", name, args)
-					return nil, nil
-				},
-			)
-			check := findDoctorCheck(t, c.runDoctor(context.Background()), "open-interpreter")
-			if check.Level != tc.want || !strings.Contains(check.Message, tc.message) {
-				t.Fatalf("open-interpreter check = %+v, want %s containing %q", check, tc.want, tc.message)
-			}
-		})
-	}
-}
-
-// TestDoctorNewVersionedHarnessPassesWithVersion verifies that a Tier-B
-// harness with a --version flag (e.g. opencode) resolves and reports correctly.
-func TestDoctorNewVersionedHarnessPassesWithVersion(t *testing.T) {
-	setConfigEnv(t)
-	c := doctorContext(t,
-		map[string]string{
-			"git":      "/bin/git",
-			"opencode": "/usr/local/bin/opencode",
-		},
-		func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name == "/bin/git" {
-				return []byte("git version 2.43.0\n"), nil
-			}
-			if name == "/usr/local/bin/opencode" && len(args) == 1 && args[0] == "--version" {
-				return []byte("opencode 0.3.12\n"), nil
-			}
-			t.Fatalf("unexpected command: %s %v", name, args)
-			return nil, nil
-		},
-	)
-
-	check := findDoctorCheck(t, c.runDoctor(context.Background()), "opencode")
-	if check.Level != doctorPass || !strings.Contains(check.Message, "opencode 0.3.12") {
-		t.Fatalf("opencode check = %+v, want PASS with version string", check)
-	}
-
 }
 
 func clearDoctorGitHubEnv(t *testing.T) {
@@ -720,7 +615,6 @@ func clearDoctorGitHubEnv(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("GH_TOKEN", "")
 }
-
 
 // TestDoctorChecksAOBinaryIdentity covers the `ao-binary` check: workspace
 // hooks invoke a bare `ao hooks <agent> <event>`, so doctor must surface when

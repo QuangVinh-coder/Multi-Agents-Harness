@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/hostenv"
 	"github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
@@ -24,9 +25,15 @@ const (
 
 // Test connects to a connector, lists its tools and saves the result as its status.
 func (s *Service) Test(ctx context.Context, ref string) (Connector, error) {
+	if err := s.SyncProjectMCPConfigs(ctx); err != nil {
+		return Connector{}, err
+	}
 	rec, err := s.snapshot(ref)
 	if err != nil {
 		return Connector{}, err
+	}
+	if !rec.isTrusted() {
+		return Connector{}, errTrustRequired(rec)
 	}
 	budget := probeTimeout
 	if rec.Transport == TransportStdio {
@@ -64,7 +71,8 @@ func (s *Service) probe(ctx context.Context, rec *record) (tools []string, step 
 		step = "start"
 		cmd := process.CommandContext(ctx, rec.Command, rec.Args...)
 		process.ConfigureTreeCancellation(cmd)
-		cmd.Env = os.Environ()
+		// The same environment a session's server gets (mcpserver.Launch).
+		cmd.Env = hostenv.Filter(os.Environ())
 		for name, value := range rec.Env {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}

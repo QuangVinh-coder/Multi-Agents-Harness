@@ -31,6 +31,10 @@ export function needsSignIn(connector: Pick<Connector, "auth" | "signedIn" | "st
 	return connector.transport === "http" && connector.auth === "oauth" && (connector.status === "needs_signin" || (!connector.signedIn && connector.status === "unchecked"));
 }
 
+export function needsTrustApproval(connector: Pick<Connector, "trusted" | "trustStatus">): boolean {
+	return connector.trusted === false || connector.trustStatus === "pending_approval" || connector.trustStatus === "changed_reapproval_required";
+}
+
 export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
@@ -42,10 +46,11 @@ export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 	const refresh = () => queryClient.invalidateQueries({ queryKey: connectorsQueryKey });
 
 	const act = useMutation({
-		mutationFn: async (action: { kind: "enable"; connector: Connector; enabled: boolean } | { kind: "test" | "signOut" | "remove"; connector: Connector }) => {
+		mutationFn: async (action: { kind: "enable"; connector: Connector; enabled: boolean } | { kind: "test" | "approveTrust" | "signOut" | "remove"; connector: Connector }) => {
 			const id = action.connector.id;
 			if (action.kind === "enable") await connectorsApi.update(id, { enabled: action.enabled });
 			else if (action.kind === "test") await connectorsApi.test(id);
+			else if (action.kind === "approveTrust") await connectorsApi.approveTrust(id);
 			else if (action.kind === "signOut") await connectorsApi.signOut(id);
 			else await connectorsApi.remove(id);
 		},
@@ -63,6 +68,9 @@ export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 	const offered = query.data === undefined ? [] : connectorPresets.filter((preset) =>
 		!taken.has(preset.id) && !taken.has(connectorKeyFrom(preset.name)) && matches(preset.name, preset.url, t(`settings.connectors.catalog.${preset.id}`)));
 	const statusLine = (connector: Connector) => {
+		if (needsTrustApproval(connector)) {
+			return t(connector.trustStatus === "changed_reapproval_required" ? "settings.connectors.trust.changed" : "settings.connectors.trust.pending");
+		}
 		if (!connector.enabled) return t("settings.connectors.status.off");
 		if (needsSignIn(connector)) return t("settings.connectors.status.needsSignIn");
 		if (connector.status === "needs_signin") return t("settings.connectors.status.signIn");
@@ -115,9 +123,10 @@ export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 				) : (
 					<div role="list" className="divide-y divide-border">
 						{connectors.map((connector) => {
-							const failed = connector.enabled && connector.status === "unavailable";
+							const untrusted = needsTrustApproval(connector);
+							const failed = !untrusted && connector.enabled && connector.status === "unavailable";
 							const preset = connectorPresets.find((one) => one.id === connector.presetId || (connector.transport === "http" && one.url === connector.url));
-							const tone = failed ? "text-error" : connector.enabled && (needsSignIn(connector) || connector.status === "needs_signin") ? "text-warning" : undefined;
+							const tone = failed ? "text-error" : untrusted || (connector.enabled && (needsSignIn(connector) || connector.status === "needs_signin")) ? "text-warning" : undefined;
 							return (
 								<SettingsRow
 									key={connector.id}
@@ -129,12 +138,28 @@ export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 									description={(
 										<>
 											<span className="break-all font-mono text-xs">{connectorTarget(connector)}</span>
-											<span className={tone} title={failed ? connector.statusDetail?.error : undefined}>{` · ${statusLine(connector)}`}</span>
+											<span className={tone} data-trust-status={untrusted ? connector.trustStatus : undefined} title={failed ? connector.statusDetail?.error : undefined}>{` · ${statusLine(connector)}`}</span>
+											{untrusted && connector.sourcePath ? (
+												<span className="block break-all font-mono text-xs text-settings-muted">{t("settings.connectors.trust.source", { path: connector.sourcePath })}</span>
+											) : null}
 										</>
 									)}
 								>
 									<div className="flex items-center gap-2">
-									{needsSignIn(connector) && connector.enabled ? (
+									{untrusted ? (
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											className="mr-1.5"
+											data-testid={`connector-approve-trust-${connector.key}`}
+											aria-label={t("settings.connectors.trust.approveAria", { name: connector.name })}
+											disabled={busyId === connector.id}
+											onClick={() => act.mutate({ kind: "approveTrust", connector })}
+										>
+											{t("settings.connectors.trust.approve")}
+										</Button>
+									) : needsSignIn(connector) && connector.enabled ? (
 										<Button type="button" variant="secondary" size="sm" className="mr-1.5" onClick={() => setSigningIn(connector)}>
 											{t("settings.connectors.signIn")}
 										</Button>
@@ -142,7 +167,7 @@ export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 									<Switch
 										aria-label={t("settings.connectors.enabledAria", { name: connector.name })}
 										checked={connector.enabled}
-										disabled={busyId === connector.id}
+										disabled={busyId === connector.id || untrusted}
 										onCheckedChange={(enabled) => act.mutate({ kind: "enable", connector, enabled })}
 									/>
 									<DropdownMenu>
@@ -219,8 +244,10 @@ export function ConnectorsSection({ titleHidden }: { titleHidden?: boolean }) {
 						setEditing(null);
 						void refresh();
 						const first = saved[0];
-						if (saved.length === 1 && first && needsSignIn(first)) setSigningIn(first);
-						else void Promise.allSettled(saved.map((connector) => connectorsApi.test(connector.id))).then(refresh);
+						// Untrusted project connectors must never be auto-tested (no process spawn before Owner approval).
+						const trusted = saved.filter((connector) => !needsTrustApproval(connector));
+						if (saved.length === 1 && first && !needsTrustApproval(first) && needsSignIn(first)) setSigningIn(first);
+						else if (trusted.length > 0) void Promise.allSettled(trusted.map((connector) => connectorsApi.test(connector.id))).then(refresh);
 					}}
 				/>
 			) : null}

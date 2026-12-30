@@ -602,4 +602,3 @@ func TestSessionImportUsesExtendedTimeout(t *testing.T) {
 		t.Fatalf("scan %d in %s, import %d in %s: %s", scan.Code, probe.scan, imported.Code, probe.imported, imported.Body)
 	}
 }
-

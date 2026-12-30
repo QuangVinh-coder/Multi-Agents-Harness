@@ -11,19 +11,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
+	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 )
 
 const maxLintTestOutputBytes = 64 * 1024
 
 // LintTestResult captures the outcome of running lint and test commands in a worktree.
 type LintTestResult struct {
+	ExitCode int    `json:"exit_code,omitempty"`
 	Passed   bool   `json:"passed"`
 	Output   string `json:"output"`
 	Digest   string `json:"digest"`
@@ -51,6 +52,12 @@ func computeCanonicalSnapRevision(headSHA, treeSHA string) string {
 // captureWorktreeSnapshot computes the canonical snapshot of worktreePath using an isolated
 // temporary GIT_INDEX_FILE (read-tree HEAD + add -A + write-tree) without mutating .git/index.
 func captureWorktreeSnapshot(ctx context.Context, worktreePath string) (worktreeSnapshot, error) {
+	return captureWorktreeSnapshotWithOptions(ctx, worktreePath, nil)
+}
+
+// captureWorktreeSnapshotWithOptions computes the canonical snapshot of worktreePath while excluding
+// any dirty/untracked paths matched by ignoreGlobs from mutating the computed tree SHA.
+func captureWorktreeSnapshotWithOptions(ctx context.Context, worktreePath string, ignoreGlobs []string) (worktreeSnapshot, error) {
 	worktreePath = strings.TrimSpace(worktreePath)
 	if worktreePath == "" {
 		return worktreeSnapshot{}, errors.New("worktree path is required")
@@ -83,154 +90,109 @@ func captureWorktreeSnapshot(ctx context.Context, worktreePath string) (worktree
 	if _, err := runGitCommandWithEnv(ctx, worktreePath, env, "add", "-A"); err != nil {
 		return worktreeSnapshot{}, fmt.Errorf("git add -A: %w", err)
 	}
-	treeOut, err := runGitCommandWithEnv(ctx, worktreePath, env, "write-tree")
-	if err != nil {
-		return worktreeSnapshot{}, fmt.Errorf("git write-tree: %w", err)
+	treeSHA, treeError := finishFolderTree(ctx, worktreePath, env, headSHA, ignoreGlobs)
+	if treeError != nil {
+		return worktreeSnapshot{}, treeError
 	}
-	treeSHA := strings.TrimSpace(string(treeOut))
+	return newWorktreeSnapshot(headSHA, headTreeSHA, treeSHA), nil
+}
 
-	if treeSHA == headTreeSHA {
-		return worktreeSnapshot{
-			HeadSHA:     headSHA,
-			HeadTreeSHA: headTreeSHA,
-			TreeSHA:     treeSHA,
-			Revision:    headSHA,
-			Dirty:       false,
-		}, nil
+// finishFolderTree turns a staging area that "git add -A" has just filled into the Git tree that stands for the folder: the
+// app's own hidden files come in, changes that the ignore list names go back to how the last commit has them, and the rest is
+// written as a tree. environment names that staging area, never the one of the user.
+//
+// WARNING: the folder watcher and every check of a task have to share these steps. With a second version of them the watcher
+// would give the same files another revision, and accepted tasks would lose their approval without any change.
+func finishFolderTree(requestContext context.Context, folder string, environment []string, headCommit string, ignoreGlobs []string) (string, error) {
+	addError := addHiddenAppFiles(requestContext, folder, environment)
+	if addError != nil {
+		return "", addError
 	}
+	if len(ignoreGlobs) > 0 {
+		resetError := resetIgnoredChanges(requestContext, folder, environment, headCommit, ignoreGlobs)
+		if resetError != nil {
+			return "", resetError
+		}
+	}
+	treeOutput, writeError := runGitCommandWithEnv(requestContext, folder, environment, "write-tree")
+	if writeError != nil {
+		return "", fmt.Errorf("git write-tree: %w", writeError)
+	}
+	return strings.TrimSpace(string(treeOutput)), nil
+}
 
-	return worktreeSnapshot{
-		HeadSHA:     headSHA,
-		HeadTreeSHA: headTreeSHA,
-		TreeSHA:     treeSHA,
-		Revision:    computeCanonicalSnapRevision(headSHA, treeSHA),
-		Dirty:       true,
-	}, nil
+// resetIgnoredChanges puts every changed file that the ignore list names back to how the last commit has it, so that build
+// output and pictures of a check never count as a change of the folder.
+func resetIgnoredChanges(requestContext context.Context, folder string, environment []string, headCommit string, ignoreGlobs []string) error {
+	changedOutput, compareError := runGitCommandWithEnv(requestContext, folder, environment, "diff-index", "--cached", "--name-only", "-z", headCommit)
+	if compareError != nil {
+		return fmt.Errorf("git diff-index %s: %w", headCommit, compareError)
+	}
+	var ignoredNames bytes.Buffer
+	for _, nameBytes := range bytes.Split(changedOutput, []byte{0}) {
+		name := string(nameBytes)
+		if name != "" && MatchesAnyIgnoreGlob(name, ignoreGlobs) {
+			ignoredNames.WriteString(":(literal)" + name)
+			ignoredNames.WriteByte(0)
+		}
+	}
+	if ignoredNames.Len() == 0 {
+		return nil
+	}
+	_, resetError := runGitCommandWithInput(requestContext, folder, environment, ignoredNames.Bytes(),
+		"reset", "-q", headCommit, "--pathspec-from-file=-", "--pathspec-file-nul")
+	if resetError != nil {
+		return fmt.Errorf("git reset ignored globs in temp index: %w", resetError)
+	}
+	return nil
+}
+
+// newWorktreeSnapshot names the state of a folder: the commit itself when the folder holds nothing else, and otherwise a
+// short hash of commit and content.
+func newWorktreeSnapshot(headCommit, headTree, folderTree string) worktreeSnapshot {
+	snapshot := worktreeSnapshot{HeadSHA: headCommit, HeadTreeSHA: headTree, TreeSHA: folderTree, Revision: headCommit}
+	if folderTree != headTree {
+		snapshot.Revision, snapshot.Dirty = computeCanonicalSnapRevision(headCommit, folderTree), true
+	}
+	return snapshot
 }
 
 // ComputeWorktreeRevision returns the git HEAD SHA when the worktree is clean,
 // or a deterministic "snap:<hex16>" content hash when dirty.
 func ComputeWorktreeRevision(ctx context.Context, worktreePath string) (rev string, dirty bool, err error) {
-	snap, err := captureWorktreeSnapshot(ctx, worktreePath)
+	return ComputeWorktreeRevisionWithOptions(ctx, worktreePath, nil)
+}
+
+// ComputeWorktreeRevisionWithOptions returns the git HEAD SHA or deterministic "snap:<hex16>" content hash
+// while ignoring dirty/untracked paths matched by ignoreGlobs.
+func ComputeWorktreeRevisionWithOptions(ctx context.Context, worktreePath string, ignoreGlobs []string) (rev string, dirty bool, err error) {
+	snap, err := captureWorktreeSnapshotWithOptions(ctx, worktreePath, ignoreGlobs)
 	if err != nil {
 		return "", false, err
 	}
 	return snap.Revision, snap.Dirty, nil
 }
 
-// RunLintTest executes lintCmd (if non-empty) then testCmd (if non-empty) inside worktreePath.
-// On timeout or context cancellation it kills the entire process tree.
+// RunLintTest runs the project's checks in order using the host default.
 func RunLintTest(
-	ctx context.Context,
-	worktreePath, lintCmd, testCmd string,
+	requestContext context.Context,
+	worktreePath, lintCommand, testCommand string,
 	timeout time.Duration,
-	onStart func(pid int),
+	onStart func(processID int),
 ) (LintTestResult, error) {
-	return RunLintTestWithEnv(ctx, worktreePath, lintCmd, testCmd, nil, timeout, onStart)
+	return RunLintTestWithShell(requestContext, worktreePath, "", lintCommand, testCommand, nil, timeout, onStart)
 }
 
-// RunLintTestWithEnv executes lintCmd then testCmd inside worktreePath with optional env overrides.
+// RunLintTestWithEnv adds project variables to the allowed host environment
+// for checks that have no declared shell.
 func RunLintTestWithEnv(
-	ctx context.Context,
-	worktreePath, lintCmd, testCmd string,
-	envOverrides []string,
+	requestContext context.Context,
+	worktreePath, lintCommand, testCommand string,
+	environmentOverrides []string,
 	timeout time.Duration,
-	onStart func(pid int),
+	onStart func(processID int),
 ) (LintTestResult, error) {
-	worktreePath = strings.TrimSpace(worktreePath)
-	if worktreePath == "" {
-		return LintTestResult{}, errors.New("worktree path is required")
-	}
-
-	type step struct {
-		name string
-		cmd  string
-	}
-	var steps []step
-	if strings.TrimSpace(lintCmd) != "" {
-		steps = append(steps, step{name: "lint", cmd: lintCmd})
-	}
-	if strings.TrimSpace(testCmd) != "" {
-		steps = append(steps, step{name: "test", cmd: testCmd})
-	}
-	if len(steps) == 0 {
-		return LintTestResult{Passed: true}, nil
-	}
-
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-
-	outBuf := &limitedBuffer{maxBytes: maxLintTestOutputBytes}
-
-	for _, s := range steps {
-		if runCtx.Err() != nil {
-			out := outBuf.String()
-			return LintTestResult{
-				Passed:   false,
-				Output:   out,
-				Digest:   sha256Hex(out),
-				TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
-				Killed:   true,
-			}, nil
-		}
-
-		cmd := shellCommand(runCtx, s.cmd)
-		cmd.Dir = worktreePath
-		if len(envOverrides) > 0 {
-			cmd.Env = mergeEnvOverrides(os.Environ(), envOverrides)
-		}
-		cmd.Stdout = outBuf
-		cmd.Stderr = outBuf
-		aoprocess.ConfigureTreeCancellation(cmd)
-		cmd.WaitDelay = 2 * time.Second
-
-		if err := cmd.Start(); err != nil {
-			if runCtx.Err() != nil {
-				out := outBuf.String()
-				return LintTestResult{
-					Passed:   false,
-					Output:   out,
-					Digest:   sha256Hex(out),
-					TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
-					Killed:   true,
-				}, nil
-			}
-			return LintTestResult{}, fmt.Errorf("start %s command: %w", s.name, err)
-		}
-
-		if onStart != nil && cmd.Process != nil {
-			onStart(cmd.Process.Pid)
-		}
-
-		waitErr := cmd.Wait()
-		if runCtx.Err() != nil {
-			out := outBuf.String()
-			return LintTestResult{
-				Passed:   false,
-				Output:   out,
-				Digest:   sha256Hex(out),
-				TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
-				Killed:   true,
-			}, nil
-		}
-		if waitErr != nil {
-			out := outBuf.String()
-			return LintTestResult{
-				Passed: false,
-				Output: out,
-				Digest: sha256Hex(out),
-			}, nil
-		}
-	}
-
-	return LintTestResult{
-		Passed: true,
-		Output: outBuf.String(),
-	}, nil
+	return RunLintTestWithShell(requestContext, worktreePath, "", lintCommand, testCommand, environmentOverrides, timeout, onStart)
 }
 
 func mergeEnvOverrides(base, overrides []string) []string {
@@ -272,30 +234,7 @@ func KillProcessTree(pid int) error {
 	if !IsProcessAlive(pid) {
 		return nil
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if runtime.GOOS == "windows" {
-		cmd := aoprocess.CommandContext(ctx, "taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
-		err := cmd.Run()
-		if err == nil || !IsProcessAlive(pid) {
-			waitUntilDead(pid, time.Second)
-			return nil
-		}
-		return err
-	}
-
-	// On Unix, kill the process group first, falling back to the single pid.
-	err := aoprocess.CommandContext(ctx, "kill", "-9", "-"+strconv.Itoa(pid)).Run()
-	if err != nil && IsProcessAlive(pid) {
-		err = aoprocess.CommandContext(ctx, "kill", "-9", strconv.Itoa(pid)).Run()
-	}
-	if err == nil || !IsProcessAlive(pid) {
-		waitUntilDead(pid, time.Second)
-		return nil
-	}
-	return err
+	return killProcessTreePlatform(pid)
 }
 
 func waitUntilDead(pid int, maxWait time.Duration) {
@@ -313,10 +252,17 @@ func runGitCommand(ctx context.Context, worktreePath string, args ...string) ([]
 }
 
 func runGitCommandWithEnv(ctx context.Context, worktreePath string, envOverrides []string, args ...string) ([]byte, error) {
+	return runGitCommandWithInput(ctx, worktreePath, envOverrides, nil, args...)
+}
+
+func runGitCommandWithInput(ctx context.Context, worktreePath string, envOverrides []string, stdin []byte, args ...string) ([]byte, error) {
 	fullArgs := append([]string{"-C", worktreePath}, args...)
 	cmd := aoprocess.CommandContext(ctx, "git", fullArgs...)
 	if len(envOverrides) > 0 {
 		cmd.Env = mergeEnvOverrides(os.Environ(), envOverrides)
+	}
+	if len(stdin) > 0 {
+		cmd.Stdin = bytes.NewReader(stdin)
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -424,11 +370,13 @@ func sha256Hex(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// limitedBuffer keeps the start of a command's output. It holds a little more
+// than maxBytes so that String can mask a secret cut by the limit, or split
+// between writes, as a whole.
 type limitedBuffer struct {
-	mu        sync.Mutex
-	buf       bytes.Buffer
-	maxBytes  int
-	truncated bool
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	maxBytes int
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
@@ -438,26 +386,20 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	if b.maxBytes <= 0 {
 		return len(p), nil
 	}
-	if b.buf.Len() < b.maxBytes {
-		remaining := b.maxBytes - b.buf.Len()
-		if len(p) <= remaining {
-			b.buf.Write(p)
-		} else {
-			b.buf.Write(p[:remaining])
-			b.truncated = true
-		}
-	} else {
-		b.truncated = true
+	if remaining := b.maxBytes + secretredact.Lookahead - b.buf.Len(); remaining > 0 {
+		b.buf.Write(p[:min(len(p), remaining)])
 	}
 	return len(p), nil
 }
 
+// String returns the output with secrets masked, cut to maxBytes.
 func (b *limitedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	if b.truncated {
-		return b.buf.String() + "\n... [truncated]"
+	out, truncated := secretredact.Prefix(b.buf.String(), b.maxBytes)
+	if truncated {
+		return out + "\n... [truncated]"
 	}
-	return b.buf.String()
+	return out
 }

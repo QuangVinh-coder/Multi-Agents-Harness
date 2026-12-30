@@ -3,14 +3,14 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getMock } = vi.hoisted(() => ({ getMock: vi.fn() }));
+const { getMock, patchMock } = vi.hoisted(() => ({ getMock: vi.fn(), patchMock: vi.fn() }));
 
 vi.mock("../lib/api-client", () => ({
-	apiClient: { GET: getMock },
+	apiClient: { GET: getMock, PATCH: patchMock },
 	apiErrorMessage: () => "request failed",
 }));
 
-import { settingsQueryKey, useSettings, useSettingsPolling } from "./useSettings";
+import { settingsQueryKey, useSettings, useSettingsPolling, useUpdateDefaultPermissionMode } from "./useSettings";
 
 function wrapper(queryClient: QueryClient) {
 	return ({ children }: { children: ReactNode }) => (
@@ -20,6 +20,7 @@ function wrapper(queryClient: QueryClient) {
 
 beforeEach(() => {
 	getMock.mockReset();
+	patchMock.mockReset();
 });
 
 describe("useSettings tracker intake gate", () => {
@@ -95,5 +96,39 @@ describe("useSettings polling", () => {
 		});
 		expect(getMock).toHaveBeenCalledTimes(1);
 		first.unmount();
+	});
+});
+
+describe("useSettings defaultPermissionMode", () => {
+	it("preserves defaultPermissionMode from GET /api/v1/settings and updates cache on PATCH", async () => {
+		getMock
+			.mockResolvedValueOnce({ data: { defaultPermissionMode: "auto" }, error: undefined })
+			.mockResolvedValueOnce({ data: { defaultPermissionMode: "bypass-permissions" }, error: undefined });
+		patchMock.mockResolvedValue({
+			data: { defaultPermissionMode: "bypass-permissions" },
+			error: undefined,
+		});
+
+		const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const { result } = renderHook(
+			() => ({
+				settingsState: useSettings(),
+				updater: useUpdateDefaultPermissionMode(),
+			}),
+			{ wrapper: wrapper(queryClient) },
+		);
+
+		await waitFor(() => expect(result.current.settingsState.settings?.defaultPermissionMode).toBe("auto"));
+
+		act(() => {
+			result.current.updater.update("bypass-permissions");
+		});
+
+		await waitFor(() =>
+			expect(result.current.settingsState.settings?.defaultPermissionMode).toBe("bypass-permissions"),
+		);
+		expect(patchMock).toHaveBeenCalledWith("/api/v1/settings/default-permission-mode", {
+			body: { defaultPermissionMode: "bypass-permissions" },
+		});
 	});
 });

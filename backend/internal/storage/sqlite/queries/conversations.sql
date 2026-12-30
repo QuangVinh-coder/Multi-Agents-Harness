@@ -1133,6 +1133,41 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
 ORDER BY conversation_turns.requested_at DESC, conversation_turns.rowid DESC
 LIMIT 1;
 
+-- Harness waits for a prompt sent by this app, including reviewer prompts.
+-- WARNING: Provider-adopted helpers may end first. Only a local user message
+-- visible on the active branch can identify the turn whose result we need.
+-- name: SelectLatestMainConversationTurn :one
+WITH RECURSIVE active_path(branch_id, max_sequence) AS (
+    SELECT conversations.active_branch_id, CAST(NULL AS INTEGER)
+    FROM conversations
+    WHERE conversations.id = sqlc.arg(conversation_id)
+    UNION ALL
+    SELECT branch.parent_branch_id,
+           CASE
+               WHEN path.max_sequence IS NULL THEN branch.fork_after_sequence
+               WHEN branch.fork_after_sequence < path.max_sequence THEN branch.fork_after_sequence
+               ELSE path.max_sequence
+           END
+    FROM active_path AS path
+    JOIN conversation_branches AS branch ON branch.id = path.branch_id
+    WHERE branch.parent_branch_id IS NOT NULL
+)
+SELECT conversation_turns.* FROM conversation_turns
+JOIN active_path AS path ON path.branch_id = conversation_turns.branch_id
+WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
+  AND conversation_turns.promoted_to_turn_id IS NULL
+  AND conversation_turns.rolled_back_at IS NULL
+  AND EXISTS (
+      SELECT 1 FROM conversation_messages AS message
+      WHERE message.turn_id = conversation_turns.id
+        AND message.conversation_id = conversation_turns.conversation_id
+        AND message.role = 'user'
+        AND message.provider_item_id = ''
+        AND (path.max_sequence IS NULL OR message.sequence <= path.max_sequence)
+  )
+ORDER BY conversation_turns.requested_at DESC, conversation_turns.rowid DESC
+LIMIT 1;
+
 -- The latest turn on the active branch lineage that ran or was meant to run:
 -- not rolled back, not still queued, not cancelled. A failed one holds the
 -- queue, whoever authored its prompt.

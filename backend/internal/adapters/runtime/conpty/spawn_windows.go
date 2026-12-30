@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
 // boundedBuffer is a thread-safe io.Writer that retains up to max bytes of what
@@ -48,11 +50,15 @@ func (b *boundedBuffer) String() string {
 // defaultSpawnHost resolves the current executable, builds the pty-host argv,
 // and spawns it detached on Windows. It reads stdout for "READY:<pid> <port>"
 // with a 10s timeout, then unrefs (detaches) the child. Returns the loopback
-// address and the pty-host OS PID.
+// address and the pty-host OS PID. A test program whose TestMain does not serve
+// pty-host gets an error instead: started again, it would run all its tests again.
 func defaultSpawnHost(ctx context.Context, sessionID, cwd string, argv []string, env map[string]string, opts HostOptions) (string, int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", 0, fmt.Errorf("conpty spawn: resolve executable: %w", err)
+	}
+	if refusal := aoprocess.RefuseTestSelfExec(exe, "pty-host"); refusal != nil {
+		return "", 0, fmt.Errorf("conpty spawn: %w", refusal)
 	}
 
 	// Translate a leading `env NAME=VALUE ...` prefix into real child env vars.

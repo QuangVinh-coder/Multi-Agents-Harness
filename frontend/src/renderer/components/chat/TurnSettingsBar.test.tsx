@@ -2148,4 +2148,76 @@ describe("composer add menu", () => {
 		expect(rows).toEqual(["Plan modeTurn plan mode on", "Web searchTurn web search on"]);
 		expect(screen.queryByText("Fast mode")).not.toBeInTheDocument();
 	});
+
+	it("omits Plan mode in ComposerModeItems when readOnlySandbox is true", () => {
+		render(
+			<OptionMenu open>
+				<OptionMenuTrigger>Add</OptionMenuTrigger>
+				<OptionMenuContent>
+					<ComposerModeItems
+						configOptions={[...OPTIONS, { id: "web", name: "Web search", type: "boolean", currentBoolean: false, choices: [] }]}
+						settings={{ model: "opus" }}
+						readOnlySandbox
+						onChange={vi.fn()}
+						onChangeConfigOption={vi.fn()}
+					/>
+				</OptionMenuContent>
+			</OptionMenu>,
+		);
+		const rows = screen.getAllByRole("menuitem").map((row) => row.textContent);
+		expect(rows).toEqual(["Web searchTurn web search on"]);
+		expect(screen.queryByText("Plan mode")).not.toBeInTheDocument();
+	});
+});
+
+describe("READ_ONLY audit sandbox lock (C-01)", () => {
+	it("suppresses ExecutionModePicker when readOnlySandbox is true", () => {
+		const onChangeConfigOption = vi.fn();
+		const planOptions: ChatConfigOption[] = [
+			OPTIONS[0],
+			{
+				id: "mode",
+				name: "Mode",
+				category: "mode",
+				type: "select",
+				currentValue: "plan",
+				choices: [
+					{ value: "agent", name: "Agent" },
+					{ value: "plan", name: "Plan" },
+					{ value: "ask", name: "Ask" },
+				],
+			},
+		];
+		render(
+			<TurnSettingsBar
+				harness="cursor"
+				models={[]}
+				settings={{}}
+				configOptions={planOptions}
+				readOnlySandbox
+				onChangeConfigOption={onChangeConfigOption}
+			/>,
+		);
+		expect(screen.queryByRole("button", { name: "Model mode for the next turn" })).not.toBeInTheDocument();
+		expect(screen.getByTestId("turn-settings-readonly-badge")).toBeInTheDocument();
+		expect(onChangeConfigOption).not.toHaveBeenCalled();
+	});
+
+	it("renders a static non-interactive Plan badge instead of a clickable leavePlan button when readOnlySandbox is true", () => {
+		const onChange = vi.fn();
+		render(
+			<TurnSettingsBar
+				harness="codex"
+				models={[{ id: "gpt-5", displayName: "GPT-5", default: true }]}
+				settings={{ model: "gpt-5", planMode: true }}
+				readOnlySandbox
+				onChange={onChange}
+				agentSwitch={{ projectId: "p", onPendingChange: vi.fn() }}
+			/>,
+		);
+		expect(screen.queryByRole("button", { name: /Leave Plan mode/i })).not.toBeInTheDocument();
+		expect(screen.getByTestId("turn-settings-plan-readonly-badge")).toBeInTheDocument();
+		expect(screen.getByTestId("turn-settings-readonly-badge")).toBeInTheDocument();
+		expect(onChange).not.toHaveBeenCalled();
+	});
 });

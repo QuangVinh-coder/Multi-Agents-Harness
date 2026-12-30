@@ -430,9 +430,9 @@ describe("SettingsDialog", () => {
 		expect(visibleGlobalSettings({ diagnostics: false }).map((item) => item.id)).not.toContain("diagnostics");
 	});
 
-	it("lists Connectors only in Developer mode", () => {
+	it("lists Connectors without Developer mode", () => {
 		const ids = (developerMode: boolean) => visibleGlobalSettings({ developerMode, diagnostics: false }).map((item) => item.id);
-		expect(ids(false)).not.toContain("connectors");
+		expect(ids(false)).toContain("connectors");
 		expect(ids(true)).toContain("connectors");
 	});
 

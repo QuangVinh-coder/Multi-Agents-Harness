@@ -12,12 +12,15 @@ import (
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
+	acpdriver "github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/acp"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 var _ ports.ChatDriverReconnector = (*checkpointDriver)(nil)
 var _ ports.ChatIsolatedForker = (*checkpointDriver)(nil)
+var _ ports.ChatLaunchChecker = (*checkpointDriver)(nil)
+var _ ports.ChatLaunchChecker = (*acpdriver.Driver)(nil)
 
 type checkpointDriver struct {
 	ports.ChatDriver
@@ -42,6 +45,17 @@ func (d *checkpointDriver) ForkIntoHost(ctx context.Context, sourceID, lastTurnI
 		return nil, ports.ErrChatCapabilityUnavailable
 	}
 	return forker.ForkIntoHost(ctx, sourceID, lastTurnID, cfg)
+}
+
+// SetLaunchCheck hands the check to the wrapped driver, which starts the processes.
+//
+// WARNING: without it the embedded ChatDriver hides that this driver has to be
+// checked, and Claude Code would start without its write check.
+func (d *checkpointDriver) SetLaunchCheck(check ports.ChatLaunchCheck) {
+	checker, isChecked := d.ChatDriver.(ports.ChatLaunchChecker)
+	if isChecked {
+		checker.SetLaunchCheck(check)
+	}
 }
 
 func (d *checkpointDriver) VerifyNativeCheckpoint(ctx context.Context, request ports.NativeCheckpointRequest) (ports.NativeCheckpointBoundary, error) {

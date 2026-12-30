@@ -13,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionenv"
+	"github.com/aoagents/agent-orchestrator/backend/internal/writefolders"
 )
 
 // The chat-mode controller launch.
@@ -161,6 +162,7 @@ func (m *Manager) runRecordBackgroundTask(ctx context.Context, rec domain.Sessio
 	// This provider call is not the worker session. Suppress session-scoped hooks
 	// so its prompt and response cannot be projected into the worker's history.
 	deleteProtectedEnv(env, EnvSessionID, envKeysCaseInsensitive)
+	deleteProtectedEnv(env, writefolders.EnvironmentVariable, envKeysCaseInsensitive)
 	pinRuntimePermissionEnv(env, config.Permissions)
 
 	out, err := run(ctx, rec.Harness, ports.ChatStartConfig{
@@ -218,6 +220,8 @@ type chatSpawn struct {
 	// (asynchronous spawn). The controller drains it; sending it again here
 	// would deliver the user's brief twice.
 	promptQueued bool
+	// openingTurnID receives the id of the turn that carries the prompt. It may be nil.
+	openingTurnID *string
 }
 
 // launchChatController starts the provider controller for a chat session and
@@ -250,6 +254,10 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 	if err != nil {
 		m.rollbackSeedSpawnWorkspace(ctx, in.record, in.workspace, in.workspaceProject, false, in.promptQueued)
 		return domain.SessionRecord{}, wrapSpawnStage(id, ErrChatController, err)
+	}
+	if checkError := m.confineWrites(env, in.record, in.workspace.Path); checkError != nil {
+		m.rollbackSeedSpawnWorkspace(ctx, in.record, in.workspace, in.workspaceProject, false, in.promptQueued)
+		return domain.SessionRecord{}, wrapSpawnStage(id, ErrSpawnPrepare, checkError)
 	}
 	if agent, ok := m.agents.Agent(in.cfg.Harness); ok {
 		m.augmentAgentRuntimeEnv(agent, env)
@@ -288,6 +296,11 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 		controllerCommitted bool
 		completionErr       error
 	)
+	readOnly := in.cfg.ReadOnly || m.isReadOnlyAuditSession(ctx, in.record)
+	launchPermissions := agentConfig.Permissions
+	if readOnly {
+		launchPermissions = domain.PermissionModeDefault
+	}
 	_, err = m.chat.StartChat(ctx, ChatStart{
 		SessionID:               id,
 		ProviderConversationID:  providerConversationID,
@@ -299,8 +312,8 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 		Env:                     env,
 		Model:                   agentConfig.Model,
 		Effort:                  agentConfig.Effort,
-		Permissions:             agentConfig.Permissions,
-		ReadOnly:                in.cfg.ReadOnly || m.isReadOnlyAuditSession(ctx, in.record),
+		Permissions:             launchPermissions,
+		ReadOnly:                readOnly,
 		SystemPrompt:            in.systemPrompt,
 		ForkHandoffNote:         forkHandoffNote,
 		ForkFirstStart:          in.cfg.Fork != nil && in.cfg.Fork.PrepareChat != nil,
@@ -319,13 +332,20 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 			if agent, ok := m.agents.Agent(in.cfg.Harness); ok {
 				m.augmentAgentRuntimeEnv(agent, launchEnv)
 			}
+			if checkError := m.confineWrites(launchEnv, in.record, in.workspace.Path); checkError != nil {
+				return nil, chatStartRefused(checkError)
+			}
 			in.record = prepared
 			return launchEnv, nil
 		},
 		ControllerReady: func(started ChatStarted) (ChatControllerCommit, error) {
+			persistedPermissions := in.record.Metadata.Permissions
+			if readOnly {
+				persistedPermissions = domain.PermissionModeDefault
+			}
 			metadata := domain.SessionMetadata{
-				Permissions:       in.record.Metadata.Permissions,
-				ReadOnly:          in.cfg.ReadOnly || m.isReadOnlyAuditSession(ctx, in.record),
+				Permissions:       persistedPermissions,
+				ReadOnly:          readOnly,
 				Branch:            in.workspace.Branch,
 				WorkspacePath:     in.workspace.Path,
 				WorkspaceRepoPath: in.workspace.RepoPath,
@@ -397,7 +417,11 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 	// paste-and-Enter equivalent here, and no "deliver after start" variant: the
 	// provider either accepts the turn or reports why.
 	if in.prompt != "" && !in.promptQueued {
-		if _, err := m.chat.StartChatTurn(ctx, id, in.prompt); err != nil {
+		turnID, err := m.chat.StartChatTurn(ctx, id, in.prompt)
+		if in.openingTurnID != nil {
+			*in.openingTurnID = turnID
+		}
+		if err != nil {
 			m.stopChatAfterSpawnFailure(ctx, id)
 			m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, in.record, in.workspace, in.workspaceProject, true)
 			m.markSpawnFailedTerminatedAfterFailure(ctx, id, false)
@@ -614,6 +638,7 @@ func (m *Manager) resumeChatController(
 		m.augmentAgentRuntimeEnv(agent, env)
 	}
 	m.applyImportedConfigEnv(ctx, rec, env)
+	m.pinWriteFolders(env, rec, ws.Path)
 
 	historyMode := ports.ChatHistoryImport
 	var providerHandoff *domain.ChatProviderHandoff
@@ -663,6 +688,11 @@ func (m *Manager) resumeChatController(
 	if err := m.versionMoveStage(ctx, rec.ID, domain.VersionMoveStarting); err != nil {
 		return RestoreResult{}, err
 	}
+	readOnly := m.isReadOnlyAuditSession(ctx, rec)
+	resumePermissions := agentConfig.Permissions
+	if readOnly {
+		resumePermissions = domain.PermissionModeDefault
+	}
 	_, err = m.chat.StartChat(ctx, ChatStart{
 		AwakeReconnectTarget:    awakeTarget,
 		ReconnectOnly:           reconnectOnly,
@@ -675,8 +705,8 @@ func (m *Manager) resumeChatController(
 		Env:                     env,
 		Model:                   agentConfig.Model,
 		Effort:                  agentConfig.Effort,
-		Permissions:             agentConfig.Permissions,
-		ReadOnly:                m.isReadOnlyAuditSession(ctx, rec),
+		Permissions:             resumePermissions,
+		ReadOnly:                readOnly,
 		SystemPrompt:            systemPrompt,
 		AdditionalDirectories:   additionalDirectories,
 		MCPServers:              m.sessionMCPServers(ctx, rec.Harness, rec.ProjectID, launchPath, env),
@@ -702,7 +732,9 @@ func (m *Manager) resumeChatController(
 				m.augmentAgentRuntimeEnv(agent, launchEnv)
 			}
 			m.applyImportedConfigEnv(launchCtx, rec, launchEnv)
-
+			if checkError := m.confineWrites(launchEnv, rec, ws.Path); checkError != nil {
+				return nil, chatStartRefused(checkError)
+			}
 			rec = prepared
 			return launchEnv, nil
 		},

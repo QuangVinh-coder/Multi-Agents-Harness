@@ -74,14 +74,13 @@ const globalSettingsCatalog: SettingsCatalogItem[] = [
 	{
 		id: "roleRouting",
 		icon: Users,
-		label: () => "Phân vai",
+		label: () => "Phân vai & Studio",
 		render: (_t, titleHidden) => <HarnessRoleRoutingSection titleHidden={titleHidden} />,
 	},
 	{
 		id: "connectors",
 		icon: Plug,
 		label: (t) => t("settings.connectors"),
-		visible: ({ developerMode }) => developerMode === true,
 		render: (_t, titleHidden) => <ConnectorsSection titleHidden={titleHidden} />,
 	},
 	{

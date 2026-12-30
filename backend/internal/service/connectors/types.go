@@ -12,7 +12,10 @@ type Auth string
 // Status is the last known state of a connector.
 type Status string
 
-// Connector transports, sign-in kinds and states.
+// TrustStatus is the Owner trust approval state of a connector.
+type TrustStatus string
+
+// Connector transports, sign-in kinds, states and trust statuses.
 const (
 	TransportHTTP  Transport = "http"
 	TransportStdio Transport = "stdio"
@@ -25,6 +28,10 @@ const (
 	StatusConnected   Status = "connected"
 	StatusNeedsSignIn Status = "needs_signin"
 	StatusUnavailable Status = "unavailable"
+
+	TrustStatusTrusted                   TrustStatus = "trusted"
+	TrustStatusPendingApproval           TrustStatus = "pending_approval"
+	TrustStatusChangedReapprovalRequired TrustStatus = "changed_reapproval_required"
 )
 
 // Connector is one MCP server, without its secret values.
@@ -46,10 +53,15 @@ type Connector struct {
 	Status      Status
 	StatusStep  string
 	StatusError string
-	Tools       []string
-	CheckedAt   time.Time
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	Tools              []string
+	SourcePath         string
+	TrustStatus        TrustStatus
+	Trusted            bool
+	TrustedFingerprint string
+	ApprovedAt         time.Time
+	CheckedAt          time.Time
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // Input is the editable definition of a connector.

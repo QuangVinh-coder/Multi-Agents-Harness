@@ -1560,58 +1560,6 @@ describe("TaskComposer", () => {
 		expect(h.post.mock.calls[1][1].body).not.toHaveProperty("mode");
 	});
 
-	it("starts a standalone Unreal task in Chat after approval-less retry", async () => {
-		h.agentCatalog = { agents: [agentReadiness("unreal-agent", "Unreal Agent")] };
-		h.get.mockImplementation(async (path: string) => {
-			if (path === "/api/v1/settings") {
-				return { data: { defaultSessionMode: "tui", chatHarnesses: ["unreal-agent"] } };
-			}
-			if (path.includes("/models")) {
-				return { data: { agent: "unreal-agent", selectionMode: "text", models: [], allowCustom: true } };
-			}
-			return { data: { status: "ok", project: { config: {} } } };
-		});
-		h.post
-			.mockResolvedValueOnce({
-				error: {
-					code: "SESSION_MODE_UNSUPPORTED",
-					message: "This provider cannot satisfy the selected approval policy",
-					details: { missingCapabilities: ["approvals"], allowedApprovalModes: ["bypass-permissions"] },
-				},
-			})
-			.mockResolvedValueOnce({ data: { session: { id: "sess-unreal" } } });
-		const onCreated = vi.fn();
-
-		render(<Wrap><TaskComposer projectId="__standalone__" onCreated={onCreated} /></Wrap>);
-		await waitFor(() => expect(screen.getByTestId("agent-field")).toHaveAttribute("data-value", "unreal-agent"));
-		fireEvent.change(task(), { target: { value: "Say hello" } });
-		fireEvent.click(startTask());
-		fireEvent.click(await screen.findByRole("button", { name: "Start without approvals" }));
-
-		await waitFor(() => expect(onCreated).toHaveBeenCalledWith("sess-unreal"));
-		expect(h.post.mock.calls[0][1].body).toMatchObject({ harness: "unreal-agent", mode: "chat" });
-		expect(h.post.mock.calls[1][1].body).toMatchObject({
-			harness: "unreal-agent", mode: "chat", approvalMode: "bypass-permissions",
-		});
-	});
-
-	it("starts Docker Agent in Chat without a terminal fallback", async () => {
-		h.agentCatalog = { agents: [agentReadiness("docker-agent", "Docker Agent")] };
-		h.get.mockImplementation(async (path: string) => {
-			if (path === "/api/v1/settings") return { data: { defaultSessionMode: "tui", chatHarnesses: ["docker-agent"] } };
-			if (path.includes("/models")) return { data: { agent: "docker-agent", selectionMode: "catalog", models: [], allowCustom: false } };
-			return { data: { status: "ok", project: { config: {} } } };
-		});
-		h.post.mockResolvedValueOnce({ error: { code: "CHAT_DRIVER_UNAVAILABLE", message: "Docker Agent unavailable" } });
-		render(<Wrap><TaskComposer projectId="__standalone__" onCreated={vi.fn()} /></Wrap>);
-		await waitFor(() => expect(screen.getByTestId("agent-field")).toHaveAttribute("data-value", "docker-agent"));
-		fireEvent.change(task(), { target: { value: "Edit workspace" } });
-		fireEvent.click(startTask());
-		await screen.findByText("Docker Agent unavailable");
-		expect(h.post.mock.calls[0][1].body).toMatchObject({ harness: "docker-agent", mode: "chat" });
-		expect(screen.queryByRole("button", { name: "Create as Terminal UI" })).not.toBeInTheDocument();
-	});
-
 	it("reports a standalone create failure", async () => {
 		h.agentCatalog = { agents: [agentReadiness("codex", "Codex")] };
 		h.post.mockResolvedValue({ error: { code: "SESSION_CREATE_FAILED", message: "no session" } });
@@ -2083,15 +2031,15 @@ describe("TaskComposer", () => {
 		expect(h.post.mock.calls.at(-1)?.[1]?.body?.model ?? "").toBe("");
 	});
 
-	// Other direct-entry harnesses keep the local catalog-only picker.
+	// Core harnesses stay on their catalog unless the catalog advertises direct entry.
 	it.each([
 		["codex", "Codex"],
 		["claude-code", "Claude Code"],
-	] as const)("keeps local %s on its catalog when direct entry is advertised", async (agent, label) => {
+	] as const)("keeps local %s on its catalog when direct entry is not advertised", async (agent, label) => {
 		clearCachedAgentModels(agent);
 		h.agentCatalog = { agents: [agentReadiness(agent, label)] };
 		h.get.mockImplementation(async (path: string) => path.includes("/models")
-			? { data: { agentId: agent, selectionMode: "text", models: [], allowCustom: true, customModelEntry: "direct" } }
+			? { data: { agentId: agent, selectionMode: "catalog", models: [], allowCustom: true } }
 			: { data: { status: "ok", project: { config: {} } } });
 		render(<Wrap><TaskComposer projectId="__standalone__" onCreated={vi.fn()} /></Wrap>);
 		await waitFor(() => expect(screen.getByTestId("agent-field")).toHaveAttribute("data-value", agent));
@@ -2118,7 +2066,7 @@ describe("TaskComposer", () => {
 			if (path.includes("/models")) {
 				return {
 					data: {
-						agentId: "opencode",
+						agentId: "codex",
 						selectionMode: "catalog",
 						models: [],
 						customModelEntry: "configured",
@@ -2126,7 +2074,7 @@ describe("TaskComposer", () => {
 					},
 				};
 			}
-			return { data: { status: "ok", project: { agent: "opencode", config: {} } } };
+			return { data: { status: "ok", project: { agent: "codex", config: {} } } };
 		});
 
 		render(
@@ -2139,7 +2087,7 @@ describe("TaskComposer", () => {
 		expect(screen.queryByRole("textbox", { name: "Model" })).not.toBeInTheDocument();
 		await waitFor(() => expect(localModelReads().length).toBeGreaterThan(0));
 		await userEvent.click(picker);
-		expect(await screen.findByText("Configure the model in OpenCode, then refresh.")).toBeInTheDocument();
+		expect(await screen.findByText("Configure the model in Codex, then refresh.")).toBeInTheDocument();
 	});
 
 	it("accepts a model ID for Open Interpreter when it has no model catalog", async () => {
@@ -2694,10 +2642,10 @@ describe("TaskComposer local model catalog", () => {
 		expect(h.get).toHaveBeenCalledWith("/api/v1/agents/{agent}/models", expect.anything());
 	});
 
-	it("keeps local Cursor effort and thinking variants", async () => {
+	it("keeps local AGY effort and thinking variants", async () => {
 		h.get.mockImplementation(async (path: string) => {
 			if (path.includes("/models")) return { data: {
-				agentId: "cursor", selectionMode: "catalog", customModelEntry: "none", allowCustom: false,
+				agentId: "agy", selectionMode: "catalog", customModelEntry: "none", allowCustom: false,
 				models: [
 					{ id: "claude-opus-4-8-low", label: "Claude Opus 4.8 Low", isDefault: true },
 					{ id: "claude-opus-4-8-high", label: "Claude Opus 4.8 High" },
@@ -2706,9 +2654,9 @@ describe("TaskComposer local model catalog", () => {
 				],
 			} };
 			if (path === "/api/v1/settings") return { data: { defaultSessionMode: "tui" } };
-			return { data: { status: "ok", project: { agent: "cursor", config: {} } } };
+			return { data: { status: "ok", project: { agent: "agy", config: {} } } };
 		});
-		h.post.mockResolvedValue({ data: { workerId: "cursor-session" } });
+		h.post.mockResolvedValue({ data: { workerId: "agy-session" } });
 		render(<Wrap><TaskComposer projectId="proj-1" onCreated={vi.fn()} /></Wrap>);
 		const effortPicker = await screen.findByRole("button", { name: "Effort" });
 		await userEvent.click(effortPicker);
@@ -2717,7 +2665,7 @@ describe("TaskComposer local model catalog", () => {
 		await userEvent.click(screen.getByText("Thinking"));
 		expect(screen.getByRole("switch", { name: "Thinking" })).toBeChecked();
 		await userEvent.keyboard("{Escape}");
-		fireEvent.change(task(), { target: { value: "Run Cursor with high thinking" } });
+		fireEvent.change(task(), { target: { value: "Run AGY with high thinking" } });
 		fireEvent.click(startTask());
 		await waitFor(() => expect(h.post).toHaveBeenCalledWith("/api/v1/orchestrators/delegate", expect.objectContaining({ body: expect.objectContaining({ model: "claude-opus-4-8-thinking-high" }) })));
 	});
@@ -3193,7 +3141,7 @@ describe("Chat launch starting settings", () => {
 		expect(codex?.body).not.toHaveProperty("autoCompactWindow");
 	});
 
-	it.each(["agy", "cursor"])("omits separate effort for variant-based harness %s even when passed or remembered", async (harness) => {
+	it.each(["agy"])("omits separate effort for variant-based harness %s even when passed or remembered", async (harness) => {
 		window.localStorage.setItem("ao.taskComposer.preferences.v1", JSON.stringify({
 			"proj-1": { lastAgent: harness, agents: { [harness]: { model: "gemini-4-neon-high", mode: "", effort: "high" } } },
 		}));

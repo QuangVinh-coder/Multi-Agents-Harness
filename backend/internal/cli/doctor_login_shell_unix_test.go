@@ -145,7 +145,7 @@ func TestDoctorLoginShellSkipsWhatItCannotProbe(t *testing.T) {
 		{"shell without POSIX command -v", "/opt/homebrew/bin/fish", app},
 		{"SHELL unset", "", app},
 		{"relative SHELL", "zsh", app},
-		// Sessions only pin a binary named ao, so there is nothing to compare.
+		// Its sessions run a link named ao that this probe does not know, so there is nothing to compare.
 		{"binary not named ao", "/bin/zsh", dev},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

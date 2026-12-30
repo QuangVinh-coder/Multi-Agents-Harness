@@ -24,6 +24,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
 func TestMain(m *testing.M) {
@@ -51,6 +52,10 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	}
+	aoprocess.AllowTestSelfExec("chat-host") // The branch above for this role does its work and ends the process.
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		os.Exit(2) // WARNING: without this, a copy of this program that was started as a background process runs all tests again.
 	}
 	os.Exit(m.Run())
 }

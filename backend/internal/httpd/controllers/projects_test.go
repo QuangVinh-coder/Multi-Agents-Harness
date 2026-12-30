@@ -729,3 +729,85 @@ func TestProjectsAPI_SetInstructions(t *testing.T) {
 	body, status, _ = doRequest(t, srv, "PATCH", "/api/v1/projects/missing/instructions", `{"agentRules":"x"}`)
 	assertErrorCode(t, body, status, http.StatusNotFound, "PROJECT_NOT_FOUND")
 }
+
+func TestProjectsAPI_HarnessCommandsAutoFillContract(t *testing.T) {
+	t.Setenv("GIT_CEILING_DIRECTORIES", os.TempDir())
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	st, err := sqlitetest.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	srv := httptest.NewServer(httpd.NewRouterWithControl(config.Config{}, log, nil, httpd.APIDeps{
+		Projects:           projectsvc.New(st),
+		HarnessReviewStore: st,
+	}, httpd.ControlDeps{}))
+	t.Cleanup(srv.Close)
+
+	repo := gitRepo(t, "go-autofill")
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/autofill\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "scripts", "verify_uat.ps1"), []byte("Write-Output ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/projects", `{"path":`+quote(repo)+`,"projectId":"go-auto"}`)
+	if status != http.StatusCreated {
+		t.Fatalf("create project = %d %s", status, body)
+	}
+
+	body, status, _ = doRequest(t, srv, "GET", "/api/v1/projects/go-auto/harness-commands", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET harness-commands = %d %s", status, body)
+	}
+	var got struct {
+		LintCmd                 string `json:"lintCmd"`
+		TestCmd                 string `json:"testCmd"`
+		RealAppTestCmd          string `json:"realAppTestCmd"`
+		SavedLintCmd            string `json:"savedLintCmd"`
+		SavedTestCmd            string `json:"savedTestCmd"`
+		SavedRealAppTestCmd     string `json:"savedRealAppTestCmd"`
+		SuggestedLintCmd        string `json:"suggestedLintCmd"`
+		SuggestedTestCmd        string `json:"suggestedTestCmd"`
+		SuggestedRealAppTestCmd string `json:"suggestedRealAppTestCmd"`
+		DetectedProfile         string `json:"detectedProfile"`
+		DetectedSource          string `json:"detectedSource"`
+		AutoFilled              struct {
+			LintCmd        bool `json:"lintCmd"`
+			TestCmd        bool `json:"testCmd"`
+			RealAppTestCmd bool `json:"realAppTestCmd"`
+		} `json:"autoFilled"`
+	}
+	mustJSON(t, body, &got)
+	if got.LintCmd != "go vet ./..." || got.TestCmd != "go test -count=1 ./..." || !strings.Contains(got.RealAppTestCmd, "scripts/verify_uat.ps1") {
+		t.Fatalf("unexpected auto-filled commands: %+v", got)
+	}
+	if !got.AutoFilled.LintCmd || !got.AutoFilled.TestCmd || !got.AutoFilled.RealAppTestCmd {
+		t.Fatalf("expected all three autoFilled flags true, got %+v", got.AutoFilled)
+	}
+	if got.DetectedProfile != "go-daemon" || got.SavedLintCmd != "" {
+		t.Fatalf("unexpected metadata: %+v", got)
+	}
+
+	// PUT custom lint/test/realApp commands via strict JSON decoder.
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/go-auto/harness-commands", `{"lintCmd":"go vet ./pkg/...","testCmd":"go test ./pkg/...","realAppTestCmd":"sh scripts/real.sh"}`)
+	if status != http.StatusOK {
+		t.Fatalf("PUT harness-commands = %d %s", status, body)
+	}
+	mustJSON(t, body, &got)
+	if got.LintCmd != "go vet ./pkg/..." || got.SavedLintCmd != "go vet ./pkg/..." || got.AutoFilled.LintCmd {
+		t.Fatalf("expected saved lint override with autoFilled=false, got %+v", got)
+	}
+	if got.RealAppTestCmd != "sh scripts/real.sh" || got.AutoFilled.RealAppTestCmd {
+		t.Fatalf("expected saved realAppTestCmd override, got %+v", got)
+	}
+
+	// Unknown JSON keys still fail with 400 INVALID_JSON.
+	body, status, _ = doRequest(t, srv, "PUT", "/api/v1/projects/go-auto/harness-commands", `{"lintCmd":"ok","unknownKey":true}`)
+	assertErrorCode(t, body, status, http.StatusBadRequest, "INVALID_JSON")
+}

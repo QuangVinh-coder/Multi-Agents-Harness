@@ -400,12 +400,13 @@ func (c *commandContext) checkAOBinary(daemonExe string) doctorCheck {
 
 // sameBinary reports whether two paths name the same file, tolerating symlinks
 // via os.SameFile and falling back to cleaned-path equality when either stat
-// fails.
+// fails. The copy that a daemon with another file name keeps for its sessions
+// under the name ao counts as the daemon's binary too.
 func sameBinary(a, b string) bool {
 	ai, aErr := os.Stat(a)
 	bi, bErr := os.Stat(b)
 	if aErr == nil && bErr == nil {
-		return os.SameFile(ai, bi)
+		return os.SameFile(ai, bi) || agentlaunch.IsPreparedCopy(a, b)
 	}
 	return filepath.Clean(a) == filepath.Clean(b)
 }
@@ -422,8 +423,9 @@ const loginShellProbeTimeout = 3 * time.Second
 // shell AO cannot wrap (sh, dash, ksh), and an alias or function wins in any,
 // which checkAOBinary cannot see from doctor's own PATH (#3562). ok is false
 // when there is nothing to probe: Windows, a shell this probe does not speak,
-// or a binary not named ao, which sessions never pin. dataDir holds the ao
-// shim and wrappers sessions use.
+// or a binary not named ao, whose sessions run a link to it that this probe
+// does not know (see agentlaunch.UseProgramNamedAO). dataDir holds the ao shim
+// and wrappers sessions use.
 func (c *commandContext) checkAOLoginShell(ctx context.Context, daemonExe, dataDir string) (check doctorCheck, ok bool) {
 	const name = "ao-login-shell"
 	if runtime.GOOS == "windows" {

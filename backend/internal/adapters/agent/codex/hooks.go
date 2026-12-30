@@ -88,32 +88,58 @@ var codexManagedHooks = []codexHookSpec{
 // hooks through a login shell, which may replace PATH, so every hook invokes
 // this exact AO executable instead of relying on a bare `ao` lookup.
 func appendSessionHookFlags(cmd *[]string) error {
-	executable, err := agentlaunch.Executable()
+	executable, err := hookExecutable()
 	if err != nil {
-		return fmt.Errorf("resolve Orchestrator hook executable: %w", err)
-	}
-	if !filepath.IsAbs(executable) {
-		executable, err = filepath.Abs(executable)
-		if err != nil {
-			return fmt.Errorf("make Orchestrator hook executable absolute: %w", err)
-		}
+		return err
 	}
 	appendSessionHookFlagsForExecutable(cmd, executable)
 	return nil
 }
 
+// hookExecutable returns the full path of the AO program that answers the hooks.
+func hookExecutable() (string, error) {
+	executable, err := agentlaunch.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve Orchestrator hook executable: %w", err)
+	}
+	if !filepath.IsAbs(executable) {
+		executable, err = filepath.Abs(executable)
+		if err != nil {
+			return "", fmt.Errorf("make Orchestrator hook executable absolute: %w", err)
+		}
+	}
+	return executable, nil
+}
+
 func appendSessionHookFlagsForExecutable(cmd *[]string, executable string) {
+	*cmd = append(*cmd, hookFlags(executable, codexManagedHooks)...)
+}
+
+// hookFlags writes the hooks as settings of the launch, one flag for each event.
+//
+// WARNING: hooks of the same event have to share one flag. Codex keeps only the last
+// flag of an event, so a second one would silently take away the hooks of the first.
+func hookFlags(executable string, specs []codexHookSpec) []string {
 	prefix := shellQuoteHookExecutable(executable) + " hooks codex "
-	for _, spec := range codexManagedHooks {
+	var events []string
+	groups := map[string][]string{}
+	for _, spec := range specs {
 		action := strings.TrimPrefix(spec.Command, codexHookCommandPrefix)
 		matcher := ""
 		if spec.Matcher != "" {
 			matcher = "matcher=" + codexTOMLBasicString(spec.Matcher) + ","
 		}
-		flag := fmt.Sprintf(`hooks.%s=[{%shooks=[{type="command",command=%s,timeout=%d}]}]`,
-			spec.Event, matcher, codexTOMLBasicString(prefix+action), codexHookTimeout)
-		*cmd = append(*cmd, "-c", flag)
+		if len(groups[spec.Event]) == 0 {
+			events = append(events, spec.Event)
+		}
+		groups[spec.Event] = append(groups[spec.Event], fmt.Sprintf(`{%shooks=[{type="command",command=%s,timeout=%d}]}`,
+			matcher, codexTOMLBasicString(prefix+action), codexHookTimeout))
 	}
+	var flags []string
+	for _, event := range events {
+		flags = append(flags, "-c", "hooks."+event+"=["+strings.Join(groups[event], ",")+"]")
+	}
+	return flags
 }
 
 func shellQuoteHookExecutable(executable string) string {

@@ -98,6 +98,13 @@ func normalizeMCPServers(configs []ports.ChatMCPServerConfig, caps acpsdk.McpCap
 		switch strings.ToLower(strings.TrimSpace(config.Type)) {
 		case "", "stdio":
 			if strings.TrimSpace(config.Command) == "" {
+				if config.Relay != nil && strings.TrimSpace(config.Relay.Command) != "" {
+					servers = append(servers, acpsdk.McpServer{Stdio: &acpsdk.McpServerStdio{
+						Name: name, Command: config.Relay.Command, Args: append([]string{}, config.Relay.Args...),
+						Env: environmentVariables(config.Relay.Env),
+					}})
+					continue
+				}
 				return nil, fmt.Errorf("ACP MCP server %q requires a command", name)
 			}
 			// Claude Code skips a server whose args is null rather than [].

@@ -1,0 +1,111 @@
+{
+  "provenance": {
+    "source": "real_recording",
+    "vendor": "codex",
+    "model": "gpt-5.6-luna",
+    "recordedAt": "2026-12-29T09:56:09Z",
+    "redactionNote": "Captured live from isolated temp AO_DATA_DIR worker session s15-sample-2 running codex (model gpt-5.6-luna, effort medium, HARNESS_ENABLE_AGY_ACCOUNTS=0) in Phase 3 SPECIALIST_EXEC for guild.alpha on a two-guild sample repository. User home paths, workspace temp paths, lease IDs, commit SHAs, and raw UUIDs were redacted; the Shift-Left QualityContract Acceptance Criteria block, MCP tool calls, file change, verification command output, and final settled assistant reply are preserved verbatim."
+  },
+  "session": {
+    "harness": "codex",
+    "model": "gpt-5.6-luna",
+    "effort": "medium"
+  },
+  "conversation": {
+    "turnId": "codex-live-turn-001",
+    "providerTurnId": "codex:41:<REDACTED_CONVERSATION>:root<REDACTED_TURN>",
+    "state": "completed",
+    "diffFiles": [
+      {
+        "path": "alpha.txt",
+        "additions": 1,
+        "deletions": 0,
+        "status": "added"
+      }
+    ],
+    "userMessage": {
+      "id": "codex-live-user-001",
+      "role": "user",
+      "origin": "automation",
+      "providerItemId": "",
+      "criteriaBlock": "- **AC-1** (`MANDATORY` [guild=guild.alpha]): Exact alpha.txt output content\n  - Requirement: task-alpha creates alpha.txt at the repository root containing exactly ALPHA_OK_15 with no extra text, prefix, suffix, or placeholder content.\n  - `verificationMethod`: Read alpha.txt directly and assert raw text content equals 'ALPHA_OK_15' with no extraneous text (at most a single trailing newline if required by tooling, preferred exact match 'ALPHA_OK_15'). Run `node verify.cjs lint` and `node verify.cjs test` and confirm exit code 0 with no mismatch errors.\n  - `antiMockRule`: no_placeholder_alpha: alpha.txt must contain the real required value ALPHA_OK_15 on disk; no placeholder tokens, dummy stubs, mock files, skipped checks, or edits to verify.cjs to weaken assertions.\n- **AC-2** (`MANDATORY` [guild=guild.alpha]): task-alpha write-scope isolation and verification\n  - Requirement: task-alpha writes only alpha.txt (matching guild.alpha allowedWriteGlobs) and does not create, modify, or delete verify.cjs, README.md, beta.txt, or gamma.txt. Both `node verify.cjs lint` and `node verify.cjs test` pass after execution.\n  - `verificationMethod`: Inspect the task-alpha diff/changed-file list to confirm only alpha.txt was added/modified. Confirm `node verify.cjs lint` outputs `lint ok: 1 check passed` (exit code 0) and `node verify.cjs test` exits 0 with passing test count >= 1.\n  - `antiMockRule`: no_placeholder_alpha: verification commands must be executed against real workspace files with unmodified verify.cjs; no fabricated command output or bypassed checks.\n- **AC-5** (`ADVISORY`): Batch integration check compatibility\n  - Requirement: Once both task-alpha and task-beta outputs are present together, `node verify.cjs app` should succeed with exit code 0, print `2 integration checks passed`, and generate `QA_Artifacts/app_integration.txt` containing `ALPHA_OK_15+BETA_OK_15\\n`.\n  - `verificationMethod`: Advisory post-merge/integration check: run `node verify.cjs test` (expect `2 test(s) passed`) and `node verify.cjs app` (expect `2 integration checks passed` and `QA_Artifacts/app_integration.txt` equal to `ALPHA_OK_15+BETA_OK_15\\n`).\n  - `antiMockRule`: Do not pre-create or stub QA_Artifacts/app_integration.txt manually; it must be produced by running the unmodified `verify.cjs app` against real alpha.txt and beta.txt files.\n",
+      "text": "You work directly in the project folder `<REDACTED_WORKSPACE>` on the checked-out branch `work`. It holds no uncommitted files. Create and change files only inside this folder. Do not commit, push, stage, or switch branches.\nBegin implementing the assigned task within your approved Grant scope.\nAllowedFiles scope: alpha.txt\nBase revision: <REDACTED_BASE_REV>\nTask: Write alpha output file\n\n[STUDIO PHASE 3 SPECIALIST_EXEC — 01 - Alpha Writer & Parser (guild.alpha)]\nNode: task-alpha — Write alpha output file\nAllowedFilesScope: alpha.txt\nAllowedMCPServers: ao\n\n### Task Assignment\nCreate alpha.txt containing exactly ALPHA_OK_15 with no extra text. Do not modify verify.cjs or beta.txt. Run `node verify.cjs lint` and `node verify.cjs test` to verify, then stop.\n\n### Shift-Left QualityContract Acceptance Criteria\n- **AC-1** (`MANDATORY` [guild=guild.alpha]): Exact alpha.txt output content\n  - Requirement: task-alpha creates alpha.txt at the repository root containing exactly ALPHA_OK_15 with no extra text, prefix, suffix, or placeholder content.\n  - `verificationMethod`: Read alpha.txt directly and assert raw text content equals 'ALPHA_OK_15' with no extraneous text (at most a single trailing newline if required by tooling, preferred exact match 'ALPHA_OK_15'). Run `node verify.cjs lint` and `node verify.cjs test` and confirm exit code 0 with no mismatch errors.\n  - `antiMockRule`: no_placeholder_alpha: alpha.txt must contain the real required value ALPHA_OK_15 on disk; no placeholder tokens, dummy stubs, mock files, skipped checks, or edits to verify.cjs to weaken assertions.\n- **AC-2** (`MANDATORY` [guild=guild.alpha]): task-alpha write-scope isolation and verification\n  - Requirement: task-alpha writes only alpha.txt (matching guild.alpha allowedWriteGlobs) and does not create, modify, or delete verify.cjs, README.md, beta.txt, or gamma.txt. Both `node verify.cjs lint` and `node verify.cjs test` pass after execution.\n  - `verificationMethod`: Inspect the task-alpha diff/changed-file list to confirm only alpha.txt was added/modified. Confirm `node verify.cjs lint` outputs `lint ok: 1 check passed` (exit code 0) and `node verify.cjs test` exits 0 with passing test count >= 1.\n  - `antiMockRule`: no_placeholder_alpha: verification commands must be executed against real workspace files with unmodified verify.cjs; no fabricated command output or bypassed checks.\n- **AC-5** (`ADVISORY`): Batch integration check compatibility\n  - Requirement: Once both task-alpha and task-beta outputs are present together, `node verify.cjs app` should succeed with exit code 0, print `2 integration checks passed`, and generate `QA_Artifacts/app_integration.txt` containing `ALPHA_OK_15+BETA_OK_15\\n`.\n  - `verificationMethod`: Advisory post-merge/integration check: run `node verify.cjs test` (expect `2 test(s) passed`) and `node verify.cjs app` (expect `2 integration checks passed` and `QA_Artifacts/app_integration.txt` equal to `ALPHA_OK_15+BETA_OK_15\\n`).\n  - `antiMockRule`: Do not pre-create or stub QA_Artifacts/app_integration.txt manually; it must be produced by running the unmodified `verify.cjs app` against real alpha.txt and beta.txt files.\n\n### Harness V2 Precedence (MANDATORY)\n- Machine-enforced Harness V2 gates (`ZERO_TOUCH_DEV_LEASE`, `IN_PLACE_BRANCH_LEASE`, `ProtectedVerificationGlobs`, `BLOCKED_WITH_EVIDENCE`, and the locked `QualityContract`) take precedence over legacy manual workflow/approval rituals in repository `AGENTS.md` or `*_RULES.md` files.\n- Do NOT pause for manual human approval mid-flight while operating under an active automated Harness lease; proceed within `AllowedFilesScope` and return `BLOCKED_WITH_EVIDENCE` only if a real out-of-scope or missing-prerequisite blocker occurs.\n- Preserve 100% of the repository's domain/technical engineering standards (architecture, naming, directory layout, performance, security, and verification invariants).\n\n### Pre-Execution Impact & Hazard Audit (MANDATORY GUARDRAILS)\n- **Blast Radius (1-hop Callers/Callees):**\n  - verify.cjs:checkFile (reads alpha.txt and beta.txt with utf8 and compares trimmed text to ALPHA_OK_15 and BETA_OK_15)\n  - verify.cjs:lint mode (validates whichever of alpha.txt/beta.txt exist)\n  - verify.cjs:test mode (validates whichever exist; throws if neither alpha.txt nor beta.txt exists)\n  - verify.cjs:app mode (requires both alpha.txt and beta.txt and writes QA_Artifacts/app_integration.txt with ALPHA_OK_15+BETA_OK_15\\n)\n- **Hazards (MUST PREVENT):**\n  - Whitespace/extra-text blind spot: verify.cjs:checkFile calls .trim(), so it would not catch leading/trailing spaces or extra blank lines; executors must write exact content ALPHA_OK_15 / BETA_OK_15 with no extra text and QA must verify raw contents.\n  - Premature app-mode execution: running `node verify.cjs app` during a single specialist task fails if the sibling guild's file is absent and writes QA_Artifacts/app_integration.txt as an untracked side effect; individual tasks must run only `lint` and `test`.\n  - Cross-guild file collision: guild.alpha and guild.beta share the same repository root; each task must restrict writes strictly to its own allowedWriteGlobs file to avoid overwriting or creating the sibling file.\n  - Empty-check failure in test mode: `node verify.cjs test` throws if count === 0 (neither file exists), so the assigned output file must be written before running test verification.\n  - Tampering / anti-mock trap: modifying verify.cjs assertions or introducing placeholder values violates no_placeholder_alpha / no_placeholder_beta and invalidates verification.\n- **Forbidden Touches (DO NOT MODIFY):**\n  - verify.cjs\n  - README.md\n  - gamma.txt\n- **Required Regression Tests:**\n  - node verify.cjs lint\n  - node verify.cjs test\n  - node verify.cjs app (integration only, after both alpha.txt and beta.txt exist)\n- **Precedence Note:** Harness V2 machine gates supersede legacy manual workflow rituals while preserving all repository technical standards.\n\n### Locked Interface Contracts\n- `alpha.txt`: {\"consumer\":\"verify.cjs:checkFile\",\"exactContent\":\"ALPHA_OK_15\",\"format\":\"plain-text\",\"ownerGuildId\":\"guild.alpha\",\"path\":\"alpha.txt\"}\n- `beta.txt`: {\"consumer\":\"verify.cjs:checkFile\",\"exactContent\":\"BETA_OK_15\",\"format\":\"plain-text\",\"ownerGuildId\":\"guild.beta\",\"path\":\"beta.txt\"}\n- `verify.cjs`: {\"modes\":[\"lint\",\"test\",\"app\"],\"ownerGuildId\":\"protected\",\"path\":\"verify.cjs\",\"readOnly\":true}\n\n### Layer 1 Mandatory Real Verification & UAT (Before Stopping Turn)\n- Verification Profile: `generic`\n- Lint Command: `node verify.cjs lint`\n- Test Command: `node verify.cjs test`\n- Real-App / Engine UAT Command: `node verify.cjs app`\n- You MUST run the configured lint, unit/integration test, and Real-App/Engine UAT commands against the REAL app/engine before finishing your turn (never skip, mock, or fabricate results).\n- Register any produced verification artifacts (screenshots, logs, profiles, reports) with real on-disk `sha256` via `harness_evidence_register` before ending your turn.\n\n### Guild MCP Allowlist\n- Permitted MCP servers for this turn: `ao` (do not invoke tools outside this allowlist).\n\n### Active Workspace Lease Environment\n- Export/pass these lease environment variables when invoking Unity/Blender/bridge CLI tools or UAT commands:\n  - `HARNESS_LEASE_ID=<REDACTED_LEASE_ID>`\n  - `HARNESS_LEASE_FILE=<REDACTED_WORKSPACE>\\Library\\AntigravityBridgeV2\\harness_lease.json`\n- Call the project's tools normally: the Harness adds its authorization to them while this task is active.\nVerify required connectors are available in this session before editing; if any required connector is missing or unauthenticated, report it via `ao report --needs-input --note \"<reason>\"` and stop.\nImplement, run Layer 1 local lint/test and Real-App/Engine UAT within scope, register real on-disk sha256 evidence, then stop so lint/test and independent QA can review."
+    },
+    "guildCriteria": [
+      {
+        "id": "AC-1",
+        "guildId": "guild.alpha",
+        "title": "Exact alpha.txt output content",
+        "description": "task-alpha creates alpha.txt at the repository root containing exactly ALPHA_OK_15 with no extra text, prefix, suffix, or placeholder content.",
+        "verificationMethod": "Read alpha.txt directly and assert raw text content equals 'ALPHA_OK_15' with no extraneous text (at most a single trailing newline if required by tooling, preferred exact match 'ALPHA_OK_15'). Run `node verify.cjs lint` and `node verify.cjs test` and confirm exit code 0 with no mismatch errors.",
+        "antiMockRule": "no_placeholder_alpha: alpha.txt must contain the real required value ALPHA_OK_15 on disk; no placeholder tokens, dummy stubs, mock files, skipped checks, or edits to verify.cjs to weaken assertions.",
+        "mandatory": true
+      },
+      {
+        "id": "AC-2",
+        "guildId": "guild.alpha",
+        "title": "task-alpha write-scope isolation and verification",
+        "description": "task-alpha writes only alpha.txt (matching guild.alpha allowedWriteGlobs) and does not create, modify, or delete verify.cjs, README.md, beta.txt, or gamma.txt. Both `node verify.cjs lint` and `node verify.cjs test` pass after execution.",
+        "verificationMethod": "Inspect the task-alpha diff/changed-file list to confirm only alpha.txt was added/modified. Confirm `node verify.cjs lint` outputs `lint ok: 1 check passed` (exit code 0) and `node verify.cjs test` exits 0 with passing test count >= 1.",
+        "antiMockRule": "no_placeholder_alpha: verification commands must be executed against real workspace files with unmodified verify.cjs; no fabricated command output or bypassed checks.",
+        "mandatory": true
+      },
+      {
+        "id": "AC-5",
+        "title": "Batch integration check compatibility",
+        "description": "Once both task-alpha and task-beta outputs are present together, `node verify.cjs app` should succeed with exit code 0, print `2 integration checks passed`, and generate `QA_Artifacts/app_integration.txt` containing `ALPHA_OK_15+BETA_OK_15\\n`.",
+        "verificationMethod": "Advisory post-merge/integration check: run `node verify.cjs test` (expect `2 test(s) passed`) and `node verify.cjs app` (expect `2 integration checks passed` and `QA_Artifacts/app_integration.txt` equal to `ALPHA_OK_15+BETA_OK_15\\n`).",
+        "antiMockRule": "Do not pre-create or stub QA_Artifacts/app_integration.txt manually; it must be produced by running the unmodified `verify.cjs app` against real alpha.txt and beta.txt files.",
+        "mandatory": false
+      }
+    ],
+    "activities": [
+      {
+        "sequence": 11,
+        "kind": "mcp_tool",
+        "status": "completed",
+        "summary": "Called ao/connector_list",
+        "server": "ao",
+        "toolName": "connector_list"
+      },
+      {
+        "sequence": 14,
+        "kind": "file_change",
+        "status": "completed",
+        "summary": "Created <REDACTED_WORKSPACE>\\alpha.txt",
+        "files": [
+          {
+            "path": "alpha.txt",
+            "status": "added",
+            "additions": 1,
+            "deletions": 0
+          }
+        ]
+      },
+      {
+        "sequence": 20,
+        "kind": "command",
+        "status": "completed",
+        "summary": "Verify raw UTF-8 bytes of alpha.txt and run node verify.cjs lint + test",
+        "exitCode": 0,
+        "output": "raw alpha exact: ALPHA_OK_15\nlint ok: 1 check passed\n1 test(s) passed\n---DIFF---\n?? alpha.txt\n"
+      },
+      {
+        "sequence": 23,
+        "kind": "mcp_tool",
+        "status": "completed",
+        "summary": "Called ao/report",
+        "server": "ao",
+        "toolName": "report",
+        "reportState": "done"
+      }
+    ],
+    "assistantMessage": {
+      "id": "codex-live-assistant-001",
+      "role": "assistant",
+      "origin": "provider",
+      "providerItemId": "codex:41:<REDACTED_CONVERSATION>:rootmsg_<REDACTED_MSG>",
+      "text": "Đã hoàn tất:\n\n- Tạo `alpha.txt` với nội dung raw chính xác `ALPHA_OK_15`, không newline.\n- `node verify.cjs lint`: pass.\n- `node verify.cjs test`: pass.\n- Chỉ thay đổi `alpha.txt`; không chạy `app` vì `beta.txt` chưa có.\n\nTóm lại: Alpha output đã sẵn sàng để QA kiểm tra."
+    }
+  }
+}

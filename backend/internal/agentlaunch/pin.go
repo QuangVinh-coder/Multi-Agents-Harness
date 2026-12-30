@@ -141,10 +141,7 @@ func ensureWindowsAOExecutableWithLink(shimDir, executable string, link func(str
 			return fmt.Errorf("copy Orchestrator executable after link failed: %w", err)
 		}
 	}
-	if err := os.Remove(target); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("replace Orchestrator executable shim: %w", err)
-	}
-	if err := os.Rename(tempPath, target); err != nil {
+	if err := replaceProgram(tempPath, target); err != nil {
 		return fmt.Errorf("install Orchestrator executable shim: %w", err)
 	}
 	return nil

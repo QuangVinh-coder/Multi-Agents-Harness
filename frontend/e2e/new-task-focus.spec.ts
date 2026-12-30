@@ -214,7 +214,7 @@ test("renderer: opening another session focuses its chat composer @T0", async ({
 	await expect(composer).toHaveText("typed after switching");
 });
 
-test("renderer: hovering a Chat session fetches its conversation once, and opening it reuses that @T0", async ({ page }) => {
+test("renderer: focusing a Chat session fetches its conversation once without hover prefetch, and opening it reuses that @T0", async ({ page }) => {
 	await setup(page);
 	let requests = 0;
 	await page.route(`http://127.0.0.1:8080/api/v1/sessions/${sessionB}/conversation*`, async (route) => {
@@ -225,7 +225,13 @@ test("renderer: hovering a Chat session fetches its conversation once, and openi
 	await expect(page.getByText(`Existing conversation in ${sessionA}`)).toBeVisible();
 
 	const row = page.getByRole("button", { name: /Open Session B/ }).first();
+	// Hovering only previews loaded session metadata and must not trigger conversation fetches.
 	await row.hover();
+	await page.waitForTimeout(250);
+	expect(requests).toBe(0);
+
+	// Focusing the row prefetches its conversation once, and clicking to open reuses that cache.
+	await row.focus();
 	await expect.poll(() => requests).toBe(1);
 	const viewRegistered = page.waitForResponse((response) =>
 		response.request().method() === "POST" && response.url().endsWith(`/sessions/${sessionB}/chat-view`));

@@ -1,0 +1,370 @@
+package daemon
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	stderrors "errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	reviewcore "github.com/aoagents/agent-orchestrator/backend/internal/review"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
+)
+
+func ensureStudioReviewRecord(
+	ctx context.Context,
+	store *sqlite.Store,
+	projectID domain.ProjectID,
+	preferredSessionID domain.SessionID,
+	reviewSessionID string,
+	harnessLabel string,
+) (domain.SessionID, error) {
+	if store == nil {
+		return preferredSessionID, nil
+	}
+	anchorSID := domain.SessionID(strings.TrimSpace(string(preferredSessionID)))
+	if anchorSID != "" {
+		if _, found, err := store.GetSession(ctx, anchorSID); err != nil || !found {
+			anchorSID = ""
+		}
+	}
+	if anchorSID == "" && projectID != "" {
+		if sessions, err := store.ListSessions(ctx, projectID); err == nil {
+			for _, sess := range sessions {
+				if !sess.IsTerminated && sess.Kind == domain.KindOrchestrator {
+					anchorSID = sess.ID
+					break
+				}
+			}
+			if anchorSID == "" {
+				for _, sess := range sessions {
+					if !sess.IsTerminated {
+						anchorSID = sess.ID
+						break
+					}
+				}
+			}
+			if anchorSID == "" && len(sessions) > 0 {
+				anchorSID = sessions[0].ID
+			}
+		}
+	}
+	if anchorSID == "" {
+		return "", fmt.Errorf("no registered session found in project %s to anchor reviewer conversation", projectID)
+	}
+	if strings.TrimSpace(reviewSessionID) != "" {
+		now := time.Now().UTC()
+		if err := store.UpsertReview(ctx, domain.Review{
+			ID:        strings.TrimSpace(reviewSessionID),
+			SessionID: anchorSID,
+			ProjectID: projectID,
+			Harness:   domain.ReviewerHarness(strings.TrimSpace(harnessLabel)),
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return "", fmt.Errorf("upsert review %s for session %s: %w", reviewSessionID, anchorSID, err)
+		}
+	}
+	return anchorSID, nil
+}
+
+// buildHarnessRedTeamHackerFn returns the Phase 5 Black-Box Red-Team callback that validates sandbox isolation around
+// SurfaceManifest.json, verifies read-only adapter support, launches the isolated adversarial reviewer without source
+// diffs or QualityContract context, parses its JSON findings, and submits the verdict over loopback HTTP. It returns
+// nil when store or launcher is unavailable.
+//
+// WARNING: Never point WorkspacePath at the project root or attach source diffs/contracts, and count only app-dispatched
+// main turns toward completion because a provider helper sub-turn can finish before or continue after its parent.
+func buildHarnessRedTeamHackerFn(
+	store *sqlite.Store,
+	launcher reviewcore.Launcher,
+	roChecker reviewcore.ReadOnlyChecker,
+	agentTokens *access.Registry,
+	baseURLFn func() string,
+) func(ctx context.Context, inv harnessloop.RedTeamTurnInvocation) (harnessloop.RedTeamTurnOutput, error) {
+	if store == nil || launcher == nil {
+		return nil
+	}
+	return func(ctx context.Context, inv harnessloop.RedTeamTurnInvocation) (harnessloop.RedTeamTurnOutput, error) {
+		var projectWorkspaceRoot string
+		if proj, found, err := store.GetProject(ctx, string(inv.ProjectID)); err == nil && found {
+			projectWorkspaceRoot = strings.TrimSpace(proj.Path)
+		}
+		if err := harnessloop.ValidateRedTeamLaunchIsolation(harnessloop.RedTeamIsolationCheckInput{
+			WorkingDir:           inv.SandboxDir,
+			ProjectWorkspaceRoot: projectWorkspaceRoot,
+			AttachedPaths:        []string{inv.ManifestPath},
+		}); err != nil {
+			return harnessloop.RedTeamTurnOutput{}, err
+		}
+
+		rHarness := domain.ReviewerHarness(strings.TrimSpace(inv.HackerProvider))
+		if roChecker != nil {
+			if err := roChecker.CheckReadOnly(rHarness); err != nil {
+				return harnessloop.RedTeamTurnOutput{}, err
+			}
+		}
+
+		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
+		runID := cmp.Or(strings.TrimSpace(inv.RunID), "redteam-"+uuid.NewString()[:8])
+		var daemonURL string
+		if baseURLFn != nil {
+			daemonURL = baseURLFn()
+		}
+		tokID, tokSecret := mintHarnessRoleSubmitToken(
+			agentTokens,
+			inv.ProjectID,
+			inv.SessionID,
+			runID,
+			inv.TargetRevision,
+			access.HarnessRoleRedTeam,
+			harnessloop.ProfileStageTimeout(pol.VerificationProfile, harnessloop.WatchdogRoleRedTeam)+5*time.Minute,
+		)
+		if tokID != "" {
+			defer func() { _, _, _ = agentTokens.Revoke(tokID) }()
+		}
+
+		var inputControls []string
+		for _, ic := range inv.Manifest.InputControls {
+			inputControls = append(inputControls, cmp.Or(strings.TrimSpace(ic.Name), strings.TrimSpace(ic.Binding)))
+		}
+		rawManifestBytes, _ := json.Marshal(inv.Manifest)
+		surfaceSpec := &reviewcore.SurfaceManifestSpec{
+			ManifestPath:  inv.ManifestPath,
+			BuildPath:     inv.Manifest.BuildOrServerPath,
+			Endpoints:     inv.Manifest.ServerEndpoints,
+			Ports:         inv.Manifest.Ports,
+			InputControls: inputControls,
+			PoCOutputDir:  inv.PoCOutputDir,
+			RawJSON:       string(rawManifestBytes),
+		}
+
+		launchID := uuid.NewString()
+		roundTag := launchID[:8]
+		reviewAnchorSID, anchorErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, inv.SessionID, "", string(rHarness)+"-redteam-"+roundTag)
+		if anchorErr != nil {
+			return harnessloop.RedTeamTurnOutput{}, fmt.Errorf("prepare RED_TEAM review session: %w", anchorErr)
+		}
+		reviewSessionID := "harness-redteam-" + string(reviewAnchorSID) + "-" + roundTag
+		if _, recErr := ensureStudioReviewRecord(ctx, store, inv.ProjectID, reviewAnchorSID, reviewSessionID, string(rHarness)+"-redteam-"+roundTag); recErr != nil {
+			return harnessloop.RedTeamTurnOutput{}, fmt.Errorf("persist RED_TEAM review record: %w", recErr)
+		}
+
+		packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, projectWorkspaceRoot, sqlitestore.HarnessGuildQAPerfRedTeam, "")
+		// Strictly isolated LaunchSpec: WorkingDir is inv.SandboxDir (SurfaceManifest.json ONLY);
+		// QualityContract, DiffFiles, and EvidenceArtifacts are explicitly nil!
+		spec := reviewcore.LaunchSpec{
+			RunID:           runID,
+			BatchID:         cmp.Or(inv.BatchID, runID+"-"+strconv.Itoa(inv.RoundNo)),
+			ReviewSessionID: reviewSessionID,
+			LaunchID:        launchID,
+			WorkerID:        reviewAnchorSID,
+			ProjectID:       inv.ProjectID,
+			Harness:         rHarness,
+			AgentConfig:     domain.AgentConfig{Model: strings.TrimSpace(inv.HackerModel)},
+			WorkspacePath:   inv.SandboxDir,
+			TargetSHA:       inv.TargetRevision,
+			ReviewerRole:    reviewcore.ReviewerRoleRedTeam,
+			SurfaceManifest: surfaceSpec,
+			PackContext:     packCtx,
+			ProjectEnv:      buildReviewerGitAndTokenEnv(tokSecret),
+			HarnessRedTeam: &reviewcore.HarnessRedTeamSpec{
+				SessionID:           inv.SessionID,
+				ProjectID:           inv.ProjectID,
+				BatchID:             inv.BatchID,
+				RunID:               runID,
+				RoundNo:             inv.RoundNo,
+				VerificationProfile: pol.VerificationProfile,
+				ExpectedRevision:    inv.TargetRevision,
+				SurfaceManifest:     surfaceSpec,
+				PackContext:         packCtx,
+				DaemonURL:           daemonURL,
+				AccessToken:         tokSecret,
+			},
+		}
+		res, err := launcher.Spawn(ctx, spec)
+		if err != nil {
+			return harnessloop.RedTeamTurnOutput{}, err
+		}
+		defer func() { _ = launcher.Destroy(context.Background(), res.HandleID) }()
+
+		return waitForReviewerTurnWithWatchdog(
+			ctx,
+			store,
+			launcher,
+			reviewSessionID,
+			res,
+			inv.SandboxDir,
+			pol.VerificationProfile,
+			harnessloop.WatchdogRoleRedTeam,
+			pol.ActiveProcessNames,
+			func(checkCtx context.Context) (harnessloop.RedTeamTurnOutput, bool, error) {
+				conv, convErr := store.ConversationForReview(checkCtx, reviewSessionID)
+				if convErr != nil {
+					return harnessloop.RedTeamTurnOutput{}, false, nil
+				}
+				turn, turnErr := store.LatestMainConversationTurn(checkCtx, conv.ID)
+				if turnErr != nil || !turn.State.Terminal() {
+					return harnessloop.RedTeamTurnOutput{}, false, nil
+				}
+				if turn.State != domain.TurnStateCompleted && turn.State != domain.TurnStateRecovered {
+					return harnessloop.RedTeamTurnOutput{}, false, errors.Errorf("RED_TEAM turn ended in state %s", turn.State)
+				}
+				snap, loadErr := store.LoadConversationSnapshot(checkCtx, conv.ID)
+				if loadErr != nil {
+					return harnessloop.RedTeamTurnOutput{}, false, loadErr
+				}
+				assistantText := mainTurnAssistantReply(snap.Messages, turn.ID)
+				out, pErr := parseHarnessRedTeamVerdict(assistantText)
+				if pErr != nil {
+					return harnessloop.RedTeamTurnOutput{}, false, pErr
+				}
+				if inv.SessionID != "" && daemonURL != "" && tokSecret != "" {
+					_ = submitHarnessRedTeamVerdictHTTP(ctx, daemonURL, tokSecret, inv.SessionID, runID, inv.TargetRevision, string(rawManifestBytes), out)
+				}
+				return out, true, nil
+			},
+		)
+	}
+}
+
+func parseHarnessRedTeamVerdict(text string) (harnessloop.RedTeamTurnOutput, error) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return harnessloop.RedTeamTurnOutput{}, errors.New("RED_TEAM hacker returned empty response")
+	}
+	type rawFinding struct {
+		ID              string   `json:"id,omitempty"`
+		GuildID         string   `json:"guildId,omitempty"`
+		Severity        string   `json:"severity,omitempty"`
+		Surface         string   `json:"surface,omitempty"`
+		Title           string   `json:"title,omitempty"`
+		Message         string   `json:"message,omitempty"`
+		Description     string   `json:"description,omitempty"`
+		Evidence        string   `json:"evidence,omitempty"`
+		Suggestion      string   `json:"suggestion,omitempty"`
+		AttackVector    string   `json:"attackVector,omitempty"`
+		PoCSteps        []string `json:"pocSteps,omitempty"`
+		PoCArtifactPath string   `json:"pocArtifactPath,omitempty"`
+		PoCSHA256       string   `json:"pocSha256,omitempty"`
+		Reproducible    *bool    `json:"reproducible,omitempty"`
+	}
+	type rawVerdict struct {
+		Status   string       `json:"status"`
+		Summary  string       `json:"summary"`
+		Findings []rawFinding `json:"findings,omitempty"`
+	}
+	for _, block := range slices.Backward(extractJSONBlocks(trimmed)) {
+		var raw rawVerdict
+		if err := json.Unmarshal([]byte(block), &raw); err != nil {
+			continue
+		}
+		st := strings.ToUpper(strings.TrimSpace(raw.Status))
+		var normStatus string
+		switch st {
+		case harnessloop.RedTeamStatusPass, "PASS", "QA_PASS":
+			normStatus = harnessloop.RedTeamStatusPass
+		case harnessloop.RedTeamStatusFail, "FAIL", "QA_FAIL":
+			normStatus = harnessloop.RedTeamStatusFail
+		case "REDTEAM_BLOCKED", "BLOCKED":
+			reason := strings.TrimSpace(raw.Summary)
+			if reason == "" {
+				reason = "black-box red-team probes could not execute"
+			}
+			return harnessloop.RedTeamTurnOutput{}, errors.Errorf("RED_TEAM blocked: %s", reason)
+		default:
+			continue
+		}
+		findings := make([]harnessloop.RedTeamRawFinding, 0, len(raw.Findings))
+		for _, rf := range raw.Findings {
+			findings = append(findings, harnessloop.RedTeamRawFinding{
+				ID:              rf.ID,
+				GuildID:         rf.GuildID,
+				Severity:        rf.Severity,
+				Surface:         rf.Surface,
+				Title:           cmp.Or(strings.TrimSpace(rf.Title), strings.TrimSpace(rf.Message)),
+				Description:     cmp.Or(strings.TrimSpace(rf.Description), strings.TrimSpace(rf.Evidence)),
+				Suggestion:      rf.Suggestion,
+				AttackVector:    rf.AttackVector,
+				PoCSteps:        rf.PoCSteps,
+				PoCArtifactPath: rf.PoCArtifactPath,
+				PoCSHA256:       rf.PoCSHA256,
+				Reproducible:    rf.Reproducible,
+			})
+		}
+		return harnessloop.RedTeamTurnOutput{
+			Status:   normStatus,
+			Summary:  raw.Summary,
+			Findings: findings,
+		}, nil
+	}
+	return harnessloop.RedTeamTurnOutput{}, errors.New("RED_TEAM hacker response did not contain a valid JSON verdict")
+}
+
+func submitHarnessRedTeamVerdictHTTP(
+	ctx context.Context,
+	daemonURL, token string,
+	sid domain.SessionID,
+	runID, revision, attackSurfaceJSON string,
+	verdict harnessloop.RedTeamTurnOutput,
+) error {
+	findings := make([]map[string]any, 0, len(verdict.Findings))
+	for _, f := range verdict.Findings {
+		findings = append(findings, map[string]any{
+			"id":           f.ID,
+			"acId":         cmp.Or(f.ID, "REDTEAM"),
+			"guildId":      f.GuildID,
+			"severity":     f.Severity,
+			"scope":        f.Surface,
+			"message":      f.Title,
+			"evidence":     f.Description,
+			"suggestion":   f.Suggestion,
+			"attackVector": f.AttackVector,
+			"pocSteps":     f.PoCSteps,
+		})
+	}
+	body, err := json.Marshal(map[string]any{
+		"runId":             runID,
+		"expectedRevision":  revision,
+		"status":            verdict.Status,
+		"summary":           verdict.Summary,
+		"attackSurfaceJson": attackSurfaceJSON,
+		"findings":          findings,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		strings.TrimRight(daemonURL, "/")+"/api/v1/sessions/"+string(sid)+"/harness-review/redteam-submit",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return stderrors.New(strings.TrimSpace(string(raw)))
+	}
+	return nil
+}

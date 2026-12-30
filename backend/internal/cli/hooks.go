@@ -849,6 +849,14 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 		// when the command is running outside an AO-managed session.
 		_, _ = fmt.Fprintln(c.deps.Out, "{}")
 	}
+	if domain.AgentHarness(agent) == domain.HarnessAgy && event == writeCheckEvent {
+		c.answerAgyToolCheck(ctx, agent)
+		return nil
+	}
+	if domain.AgentHarness(agent) == domain.HarnessCodex && (event == writeCheckEvent || event == commandFinishedEvent) {
+		c.answerCodexToolHook(ctx, agent, event)
+		return nil
+	}
 	reviewSessionID := strings.TrimSpace(os.Getenv("AO_REVIEW_SESSION_ID"))
 	if reviewSessionID != "" {
 		if !sessionIDPattern.MatchString(reviewSessionID) {
@@ -872,6 +880,8 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 		// agent. The deriver tolerates an empty payload.
 		c.reportHookFailure(agent, event, sessionID, fmt.Errorf("read stdin: %w", err))
 	}
+	// Before anything that can end this hook early or wait for the daemon.
+	refusedWrite := c.refuseClaudeWrite(agent, event, sessionID, payload, err)
 	select {
 	case <-ctx.Done():
 		// The hook deadline passed while reading stdin, already logged
@@ -882,7 +892,10 @@ func (c *commandContext) runHook(ctx context.Context, agent, event string) error
 	if shouldEmitSessionStartContext(agent, event) {
 		c.emitSessionStartContext(agent, event, sessionID)
 	}
-	c.emitArtifactNudge(agent, event, sessionID, payload)
+	if !refusedWrite {
+		// One hook gives one answer: the refusal is already written.
+		c.emitArtifactNudge(agent, event, sessionID, payload)
+	}
 	c.emitComputerUsePermissionNotice(agent, event, sessionID, payload)
 
 	state, hasActivity := activitydispatch.Derive(agent, event, payload)

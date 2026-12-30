@@ -1,10 +1,18 @@
 import { MoreVertical, Archive, Columns2, Pencil, Rows2, Ungroup, X } from "@/components/app-icons";
-import { createContext, useContext, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { createContext, useCallback, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { SessionInterfaceMode } from "../hooks/useSessionInterfaceTransition";
 import { runAppShortcut } from "../hooks/useAppShortcut";
+import { workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { agentLabel } from "../lib/agent-options";
-import type { WorkspaceSession } from "../types/workspace";
+import { apiErrorCode } from "../lib/api-client";
+import { sessionNavigateTarget } from "../lib/navigate-to-session";
+import { spawnOrchestrator } from "../lib/spawn-orchestrator";
+import { useUiStore } from "../stores/ui-store";
+import { isOrchestratorSession, type WorkspaceSession } from "../types/workspace";
+import { OrchestratorIcon } from "./icons";
 import { contextMenuKit, dropdownMenuKit, MenuCloseContext, MenuEntries, MenuKitContext, type MenuEntry } from "./menu-model";
 import { useSessionMenuEntries } from "./SessionContextMenuItems";
 import { RoundedInterfaceIcon } from "./SessionInterfaceSwitch";
@@ -79,8 +87,13 @@ export type TabMenuSpec = {
  */
 export function useTabMenuItems(spec: TabMenuSpec): MenuEntry[] {
 	const { t } = useTranslation();
+	const queryClient = useQueryClient();
+	const navigate = useNavigate();
+	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
 	const split = useContext(TabSplitMenuContext);
 	const agentMenu = useContext(SessionTabAgentMenuContext);
+	const [spawningOrchestrator, setSpawningOrchestrator] = useState(false);
+	const spawningOrchestratorRef = useRef(false);
 	const own = spec.kind === "group" ? spec.member : spec;
 	const session = own?.kind === "session" ? own : undefined;
 	const sessionEntries = useSessionMenuEntries(session?.session, {
@@ -88,6 +101,38 @@ export function useTabMenuItems(spec: TabMenuSpec): MenuEntry[] {
 		renameShortcut: session?.onRename ? "F2" : undefined,
 	});
 	const fileEntries = useFileTabMenuEntries(own?.kind === "file" ? own.file : undefined);
+
+	const handleNewOrchestrator = useCallback(
+		(target: WorkspaceSession) => {
+			const projectId = target.workspaceId;
+			if (!projectId || spawningOrchestratorRef.current) return;
+			spawningOrchestratorRef.current = true;
+			setSpawningOrchestrator(true);
+			void (async () => {
+				try {
+					const sessionId = target.hostId
+						? await spawnOrchestrator(projectId, "tab_menu", true, undefined, undefined, target.hostId)
+						: await spawnOrchestrator(projectId, "tab_menu", true);
+					await queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(target.hostId) });
+					void navigate(sessionNavigateTarget(projectId, sessionId, target.hostId));
+				} catch (err) {
+					if (apiErrorCode(err) === "AGENT_REQUIRED") {
+						useUiStore.getState().openProjectSettings(projectId, { section: "agents" });
+						return;
+					}
+					showGlobalToast(
+						t("tabMenu.newOrchestrator"),
+						err instanceof Error ? err.message : undefined,
+						"error",
+					);
+				} finally {
+					spawningOrchestratorRef.current = false;
+					setSpawningOrchestrator(false);
+				}
+			})();
+		},
+		[navigate, queryClient, showGlobalToast, t],
+	);
 
 	const entries: MenuEntry[] = [];
 	if (spec.kind === "group") {
@@ -121,7 +166,22 @@ export function useTabMenuItems(spec: TabMenuSpec): MenuEntry[] {
 		}
 		entries.push({ kind: "separator", id: "agent-sep" });
 	}
-	if (session) entries.push(...sessionEntries);
+	if (session) {
+		if (isOrchestratorSession(session.session) && session.session.workspaceId) {
+			entries.push(
+				{
+					kind: "item",
+					id: "new-orchestrator",
+					icon: <OrchestratorIcon aria-hidden="true" />,
+					label: t("tabMenu.newOrchestrator"),
+					disabled: spawningOrchestrator,
+					onSelect: () => handleNewOrchestrator(session.session),
+				},
+				{ kind: "separator", id: "new-orchestrator-sep" },
+			);
+		}
+		entries.push(...sessionEntries);
+	}
 	if (own.kind === "file") entries.push(...fileEntries);
 	if (own.kind === "shell") {
 		entries.push({

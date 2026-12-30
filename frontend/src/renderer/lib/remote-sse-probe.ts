@@ -37,7 +37,18 @@ export function probeRemoteSse(
 			onEvent(event);
 		};
 		source.onmessage = delivered;
-		for (const name of eventNames) source.addEventListener(name, delivered);
+		for (const name of eventNames) {
+			source.addEventListener(name, (event: Event) => {
+				if (!event.type) {
+					try {
+						Object.defineProperty(event, "type", { value: name, configurable: true });
+					} catch {
+						// Browser Event.prototype.type is already set.
+					}
+				}
+				delivered(event);
+			});
+		}
 		for (const name of ["ready", "cursor", "heartbeat"]) source.addEventListener(name, verify);
 		source.onerror = fail;
 		timeout = setTimeout(fail, 15_000);

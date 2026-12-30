@@ -327,7 +327,10 @@ type Service struct {
 	// harnessRoleResolver resolves configured role routing (Provider, Model, Effort)
 	// when assigning workers or orchestrators to a project.
 	harnessRoleResolver           func(ctx context.Context, projectID, sessionID, role string) (provider, model, effort string, ok bool)
+	harnessGuildResolver          func(ctx context.Context, projectID, sessionID, guildID string) (provider, model, effort string, ok bool)
 	defaultPermissionModeResolver func(ctx context.Context) domain.PermissionMode
+	// workBranchCheck says why no task may write in the project folder now.
+	workBranchCheck WorkBranchCheck
 }
 
 // SetStatusObserver registers a callback for every derived display status.
@@ -366,13 +369,19 @@ func (s *Service) SetHarnessRoleResolver(resolve func(ctx context.Context, proje
 	s.harnessRoleResolver = resolve
 }
 
+// SetHarnessGuildResolver late-binds the configured 12-Guild Studio routing lookup
+// (Provider -> Model -> Effort) so Guild overrides take precedence over global EXECUTOR defaults at spawn time.
+func (s *Service) SetHarnessGuildResolver(resolve func(ctx context.Context, projectID, sessionID, guildID string) (provider, model, effort string, ok bool)) {
+	s.harnessGuildResolver = resolve
+}
+
 // SetDefaultPermissionModeResolver late-binds the app-level default permission mode lookup.
 func (s *Service) SetDefaultPermissionModeResolver(resolve func(ctx context.Context) domain.PermissionMode) {
 	s.defaultPermissionModeResolver = resolve
 }
 
 func (s *Service) applyHarnessRoleDefaults(ctx context.Context, cfg *ports.SpawnConfig) {
-	if s == nil || s.harnessRoleResolver == nil || cfg == nil || cfg.ProjectID == "" {
+	if s == nil || cfg == nil || cfg.ProjectID == "" {
 		return
 	}
 	var role string
@@ -384,7 +393,17 @@ func (s *Service) applyHarnessRoleDefaults(ctx context.Context, cfg *ports.Spawn
 	default:
 		return
 	}
-	provider, model, effort, ok := s.harnessRoleResolver(ctx, string(cfg.ProjectID), "", role)
+	var provider, model, effort string
+	var ok bool
+	if role == "EXECUTOR" && s.harnessGuildResolver != nil && strings.TrimSpace(cfg.GuildID) != "" {
+		gProv, gModel, gEffort, gOK := s.harnessGuildResolver(ctx, string(cfg.ProjectID), "", strings.TrimSpace(cfg.GuildID))
+		if gOK && (strings.TrimSpace(gProv) != "" || strings.TrimSpace(gModel) != "") {
+			provider, model, effort, ok = gProv, gModel, gEffort, true
+		}
+	}
+	if !ok && s.harnessRoleResolver != nil {
+		provider, model, effort, ok = s.harnessRoleResolver(ctx, string(cfg.ProjectID), "", role)
+	}
 	if !ok {
 		return
 	}
@@ -691,6 +710,10 @@ func (s *Service) spawn(ctx context.Context, cfg ports.SpawnConfig) (domain.Sess
 		project, err = s.requireProject(ctx, cfg.ProjectID)
 		if err != nil {
 			return domain.Session{}, 0, 0, err
+		}
+		placeError := s.placeInFolder(ctx, &cfg, project)
+		if placeError != nil {
+			return domain.Session{}, 0, 0, placeError
 		}
 		s.applyHarnessRoleDefaults(ctx, &cfg)
 		needsHarness := cfg.Harness == "" && roleHarness(project, cfg.Kind) == ""
@@ -1256,7 +1279,7 @@ func (s *Service) activeOrchestrators(ctx context.Context, projectID domain.Proj
 	return s.List(ctx, ListFilter{ProjectID: projectID, Active: &active, OrchestratorOnly: true})
 }
 
-const orchestratorRetireNotice = "AO is replacing this project orchestrator. Stop coordinating new work now; a fresh orchestrator will take over in a new workspace."
+const orchestratorRetireNotice = "AO is replacing this project orchestrator. Stop coordinating new work now; a fresh orchestrator will take over."
 
 func (s *Service) sendRetireNotice(ctx context.Context, id domain.SessionID) error {
 	if err := s.manager.Send(ctx, id, orchestratorRetireNotice, nil); err != nil {
@@ -1281,12 +1304,37 @@ func (s *Service) verifyOrchestratorReplacement(ctx context.Context, project dom
 	if expected != "" && !strings.EqualFold(strings.TrimSpace(string(sess.Harness)), strings.TrimSpace(string(expected))) {
 		return orchestratorReplacementUnverified("new session %s uses harness %q, want %q", sess.ID, sess.Harness, expected)
 	}
+	if project.TasksShareFolder() {
+		if wsPath := strings.TrimSpace(sess.Metadata.WorkspacePath); wsPath != "" && !sameWorkspacePath(wsPath, project.Path) {
+			return orchestratorReplacementUnverified("new session %s uses workspace %q, want %q", sess.ID, wsPath, project.Path)
+		}
+		return nil
+	}
 	expectedBranch := sessionmanager.DefaultOrchestratorBranch(serviceSessionPrefix(project), s.dataDir)
 	legacyBranch := sessionmanager.LegacyOrchestratorBranch(serviceSessionPrefix(project), s.dataDir)
 	if branch := sess.Metadata.Branch; branch != "" && !isOrchestratorBranch(branch, expectedBranch) && !isOrchestratorBranch(branch, legacyBranch) {
 		return orchestratorReplacementUnverified("new session %s uses branch %q, want %q", sess.ID, branch, expectedBranch)
 	}
 	return nil
+}
+
+func sameWorkspacePath(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" {
+		return false
+	}
+	clean := func(raw string) string {
+		p := filepath.Clean(raw)
+		if abs, err := filepath.Abs(p); err == nil {
+			p = filepath.Clean(abs)
+		}
+		if resolved, err := filepath.EvalSymlinks(p); err == nil && strings.TrimSpace(resolved) != "" {
+			return filepath.Clean(resolved)
+		}
+		return p
+	}
+	return strings.EqualFold(clean(ta), clean(tb))
 }
 
 // orchestratorReplacementUnverified carries a code so a failed check is not
@@ -2600,6 +2648,9 @@ func toSpawnAPIError(err error) error {
 	}
 	var already *apierr.Error
 	if errors.As(err, &already) {
+		return already
+	}
+	if errors.As(toWorkBranchError(err), &already) {
 		return already
 	}
 	if mapped := toAPIError(err); !errors.Is(mapped, err) {

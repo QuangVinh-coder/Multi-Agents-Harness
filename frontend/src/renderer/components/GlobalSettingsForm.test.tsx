@@ -31,6 +31,11 @@ vi.mock("./settings/ComputerUseSection", () => ({
 	ComputerUseSection: () => <div data-testid="computer-use-section" />,
 }));
 
+// The real section queries /api/v1/harness/* and Studio guild/policy routes; HarnessRoleRoutingSection.test covers it.
+vi.mock("./settings/HarnessRoleRoutingSection", () => ({
+	HarnessRoleRoutingSection: () => <div data-testid="harness-role-routing-section" />,
+}));
+
 const {
 	getUpdate,
 	setUpdate,

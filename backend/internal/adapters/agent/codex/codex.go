@@ -127,7 +127,7 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 	}
 
 	var providerArgs []string
-	if err := appendSessionHookFlags(&providerArgs); err != nil {
+	if err := appendLaunchHookFlags(&providerArgs, cfg.Env); err != nil {
 		return nil, err
 	}
 	appendTerminalCompatibilityFlags(&providerArgs)
@@ -136,6 +136,11 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 	if err := appendEndpointFlags(&providerArgs, cfg.Env, cfg.DataDir); err != nil {
 		return nil, err
 	}
+	sandboxArgs, sandboxError := WriteSandboxArgs(cfg.Env)
+	if sandboxError != nil {
+		return nil, sandboxError
+	}
+	providerArgs = append(providerArgs, sandboxArgs...)
 	return agentruntime.BuildLaunchCommand(agentruntime.LaunchConfig{
 		Harness:          agentruntime.HarnessCodex,
 		Binary:           binary,
@@ -146,6 +151,7 @@ func (p *Plugin) GetLaunchCommand(ctx context.Context, cfg ports.LaunchConfig) (
 		SystemPromptFile: cfg.SystemPromptFile,
 		Permission:       agentruntime.PermissionPolicy(cfg.Permissions),
 		ProviderArgs:     providerArgs,
+		ConfineWrites:    len(sandboxArgs) > 0,
 	})
 }
 
@@ -170,7 +176,7 @@ func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig)
 	}
 
 	var providerArgs []string
-	if err := appendSessionHookFlags(&providerArgs); err != nil {
+	if err := appendLaunchHookFlags(&providerArgs, cfg.Env); err != nil {
 		return nil, false, err
 	}
 	appendTerminalCompatibilityFlags(&providerArgs)
@@ -179,6 +185,11 @@ func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig)
 	if err := appendEndpointFlags(&providerArgs, cfg.Env, cfg.DataDir); err != nil {
 		return nil, false, err
 	}
+	sandboxArgs, sandboxError := WriteSandboxArgs(cfg.Env)
+	if sandboxError != nil {
+		return nil, false, sandboxError
+	}
+	providerArgs = append(providerArgs, sandboxArgs...)
 	return agentruntime.BuildRestoreCommand(agentruntime.RestoreConfig{
 		Harness:          agentruntime.HarnessCodex,
 		Binary:           binary,
@@ -191,6 +202,7 @@ func (p *Plugin) GetRestoreCommand(ctx context.Context, cfg ports.RestoreConfig)
 		SystemPromptFile: cfg.SystemPromptFile,
 		Permission:       agentruntime.PermissionPolicy(cfg.Permissions),
 		ProviderArgs:     providerArgs,
+		ConfineWrites:    len(sandboxArgs) > 0,
 	})
 }
 

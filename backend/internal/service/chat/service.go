@@ -82,6 +82,7 @@ type Service struct {
 	media            MediaFiles
 	dataDir          string
 	skillSharing     func(context.Context) bool
+	openingNote      OpeningNote
 	reconcileOutput  func(context.Context, domain.SessionID) error
 	renderCheck      RenderCheck
 	renderMeasure    RenderMeasure
@@ -1216,6 +1217,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 		controller.workspaceDir = cfg.WorkspacePath
 		controller.dataDir = s.dataDir
 		controller.skillSharing = s.skillSharing
+		controller.openingNote = s.openingNote
 	}
 	var commitProviderHistory func(context.Context) error
 	if liveReconnect {

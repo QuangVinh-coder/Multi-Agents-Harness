@@ -257,3 +257,57 @@ func TestAgentAccountsUpdateIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentAccountsListSupportedProvidersRespectsPOL02(t *testing.T) {
+	t.Run("omits agy under POL-02 default", func(t *testing.T) {
+		t.Setenv("HARNESS_ENABLE_AGY_ACCOUNTS", "0")
+		ctrl := &controllers.AgentAccountsController{Svc: listOnlyAgentAccounts{views: []agentaccounts.AccountView{
+			{Account: domain.AgentAccount{ID: domain.DeviceAgentAccountID(domain.AgentAccountProviderClaude), Provider: domain.AgentAccountProviderClaude}},
+		}}}
+		r := chi.NewRouter()
+		ctrl.Register(r)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/accounts", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body=%s", rec.Code, rec.Body)
+		}
+		var out struct {
+			SupportedProviders []string `json:"supportedProviders"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range out.SupportedProviders {
+			if p == string(domain.AgentAccountProviderAgy) {
+				t.Fatalf("supportedProviders unexpectedly included agy under POL-02: %v", out.SupportedProviders)
+			}
+		}
+		if len(out.SupportedProviders) != 2 {
+			t.Fatalf("supportedProviders = %v, want [claude codex]", out.SupportedProviders)
+		}
+	})
+
+	t.Run("includes agy when HARNESS_ENABLE_AGY_ACCOUNTS=1", func(t *testing.T) {
+		t.Setenv("HARNESS_ENABLE_AGY_ACCOUNTS", "1")
+		ctrl := &controllers.AgentAccountsController{Svc: listOnlyAgentAccounts{}}
+		r := chi.NewRouter()
+		ctrl.Register(r)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/agents/accounts", nil))
+		var out struct {
+			SupportedProviders []string `json:"supportedProviders"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		foundAgy := false
+		for _, p := range out.SupportedProviders {
+			if p == string(domain.AgentAccountProviderAgy) {
+				foundAgy = true
+			}
+		}
+		if !foundAgy {
+			t.Fatalf("supportedProviders = %v, want agy included", out.SupportedProviders)
+		}
+	})
+}

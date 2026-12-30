@@ -75,11 +75,17 @@ export function buildShortcutCommands(t: TFunction, { splitPanes = false, sessio
 type SettingsEntry = {
 	id: string;
 	section: GlobalSettingsSection;
-	label: MessageKey;
+	label?: MessageKey;
+	/** Literal page/row label when the settings catalog does not use a MessageKey. */
+	literalLabel?: string;
 	keywords: string[];
 	/** Shown only where the settings page shows the row. */
 	when?: "developerMode" | "mac" | "notWindows";
 };
+
+function settingsEntryLabel(entry: SettingsEntry, t: TFunction): string {
+	return entry.label ? t(entry.label) : (entry.literalLabel ?? entry.id);
+}
 
 /**
  * Keywords for a whole page: "accounts" finds the Harness page, where accounts
@@ -88,7 +94,7 @@ type SettingsEntry = {
  */
 const SECTION_KEYWORDS: Partial<Record<GlobalSettingsSection, string[]>> = {
 	harness: ["agents", "agent cli", "install", "accounts", "codex", "claude", "subscriptions", "plan", "login"],
-	roleRouting: ["phân vai", "role routing", "orchestrator", "executor", "qa", "cto", "model", "effort"],
+	roleRouting: ["phân vai", "studio", "guild", "zero-touch", "verification profile", "experience memory", "sổ tay", "role routing", "orchestrator", "executor", "qa", "redteam", "cto", "model", "effort"],
 	remoteHosts: ["ssh", "remote", "machine", "server"],
 	mobile: ["phone", "ios", "android", "pair", "qr code"],
 	browserProfiles: ["browser", "profiles", "chrome"],
@@ -129,7 +135,8 @@ const SETTINGS_ENTRIES: SettingsEntry[] = [
 	{ id: "split-panes", section: "general", label: "settings.splitPanes", keywords: ["split", "side by side", "panes", "drag tabs"], when: "developerMode" },
 	{ id: "harness", section: "harness", label: "settings.harness", keywords: [] },
 	{ id: "harness-logins", section: "harness", label: "settings.harness.viewLabel", keywords: ["login", "agent login", "api key", "provider key", "environment variable", "anthropic", "openai", "openrouter"] },
-	{ id: "connectors", section: "connectors", label: "settings.connectors", keywords: ["mcp", "mcp servers", "tools", "integrations"], when: "developerMode" },
+	{ id: "roleRouting", section: "roleRouting", literalLabel: "Phân vai & Studio", keywords: [] },
+	{ id: "connectors", section: "connectors", label: "settings.connectors", keywords: ["mcp", "mcp servers", "tools", "integrations"] },
 	{ id: "remote-hosts", section: "remoteHosts", label: "settings.remoteHosts", keywords: [] },
 	{ id: "remote-enable", section: "remoteHosts", label: "remote.enable", keywords: ["remote access"] },
 	{ id: "saved-hosts", section: "remoteHosts", label: "remote.savedHosts", keywords: ["servers", "ssh"] },
@@ -245,11 +252,11 @@ function entryVisible(entry: SettingsEntry, { developerMode, diagnostics, mac = 
 export function buildSettingsCommands(t: TFunction, visibility: SettingsVisibility): CommandItem[] {
 	const pageLabel = (section: GlobalSettingsSection) => {
 		const page = SETTINGS_ENTRIES.find((entry) => entry.section === section && entry.id === sectionLeadId(section));
-		return page ? t(page.label) : undefined;
+		return page ? settingsEntryLabel(page, t) : undefined;
 	};
 	return SETTINGS_ENTRIES.filter((entry) => entryVisible(entry, visibility)).map((entry) => {
 		const isPage = entry.id === sectionLeadId(entry.section);
-		const title = t(entry.label);
+		const title = settingsEntryLabel(entry, t);
 		const prefs = visibility.prefs;
 		const toggle = prefs && entry.id in TOGGLES ? TOGGLES[entry.id as ToggleId] : undefined;
 		const on = Boolean(prefs?.toggles[entry.id as ToggleId]);
@@ -299,6 +306,7 @@ export function searchSettings(
 			id: `setting:${page.id}`,
 			group: "settings",
 			title: page.label,
+			keywords: SECTION_KEYWORDS[page.id],
 			searchOnly: true,
 			action: { kind: "open-settings-section", section: page.id },
 		})),

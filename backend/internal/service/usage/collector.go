@@ -1572,11 +1572,13 @@ const maxClaudeContinuationScanRecords = 128
 // wrote beside an already-registered transcript without ever emitting an AO
 // hook: `claude --resume` continues the conversation in a new native session
 // file inside the same project directory, and nothing else in the pipeline
-// learns about it, so all post-resume usage would stay invisible forever. AO
-// gives every session its own worktree, so a transcript's recorded cwd
-// identifies its AO session; two live AO sessions never share one workspace by
-// design. If that invariant ever changes, cwd alone no longer attributes a
-// continuation and this scan needs a stronger discriminator.
+// learns about it, so all post-resume usage would stay invisible forever. In a
+// copy of the project a transcript's recorded cwd identifies its AO session,
+// because every copy belongs to one session.
+//
+// WARNING: never scan for a session in the project folder. The other tasks of
+// the project and the user's own Claude Code work in that same cwd, and their
+// usage would be counted as the usage of this session.
 func (c *Collector) discoverClaudeContinuations(
 	ctx context.Context,
 	binding domain.UsageBindingRecord,
@@ -1587,6 +1589,10 @@ func (c *Collector) discoverClaudeContinuations(
 	workspace := strings.TrimSpace(session.Metadata.WorkspacePath)
 	if workspace == "" {
 		return nil
+	}
+	inProjectFolder, err := c.worksInProjectFolder(ctx, session)
+	if err != nil || inProjectFolder {
+		return err
 	}
 	candidates, err := filepath.Glob(filepath.Join(filepath.Dir(mainPath), "*.jsonl"))
 	if err != nil {

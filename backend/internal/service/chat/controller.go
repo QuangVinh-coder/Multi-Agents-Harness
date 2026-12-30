@@ -230,7 +230,9 @@ type Controller struct {
 	dataDir string
 	// skillSharing reports the skill sharing setting; nil is off.
 	skillSharing func(context.Context) bool
-	started      time.Time
+	// openingNote says where the session works, behind its first message; a review's controller has none.
+	openingNote OpeningNote
+	started     time.Time
 
 	conv                   ports.ChatConversation
 	backgroundMu           sync.Mutex
@@ -2146,6 +2148,7 @@ func (c *Controller) dispatch(
 	// applying exactly when they were not watching.
 	msg.Settings = c.turnSettings()
 	msg = excerptDeliveryMessage(c.withSharedSkillInstructions(ctx, msg))
+	msg = c.withOpeningNote(ctx, msg, append([]string{turnID}, followers...))
 	deferred, hasDeferredStart := c.conv.(ports.ChatDeferredTurnStarter)
 	if err := c.store.RecordProviderInput(ctx, turnID, msg.Text); err != nil {
 		if len(followers) > 0 {
