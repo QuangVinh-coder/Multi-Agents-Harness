@@ -75,6 +75,7 @@ function realAppCommandPlaceholder(profile: string): string {
 	}
 }
 
+/** Lets the owner edit project commands and see the shell controlled by the pack. */
 function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 	const commandsQuery = useProjectHarnessCommands(projectId);
 	const policyQuery = useHarnessProjectPolicy(projectId, Boolean(projectId));
@@ -129,6 +130,7 @@ function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 		.toLowerCase();
 	const requiresRealAppUat =
 		activeProfile === "unity-3d-studio" || activeProfile === "web" || activeProfile === "go-daemon";
+	const commandShell = data?.shell?.trim();
 	const hasSuggestions = Boolean(
 		data?.suggestedLintCmd?.trim() ||
 			data?.suggestedTestCmd?.trim() ||
@@ -180,15 +182,24 @@ function ProjectHarnessCommandsSection({ projectId }: { projectId: string }) {
 			grouped
 			description="Lệnh lint, test và kiểm thử ứng dụng thật chạy trên worktree khi xác minh task."
 			toolbar={
-				hasAnyAutoFilled || (hasSuggestions && detectedSourceLabel) ? (
-					<p
-						className="px-(--settings-row-inset) pb-2 text-pretty text-control leading-4 text-settings-muted"
-						data-testid="harness-commands-autofill-hint"
-					>
-						{hasAnyAutoFilled
-							? `Đã tự điền lệnh gợi ý từ cấu trúc dự án${detectedSourceLabel ? ` (${detectedSourceLabel})` : ""}. Bấm Lưu lệnh dự án để chốt cấu hình.`
-							: `Phát hiện cấu trúc dự án (${detectedSourceLabel}). Bấm Tự điền theo dự án để áp dụng lệnh gợi ý.`}
-					</p>
+				commandShell || hasAnyAutoFilled || (hasSuggestions && detectedSourceLabel) ? (
+					<>
+						{commandShell ? (
+							<p className="px-(--settings-row-inset) pb-2 font-mono text-control text-settings-muted" data-testid="harness-commands-pack-shell">
+								shell: {commandShell}
+							</p>
+						) : null}
+						{hasAnyAutoFilled || (hasSuggestions && detectedSourceLabel) ? (
+							<p
+								className="px-(--settings-row-inset) pb-2 text-pretty text-control leading-4 text-settings-muted"
+								data-testid="harness-commands-autofill-hint"
+							>
+								{hasAnyAutoFilled
+									? `Đã tự điền lệnh gợi ý từ cấu trúc dự án${detectedSourceLabel ? ` (${detectedSourceLabel})` : ""}. Bấm Lưu lệnh dự án để chốt cấu hình.`
+									: `Phát hiện cấu trúc dự án (${detectedSourceLabel}). Bấm Tự điền theo dự án để áp dụng lệnh gợi ý.`}
+							</p>
+						) : null}
+					</>
 				) : undefined
 			}
 		>

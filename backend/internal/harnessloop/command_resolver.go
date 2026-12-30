@@ -25,6 +25,7 @@ type HarnessCommandsAutoFilled struct {
 // ResolvedProjectHarnessCommands carries both effective and saved/suggested project
 // verification commands along with repository auto-detection metadata.
 type ResolvedProjectHarnessCommands struct {
+	Shell                   string                    `json:"shell,omitempty"`
 	LintCmd                 string                    `json:"lintCmd"`
 	TestCmd                 string                    `json:"testCmd"`
 	RealAppTestCmd          string                    `json:"realAppTestCmd"`
@@ -84,6 +85,7 @@ func ResolveProjectHarnessCommandsWithPack(
 		return ResolveProjectHarnessCommands(projectPath, "", savedLint, savedTest, savedRealApp)
 	}
 	res := ResolveProjectHarnessCommands(projectPath, pack.LegacyVerificationProfile, savedLint, savedTest, savedRealApp)
+	res.Shell = packs.EffectiveCommandShell(pack)
 	root := strings.TrimSpace(projectPath)
 	if root == "" || !dirExists(root) {
 		return res
@@ -571,10 +573,13 @@ func FormatExecutorUATPromptSection(
 ) string {
 	var b strings.Builder
 
-	if cmds.LintCmd != "" || cmds.TestCmd != "" || cmds.RealAppTestCmd != "" || len(requiredEvidenceKinds) > 0 {
+	if cmds.Shell != "" || cmds.LintCmd != "" || cmds.TestCmd != "" || cmds.RealAppTestCmd != "" || len(requiredEvidenceKinds) > 0 {
 		b.WriteString("\n### Layer 1 Mandatory Real Verification & UAT (Before Stopping Turn)\n")
 		if profile != "" {
 			fmt.Fprintf(&b, "- Verification Profile: `%s`\n", profile)
+		}
+		if cmds.Shell != "" {
+			fmt.Fprintf(&b, "- Command Shell: `%s`\n", cmds.Shell)
 		}
 		if cmds.LintCmd != "" {
 			fmt.Fprintf(&b, "- Lint Command: `%s`\n", cmds.LintCmd)

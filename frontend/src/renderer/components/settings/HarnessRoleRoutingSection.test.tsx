@@ -693,6 +693,7 @@ describe("HarnessRoleRoutingSection", () => {
 		// Edit and save.
 		await user.clear(screen.getByLabelText(/Lệnh test/));
 		await user.type(screen.getByLabelText(/Lệnh test/), "go test -race ./...");
+		expect(screen.queryByTestId("harness-commands-pack-shell")).not.toBeInTheDocument();
 		await user.type(screen.getByLabelText(/Lệnh kiểm thử app thật/), "node tests/beta.mjs");
 
 		await user.click(screen.getByRole("button", { name: "Lưu lệnh dự án" }));
@@ -924,6 +925,7 @@ describe("HarnessRoleRoutingSection", () => {
 			protectedBranches: ["main", "master"],
 		});
 		storedCommands.set("proj-1", {
+			shell: "powershell",
 			lintCmd: "dotnet format --verify-no-changes",
 			testCmd: "dotnet test",
 			realAppTestCmd: "powershell -File scripts/run-unity-uat.ps1",
@@ -950,6 +952,8 @@ describe("HarnessRoleRoutingSection", () => {
 			expect(lintInput).toHaveValue("dotnet format --verify-no-changes");
 			expect(realAppInput).toHaveValue("powershell -File scripts/run-unity-uat.ps1");
 		});
+		expect(screen.getByTestId("harness-commands-pack-shell")).toHaveTextContent("shell: powershell");
+		expect(screen.queryByRole("combobox", { name: /shell/i })).not.toBeInTheDocument();
 		expect(screen.getByTestId("harness-commands-autofill-hint")).toHaveTextContent(
 			"ProjectSettings/ProjectVersion.txt",
 		);

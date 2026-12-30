@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -196,6 +197,37 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		return snap, "", nil, nil
 	}
 
+	// WARNING: Only the admitted batch may replace the owner's commands. A
+	// direct caller cannot supply checks for its own work.
+	lintCommand, testCommand, commandReadError := c.Store.GetProjectHarnessCommands(ctx, domain.ProjectID(projectID))
+	if in.batchCommands != nil {
+		lintCommand = in.batchCommands.LintCmd
+		testCommand = in.batchCommands.TestCmd
+	}
+	realAppCommand := ""
+	commandReader, supportsRealApp := c.Store.(interface {
+		GetProjectRealAppTestCommand(context.Context, domain.ProjectID) (string, error)
+	})
+	if supportsRealApp {
+		realAppCommand, _ = commandReader.GetProjectRealAppTestCommand(ctx, domain.ProjectID(projectID))
+	}
+	resolvedCommands := ResolveProjectHarnessCommandsWithPack(worktreePath, studioCtx.ActivePack, lintCommand, testCommand, realAppCommand)
+	if strings.TrimSpace(lintCommand) == "" && strings.TrimSpace(testCommand) == "" {
+		lintCommand = resolvedCommands.LintCmd
+		testCommand = resolvedCommands.TestCmd
+	}
+	commands := map[string]string{"lintCmd": lintCommand, "testCmd": testCommand, "realAppTestCmd": resolvedCommands.RealAppTestCmd}
+	if studioCtx.HoldoutVerificationDir != "" {
+		commands["holdoutVerificationCmd"] = studioCtx.HoldoutVerificationCmd
+	}
+	// WARNING: Refuse before arbitration, a workspace lease or any worker turn.
+	shellError := ValidateEffectiveCommandsForShell(studioCtx.CommandShell, runtime.GOOS, commands)
+	if shellError != nil {
+		reason := FormatStructuredBlocker(BlockerStepInit, shellError.Error(), "Correct the pack shell or project commands and retry", BlockerActorOwner)
+		blocked, refusalError := c.refuseBeforeStart(ctx, in, snap, reason)
+		return blocked, dagNodeID, nil, refusalError
+	}
+
 	// WARNING: a task that was undone goes to its worker first. The lock for the CTO stays and counts right after that turn;
 	// if it came first, the CTO could approve a folder in which the task has not been done.
 	workerBeforeCTO := snap.State.EscalationLocked && in.UndoneAttempt != nil && in.RequireInitialExec && !snap.State.InitialExecDone
@@ -232,13 +264,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		snap = ctoSnap
 	}
 
-	lintCmd, testCmd, cmdErr := c.Store.GetProjectHarnessCommands(ctx, domain.ProjectID(projectID))
-	if cmdErr == nil && strings.TrimSpace(lintCmd) == "" && strings.TrimSpace(testCmd) == "" {
-		resolvedCmds := ResolveProjectHarnessCommandsWithPack(worktreePath, studioCtx.ActivePack, lintCmd, testCmd, "")
-		lintCmd = resolvedCmds.LintCmd
-		testCmd = resolvedCmds.TestCmd
-	}
-	if cmdErr != nil || (strings.TrimSpace(lintCmd) == "" && strings.TrimSpace(testCmd) == "") {
+	if commandReadError != nil || (strings.TrimSpace(lintCommand) == "" && strings.TrimSpace(testCommand) == "") {
 		outSnap, outErr := c.refuseBeforeStart(ctx, in, snap, FormatStructuredBlocker(BlockerStepInit, "Missing Owner-configured lintCmd/testCmd on project", "Configure project lintCmd/testCmd in Settings and resume", BlockerActorOwner))
 		return outSnap, dagNodeID, nil, outErr
 	}
@@ -251,7 +277,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 	if in.ShouldStopFn != nil && in.ShouldStopFn() {
 		return snap, dagNodeID, nil, ErrCutoffReached
 	}
-	if snap.State.LintAttempts >= store.HarnessMaxLintAttempts && (lintCmd != "" || testCmd != "") {
+	if snap.State.LintAttempts >= store.HarnessMaxLintAttempts && (lintCommand != "" || testCommand != "") {
 		return snap, dagNodeID, nil, nil
 	}
 
@@ -311,7 +337,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 
 	acqRound, acqErr := c.Store.AcquireHarnessRun(ctx, store.AcquireHarnessRunInput{
 		SessionID: sid, RunID: runID, Stage: acquireStage, Revision: initRev,
-		CoalesceDuplicate: in.CoalesceDuplicate, LintCmd: lintCmd, TestCmd: testCmd,
+		CoalesceDuplicate: in.CoalesceDuplicate, LintCmd: lintCommand, TestCmd: testCommand,
 		GuildID: studioCtx.GuildID, CurrentPhase: studioCtx.CurrentPhase,
 		ActiveMutexKey: studioCtx.ActiveMutexKey, QualityContractID: studioCtx.QualityContractID,
 		ExecutorProvider: execProvider, ExecutorModel: execModel,
@@ -327,7 +353,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 
 	st := &triggerLoopState{
 		sid: sid, projectID: projectID, worktreePath: worktreePath, runID: runID,
-		lintCmd: lintCmd, testCmd: testCmd, timeout: in.Timeout,
+		lintCmd: lintCommand, testCmd: testCommand, timeout: in.Timeout,
 		hasGrant: hasGrant, grant: grant,
 		execProvider: execProvider, execModel: execModel, execEffort: execEffort,
 		revProvider: revProvider, revModel: revModel, studioCtx: studioCtx, in: in,

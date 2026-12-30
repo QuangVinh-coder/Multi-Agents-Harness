@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -431,6 +432,21 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		return harnessloop.UnifiedRunRequest{}, harnessloop.ErrStudioDAGBatchBusy
 	}
 
+	// WARNING: Check all resolved commands before model discovery or creating
+	// run state. A shell problem belongs to the owner, never a worker.
+	commands := resolveEffectiveProjectHarnessCommands(ctx, s.store, pid, workspaceRoot, in.PackID)
+	lintCommand, testCommand := strings.TrimSpace(in.LintCmd), strings.TrimSpace(in.TestCmd)
+	if lintCommand == "" && testCommand == "" {
+		lintCommand, testCommand = commands.LintCmd, commands.TestCmd
+	}
+	shellError := harnessloop.ValidateEffectiveCommandsForShell(commands.Shell, runtime.GOOS, map[string]string{
+		"lintCmd": lintCommand, "testCmd": testCommand, "realAppTestCmd": commands.RealAppTestCmd,
+		"holdoutVerificationCmd": policy.HoldoutVerificationCmd,
+	})
+	if shellError != nil {
+		return harnessloop.UnifiedRunRequest{}, shellError
+	}
+
 	var rolesPtr *sqlitestore.HarnessFourPolarRoles
 	if preset != sqlitestore.HarnessUnifiedPresetQuick {
 		roles, rErr := resolveStudioFourPolarRoles(ctx, s.store, s.coord.ReadOnlyChecker, s.agentCatalog, pid, rootSID)
@@ -448,12 +464,6 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 			}
 		}
 		brief = cmp.Or(strings.Join(titles, "; "), "Unified Harness Batch "+batchID)
-	}
-
-	lintCmd, testCmd := strings.TrimSpace(in.LintCmd), strings.TrimSpace(in.TestCmd)
-	if lintCmd == "" && testCmd == "" {
-		resolvedCmds := resolveEffectiveProjectHarnessCommands(ctx, s.store, pid, workspaceRoot)
-		lintCmd, testCmd = strings.TrimSpace(resolvedCmds.LintCmd), strings.TrimSpace(resolvedCmds.TestCmd)
 	}
 
 	var trustedKinds map[string]bool
@@ -523,8 +533,8 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 		QuarantineOnStuck:            quarantineOnStuck,
 		DisableQuarantine:            disableQuarantine,
 		LeaseWaitTimeout:             defaultUnifiedRunLeaseWaitTimeout,
-		LintCmd:                      lintCmd,
-		TestCmd:                      testCmd,
+		LintCmd:                      lintCommand,
+		TestCmd:                      testCommand,
 		EnforceTrustedProducerLayer2: enforceLayer2,
 		TrustedProducerEvidenceKinds: trustedKinds,
 		RollbackNodeChangesFn:        buildHarnessScopedRollbackFn(s.store, s.log),

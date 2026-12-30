@@ -110,6 +110,7 @@ export function useUpsertHarnessRoleConfig() {
 }
 
 type RawProjectHarnessCommandsResponse = {
+	shell?: string;
 	lintCmd?: string;
 	testCmd?: string;
 	realAppTestCmd?: string;
@@ -124,6 +125,10 @@ type RawProjectHarnessCommandsResponse = {
 	autoFilled?: Partial<ProjectHarnessCommandsAutoFilled>;
 };
 
+/**
+ * Normalizes GET/PUT /projects/{id}/harness-commands responses for Settings, preserving the
+ * active pack's read-only shell label without ever sending shell back in PUT requests.
+ */
 function normalizeProjectHarnessCommands(
 	data: RawProjectHarnessCommandsResponse,
 ): ProjectHarnessCommands {
@@ -132,6 +137,7 @@ function normalizeProjectHarnessCommands(
 		testCmd: data.testCmd ?? "",
 		realAppTestCmd: data.realAppTestCmd ?? "",
 	};
+	if (typeof data.shell === "string" && data.shell.trim() !== "") result.shell = data.shell;
 	if (typeof data.savedLintCmd === "string") result.savedLintCmd = data.savedLintCmd;
 	if (typeof data.savedTestCmd === "string") result.savedTestCmd = data.savedTestCmd;
 	if (typeof data.savedRealAppTestCmd === "string") result.savedRealAppTestCmd = data.savedRealAppTestCmd;

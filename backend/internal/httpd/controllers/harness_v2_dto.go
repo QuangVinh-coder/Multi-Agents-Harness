@@ -31,6 +31,7 @@ type ListHarnessPacksResponse struct {
 
 // ResolvedHarnessPackCommandsDTO describes the effective commands resolved for a project and its active pack.
 type ResolvedHarnessPackCommandsDTO struct {
+	Shell                   string `json:"shell,omitempty"`
 	LintCmd                 string `json:"lintCmd"`
 	TestCmd                 string `json:"testCmd"`
 	RealAppTestCmd          string `json:"realAppTestCmd"`

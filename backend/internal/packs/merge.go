@@ -9,7 +9,8 @@ import (
 // MergePackOverride merges a project override onto a base pack using fail-closed security unions:
 // ProtectedBranches and ProtectedVerificationGlobs can ONLY be strengthened (never stripped),
 // allowProtectedVerificationWrite is rejected in YAML overrides, and RequireTrustedProducerLayer2
-// on existing evidence kinds can NEVER be weakened.
+// on existing evidence kinds can NEVER be weakened. The merged commands are checked
+// together because a new shell also changes how inherited commands run.
 func MergePackOverride(base, override DomainPack) (DomainPack, error) {
 	if strings.TrimSpace(override.APIVersion) != "" && strings.TrimSpace(override.APIVersion) != APIVersionV2 {
 		return DomainPack{}, fmt.Errorf("%w: override apiVersion %q", ErrPackInvalid, override.APIVersion)
@@ -99,6 +100,7 @@ func MergePackOverride(base, override DomainPack) (DomainPack, error) {
 	return merged, nil
 }
 
+// normalizePack applies pack defaults and folds equivalent spellings before validation.
 func normalizePack(in DomainPack) DomainPack {
 	p := in
 	p.APIVersion = strings.TrimSpace(p.APIVersion)
@@ -126,6 +128,7 @@ func normalizePack(in DomainPack) DomainPack {
 		SystemProtectedVerificationGlobs(),
 		p.Verification.ProtectedVerificationGlobs,
 	)
+	p.Verification.DefaultCommands.Shell = NormalizeCommandShell(p.Verification.DefaultCommands.Shell)
 	p.Verification.DefaultCommands.LintCmd = strings.TrimSpace(p.Verification.DefaultCommands.LintCmd)
 	p.Verification.DefaultCommands.TestCmd = strings.TrimSpace(p.Verification.DefaultCommands.TestCmd)
 	p.Verification.DefaultCommands.RealAppCmd = strings.TrimSpace(p.Verification.DefaultCommands.RealAppCmd)
@@ -181,27 +184,32 @@ func normalizePack(in DomainPack) DomainPack {
 	return p
 }
 
-func mergeDefaultCommands(dst *DefaultCommandsSpec, src DefaultCommandsSpec) {
-	if v := strings.TrimSpace(src.LintCmd); v != "" {
-		dst.LintCmd = v
+// mergeDefaultCommands inherits omitted settings. An explicit auto restores host defaults.
+// WARNING: Check presence before normalization or auto would inherit the old shell.
+func mergeDefaultCommands(destination *DefaultCommandsSpec, override DefaultCommandsSpec) {
+	if strings.TrimSpace(override.Shell) != "" {
+		destination.Shell = NormalizeCommandShell(override.Shell)
 	}
-	if v := strings.TrimSpace(src.TestCmd); v != "" {
-		dst.TestCmd = v
+	if strings.TrimSpace(override.LintCmd) != "" {
+		destination.LintCmd = strings.TrimSpace(override.LintCmd)
 	}
-	if v := strings.TrimSpace(src.RealAppCmd); v != "" {
-		dst.RealAppCmd = v
+	if strings.TrimSpace(override.TestCmd) != "" {
+		destination.TestCmd = strings.TrimSpace(override.TestCmd)
 	}
-	if v := strings.TrimSpace(src.FallbackRealAppCmd); v != "" {
-		dst.FallbackRealAppCmd = v
+	if strings.TrimSpace(override.RealAppCmd) != "" {
+		destination.RealAppCmd = strings.TrimSpace(override.RealAppCmd)
 	}
-	if len(src.LintScripts) > 0 {
-		dst.LintScripts = cleanStringSlice(src.LintScripts)
+	if strings.TrimSpace(override.FallbackRealAppCmd) != "" {
+		destination.FallbackRealAppCmd = strings.TrimSpace(override.FallbackRealAppCmd)
 	}
-	if len(src.TestScripts) > 0 {
-		dst.TestScripts = cleanStringSlice(src.TestScripts)
+	if len(override.LintScripts) > 0 {
+		destination.LintScripts = cleanStringSlice(override.LintScripts)
 	}
-	if len(src.RealAppScripts) > 0 {
-		dst.RealAppScripts = cleanStringSlice(src.RealAppScripts)
+	if len(override.TestScripts) > 0 {
+		destination.TestScripts = cleanStringSlice(override.TestScripts)
+	}
+	if len(override.RealAppScripts) > 0 {
+		destination.RealAppScripts = cleanStringSlice(override.RealAppScripts)
 	}
 }
 

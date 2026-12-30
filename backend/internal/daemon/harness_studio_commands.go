@@ -16,41 +16,54 @@ func effectiveStudioIgnoreGlobs(policy sqlitestore.HarnessProjectPolicy) []strin
 	return harnessloop.EffectiveIgnoreGlobs("", policy, "")
 }
 
+// resolveEffectiveProjectHarnessCommands uses the batch's pack before the saved
+// project choice. Search for scripts where the command will actually run.
 func resolveEffectiveProjectHarnessCommands(
-	ctx context.Context,
-	store *sqlite.Store,
+	requestContext context.Context,
+	projectStore *sqlite.Store,
 	projectID domain.ProjectID,
-	fallbackWorktree string,
+	worktreePath, requestedPackID string,
 ) harnessloop.ResolvedProjectHarnessCommands {
-	var (
-		savedLint    string
-		savedTest    string
-		savedRealApp string
-		projectPath  = strings.TrimSpace(fallbackWorktree)
-		profile      string
-	)
-	if store != nil && strings.TrimSpace(string(projectID)) != "" {
-		if l, t, err := store.GetProjectHarnessCommands(ctx, projectID); err == nil {
-			savedLint, savedTest = l, t
-		}
-		if r, err := store.GetProjectRealAppTestCommand(ctx, projectID); err == nil {
-			savedRealApp = r
-		}
-		if proj, found, err := store.GetProject(ctx, string(projectID)); err == nil && found && strings.TrimSpace(proj.Path) != "" {
-			if projectPath == "" {
-				projectPath = strings.TrimSpace(proj.Path)
-			}
-		}
-		pol := resolveProjectStudioPolicy(ctx, store, projectID)
-		profile = pol.VerificationProfile
-		if pack, ok := harnessloop.ResolveActiveDomainPack(projectPath, pol, pol.PackID); ok {
-			pCopy := pack
-			return harnessloop.ResolveProjectHarnessCommandsWithPack(projectPath, &pCopy, savedLint, savedTest, savedRealApp)
-		}
+	if projectStore == nil || strings.TrimSpace(string(projectID)) == "" {
+		return harnessloop.ResolveProjectHarnessCommands(worktreePath, "", "", "", "")
 	}
-	return harnessloop.ResolveProjectHarnessCommands(projectPath, profile, savedLint, savedTest, savedRealApp)
+	savedLint, savedTest, _ := projectStore.GetProjectHarnessCommands(requestContext, projectID)
+	savedRealApp, _ := projectStore.GetProjectRealAppTestCommand(requestContext, projectID)
+	projectRoot := strings.TrimSpace(worktreePath)
+	project, found, readError := projectStore.GetProject(requestContext, string(projectID))
+	if readError == nil && found && strings.TrimSpace(project.Path) != "" {
+		projectRoot = strings.TrimSpace(project.Path)
+	}
+	if strings.TrimSpace(worktreePath) == "" {
+		worktreePath = projectRoot
+	}
+	policy := resolveProjectStudioPolicy(requestContext, projectStore, projectID)
+	activePack, packFound := harnessloop.ResolveActiveDomainPack(projectRoot, policy, requestedPackID)
+	if packFound {
+		return harnessloop.ResolveProjectHarnessCommandsWithPack(worktreePath, &activePack, savedLint, savedTest, savedRealApp)
+	}
+	return harnessloop.ResolveProjectHarnessCommands(worktreePath, policy.VerificationProfile, savedLint, savedTest, savedRealApp)
 }
 
+// sessionCommandPack recovers the run's selection for repair prompts and
+// approval checks that carry only a worker session.
+func sessionCommandPack(requestContext context.Context, projectStore *sqlite.Store, projectID domain.ProjectID, sessionID domain.SessionID) string {
+	if projectStore == nil || sessionID == "" {
+		return ""
+	}
+	node, nodeError := projectStore.GetHarnessProductionDAGNodeBySession(requestContext, sessionID)
+	if nodeError != nil || node.ProjectID != projectID || node.BatchID == "" {
+		return ""
+	}
+	run, runError := projectStore.GetHarnessUnifiedRun(requestContext, node.BatchID)
+	if runError != nil || run.ProjectID != projectID {
+		return ""
+	}
+	return run.PackID
+}
+
+// appendExecutorLayer1AndLeaseContext tells workers which project checks to
+// run, which shell to use and which workspace tools they may call.
 func appendExecutorLayer1AndLeaseContext(
 	b *strings.Builder,
 	ctx context.Context,
@@ -96,8 +109,9 @@ func appendExecutorLayer1AndLeaseContext(
 	}
 
 	pol := resolveProjectStudioPolicy(ctx, store, projectID)
-	cmds := resolveEffectiveProjectHarnessCommands(ctx, store, projectID, worktreePath)
-	if sec := harnessloop.FormatExecutorUATPromptSection(cmds, pol.VerificationProfile, requiredEvidence, allowedMCP, leaseEnvVars); sec != "" {
+	packID := sessionCommandPack(ctx, store, projectID, sessionID)
+	commands := resolveEffectiveProjectHarnessCommands(ctx, store, projectID, worktreePath, packID)
+	if sec := harnessloop.FormatExecutorUATPromptSection(commands, pol.VerificationProfile, requiredEvidence, allowedMCP, leaseEnvVars); sec != "" {
 		fmt.Fprintf(b, "\n%s\n", sec)
 	}
 }

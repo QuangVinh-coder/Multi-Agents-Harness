@@ -15,40 +15,52 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
-// RunHoldoutVerification runs an Owner-configured out-of-repo Holdout Verification Suite.
-// It fails closed if holdoutDir overlaps projectRoot or worktreePath (including via symlinks),
+// RunHoldoutVerification runs a separate owner suite with the host default.
+func RunHoldoutVerification(
+	requestContext context.Context,
+	holdoutDirectory, holdoutCommand, projectRoot, worktreePath, revision string,
+	environment []string, timeout time.Duration,
+) (HoldoutVerificationResult, error) {
+	return RunHoldoutVerificationWithShell(requestContext, holdoutDirectory, "", holdoutCommand, projectRoot, worktreePath, revision, environment, timeout)
+}
+
+// RunHoldoutVerificationWithShell runs the owner's separate suite in the active pack's shell.
+// It fails closed if holdoutDirectory overlaps projectRoot or worktreePath (including via symlinks),
 // passes AO_TARGET_WORKSPACE, AO_TARGET_REVISION, and AO_HARNESS_EVIDENCE_DIR, and returns
 // a sanitized pass/fail summary plus SHA-256 runner evidence artifacts (producer=harness_runner).
-func RunHoldoutVerification(
-	ctx context.Context,
-	holdoutDir string,
-	holdoutCmd string,
+func RunHoldoutVerificationWithShell(
+	requestContext context.Context,
+	holdoutDirectory string,
+	commandShell string,
+	holdoutCommand string,
 	projectRoot string,
 	worktreePath string,
 	revision string,
-	env []string,
+	environment []string,
 	timeout time.Duration,
 ) (HoldoutVerificationResult, error) {
-	dir := strings.TrimSpace(holdoutDir)
-	cmd := strings.TrimSpace(holdoutCmd)
-	if dir == "" || cmd == "" {
+	directory := strings.TrimSpace(holdoutDirectory)
+	command := strings.TrimSpace(holdoutCommand)
+	if directory == "" || command == "" {
 		return HoldoutVerificationResult{}, fmt.Errorf("%w: holdoutVerificationDir and holdoutVerificationCmd are required", ErrProtectedVerificationTampered)
 	}
-	absHoldout, err := filepath.Abs(dir)
-	if err != nil {
-		return HoldoutVerificationResult{}, fmt.Errorf("%w: resolve holdout dir: %v", ErrProtectedVerificationTampered, err)
+	absoluteHoldout, directoryError := filepath.Abs(directory)
+	if directoryError != nil {
+		return HoldoutVerificationResult{}, fmt.Errorf("%w: resolve holdout dir: %w", ErrProtectedVerificationTampered, directoryError)
 	}
-	absHoldout = filepath.Clean(absHoldout)
-	realHoldout, err := filepath.EvalSymlinks(absHoldout)
-	if err != nil {
-		return HoldoutVerificationResult{}, fmt.Errorf("%w: holdout dir %q is inaccessible: %v", ErrProtectedVerificationTampered, dir, err)
+	absoluteHoldout = filepath.Clean(absoluteHoldout)
+	realHoldout, directoryError := filepath.EvalSymlinks(absoluteHoldout)
+	if directoryError != nil {
+		return HoldoutVerificationResult{}, fmt.Errorf("%w: holdout dir %q is inaccessible: %w", ErrProtectedVerificationTampered, directory, directoryError)
 	}
 	realHoldout = filepath.Clean(realHoldout)
-	info, statErr := os.Stat(realHoldout)
-	if statErr != nil || !info.IsDir() {
-		return HoldoutVerificationResult{}, fmt.Errorf("%w: holdout dir %q must be an existing directory", ErrProtectedVerificationTampered, dir)
+	info, statusError := os.Stat(realHoldout)
+	if statusError != nil || !info.IsDir() {
+		return HoldoutVerificationResult{}, fmt.Errorf("%w: holdout dir %q must be an existing directory", ErrProtectedVerificationTampered, directory)
 	}
 
+	// WARNING: Check both paths before executing any command. A symbolic link
+	// must never let worker files replace the owner's independent checks.
 	for _, labelRoot := range []struct{ label, path string }{
 		{"projectRoot", projectRoot},
 		{"worktreePath", worktreePath},
@@ -57,72 +69,74 @@ func RunHoldoutVerification(
 		if trimmed == "" {
 			continue
 		}
-		absRoot, aErr := filepath.Abs(trimmed)
-		if aErr != nil {
-			return HoldoutVerificationResult{}, fmt.Errorf("%w: resolve %s: %v", ErrProtectedVerificationTampered, labelRoot.label, aErr)
+		absoluteRoot, rootError := filepath.Abs(trimmed)
+		if rootError != nil {
+			return HoldoutVerificationResult{}, fmt.Errorf("%w: resolve %s: %w", ErrProtectedVerificationTampered, labelRoot.label, rootError)
 		}
-		absRoot = filepath.Clean(absRoot)
-		realRoot := absRoot
-		if evalRoot, eErr := filepath.EvalSymlinks(absRoot); eErr == nil {
-			realRoot = filepath.Clean(evalRoot)
+		absoluteRoot = filepath.Clean(absoluteRoot)
+		realRoot := absoluteRoot
+		evaluatedRoot, evaluationError := filepath.EvalSymlinks(absoluteRoot)
+		if evaluationError == nil {
+			realRoot = filepath.Clean(evaluatedRoot)
 		}
-		if pathsOverlapOS(absHoldout, absRoot) || pathsOverlapOS(realHoldout, realRoot) || pathsOverlapOS(realHoldout, absRoot) {
+		if pathsOverlapOS(absoluteHoldout, absoluteRoot) || pathsOverlapOS(realHoldout, realRoot) || pathsOverlapOS(realHoldout, absoluteRoot) {
 			return HoldoutVerificationResult{}, fmt.Errorf("%w: holdout directory must reside strictly outside %s", ErrProtectedVerificationTampered, labelRoot.label)
 		}
 	}
 
-	evidenceDir, err := os.MkdirTemp("", "harness-holdout-evidence-*")
-	if err != nil {
-		return HoldoutVerificationResult{}, fmt.Errorf("create holdout evidence dir: %w", err)
+	evidenceDirectory, directoryError := os.MkdirTemp("", "harness-holdout-evidence-*")
+	if directoryError != nil {
+		return HoldoutVerificationResult{}, fmt.Errorf("create holdout evidence dir: %w", directoryError)
 	}
-	runEnv := make([]string, 0, len(env)+3)
-	runEnv = append(runEnv, env...)
-	runEnv = append(runEnv,
+	verificationEnvironment := make([]string, 0, len(environment)+3)
+	verificationEnvironment = append(verificationEnvironment, environment...)
+	verificationEnvironment = append(verificationEnvironment,
 		"AO_TARGET_WORKSPACE="+filepath.Clean(strings.TrimSpace(worktreePath)),
 		"AO_TARGET_REVISION="+strings.TrimSpace(revision),
-		"AO_HARNESS_EVIDENCE_DIR="+evidenceDir,
+		"AO_HARNESS_EVIDENCE_DIR="+evidenceDirectory,
 	)
 
-	res, runErr := RunLintTestWithEnv(ctx, realHoldout, "", cmd, runEnv, timeout, nil)
-	if runErr != nil {
+	result, executionError := RunLintTestWithShell(requestContext, realHoldout, commandShell, "", command, verificationEnvironment, timeout, nil)
+	if executionError != nil {
 		return HoldoutVerificationResult{
 			Passed:      false,
 			Summary:     "holdout verification failed to launch",
-			EvidenceDir: evidenceDir,
-		}, fmt.Errorf("run holdout verification: %w", runErr)
+			EvidenceDir: evidenceDirectory,
+		}, fmt.Errorf("run holdout verification: %w", executionError)
 	}
 
 	summary := "holdout verification passed"
-	if res.TimedOut {
+	if result.TimedOut {
 		summary = "holdout verification timed out"
-	} else if !res.Passed {
+	} else if !result.Passed {
 		summary = "holdout verification failed"
 	}
 
-	reportPath := filepath.Join(evidenceDir, "holdout_runner_report.json")
+	reportPath := filepath.Join(evidenceDirectory, "holdout_runner_report.json")
 	reportBody, _ := json.MarshalIndent(map[string]any{
-		"passed":   res.Passed,
-		"timedOut": res.TimedOut,
+		"passed":   result.Passed,
+		"timedOut": result.TimedOut,
 		"revision": strings.TrimSpace(revision),
 		"summary":  summary,
 	}, "", "  ")
 	_ = os.WriteFile(reportPath, append(reportBody, '\n'), 0o644)
 
-	if redactErr := secretredact.EvidenceDir(evidenceDir); redactErr != nil {
+	redactionError := secretredact.EvidenceDir(evidenceDirectory)
+	if redactionError != nil {
 		return HoldoutVerificationResult{
 			Passed:      false,
 			Summary:     "holdout evidence could not be redacted",
-			EvidenceDir: evidenceDir,
-			TimedOut:    res.TimedOut,
-		}, fmt.Errorf("redact holdout evidence: %w", redactErr)
+			EvidenceDir: evidenceDirectory,
+			TimedOut:    result.TimedOut,
+		}, fmt.Errorf("redact holdout evidence: %w", redactionError)
 	}
-	artifacts := collectRunnerEvidenceArtifacts(evidenceDir, strings.TrimSpace(revision))
+	artifacts := collectRunnerEvidenceArtifacts(evidenceDirectory, strings.TrimSpace(revision))
 	return HoldoutVerificationResult{
-		Passed:            res.Passed,
+		Passed:            result.Passed,
 		Summary:           summary,
-		EvidenceDir:       evidenceDir,
+		EvidenceDir:       evidenceDirectory,
 		EvidenceArtifacts: artifacts,
-		TimedOut:          res.TimedOut,
+		TimedOut:          result.TimedOut,
 	}, nil
 }
 

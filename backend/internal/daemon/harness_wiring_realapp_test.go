@@ -9,13 +9,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -257,6 +261,73 @@ func TestHarnessVerifyQARealApp_AutoCapturesGroundTruthHarnessRunnerEvidence(t *
 	if failRep.ExitCode != 1 || failRep.Passed || !strings.Contains(failRep.OutputTail, "smoke assertion failed") {
 		t.Fatalf("unexpected failure report payload: %+v", failRep)
 	}
+}
+
+func TestCommandShellRealAppUsesRunPackBeforePolicy(test *testing.T) {
+	requestContext := test.Context()
+	fixture := newRealAppFixture(test, nil)
+	shell := "sh"
+	command := "echo first; sh -c 'exit 7'; echo never"
+	if runtime.GOOS == "windows" {
+		shell = "powershell"
+		command = "Write-Output first; cmd /c exit 7; Write-Output never"
+	}
+	directory := filepath.Join(fixture.worktree, ".agents", "packs")
+	require.NoError(test, os.MkdirAll(directory, 0o755))
+	definition := "id: generic\nverification:\n  defaultCommands:\n    shell: " + shell + "\n"
+	require.NoError(test, os.WriteFile(filepath.Join(directory, "generic.yaml"), []byte(definition), 0o600))
+	_, policyError := fixture.store.UpsertHarnessProjectPolicy(requestContext, sqlitestore.UpsertHarnessProjectPolicyInput{ProjectID: realAppProject, PackID: "go-daemon"})
+	require.NoError(test, policyError)
+	require.NoError(test, fixture.store.SetProjectRealAppTestCommand(requestContext, realAppProject, command))
+	revision, _, revisionError := harnessloop.ComputeWorktreeRevision(requestContext, fixture.worktree)
+	require.NoError(test, revisionError)
+	fixture.req.PackID = "generic"
+	fixture.req.Revision = revision
+	verify := buildHarnessVerifyQARealAppFn(fixture.store, fixture.dataDir)
+	checkError := verify(requestContext, fixture.req, harnessloop.QAResult{})
+	require.ErrorContains(test, checkError, "first")
+	require.NotContains(test, checkError.Error(), "never")
+
+	integrate := buildHarnessIntegratedUATFnWithReviewer(fixture.store, nil, nil, nil, nil, fixture.dataDir)
+	invocation := harnessloop.IntegratedUATInvocation{ProjectID: realAppProject, PackID: "generic", WorkspaceRoot: fixture.worktree, BatchID: "shell-batch", Revision: revision}
+	output, integrationError := integrate(requestContext, invocation)
+	require.NoError(test, integrationError)
+	require.False(test, output.Passed)
+	require.Contains(test, output.Summary, "first")
+	require.NotContains(test, output.Summary, "never")
+	require.NoError(test, fixture.store.SetProjectRealAppTestCommand(requestContext, realAppProject, "echo first; echo last"))
+	output, integrationError = integrate(requestContext, invocation)
+	require.NoError(test, integrationError)
+	require.True(test, output.Passed, output.Summary)
+}
+
+func TestCommandShellRunAdmissionChecksSavedAndRequestedCommands(test *testing.T) {
+	requestContext := test.Context()
+	fixture := newRealAppFixture(test, nil)
+	const batchID = "shell-admission"
+	seedSpecialistTask(test, fixture.store, realAppProject, batchID)
+	coordinator := &harnessloop.Coordinator{Store: fixture.store, ReadOnlyChecker: fakeReadOnlyChecker{}}
+	defaults, defaultsError := buildHarnessStudioDAGDefaults(fixture.store, coordinator, nil, fakeReadOnlyChecker{}, nil, nil)
+	require.NoError(test, defaultsError)
+	service := buildHarnessStudioDAGRunner(requestContext, fixture.store, coordinator, defaults, nil, nil, slog.New(slog.DiscardHandler))
+	request := controllers.StartUnifiedRunInput{ProjectID: realAppProject, BatchID: batchID, Preset: sqlitestore.HarnessUnifiedPresetStandard, PackID: "generic"}
+	const incompatible = "echo $global:LASTEXITCODE"
+	for _, label := range []string{"lintCmd", "testCmd", "realAppTestCmd", "holdoutVerificationCmd", "request"} {
+		commands := map[string]string{"lintCmd": "echo valid"}
+		commands[label] = incompatible
+		request.TestCmd = commands["request"]
+		require.NoError(test, fixture.store.SetProjectHarnessCommands(requestContext, realAppProject, commands["lintCmd"], commands["testCmd"]))
+		require.NoError(test, fixture.store.SetProjectRealAppTestCommand(requestContext, realAppProject, commands["realAppTestCmd"]))
+		_, policyError := fixture.store.UpsertHarnessProjectPolicy(requestContext, sqlitestore.UpsertHarnessProjectPolicyInput{
+			ProjectID: realAppProject, HoldoutVerificationDir: test.TempDir(), HoldoutVerificationCmd: commands["holdoutVerificationCmd"],
+		})
+		require.NoError(test, policyError)
+		_, startError := service.StartUnifiedRun(requestContext, request)
+		require.ErrorIs(test, startError, harnessloop.ErrCommandShellMismatch, label)
+	}
+	runs, listError := fixture.store.ListHarnessUnifiedRuns(requestContext, realAppProject, 1)
+	require.NoError(test, listError)
+	require.Empty(test, runs)
 }
 
 func TestInferHarnessRunnerEvidenceKind_RespectsProfileAndSlugs(t *testing.T) {

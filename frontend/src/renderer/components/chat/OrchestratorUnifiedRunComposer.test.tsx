@@ -171,7 +171,7 @@ describe("OrchestratorUnifiedRunComposer", () => {
 					guilds: [],
 				},
 			],
-			resolvedCommands: { lintCmd: "go vet ./...", testCmd: "go test ./...", realAppTestCmd: "" },
+			resolvedCommands: { shell: "bash", lintCmd: "go vet ./...", testCmd: "go test ./...", realAppTestCmd: "" },
 		};
 		roleConfigs = [
 			{ scopeType: "PROJECT", scopeId: "proj-1", role: "EXECUTOR", provider: "codex", model: "gpt-5.4", effort: "high" },
@@ -383,7 +383,9 @@ describe("OrchestratorUnifiedRunComposer", () => {
 		fireEvent.click(screen.getByTestId("orchestrator-run-mode-unattended"));
 		expect(await screen.findByTestId("orchestrator-unified-overnight-options")).toBeInTheDocument();
 		await screen.findByRole("option", { name: /Generic \(generic\)/ });
+		expect(await screen.findByTestId("orchestrator-unified-resolved-commands")).toHaveTextContent("shell: bash");
 		fireEvent.change(screen.getByTestId("orchestrator-unified-pack-select"), { target: { value: "generic" } });
+		expect(screen.queryByText("shell: bash")).not.toBeInTheDocument();
 		expect(screen.queryByTestId("orchestrator-unified-hours-input")).not.toBeInTheDocument();
 		fireEvent.change(screen.getByTestId("orchestrator-unified-repair-input"), { target: { value: "4" } });
 		fireEvent.change(screen.getByTestId("orchestrator-unified-budget-input"), { target: { value: "150000" } });

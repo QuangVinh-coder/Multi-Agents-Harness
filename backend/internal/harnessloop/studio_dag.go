@@ -132,8 +132,10 @@ type GuildQAInvocation struct {
 	ReviewerModel     string
 }
 
-// IntegratedUATInvocation describes Phase 4 real-runtime multimodal Integrated UAT execution.
+// IntegratedUATInvocation selects the same pack for the integrated build and
+// for checks repeated after a repair.
 type IntegratedUATInvocation struct {
+	PackID              string
 	ProjectID           domain.ProjectID
 	BatchID             string
 	RunID               string

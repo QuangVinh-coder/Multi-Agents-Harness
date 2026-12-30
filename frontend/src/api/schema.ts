@@ -10701,6 +10701,11 @@ export interface components {
             status: string;
             stepKind: string;
         };
+        HarnessCommandsAutoFilled: {
+            lintCmd: boolean;
+            realAppTestCmd: boolean;
+            testCmd: boolean;
+        };
         HarnessDAGNodeInputDTO: {
             allowedFilesScope?: string;
             blockReason?: string;
@@ -10815,6 +10820,7 @@ export interface components {
             lintScripts?: string[];
             realAppCmd?: string;
             realAppScripts?: string[];
+            shell?: string;
             testCmd?: string;
             testScripts?: string[];
         };
@@ -12320,9 +12326,25 @@ export interface components {
             savedLintCmd?: string;
             savedRealAppTestCmd?: string;
             savedTestCmd?: string;
+            shell?: string;
             suggestedLintCmd?: string;
             suggestedRealAppTestCmd?: string;
             suggestedTestCmd?: string;
+            testCmd: string;
+        };
+        ResolvedProjectHarnessCommands: {
+            autoFilled: components["schemas"]["HarnessCommandsAutoFilled"];
+            detectedProfile: string;
+            detectedSource: string;
+            lintCmd: string;
+            realAppTestCmd: string;
+            savedLintCmd: string;
+            savedRealAppTestCmd: string;
+            savedTestCmd: string;
+            shell?: string;
+            suggestedLintCmd: string;
+            suggestedRealAppTestCmd: string;
+            suggestedTestCmd: string;
             testCmd: string;
         };
         RestoreArtifactVersionRequest: {
@@ -26160,7 +26182,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectHarnessCommandsPayload"];
+                    "application/json": components["schemas"]["ResolvedProjectHarnessCommands"];
                 };
             };
             /** @description Not Found */
@@ -26214,7 +26236,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectHarnessCommandsPayload"];
+                    "application/json": components["schemas"]["ResolvedProjectHarnessCommands"];
                 };
             };
             /** @description Bad Request */

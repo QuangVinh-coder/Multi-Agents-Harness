@@ -93,6 +93,54 @@ func doV2JSON(t *testing.T, r chi.Router, method, path string, body any, opts ..
 	return rec
 }
 
+func TestHarnessCommandShellResponsesAndInvalidPacks(test *testing.T) {
+	projectStore := sqlitetest.MustOpen(test)
+	projectRoot := test.TempDir()
+	directory := filepath.Join(projectRoot, ".agents", "packs")
+	require.NoError(test, os.MkdirAll(directory, 0o755))
+	const projectID = "shell-project"
+	require.NoError(test, projectStore.UpsertProject(test.Context(), domain.ProjectRecord{ID: projectID, Path: projectRoot, RegisteredAt: time.Now().UTC()}))
+	_, policyError := projectStore.UpsertHarnessProjectPolicy(test.Context(), store.UpsertHarnessProjectPolicyInput{ProjectID: projectID, PackID: packs.PackIDGeneric})
+	require.NoError(test, policyError)
+	require.NoError(test, projectStore.SetProjectHarnessCommands(test.Context(), projectID, "", "saved test"))
+	router := chi.NewRouter()
+	(&controllers.HarnessPacksController{Store: projectStore}).Register(router)
+	(&controllers.ProjectsController{HarnessCommands: projectStore}).Register(router)
+	const projectPath = "/projects/" + projectID
+	path := filepath.Join(directory, "generic.yaml")
+	for _, setting := range []string{"fish", "powershell\n    testCmd: first && second"} {
+		require.NoError(test, os.WriteFile(path, []byte("id: generic\nverification:\n  defaultCommands:\n    shell: "+setting+"\n"), 0o600))
+		response := doV2JSON(test, router, http.MethodGet, projectPath+"/harness-packs", nil)
+		require.Equal(test, http.StatusBadRequest, response.Code)
+		require.Contains(test, response.Body.String(), "HARNESS_PACK_INVALID")
+	}
+	require.NoError(test, os.WriteFile(path, []byte("id: generic\nverification:\n  defaultCommands:\n    shell: PowerShell\n"), 0o600))
+	response := doV2JSON(test, router, http.MethodGet, projectPath+"/harness-packs", nil)
+	require.Equal(test, http.StatusOK, response.Code)
+	var catalog controllers.ProjectHarnessPacksResponse
+	require.NoError(test, json.Unmarshal(response.Body.Bytes(), &catalog))
+	require.Equal(test, "powershell", catalog.ResolvedCommands.Shell)
+	response = doV2JSON(test, router, http.MethodGet, projectPath+"/harness-commands", nil)
+	require.Equal(test, http.StatusOK, response.Code)
+	var commands harnessloop.ResolvedProjectHarnessCommands
+	require.NoError(test, json.Unmarshal(response.Body.Bytes(), &commands))
+	require.Equal(test, "powershell", commands.Shell)
+	require.Equal(test, "saved test", commands.TestCmd)
+	response = doV2JSON(test, router, http.MethodPut, projectPath+"/harness-commands", map[string]any{
+		"lintCmd": "Write-Output ok", "testCmd": "saved test", "shell": "bash",
+	})
+	require.Equal(test, http.StatusBadRequest, response.Code)
+	require.Contains(test, response.Body.String(), "INVALID_JSON")
+	response = doV2JSON(test, router, http.MethodPut, projectPath+"/harness-commands", map[string]any{
+		"lintCmd": "Write-Output ok", "testCmd": "saved test",
+	})
+	require.Equal(test, http.StatusOK, response.Code)
+	var updatedCommands harnessloop.ResolvedProjectHarnessCommands
+	require.NoError(test, json.Unmarshal(response.Body.Bytes(), &updatedCommands))
+	require.Equal(test, "powershell", updatedCommands.Shell)
+	require.Equal(test, "Write-Output ok", updatedCommands.LintCmd)
+}
+
 func TestHarnessV2API_PacksAndProjectRepoOverride(t *testing.T) {
 	st := sqlitetest.MustOpen(t)
 	ctx := context.Background()
@@ -167,8 +215,8 @@ func TestHarnessV2API_UnifiedRunsStepContinueStopReplayTrace_AndFullAutoAlias(t 
 
 	worker, err := st.CreateSession(ctx, domain.SessionRecord{
 		ProjectID: pid, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
-		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
-		Metadata: domain.SessionMetadata{Branch: "feat/v2", WorkspacePath: worktree},
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{Branch: "feat/v2", WorkspacePath: worktree},
 		CreatedAt: now, UpdatedAt: now,
 	})
 	require.NoError(t, err)
@@ -227,9 +275,15 @@ func TestHarnessV2API_UnifiedRunsStepContinueStopReplayTrace_AndFullAutoAlias(t 
 					require.NoError(t, os.WriteFile(p, []byte("v2\n"), 0o644))
 					return harnessloop.SpecialistTurnOutput{}, nil
 				},
-				GuildQAFn:       func(context.Context, harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) { return harnessloop.QAResult{Status: "QA_PASS"}, nil },
-				RunAntimockFn:   func(context.Context, harnessloop.AntimockInput) (harnessloop.AntimockResult, error) { return harnessloop.AntimockResult{Passed: true}, nil },
-				IntegratedUATFn: func(context.Context, harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) { return harnessloop.IntegratedUATOutput{Passed: true}, nil },
+				GuildQAFn: func(context.Context, harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) {
+					return harnessloop.QAResult{Status: "QA_PASS"}, nil
+				},
+				RunAntimockFn: func(context.Context, harnessloop.AntimockInput) (harnessloop.AntimockResult, error) {
+					return harnessloop.AntimockResult{Passed: true}, nil
+				},
+				IntegratedUATFn: func(context.Context, harnessloop.IntegratedUATInvocation) (harnessloop.IntegratedUATOutput, error) {
+					return harnessloop.IntegratedUATOutput{Passed: true}, nil
+				},
 			}
 		},
 	}
@@ -309,8 +363,8 @@ func TestHarnessV2API_Hinge3Producer_Hinge4EscapeHatch_GrantUnlock_PolicyValidat
 
 	worker, err := st.CreateSession(ctx, domain.SessionRecord{
 		ProjectID: pid, Kind: domain.KindWorker, Harness: domain.HarnessCodex,
-		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
-		Metadata: domain.SessionMetadata{Branch: "feat/sec", WorkspacePath: worktree},
+		Activity:  domain.Activity{State: domain.ActivityIdle, LastActivityAt: now},
+		Metadata:  domain.SessionMetadata{Branch: "feat/sec", WorkspacePath: worktree},
 		CreatedAt: now, UpdatedAt: now,
 	})
 	require.NoError(t, err)

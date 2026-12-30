@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -252,10 +254,43 @@ func (r *StudioDAGBatchRunner) StartUnifiedRun(ctx context.Context, req UnifiedR
 		maxRepair = store.HarnessDefaultMaxRepairIterations
 	}
 	packID := strings.ToLower(strings.TrimSpace(req.PackID))
-	if pol, pErr := r.Orchestrator.Store.GetHarnessProjectPolicy(ctx, pid); pErr == nil {
-		if pack, ok := ResolveActiveDomainPack(req.WorkspaceRoot, pol, packID); ok {
-			packID = pack.ID
-		}
+	// WARNING: Direct batch callers also have to pass shell admission before
+	// any run row or start trace is written.
+	_, packError := packs.LoadEffectivePacks(req.WorkspaceRoot)
+	if packError != nil {
+		return UnifiedRunState{}, packError
+	}
+	policy, _ := r.Orchestrator.Store.GetHarnessProjectPolicy(ctx, pid)
+	activePack, packFound := ResolveActiveDomainPack(req.WorkspaceRoot, policy, packID)
+	if packFound {
+		packID = activePack.ID
+	}
+	savedRealApp := ""
+	commandReader, supportsRealApp := r.Orchestrator.Store.(interface {
+		GetProjectRealAppTestCommand(context.Context, domain.ProjectID) (string, error)
+	})
+	if supportsRealApp {
+		savedRealApp, _ = commandReader.GetProjectRealAppTestCommand(ctx, pid)
+	}
+	// A supplied pair replaces project lint and test together. A direct start
+	// with neither command uses the same saved settings as the daemon.
+	useDefaults := strings.TrimSpace(req.LintCmd) == "" && strings.TrimSpace(req.TestCmd) == ""
+	settings, supportsSettings := r.Orchestrator.Store.(interface {
+		GetProjectHarnessCommands(context.Context, domain.ProjectID) (string, string, error)
+	})
+	if useDefaults && supportsSettings {
+		req.LintCmd, req.TestCmd, _ = settings.GetProjectHarnessCommands(ctx, pid)
+	}
+	commands := ResolveProjectHarnessCommandsWithPack(req.WorkspaceRoot, &activePack, req.LintCmd, req.TestCmd, savedRealApp)
+	if useDefaults {
+		req.LintCmd, req.TestCmd = commands.LintCmd, commands.TestCmd
+	}
+	shellError := ValidateEffectiveCommandsForShell(commands.Shell, runtime.GOOS, map[string]string{
+		"lintCmd": req.LintCmd, "testCmd": req.TestCmd, "realAppTestCmd": commands.RealAppTestCmd,
+		"holdoutVerificationCmd": policy.HoldoutVerificationCmd,
+	})
+	if shellError != nil {
+		return UnifiedRunState{}, shellError
 	}
 	req.PackID = packID
 

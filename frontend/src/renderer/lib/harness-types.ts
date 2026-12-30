@@ -176,7 +176,9 @@ export interface ProjectHarnessCommandsAutoFilled {
 	realAppTestCmd: boolean;
 }
 
+/** Project checks include the read-only interpreter selected by the active pack. */
 export interface ProjectHarnessCommands {
+	shell?: string;
 	lintCmd: string;
 	testCmd: string;
 	realAppTestCmd: string;

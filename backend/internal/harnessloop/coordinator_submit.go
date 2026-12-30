@@ -89,6 +89,7 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 		TrustedProducerEvidenceKinds: in.TrustedProducerEvidenceKinds,
 	})
 	cleanupReq := QARequest{
+		PackID:              submitStudioCtx.PackID,
 		SessionID:           sid,
 		RunID:               runID,
 		QARoundID:           qaRoundID,
@@ -367,11 +368,12 @@ func stopReviewerOf(cleanupReviewer func(context.Context, QARequest) error, requ
 	}
 }
 
+// isRealAppConfigError keeps setup failures out of the worker's repair budget.
 func isRealAppConfigError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrMissingRealAppTestCmd) {
+	if isCommandShellError(err) || errors.Is(err, ErrMissingRealAppTestCmd) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())

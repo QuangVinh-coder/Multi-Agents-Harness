@@ -92,6 +92,8 @@ func (c *Coordinator) runInitialExecPhase(ctx context.Context, st *triggerLoopSt
 	return false, store.HarnessReviewSnapshot{}, nil
 }
 
+// runLintPhase runs the project and holdout checks in the active pack's shell.
+// A configuration error needs the owner, while a failed check may need a repair.
 func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (done bool, rev string, lintRes LintTestResult, outSnap store.HarnessReviewSnapshot, err error) {
 	// Verification commands get the project's own variables as well. They stay out of
 	// LeaseEnvVars, which is printed into agent prompts.
@@ -168,7 +170,12 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 		} else if st.runLint != nil {
 			lintRes, runErr = st.runLint(ctx, st.worktreePath, st.lintCmd, st.testCmd, st.timeout, onLintPID)
 		} else {
-			lintRes, runErr = RunLintTestWithEnv(ctx, st.worktreePath, st.lintCmd, st.testCmd, verifyEnv, st.timeout, onLintPID)
+			lintRes, runErr = RunLintTestWithShell(ctx, st.worktreePath, st.studioCtx.CommandShell, st.lintCmd, st.testCmd, verifyEnv, st.timeout, onLintPID)
+		}
+		if isCommandShellError(runErr) {
+			reason := FormatStructuredBlocker(BlockerStepLint, runErr.Error(), "Correct the pack shell and retry", BlockerActorOwner)
+			blocked, leaveError := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, reason))
+			return true, "", LintTestResult{}, blocked, leaveError
 		}
 		if runErr != nil {
 			reason := FormatStructuredBlocker(BlockerStepLint, fmt.Sprintf("The check commands could not run: %v", runErr), "Start the task again when its worker has ended", BlockerActorOwner)
@@ -185,9 +192,13 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 		}
 
 		if lintRes.Passed && strings.TrimSpace(st.studioCtx.HoldoutVerificationDir) != "" && strings.TrimSpace(st.studioCtx.HoldoutVerificationCmd) != "" {
-			holdoutRes, hErr := RunHoldoutVerification(ctx, st.studioCtx.HoldoutVerificationDir, st.studioCtx.HoldoutVerificationCmd, st.studioCtx.ProjectRoot, st.worktreePath, rev, verifyEnv, st.timeout)
+			holdoutRes, hErr := RunHoldoutVerificationWithShell(ctx, st.studioCtx.HoldoutVerificationDir, st.studioCtx.CommandShell, st.studioCtx.HoldoutVerificationCmd, st.studioCtx.ProjectRoot, st.worktreePath, rev, verifyEnv, st.timeout)
 			if hErr != nil {
-				reason := FormatStructuredBlocker(BlockerStepLint, hErr.Error(), "Move holdout verification outside project workspace and re-run", BlockerActorOwner)
+				nextAction := "Move holdout verification outside project workspace and re-run"
+				if isCommandShellError(hErr) {
+					nextAction = "Correct the pack shell and retry"
+				}
+				reason := FormatStructuredBlocker(BlockerStepLint, hErr.Error(), nextAction, BlockerActorOwner)
 				oSnap, oErr := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, reason))
 				return true, "", LintTestResult{}, oSnap, oErr
 			}

@@ -8872,7 +8872,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProjectHarnessCommandsPayload'
+                $ref: '#/components/schemas/ResolvedProjectHarnessCommands'
           description: OK
         "404":
           content:
@@ -8917,7 +8917,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProjectHarnessCommandsPayload'
+                $ref: '#/components/schemas/ResolvedProjectHarnessCommands'
           description: OK
         "400":
           content:
@@ -31553,6 +31553,19 @@ components:
       - durationMs
       - createdAt
       type: object
+    HarnessCommandsAutoFilled:
+      properties:
+        lintCmd:
+          type: boolean
+        realAppTestCmd:
+          type: boolean
+        testCmd:
+          type: boolean
+      required:
+      - lintCmd
+      - testCmd
+      - realAppTestCmd
+      type: object
     HarnessDAGNodeInputDTO:
       properties:
         allowedFilesScope:
@@ -31820,6 +31833,8 @@ components:
           items:
             type: string
           type: array
+        shell:
+          type: string
         testCmd:
           type: string
         testScripts:
@@ -35737,6 +35752,8 @@ components:
           type: string
         savedTestCmd:
           type: string
+        shell:
+          type: string
         suggestedLintCmd:
           type: string
         suggestedRealAppTestCmd:
@@ -35749,6 +35766,48 @@ components:
       - lintCmd
       - testCmd
       - realAppTestCmd
+      type: object
+    ResolvedProjectHarnessCommands:
+      properties:
+        autoFilled:
+          $ref: '#/components/schemas/HarnessCommandsAutoFilled'
+        detectedProfile:
+          type: string
+        detectedSource:
+          type: string
+        lintCmd:
+          type: string
+        realAppTestCmd:
+          type: string
+        savedLintCmd:
+          type: string
+        savedRealAppTestCmd:
+          type: string
+        savedTestCmd:
+          type: string
+        shell:
+          type: string
+        suggestedLintCmd:
+          type: string
+        suggestedRealAppTestCmd:
+          type: string
+        suggestedTestCmd:
+          type: string
+        testCmd:
+          type: string
+      required:
+      - lintCmd
+      - testCmd
+      - realAppTestCmd
+      - savedLintCmd
+      - savedTestCmd
+      - savedRealAppTestCmd
+      - suggestedLintCmd
+      - suggestedTestCmd
+      - suggestedRealAppTestCmd
+      - detectedProfile
+      - detectedSource
+      - autoFilled
       type: object
     RestoreArtifactVersionRequest:
       properties:

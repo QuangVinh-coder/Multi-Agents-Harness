@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
@@ -81,6 +82,7 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 
 	uatOut, err := RunWithRoleWatchdog(ctx, uatWatch, func(turnCtx context.Context) (IntegratedUATOutput, error) {
 		return req.IntegratedUATFn(turnCtx, IntegratedUATInvocation{
+			PackID:              req.PackID,
 			ProjectID:           req.ProjectID,
 			BatchID:             req.BatchID,
 			RunID:               runID,
@@ -242,7 +244,8 @@ func (o *StudioDAGOrchestrator) RunPhase5BlackBoxRedTeam(
 			if req.RunLintFn != nil {
 				lintRes, lErr = req.RunLintFn(vCtx, req.WorkspaceRoot, req.LintCmd, req.TestCmd, verifyEnv, 5*time.Minute)
 			} else {
-				lintRes, lErr = RunLintTestWithEnv(vCtx, req.WorkspaceRoot, req.LintCmd, req.TestCmd, verifyEnv, 5*time.Minute, nil)
+				activePack, _ := ResolveActiveDomainPack(req.WorkspaceRoot, policy, req.PackID)
+				lintRes, lErr = RunLintTestWithShell(vCtx, req.WorkspaceRoot, packs.EffectiveCommandShell(&activePack), req.LintCmd, req.TestCmd, verifyEnv, 5*time.Minute, nil)
 			}
 			if lErr != nil {
 				return lErr
@@ -253,6 +256,7 @@ func (o *StudioDAGOrchestrator) RunPhase5BlackBoxRedTeam(
 		}
 		if req.IntegratedUATFn != nil {
 			uatOut, uErr := req.IntegratedUATFn(vCtx, IntegratedUATInvocation{
+				PackID:              req.PackID,
 				ProjectID:           req.ProjectID,
 				BatchID:             req.BatchID,
 				RunID:               rtRunID + "-reverify",

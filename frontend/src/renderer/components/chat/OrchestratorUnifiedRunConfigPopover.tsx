@@ -8,6 +8,7 @@ import type {
 	HarnessWorkplace,
 	ProjectHarnessPacksResponse,
 } from "../../lib/harness-grant-api";
+import { selectedVerificationShell } from "../../lib/harness-unified-types";
 import type { WorkspaceSession } from "../../types/workspace";
 import { HarnessWorkspaceDetailsBlock } from "../HarnessWorkspaceContextBadge";
 import { Button } from "../ui/button";
@@ -92,6 +93,7 @@ export function OrchestratorUnifiedRunConfigPopover({
 	const packs = packsData?.packs ?? [];
 	const detectedPackId = packsData?.detectedPackId ?? "";
 	const resolvedCmds = packsData?.resolvedCommands;
+	const commandShell = selectedVerificationShell(packsData, packId);
 	const showOvernightGuardrails = mode === "full-studio" && fullStudioRunMode === "unattended";
 
 	return (
@@ -153,11 +155,12 @@ export function OrchestratorUnifiedRunConfigPopover({
 							</option>
 						))}
 					</select>
-					{resolvedCmds && (resolvedCmds.lintCmd || resolvedCmds.testCmd || resolvedCmds.realAppTestCmd) ? (
+					{resolvedCmds && (commandShell || resolvedCmds.lintCmd || resolvedCmds.testCmd || resolvedCmds.realAppTestCmd) ? (
 						<div
 							className="space-y-0.5 rounded bg-surface/80 px-2 py-1 font-mono text-[10px] text-muted-foreground"
 							data-testid="orchestrator-unified-resolved-commands"
 						>
+							{commandShell ? <div className="truncate">shell: {commandShell}</div> : null}
 							{resolvedCmds.lintCmd ? <div className="truncate">lint: {resolvedCmds.lintCmd}</div> : null}
 							{resolvedCmds.testCmd ? <div className="truncate">test: {resolvedCmds.testCmd}</div> : null}
 							{resolvedCmds.realAppTestCmd ? (

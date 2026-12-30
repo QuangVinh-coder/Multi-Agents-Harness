@@ -151,6 +151,7 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 		}
 	}
 	resolvedCmds := ResolveProjectHarnessCommandsWithPack(wsRoot, activePack, req.LintCmd, req.TestCmd, savedRealAppCmd)
+	specCtx.commandShell = resolvedCmds.Shell
 	if uatSection := FormatExecutorUATPromptSection(resolvedCmds, policy.VerificationProfile, specCtx.RequiredEvidenceKinds, specCtx.AllowedMCPServers, lease.EnvVars()); uatSection != "" {
 		specCtx.InjectedPrompt = strings.TrimSpace(specCtx.InjectedPrompt + "\n\n" + uatSection)
 	}

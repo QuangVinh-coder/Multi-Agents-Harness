@@ -472,6 +472,29 @@ describe("Project Harness Commands API and hooks", () => {
 			}),
 		);
 	});
+
+	it("preserves read-only pack shell from GET/PUT /harness-commands without sending shell in PUT body", async () => {
+		const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+			const method = (init?.method ?? "GET").toUpperCase();
+			if (method === "PUT") {
+				const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+				expect(parsed).not.toHaveProperty("shell");
+				return new Response(JSON.stringify({ ...parsed, shell: "powershell" }), {
+					status: 200,
+					headers: { "Content-Type": "application/json" },
+				});
+			}
+			return new Response(
+				JSON.stringify({ shell: "powershell", lintCmd: "Write-Output ok", testCmd: "", realAppTestCmd: "" }),
+				{ status: 200, headers: { "Content-Type": "application/json" } },
+			);
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const fetched = await fetchProjectHarnessCommands("proj-shell");
+		expect(fetched.shell).toBe("powershell");
+		const updated = await updateProjectHarnessCommands("proj-shell", { lintCmd: "Write-Output ok", testCmd: "" });
+		expect(updated.shell).toBe("powershell");
+	});
 });
 
 describe("Studio DAG, Contracts, Evidence, Leases, Experience, and 5 Studio SSE events", () => {

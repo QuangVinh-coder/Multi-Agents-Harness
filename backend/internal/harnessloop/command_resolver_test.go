@@ -8,8 +8,23 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/packs"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
+
+func TestCommandShellSurvivesSavedCommandsAndMissingWorkspace(test *testing.T) {
+	pack := packs.DomainPack{}
+	pack.Verification.DefaultCommands.Shell = " PowerShell "
+	for _, root := range []string{"", test.TempDir()} {
+		commands := ResolveProjectHarnessCommandsWithPack(root, &pack, "saved lint", "saved test", "saved real")
+		require.Equal(test, "powershell", commands.Shell)
+		require.Equal(test, "saved test", commands.TestCmd)
+		prompt := FormatExecutorUATPromptSection(commands, "", nil, nil, nil)
+		require.Contains(test, prompt, "- Command Shell: `powershell`")
+	}
+	defaults := ResolveProjectHarnessCommandsWithPack("", nil, "", "saved test", "")
+	require.NotContains(test, FormatExecutorUATPromptSection(defaults, "", nil, nil, nil), "Command Shell")
+}
 
 func TestResolveProjectHarnessCommands(t *testing.T) {
 	t.Parallel()

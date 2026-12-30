@@ -90,8 +90,10 @@ type AntiPriorLinterSpec struct {
 	ForbiddenRegex     string   `yaml:"forbiddenRegex,omitempty" json:"forbiddenRegex,omitempty"`
 }
 
-// DefaultCommandsSpec supplies suggested lint/test/real-app commands or package script names.
+// DefaultCommandsSpec supplies verification defaults. Shell also applies to checks
+// supplied by the project, the run, or a separate holdout suite.
 type DefaultCommandsSpec struct {
+	Shell              string   `yaml:"shell,omitempty" json:"shell,omitempty"`
 	LintCmd            string   `yaml:"lintCmd,omitempty" json:"lintCmd,omitempty"`
 	TestCmd            string   `yaml:"testCmd,omitempty" json:"testCmd,omitempty"`
 	RealAppCmd         string   `yaml:"realAppCmd,omitempty" json:"realAppCmd,omitempty"`

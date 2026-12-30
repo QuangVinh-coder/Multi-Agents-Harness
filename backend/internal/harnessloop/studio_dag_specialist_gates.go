@@ -62,6 +62,9 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 		AutoQAFn: req.AutoQAFn, AutoCTOFn: req.AutoCTOFn, CheckInteractiveFn: req.CheckInteractiveFn,
 		UndoneAttempt: o.undoneAttemptOf(ctx, task), WorkerWaits: req.joinOwnTurn,
 	}
+	if req.LintCmd != "" || req.TestCmd != "" {
+		trigger.batchCommands = &ResolvedProjectHarnessCommands{LintCmd: req.LintCmd, TestCmd: req.TestCmd}
+	}
 	if asked := req.reviewStart; asked != nil {
 		trigger.ExecutorProvider, trigger.ExecutorModel = asked.ExecutorProvider, asked.ExecutorModel
 		trigger.ReviewerProvider, trigger.ReviewerModel = asked.ReviewerProvider, asked.ReviewerModel
@@ -96,6 +99,13 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 	if snap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
 		reason := buildQuarantineBlockReason(snap, nil, firstNonEmptyStr(snap.State.NeedsYouReason, snap.State.StaleReason, snap.State.ReviewStatus))
 		failErr := fmt.Errorf("%w: node %s ended in %s (%s)", ErrStudioDAGBlocked, specCtx.Node.ID, snap.State.ReviewStatus, reason)
+		// WARNING: The review card stores text, so the original shell error no
+		// longer wraps its Go sentinel. An owner refusal must keep worker files.
+		ownerReason := snap.State.NeedsYouReason
+		if strings.HasSuffix(ownerReason, "· Xử lý: "+BlockerActorOwner) &&
+			(strings.Contains(ownerReason, ErrCommandShellMismatch.Error()) || strings.Contains(ownerReason, ErrCommandShellUnavailable.Error())) {
+			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), failErr
+		}
 		if strings.Contains(snap.State.NeedsYouReason, AntimockCodeProtectedVerificationModified) {
 			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), fmt.Errorf("%w: %s", ErrProtectedVerificationTampered, reason)
 		}
@@ -191,6 +201,8 @@ func (o *StudioDAGOrchestrator) checkSpecialistSliceLimits(
 	return sliceErr
 }
 
+// runSpecialistLintAndHoldout checks the specialist's files and then the
+// separate owner suite with the same interpreter as the review loop.
 func (o *StudioDAGOrchestrator) runSpecialistLintAndHoldout(
 	ctx context.Context,
 	req StudioDAGRunRequest,
@@ -218,7 +230,7 @@ func (o *StudioDAGOrchestrator) runSpecialistLintAndHoldout(
 	if req.RunLintFn != nil {
 		lintRes, lintErr = req.RunLintFn(ctx, wsRoot, req.LintCmd, req.TestCmd, verifyEnv, lintTimeout)
 	} else {
-		lintRes, lintErr = RunLintTestWithEnv(ctx, wsRoot, req.LintCmd, req.TestCmd, verifyEnv, lintTimeout, nil)
+		lintRes, lintErr = RunLintTestWithShell(ctx, wsRoot, specCtx.commandShell, req.LintCmd, req.TestCmd, verifyEnv, lintTimeout, nil)
 	}
 	if lintErr != nil {
 		return lintRes, false, lintErr
@@ -226,7 +238,7 @@ func (o *StudioDAGOrchestrator) runSpecialistLintAndHoldout(
 	holdoutDir := firstNonEmptyStr(req.HoldoutVerificationDir, policy.HoldoutVerificationDir)
 	holdoutCmd := firstNonEmptyStr(req.HoldoutVerificationCmd, policy.HoldoutVerificationCmd)
 	if lintRes.Passed && holdoutDir != "" && holdoutCmd != "" {
-		hRes, hErr := RunHoldoutVerification(ctx, holdoutDir, holdoutCmd, req.WorkspaceRoot, wsRoot, verifiedRev, verifyEnv, lintTimeout)
+		hRes, hErr := RunHoldoutVerificationWithShell(ctx, holdoutDir, specCtx.commandShell, holdoutCmd, req.WorkspaceRoot, wsRoot, verifiedRev, verifyEnv, lintTimeout)
 		if hErr != nil {
 			return lintRes, true, hErr
 		}

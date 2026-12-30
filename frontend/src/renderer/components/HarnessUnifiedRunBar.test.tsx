@@ -156,6 +156,7 @@ describe("HarnessUnifiedRunBar", () => {
 				},
 			],
 			resolvedCommands: {
+				shell: "powershell",
 				lintCmd: "npm run typecheck",
 				testCmd: "npm test",
 				realAppTestCmd: "npx playwright test",
@@ -290,6 +291,7 @@ describe("HarnessUnifiedRunBar", () => {
 
 		fireEvent.click(screen.getByTestId("harness-unified-trigger"));
 		expect(await screen.findByTestId("harness-unified-resolved-commands")).toHaveTextContent("npm run typecheck");
+		expect(screen.getByTestId("harness-unified-resolved-commands")).toHaveTextContent("shell: powershell");
 		expect(screen.queryByTestId("harness-unified-mode-step")).not.toBeInTheDocument();
 		expect(screen.queryByTestId("harness-unified-mode-unattended")).not.toBeInTheDocument();
 		expect(screen.queryByTestId("harness-unified-overnight-options")).not.toBeInTheDocument();
@@ -389,6 +391,7 @@ describe("HarnessUnifiedRunBar", () => {
 		fireEvent.change(await screen.findByTestId("harness-unified-pack-select"), {
 			target: { value: "go-daemon" },
 		});
+		expect(screen.queryByText("shell: powershell")).not.toBeInTheDocument();
 		fireEvent.click(screen.getByTestId("harness-unified-preset-full-studio"));
 		fireEvent.change(screen.getByTestId("harness-unified-batch-input"), {
 			target: { value: "batch-release-9" },

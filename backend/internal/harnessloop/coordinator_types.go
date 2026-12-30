@@ -135,6 +135,8 @@ type FixRequest struct {
 
 // QARequest describes a clean, lint-verified worktree revision ready for independent QA review.
 type QARequest struct {
+	// PackID keeps real-app verification on the batch's shell even when project settings differ.
+	PackID              string
 	SessionID           domain.SessionID
 	RunID               string
 	QARoundID           string
@@ -217,6 +219,9 @@ type HoldoutVerificationResult struct {
 
 // TriggerReviewInput configures a single TriggerReview invocation.
 type TriggerReviewInput struct {
+	// WARNING: Only the batch runner may supply admitted verification commands.
+	// A direct review request must never replace the owner's checks.
+	batchCommands                *ResolvedProjectHarnessCommands
 	SessionID                    domain.SessionID
 	BatchID                      string
 	PackID                       string

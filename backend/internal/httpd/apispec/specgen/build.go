@@ -21,6 +21,7 @@ import (
 	"github.com/swaggest/openapi-go/openapi31"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessendpoint"
+	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/service/agentauth"
@@ -250,6 +251,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"StoreHarnessExperienceMemory":                         "HarnessExperienceMemory",
 	"StoreSeedHarnessExperienceMemoryInput":                "SeedHarnessExperienceMemoryInput",
 	"ControllersProjectHarnessCommandsPayload":             "ProjectHarnessCommandsPayload",
+	"HarnessloopResolvedProjectHarnessCommands":            "ResolvedProjectHarnessCommands",
+	"HarnessloopHarnessCommandsAutoFilled":                 "HarnessCommandsAutoFilled",
 	"ControllersListHarnessGrantsResponse":                 "ListHarnessGrantsResponse",
 	"ControllersHarnessGrantUpsertRequest":                 "HarnessGrantUpsertRequest",
 	"ControllersHarnessGrantDecisionRequest":               "HarnessGrantDecisionRequest",
@@ -4355,7 +4358,7 @@ func projectOperations() []operation {
 			summary:    "Read Owner-configured lint, test, and real-app test commands for a project",
 			pathParams: []any{controllers.ProjectIDParam{}},
 			resps: []respUnit{
-				{http.StatusOK, controllers.ProjectHarnessCommandsPayload{}},
+				{http.StatusOK, harnessloop.ResolvedProjectHarnessCommands{}},
 				{http.StatusNotFound, envelope.APIError{}},
 				{http.StatusInternalServerError, envelope.APIError{}},
 				{http.StatusNotImplemented, envelope.APIError{}},
@@ -4367,7 +4370,7 @@ func projectOperations() []operation {
 			pathParams: []any{controllers.ProjectIDParam{}},
 			reqBody:    controllers.ProjectHarnessCommandsPayload{},
 			resps: []respUnit{
-				{http.StatusOK, controllers.ProjectHarnessCommandsPayload{}},
+				{http.StatusOK, harnessloop.ResolvedProjectHarnessCommands{}},
 				{http.StatusBadRequest, envelope.APIError{}},
 				{http.StatusForbidden, envelope.APIError{}},
 				{http.StatusNotFound, envelope.APIError{}},

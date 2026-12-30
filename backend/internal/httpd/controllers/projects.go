@@ -374,6 +374,8 @@ type projectHarnessCommandsPayload struct {
 	RealAppTestCmd *string `json:"realAppTestCmd,omitempty"`
 }
 
+// resolveHarnessCommandsResponse shows the pack's shell and defaults alongside
+// the owner's saved values without making the shell a writable setting.
 func (c *ProjectsController) resolveHarnessCommandsResponse(
 	ctx context.Context,
 	pid domain.ProjectID,
@@ -397,6 +399,12 @@ func (c *ProjectsController) resolveHarnessCommandsResponse(
 	}); ok {
 		if pol, err := polReader.GetHarnessProjectPolicy(ctx, pid); err == nil {
 			verificationProfile = strings.TrimSpace(pol.VerificationProfile)
+			if projectPath != "" {
+				activePack, packFound := harnessloop.ResolveActiveDomainPack(projectPath, pol, pol.PackID)
+				if packFound {
+					return harnessloop.ResolveProjectHarnessCommandsWithPack(projectPath, &activePack, savedLint, savedTest, savedRealApp)
+				}
+			}
 		}
 	}
 	return harnessloop.ResolveProjectHarnessCommands(projectPath, verificationProfile, savedLint, savedTest, savedRealApp)

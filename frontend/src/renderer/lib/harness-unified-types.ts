@@ -57,7 +57,9 @@ export interface HarnessPackWorkspaceSpec {
 	activeProcessNames: string[];
 }
 
+/** The pack supplies an optional shell for every verification command. */
 export interface HarnessPackDefaultCommandsSpec {
+	shell?: string;
 	lintCmd?: string;
 	testCmd?: string;
 	realAppCmd?: string;
@@ -124,7 +126,9 @@ export interface HarnessPackSummary {
 
 export interface ListHarnessPacksResponse { packs: HarnessPackSummary[]; }
 
+/** Effective project checks include the shell even for commands saved in Settings. */
 export interface ResolvedHarnessPackCommands {
+	shell?: string;
 	lintCmd: string;
 	testCmd: string;
 	realAppTestCmd: string;
@@ -137,6 +141,16 @@ export interface ResolvedHarnessPackCommands {
 	suggestedRealAppTestCmd?: string;
 	detectedProfile?: string;
 	detectedSource?: string;
+}
+
+/** Shows the selected pack's interpreter before launch. Choosing a pack that
+ * uses host defaults must also clear the previous pack's shell label.
+ */
+export function selectedVerificationShell(packsData: ProjectHarnessPacksResponse | undefined, packId: string) {
+	if (!packsData) return undefined;
+	if (!packId || packId === packsData.activePackId) return packsData.resolvedCommands?.shell;
+	const selectedPack = packsData.packs.find((pack) => pack.id === packId);
+	return selectedPack?.verification.defaultCommands.shell;
 }
 
 export interface ProjectHarnessPacksResponse {

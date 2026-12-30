@@ -4,7 +4,7 @@
 > Replace old lines, do not append. Update this file first and the handoff file last.
 
 - Updated: 2026-12-30 by AGY
-- Branch: `Vinh_dev`; the last package is S1.5 (verified PASS, pending Owner commit; previous commit `4be6880`)
+- Branch: `Vinh_dev`; base commit `18c9d5f` (S1.6 verified `PASS` in round 1 by independent Verifier; awaiting explicit Owner commit approval)
 
 ## In Progress
 
@@ -16,7 +16,7 @@
 
 ## Next
 
-1. S1.6 (commands run in the shell they were written for, `[A1]`) in `todo.md`, after Owner commits S1.5
+1. S1.7 (evidence made by commands counts, `[G5]` part 1) in `todo.md`, after S1.6
 
 ## Waiting for the Owner
 
@@ -24,7 +24,8 @@
 
 ## Last accepted
 
-- 2026-12-30: S1.5 (criteria reach the people who need them, `[G2]`), Verifier `PASS` in round 1 (`0` blocking defects, `0` advisories), pending Owner commit
+- 2026-12-30: S1.6 (commands run in the shell they were written for, `[A1]`), Verifier `PASS` in round 1 (`0` blocking defects, `0` advisories), pending Owner commit
+- 2026-12-30: S1.5 (criteria reach the people who need them, `[G2]`), Verifier `PASS` in round 1 (`0` blocking defects, `0` advisories), commit `18c9d5f`
 - 2026-12-29: S1.4 (a real run that reaches the end, `[G1]`, `2A.2b`), Verifier `PASS` in round 2 after 1 repair turn, commit `4be6880`
 - 2026-12-28: Hardening Pack 1, Commit 2 (the folder is read less often, and freed only after its worker has stopped), Verifier `PASS` in round 2, no repair
 - 2026-12-27: Hardening Pack 1, Commit 1 (guarded test runs, and no test program starts itself), Verifier `PASS` in round 1, commit `afea5e0`

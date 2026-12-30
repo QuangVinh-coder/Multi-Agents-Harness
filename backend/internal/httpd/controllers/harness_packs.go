@@ -71,6 +71,7 @@ func (c *HarnessPacksController) listBuiltinPacks(w http.ResponseWriter, r *http
 	envelope.WriteJSON(w, http.StatusOK, ListHarnessPacksResponse{Packs: dtos})
 }
 
+// getProjectPacks shows the project pack, including the interpreter used for saved commands.
 func (c *HarnessPacksController) getProjectPacks(w http.ResponseWriter, r *http.Request) {
 	if c == nil || (c.Store == nil && c.Projects == nil) {
 		apispec.NotImplemented(w, r, http.MethodGet, "/api/v1/projects/{projectId}/harness-packs")
@@ -149,6 +150,7 @@ func (c *HarnessPacksController) getProjectPacks(w http.ResponseWriter, r *http.
 		DetectedPackID: detected.ID,
 		Packs:          dtos,
 		ResolvedCommands: ResolvedHarnessPackCommandsDTO{
+			Shell:                   resolved.Shell,
 			LintCmd:                 resolved.LintCmd,
 			TestCmd:                 resolved.TestCmd,
 			RealAppTestCmd:          resolved.RealAppTestCmd,

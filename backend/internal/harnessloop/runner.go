@@ -24,6 +24,7 @@ const maxLintTestOutputBytes = 64 * 1024
 
 // LintTestResult captures the outcome of running lint and test commands in a worktree.
 type LintTestResult struct {
+	ExitCode int    `json:"exit_code,omitempty"`
 	Passed   bool   `json:"passed"`
 	Output   string `json:"output"`
 	Digest   string `json:"digest"`
@@ -172,120 +173,26 @@ func ComputeWorktreeRevisionWithOptions(ctx context.Context, worktreePath string
 	return snap.Revision, snap.Dirty, nil
 }
 
-// RunLintTest executes lintCmd (if non-empty) then testCmd (if non-empty) inside worktreePath.
-// On timeout or context cancellation it kills the entire process tree.
+// RunLintTest runs the project's checks in order using the host default.
 func RunLintTest(
-	ctx context.Context,
-	worktreePath, lintCmd, testCmd string,
+	requestContext context.Context,
+	worktreePath, lintCommand, testCommand string,
 	timeout time.Duration,
-	onStart func(pid int),
+	onStart func(processID int),
 ) (LintTestResult, error) {
-	return RunLintTestWithEnv(ctx, worktreePath, lintCmd, testCmd, nil, timeout, onStart)
+	return RunLintTestWithShell(requestContext, worktreePath, "", lintCommand, testCommand, nil, timeout, onStart)
 }
 
-// RunLintTestWithEnv executes lintCmd then testCmd inside worktreePath with optional env overrides.
-// The commands inherit only allowlisted host variables (see hostEnvAllowlist), and secrets are
-// masked in the returned output, digest, and errors.
+// RunLintTestWithEnv adds project variables to the allowed host environment
+// for checks that have no declared shell.
 func RunLintTestWithEnv(
-	ctx context.Context,
-	worktreePath, lintCmd, testCmd string,
-	envOverrides []string,
+	requestContext context.Context,
+	worktreePath, lintCommand, testCommand string,
+	environmentOverrides []string,
 	timeout time.Duration,
-	onStart func(pid int),
+	onStart func(processID int),
 ) (LintTestResult, error) {
-	worktreePath = strings.TrimSpace(worktreePath)
-	if worktreePath == "" {
-		return LintTestResult{}, errors.New("worktree path is required")
-	}
-
-	type step struct {
-		name string
-		cmd  string
-	}
-	var steps []step
-	if strings.TrimSpace(lintCmd) != "" {
-		steps = append(steps, step{name: "lint", cmd: lintCmd})
-	}
-	if strings.TrimSpace(testCmd) != "" {
-		steps = append(steps, step{name: "test", cmd: testCmd})
-	}
-	if len(steps) == 0 {
-		return LintTestResult{Passed: true}, nil
-	}
-
-	runCtx := ctx
-	var cancel context.CancelFunc
-	if timeout > 0 {
-		runCtx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
-
-	defer secretredact.Register(secretredact.EnvSecrets(envOverrides)...)()
-	outBuf := &limitedBuffer{maxBytes: maxLintTestOutputBytes}
-
-	for _, s := range steps {
-		if runCtx.Err() != nil {
-			out := outBuf.String()
-			return LintTestResult{
-				Passed:   false,
-				Output:   out,
-				Digest:   sha256Hex(out),
-				TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
-				Killed:   true,
-			}, nil
-		}
-
-		cmd := shellCommand(runCtx, s.cmd)
-		cmd.Dir = worktreePath
-		cmd.Env = verificationCommandEnv(envOverrides)
-		cmd.Stdout = outBuf
-		cmd.Stderr = outBuf
-		aoprocess.ConfigureTreeCancellation(cmd)
-		cmd.WaitDelay = 2 * time.Second
-
-		if err := cmd.Start(); err != nil {
-			if runCtx.Err() != nil {
-				out := outBuf.String()
-				return LintTestResult{
-					Passed:   false,
-					Output:   out,
-					Digest:   sha256Hex(out),
-					TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
-					Killed:   true,
-				}, nil
-			}
-			return LintTestResult{}, fmt.Errorf("start %s command: %w", s.name, secretredact.Error(err))
-		}
-
-		if onStart != nil && cmd.Process != nil {
-			onStart(cmd.Process.Pid)
-		}
-
-		waitErr := cmd.Wait()
-		if runCtx.Err() != nil {
-			out := outBuf.String()
-			return LintTestResult{
-				Passed:   false,
-				Output:   out,
-				Digest:   sha256Hex(out),
-				TimedOut: errors.Is(runCtx.Err(), context.DeadlineExceeded),
-				Killed:   true,
-			}, nil
-		}
-		if waitErr != nil {
-			out := outBuf.String()
-			return LintTestResult{
-				Passed: false,
-				Output: out,
-				Digest: sha256Hex(out),
-			}, nil
-		}
-	}
-
-	return LintTestResult{
-		Passed: true,
-		Output: outBuf.String(),
-	}, nil
+	return RunLintTestWithShell(requestContext, worktreePath, "", lintCommand, testCommand, environmentOverrides, timeout, onStart)
 }
 
 func mergeEnvOverrides(base, overrides []string) []string {

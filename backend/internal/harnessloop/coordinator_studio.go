@@ -166,7 +166,9 @@ func collectTriedExecutorsSinceLastPass(
 	return out
 }
 
+// studioRuntimeContext keeps one pack's commands, scopes and evidence rules together throughout review.
 type studioRuntimeContext struct {
+	CommandShell                 string
 	ContractScope                ContractScope
 	BatchID                      string
 	PackID                       string
@@ -323,7 +325,56 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 			}
 		}
 	}
-	if strings.TrimSpace(in.PackID) != "" {
+	if hasStudioStore {
+		var node store.HarnessProductionDAGNode
+		var nodeError error
+		if rc.DAGNodeID != "" {
+			node, nodeError = studioSt.GetHarnessProductionDAGNode(ctx, rc.DAGNodeID)
+		} else {
+			node, nodeError = studioSt.GetHarnessProductionDAGNodeBySession(ctx, sid)
+		}
+		if nodeError == nil {
+			rc.DAGNodeID = node.ID
+			if rc.BatchID == "" {
+				rc.BatchID = node.BatchID
+			}
+			if rc.GuildID == "" {
+				rc.GuildID = node.GuildID
+			}
+			if rc.CurrentPhase == 0 {
+				rc.CurrentPhase = node.PhaseNo
+			}
+			if len(rc.RequiredMutexKeys) == 0 && len(node.RequiredMutexKeys) > 0 {
+				rc.RequiredMutexKeys = append([]string(nil), node.RequiredMutexKeys...)
+			}
+		}
+	}
+
+	// The gate checks the complete saved contract. A guild with no criteria must
+	// still see shared advisories without inheriting another specialist's work.
+	fullCriteria := criteriaFromGate(rc.AcceptanceCriteria)
+	if hasStudioStore && rc.QualityContractID != "" {
+		qualityContract, contractError := studioSt.GetHarnessQualityContract(ctx, rc.QualityContractID)
+		if contractError == nil {
+			fullCriteria = qualityContract.AcceptanceCriteria
+			rc.BatchID = firstNonEmptyStr(rc.BatchID, qualityContract.BatchID)
+		}
+	}
+	// WARNING: A submitted verdict may carry only the session or contract.
+	// Recover its batch before choosing the shell or the project default can
+	// replace a per-run override between the worker and final verification.
+	requestedPackID := strings.TrimSpace(in.PackID)
+	runs, supportsRuns := c.Store.(interface {
+		GetHarnessUnifiedRun(context.Context, string) (store.HarnessUnifiedRun, error)
+	})
+	if requestedPackID == "" && rc.BatchID != "" && supportsRuns {
+		run, readError := runs.GetHarnessUnifiedRun(ctx, rc.BatchID)
+		if readError == nil && string(run.ProjectID) == projectID {
+			requestedPackID = run.PackID
+		}
+	}
+	if requestedPackID != "" {
+		rc.PackID = requestedPackID
 		rc.EnforceTrustedProducerLayer2 = true
 	}
 
@@ -331,6 +382,7 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 	if activePack, ok := ResolveActiveDomainPack(firstNonEmptyStr(rc.ProjectRoot, worktreePath), pol, rc.PackID); ok {
 		packCopy := activePack
 		rc.ActivePack = &packCopy
+		rc.CommandShell = packs.EffectiveCommandShell(rc.ActivePack)
 		if rc.PackID == "" {
 			rc.PackID = activePack.ID
 		}
@@ -371,30 +423,7 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 	rc.IgnoreGlobs = effectivePackIgnoreGlobs(revisionPolicy, rc.ActivePack)
 
 	if hasStudioStore {
-		var node store.HarnessProductionDAGNode
-		var foundNode bool
-		if rc.DAGNodeID != "" {
-			if n, err := studioSt.GetHarnessProductionDAGNode(ctx, rc.DAGNodeID); err == nil {
-				node, foundNode = n, true
-			}
-		} else if n, err := studioSt.GetHarnessProductionDAGNodeBySession(ctx, sid); err == nil {
-			node, foundNode, rc.DAGNodeID = n, true, n.ID
-		}
-		if foundNode {
-			if rc.BatchID == "" {
-				rc.BatchID = node.BatchID
-			}
-			if rc.GuildID == "" {
-				rc.GuildID = node.GuildID
-			}
-			if rc.CurrentPhase == 0 {
-				rc.CurrentPhase = node.PhaseNo
-			}
-			if len(rc.RequiredMutexKeys) == 0 && len(node.RequiredMutexKeys) > 0 {
-				rc.RequiredMutexKeys = append([]string(nil), node.RequiredMutexKeys...)
-			}
-		}
-		guildPack := ResolveGuildPackForBinding(firstNonEmptyStr(rc.ProjectRoot, worktreePath), pol, firstNonEmptyStr(in.PackID, pol.PackID))
+		guildPack := ResolveGuildPackForBinding(firstNonEmptyStr(rc.ProjectRoot, worktreePath), pol, firstNonEmptyStr(requestedPackID, pol.PackID))
 		if resolvedGuild, _, ok := ResolveGuildIDForPack(guildPack, rc.GuildID); ok {
 			rc.GuildID = resolvedGuild
 			if g, err := resolveEffectiveStudioGuild(ctx, studioSt, guildPack, projectID, string(sid), resolvedGuild); err == nil {
@@ -412,16 +441,6 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 		}
 	}
 
-	// The gate checks the complete saved contract. A guild with no criteria must
-	// still see shared advisories without inheriting another specialist's work.
-	fullCriteria := criteriaFromGate(rc.AcceptanceCriteria)
-	if hasStudioStore && rc.QualityContractID != "" {
-		qualityContract, contractError := studioSt.GetHarnessQualityContract(ctx, rc.QualityContractID)
-		if contractError == nil {
-			fullCriteria = qualityContract.AcceptanceCriteria
-			rc.BatchID = firstNonEmptyStr(rc.BatchID, qualityContract.BatchID)
-		}
-	}
 	if len(fullCriteria) > 0 {
 		var plannedNodes []store.HarnessProductionDAGNode
 		planStore, available := c.Store.(StudioDAGStore)
@@ -430,16 +449,6 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 			plan, planError := planStore.GetHarnessProductionDAGSnapshot(ctx, domain.ProjectID(projectID), rc.BatchID)
 			if planError == nil {
 				plannedNodes = plan.Nodes
-			}
-		}
-		requestedPackID := in.PackID
-		runs, supportsRuns := c.Store.(interface {
-			GetHarnessUnifiedRun(context.Context, string) (store.HarnessUnifiedRun, error)
-		})
-		if requestedPackID == "" && rc.BatchID != "" && supportsRuns {
-			run, readError := runs.GetHarnessUnifiedRun(ctx, rc.BatchID)
-			if readError == nil && string(run.ProjectID) == projectID {
-				requestedPackID = run.PackID
 			}
 		}
 		rc.ContractScope = ResolveContractScope(rc.ProjectRoot, pol, requestedPackID, plannedNodes, rc.BatchID != "")

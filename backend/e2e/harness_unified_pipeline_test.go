@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,6 +245,58 @@ func newPipeline(test *testing.T) (*fullAutoProject, *pipelineService) {
 // and both owner controls through the HTTP routes on Windows and Unix.
 func TestHarnessUnifiedPipeline(test *testing.T) {
 	start := controllers.StartHarnessUnifiedRunRequest{BatchID: "answer", Preset: store.HarnessUnifiedPresetFullStudio, RunMode: store.HarnessUnifiedRunModeUnattended, Wait: true}
+	test.Run("shell mismatch spends no turns", func(test *testing.T) {
+		project, service := newPipeline(test)
+		service.request.TestCmd = "echo first; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+		var refusal envelope.APIError
+		status, callError := project.call(http.MethodPost, pipelineRoute, start, &refusal)
+		require.NoError(test, callError)
+		require.Equal(test, http.StatusBadRequest, status)
+		require.Equal(test, "HARNESS_COMMAND_SHELL_MISMATCH", refusal.Code)
+		runs, listError := project.store.ListHarnessUnifiedRuns(test.Context(), fullAutoProjectID, 1)
+		require.NoError(test, listError)
+		require.Empty(test, runs)
+		require.Zero(test, service.attempts.Load())
+		require.NoFileExists(test, filepath.Join(project.folder, pipelineFile))
+	})
+	for _, failSecond := range []bool{false, true} {
+		test.Run(fmt.Sprintf("declared shell second step fails=%t", failSecond), func(test *testing.T) {
+			project, service := newPipeline(test)
+			shell := "sh"
+			first := "echo first"
+			failure := "sh -c 'exit 7'"
+			if runtime.GOOS == "windows" {
+				shell = "powershell"
+				first = "Write-Output first"
+				failure = "cmd /c exit 7"
+			}
+			definition := strings.Replace(pipelinePackDefinition, "defaultCommands:", "defaultCommands:\n    shell: "+shell, 1)
+			path := filepath.Join(project.folder, ".agents", "packs", pipelinePack+".yaml")
+			require.NoError(test, os.WriteFile(path, []byte(definition), 0o644))
+			second := "node check.cjs second"
+			if failSecond {
+				second = failure
+			}
+			service.request.TestCmd = first + "; " + second + "; node check.cjs third"
+			var result controllers.HarnessUnifiedRunDTO
+			status, callError := project.call(http.MethodPost, pipelineRoute, start, &result)
+			require.NoError(test, callError)
+			require.Equal(test, http.StatusOK, status)
+			require.Contains(test, service.workerPrompt, "- Command Shell: `"+shell+"`")
+			thirdReport := filepath.Join(project.folder, "QA_Artifacts", "third.txt")
+			if failSecond {
+				require.Contains(test, result.QuarantinedNodes, pipelineTask, result.ErrorMessage)
+				require.NoFileExists(test, thirdReport)
+				require.NoFileExists(test, filepath.Join(project.folder, "QA_Artifacts", "app.txt"))
+				return
+			}
+			require.Equal(test, store.HarnessUnifiedStatusCompleted, result.Status, result.ErrorMessage)
+			require.Equal(test, store.HarnessDAGPhaseNoReleaseDistill, result.CompletedPhase)
+			require.FileExists(test, filepath.Join(project.folder, "QA_Artifacts", "second.txt"))
+			require.FileExists(test, thirdReport)
+			require.FileExists(test, filepath.Join(project.folder, "QA_Artifacts", "app.txt"))
+		})
+	}
 	test.Run("empty batches spend no turns", func(test *testing.T) {
 		project, service := newPipeline(test)
 		service.request.InitialNodes = nil

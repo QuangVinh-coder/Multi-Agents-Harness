@@ -12,6 +12,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// runQAPhase asks for an independent verdict and checks the same revision
+// in the batch's shell before accepting it or requesting a repair.
 func (c *Coordinator) runQAPhase(
 	ctx context.Context,
 	st *triggerLoopState,
@@ -39,11 +41,12 @@ func (c *Coordinator) runQAPhase(
 
 	qaAccessToken, qaTokenID := c.issueQAToken(st.projectID, st.sid, st.runID, qaRev)
 	qaReq := QARequest{
+		PackID:    st.studioCtx.PackID,
 		SessionID: st.sid, RunID: st.runID, QARoundID: qaRoundID, Revision: qaRev,
 		BaseTreeSHA: st.studioCtx.BaseTreeSHA, WorktreePath: st.worktreePath, AccessToken: qaAccessToken,
 		GuildID: st.studioCtx.GuildID, DAGNodeID: st.studioCtx.DAGNodeID, QualityContractID: st.studioCtx.QualityContractID,
 		VerificationProfile: st.studioCtx.VerificationProfile,
-		ExecutorProvider: st.execProvider, ExecutorModel: st.execModel, ReviewerProvider: st.revProvider, ReviewerModel: st.revModel,
+		ExecutorProvider:    st.execProvider, ExecutorModel: st.execModel, ReviewerProvider: st.revProvider, ReviewerModel: st.revModel,
 	}
 
 	exit := st.exitAt(BlockerStepQA, "")

@@ -726,6 +726,12 @@ func writeHarnessStudioError(w http.ResponseWriter, r *http.Request, err error) 
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_VERDICT_CONFLICT", err.Error(), nil)
 	case stderrors.Is(err, store.ErrHarnessRunBusy):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_RUN_BUSY", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrCommandShellMismatch):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_COMMAND_SHELL_MISMATCH", err.Error(), nil)
+	case stderrors.Is(err, harnessloop.ErrCommandShellUnavailable):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_COMMAND_SHELL_UNAVAILABLE", err.Error(), nil)
+	case stderrors.Is(err, packs.ErrPackInvalid):
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "validation", "HARNESS_PACK_INVALID", err.Error(), nil)
 	case stderrors.Is(err, ErrHarnessDAGTasksRequired):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "HARNESS_DAG_TASKS_REQUIRED", err.Error(), nil)
 	case stderrors.Is(err, ErrHarnessBriefRequired):

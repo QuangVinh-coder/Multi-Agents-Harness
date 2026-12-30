@@ -187,6 +187,7 @@ func (c *Coordinator) tryCTOArbitration(
 		uatWatchCfg := c.buildRoleWatchdogConfig(sid, studioCtx, WatchdogRoleRealAppUAT, nil)
 		_, vErr := RunWithRoleWatchdog(ctx, uatWatchCfg, func(turnCtx context.Context) (struct{}, error) {
 			return struct{}{}, verifyQAFn(turnCtx, QARequest{
+				PackID:              studioCtx.PackID,
 				SessionID:           sid,
 				RunID:               runID,
 				QARoundID:           qaRoundID,

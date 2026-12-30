@@ -380,8 +380,8 @@ func buildHarnessIntegratedUATFnWithReviewer(
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
 		profile := cmp.Or(strings.TrimSpace(inv.VerificationProfile), pol.VerificationProfile)
-		cmds := resolveEffectiveProjectHarnessCommands(ctx, store, inv.ProjectID, inv.WorkspaceRoot)
-		realAppCmd := strings.TrimSpace(cmds.RealAppTestCmd)
+		commands := resolveEffectiveProjectHarnessCommands(ctx, store, inv.ProjectID, inv.WorkspaceRoot, cmp.Or(inv.PackID, pol.PackID))
+		realAppCmd := strings.TrimSpace(commands.RealAppTestCmd)
 
 		// Collect batch sessions & verified on-disk SHA-256 evidence artifacts from Phase 3.
 		batchEvidence, batchSessionID := collectBatchVerifiedEvidence(ctx, store, inv.ProjectID, inv.BatchID, inv.WorkspaceRoot)
@@ -432,7 +432,7 @@ func buildHarnessIntegratedUATFnWithReviewer(
 				timeout = 5 * time.Minute
 			}
 			runStart := time.Now()
-			res, runErr := harnessloop.RunLintTestWithEnv(ctx, inv.WorkspaceRoot, "", realAppCmd, runEnv, timeout, nil)
+			res, runErr := harnessloop.RunLintTestWithShell(ctx, inv.WorkspaceRoot, commands.Shell, "", realAppCmd, runEnv, timeout, nil)
 			elapsed := time.Since(runStart)
 			if cleanupDevVars != nil {
 				cleanupDevVars()

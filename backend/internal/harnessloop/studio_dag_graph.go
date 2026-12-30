@@ -222,6 +222,8 @@ func DeriveStudioDAGCurrentPhase(nodes []store.HarnessProductionDAGNode, hasLock
 // StudioSpecialistContext bundles the guild-isolated MCP allowlist, top-6 ExperienceMemory prompt block,
 // QualityContract acceptance criteria, mandatory evidence kinds, and lease environment prepared for a Phase 3 node.
 type StudioSpecialistContext struct {
+	// commandShell is the active verification shell even for packs with no guild binding.
+	commandShell          string
 	ProjectID             domain.ProjectID                   `json:"projectId"`
 	BatchID               string                             `json:"batchId"`
 	Node                  store.HarnessProductionDAGNode     `json:"node"`
@@ -404,7 +406,12 @@ func shouldQuarantineStuckNode(req StudioDAGRunRequest, policy store.HarnessProj
 	return strings.EqualFold(strings.TrimSpace(policy.AutonomyMode), store.HarnessAutonomyZeroTouchDevLease)
 }
 
+// isQuarantinableNodeFailure distinguishes a rejected task from a blocked review.
+// WARNING: Never undo the worker's changes because the owner's shell cannot run.
 func isQuarantinableNodeFailure(ctx context.Context, err error) bool {
+	if isCommandShellError(err) {
+		return false
+	}
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}

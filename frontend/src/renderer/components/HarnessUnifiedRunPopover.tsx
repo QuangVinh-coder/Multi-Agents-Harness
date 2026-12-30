@@ -6,6 +6,7 @@ import type {
 	HarnessUnifiedRunPreset,
 	ProjectHarnessPacksResponse,
 } from "../lib/harness-grant-api";
+import { selectedVerificationShell } from "../lib/harness-unified-types";
 import type { WorkspaceSession } from "../types/workspace";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/checkbox";
@@ -64,6 +65,7 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 	const packs = packsData?.packs ?? [];
 	const detectedPackId = packsData?.detectedPackId ?? "";
 	const resolvedCmds = packsData?.resolvedCommands;
+	const commandShell = selectedVerificationShell(packsData, packId);
 
 	return (
 		<PopoverContent
@@ -104,11 +106,12 @@ export function HarnessUnifiedRunPopover(props: HarnessUnifiedRunPopoverProps) {
 							</option>
 						))}
 					</select>
-					{resolvedCmds && (resolvedCmds.lintCmd || resolvedCmds.testCmd || resolvedCmds.realAppTestCmd) ? (
+					{resolvedCmds && (commandShell || resolvedCmds.lintCmd || resolvedCmds.testCmd || resolvedCmds.realAppTestCmd) ? (
 						<div
 							className="space-y-0.5 rounded bg-surface/70 px-2 py-1 font-mono text-[10px] text-muted-foreground"
 							data-testid="harness-unified-resolved-commands"
 						>
+							{commandShell ? <div className="truncate">shell: {commandShell}</div> : null}
 							{resolvedCmds.lintCmd ? <div className="truncate">lint: {resolvedCmds.lintCmd}</div> : null}
 							{resolvedCmds.testCmd ? <div className="truncate">test: {resolvedCmds.testCmd}</div> : null}
 							{resolvedCmds.realAppTestCmd ? (

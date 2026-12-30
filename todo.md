@@ -85,11 +85,11 @@
   - **Now:** no real run has passed Phase 4 yet. Causes: Antigravity's request for a project tool is taken for a shell command (`agyacp/driver.go:L275`); a helper agent's turn is taken for the main one (`LatestConversationTurn`); one empty answer ends Phase 2; a run without tasks reports Phases 1 and 3 as done; evidence saved under `QA_Artifacts/**` counts as a code change.
   - **Do:** fix these five. Then keep one tiny job on a small sample project, at low effort, that goes through all phases, one undo, and one Stop. It must pass before any package that touches the pipeline is closed. Rotate the vendors until each has served in every role, and keep their real requests as test samples.
   - **Proof:** without any one of the fixes the job ends RED; with all of them it ends GREEN.
-- [x] **S1.5 Criteria reach the people who need them** (`[G2]`; verified 2026-12-30, pending Owner commit; promises and limits in [findings.md](findings.md) section 13):
+- [x] **S1.5 Criteria reach the people who need them** (`[G2]`; verified 2026-12-30, committed `18c9d5f`; promises and limits in [findings.md](findings.md) section 13):
   - **Now:** the contract writer is told a guild name that the game pack does not have, workers see only the title of a criterion, and the gate skips criteria without an owner; an excellent 9-point contract reached `0` of `12` guilds.
   - **Do:** give the writer the pack's real guilds and the planned tasks; refuse a contract that names an unknown guild or leaves a mandatory criterion without a task; worker and reviewer read the same full text.
   - **Proof:** an unknown guild is refused; both sides receive exactly their criteria, word for word.
-- [ ] **S1.6 Commands run in the shell they were written for** (`[A1]`):
+- [x] **S1.6 Commands run in the shell they were written for** (`[A1]`; verified 2026-12-30, pending Owner commit; promises and limits in [findings.md](findings.md) section 14):
   - **Now:** compound PowerShell commands go to `cmd /C` (`runner.go`), so everything after `; if ($LASTEXITCODE ...)` never runs.
   - **Do:** the Pack names the shell; every step runs, and the first failing exit code counts.
   - **Proof:** step 2 failing is RED; all steps valid is GREEN with each step seen in the log.

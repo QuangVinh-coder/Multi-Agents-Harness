@@ -159,7 +159,8 @@ func ResolvePack(projectRoot, requestedPackID string) (DomainPack, error) {
 	return DetectPackForProject(projectRoot, effective), nil
 }
 
-// ValidatePack checks schema correctness, valid IDs, guild department numbers, protected-write rules, and wildcard-root glob safety.
+// ValidatePack rejects invalid pack settings, unsafe guild scopes and commands
+// that cannot run in the declared shell before the pack becomes selectable.
 func ValidatePack(pack DomainPack) error {
 	if strings.TrimSpace(pack.APIVersion) != APIVersionV2 {
 		return fmt.Errorf("%w: apiVersion must be %q (got %q)", ErrPackInvalid, APIVersionV2, pack.APIVersion)
@@ -188,6 +189,10 @@ func ValidatePack(pack DomainPack) error {
 	case "", SliceEnforcementWarn, SliceEnforcementEnforce:
 	default:
 		return fmt.Errorf("%w: pack %s invalid sliceLimits.enforcement %q", ErrPackInvalid, id, pack.Verification.SliceLimits.Enforcement)
+	}
+	commandError := validateDefaultCommands(id, pack.Verification.DefaultCommands)
+	if commandError != nil {
+		return commandError
 	}
 	seenEvidence := make(map[string]struct{}, len(pack.Verification.EvidenceKinds))
 	for _, ev := range pack.Verification.EvidenceKinds {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/secretredact"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
@@ -25,8 +26,9 @@ type harnessRealAppRunner func(
 	onStart func(pid int),
 ) (harnessloop.LintTestResult, error)
 
+// buildHarnessVerifyQARealAppFn selects the real pack-aware runner for QA approval.
 func buildHarnessVerifyQARealAppFn(store *sqlite.Store, dataDirs ...string) func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
-	return buildHarnessVerifyQARealAppFnWithRunner(store, harnessloop.RunLintTestWithEnv, dataDirs...)
+	return buildHarnessVerifyQARealAppFnWithRunner(store, nil, dataDirs...)
 }
 
 // buildHarnessVerifyQARealAppFnWithRunner returns the daemon-side real-app verification callback run before accepting
@@ -37,9 +39,6 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store, dataDirs ...string) func
 // WARNING: Keep the per-project lock around the entire run so two sessions never collide on local ports or data, and
 // never record verification when the command fails, artifacts fail redaction/capture, or the worktree revision drifts.
 func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessRealAppRunner, dataDirs ...string) func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
-	if runFn == nil {
-		runFn = harnessloop.RunLintTestWithEnv
-	}
 	var configuredDataDir string
 	if len(dataDirs) > 0 {
 		configuredDataDir = strings.TrimSpace(dataDirs[0])
@@ -66,9 +65,8 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 
 	return func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
 		var (
-			sess       domain.SessionRecord
-			realAppCmd string
-			baseRev    string
+			sess    domain.SessionRecord
+			baseRev string
 		)
 		if store != nil {
 			if grant, gErr := store.GetHarnessGrant(ctx, req.SessionID); gErr == nil {
@@ -76,17 +74,16 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			}
 			if s, found, sErr := store.GetSession(ctx, req.SessionID); sErr == nil && found {
 				sess = s
-				if cmd, cmdErr := store.GetProjectRealAppTestCommand(ctx, sess.ProjectID); cmdErr == nil {
-					realAppCmd = strings.TrimSpace(cmd)
-				}
 			}
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
 		profile := cmp.Or(strings.TrimSpace(req.VerificationProfile), pol.VerificationProfile)
-		if realAppCmd == "" {
-			resolvedCmds := resolveEffectiveProjectHarnessCommands(ctx, store, sess.ProjectID, req.WorktreePath)
-			realAppCmd = strings.TrimSpace(resolvedCmds.RealAppTestCmd)
+		packID := req.PackID
+		if packID == "" {
+			packID = sessionCommandPack(ctx, store, sess.ProjectID, req.SessionID)
 		}
+		commands := resolveEffectiveProjectHarnessCommands(ctx, store, sess.ProjectID, req.WorktreePath, cmp.Or(packID, pol.PackID))
+		realAppCommand := strings.TrimSpace(commands.RealAppTestCmd)
 		var (
 			changed []string
 			err     error
@@ -103,7 +100,7 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			return nil
 		}
 		needsRealApp := needsRealAppForProfile(profile, changed)
-		if !needsRealApp && realAppCmd == "" {
+		if !needsRealApp && realAppCommand == "" {
 			return nil
 		}
 		if strings.TrimSpace(req.QARoundID) == "" || strings.TrimSpace(req.Revision) == "" {
@@ -119,12 +116,8 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			}
 			sess = s
 		}
-		if realAppCmd == "" {
-			cmd, cmdErr := store.GetProjectRealAppTestCommand(ctx, sess.ProjectID)
-			if cmdErr != nil || strings.TrimSpace(cmd) == "" {
-				return fmt.Errorf("%w for daemon real-app verification", harnessloop.ErrMissingRealAppTestCmd)
-			}
-			realAppCmd = strings.TrimSpace(cmd)
+		if realAppCommand == "" {
+			return errors.Errorf("%w for daemon real-app verification", harnessloop.ErrMissingRealAppTestCmd)
 		}
 		unlock, lockErr := acquireProjectLock(ctx, sess.ProjectID)
 		if lockErr != nil {
@@ -178,29 +171,34 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			realAppTimeout = 5 * time.Minute
 		}
 		startedAt := time.Now()
-		testRes, runErr := runFn(ctx, req.WorktreePath, "", realAppCmd, runEnv, realAppTimeout, nil)
+		var testResult harnessloop.LintTestResult
+		var executionError error
+		if runFn == nil {
+			testResult, executionError = harnessloop.RunLintTestWithShell(ctx, req.WorktreePath, commands.Shell, "", realAppCommand, runEnv, realAppTimeout, nil)
+		} else {
+			testResult, executionError = runFn(ctx, req.WorktreePath, "", realAppCommand, runEnv, realAppTimeout, nil)
+		}
 		elapsed := time.Since(startedAt)
 		if cleanupDevVars != nil {
 			cleanupDevVars()
 		}
-		if runErr != nil {
-			return fmt.Errorf("daemon real-app test execution failed: %w", secretredact.Error(runErr))
+		if executionError != nil {
+			return errors.Errorf("daemon real-app test execution failed: %w", secretredact.Error(executionError))
 		}
-		testRes.Output = secretredact.String(testRes.Output)
+		testResult.Output = secretredact.String(testResult.Output)
 
 		_, captureErr := captureHarnessRunnerEvidenceArtifacts(
 			ctx, store, sess.ProjectID, req.SessionID, effectiveRunID, req.QARoundID,
-			req.GuildID, req.Revision, profile, evidenceDir, realAppCmd, testRes, elapsed,
+			req.GuildID, req.Revision, profile, evidenceDir, realAppCommand, testResult, elapsed,
 		)
-		if !testRes.Passed {
+		if !testResult.Passed {
 			statusDetail := "non-zero exit status"
-			switch {
-			case testRes.TimedOut:
+			if testResult.TimedOut {
 				statusDetail = fmt.Sprintf("timed out after %s", realAppTimeout)
-			case testRes.Killed:
+			} else if testResult.Killed {
 				statusDetail = "killed before completion"
 			}
-			outTail := strings.TrimSpace(testRes.Output)
+			outTail := strings.TrimSpace(testResult.Output)
 			if len(outTail) > 500 {
 				outTail = outTail[len(outTail)-500:]
 			}
