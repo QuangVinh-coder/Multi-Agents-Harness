@@ -31867,8 +31867,14 @@ components:
           items:
             type: string
           type: array
+        command:
+          type: string
         id:
           type: string
+        outputGlobs:
+          items:
+            type: string
+          type: array
         requireTrustedProducerLayer2:
           type: boolean
         visual:
@@ -39067,6 +39073,10 @@ components:
         findings:
           items:
             $ref: '#/components/schemas/HarnessReviewFindingDTO'
+          type: array
+        missingEvidenceKinds:
+          items:
+            type: string
           type: array
         qaRoundId:
           type: string

@@ -82,9 +82,9 @@ func buildPackAwareHarnessQAPrompt(
 		fmt.Fprintf(&evidenceStep, "   - Use %s to open and visually inspect EVERY registered visual artifact (%s). Fail (`QA_FAIL`) any blank, corrupted, or broken visual capture.\n", visualHow, formatBacktickList(visualKinds))
 	}
 	if len(requiredKinds) > 0 {
-		fmt.Fprintf(&evidenceStep, "   - Verify every required guild evidence artifact (%s) exists at its real file path, has a non-empty `sha256`, has `verifiedRevision == %s`, and carries trusted Layer 2 `Producer` (`harness_runner` or `independent_qa`) where required. Immediately fail (`QA_FAIL`) any missing, zero-byte, stale-revision, hash-mismatched, or untrusted `executor`-only Layer 2 artifact.\n", formatBacktickList(requiredKinds), qa.ExpectedRevision)
+		fmt.Fprintf(&evidenceStep, "   - Verify every required guild evidence artifact (%s) exists at its real file path, has a non-empty `sha256`, has `verifiedRevision == %s`, and carries trusted Layer 2 `Producer` (`harness_runner` or `independent_qa`) where required. Immediately fail (`QA_FAIL`) any registered but missing, zero-byte, stale-revision, hash-mismatched, or untrusted `executor`-only Layer 2 artifact.\n", formatBacktickList(requiredKinds), qa.ExpectedRevision)
 	} else {
-		fmt.Fprintf(&evidenceStep, "   - Verify any registered evidence artifacts exist at their real file paths, have a non-empty `sha256`, have `verifiedRevision == %s`, and carry trustworthy `Producer` provenance (`harness_runner` or `independent_qa` for Layer 2 verification). Immediately fail (`QA_FAIL`) any missing, zero-byte, stale-revision, or hash-mismatched artifact.\n", qa.ExpectedRevision)
+		fmt.Fprintf(&evidenceStep, "   - Verify any registered evidence artifacts exist at their real file paths, have a non-empty `sha256`, have `verifiedRevision == %s`, and carry trustworthy `Producer` provenance (`harness_runner` or `independent_qa` for Layer 2 verification). Immediately fail (`QA_FAIL`) any registered but missing, zero-byte, stale-revision, or hash-mismatched artifact.\n", qa.ExpectedRevision)
 	}
 	if len(allowedMCP) > 0 {
 		fmt.Fprintf(&evidenceStep, "   - Proactively invoke ONLY your allowlisted read-only verification MCP servers (%s) when available to confirm live state matches the reported evidence.", formatBacktickList(allowedMCP))
@@ -99,7 +99,7 @@ func buildPackAwareHarnessQAPrompt(
 	} else {
 		antiMockStep.WriteString("   - Audit for Anti-Mock compliance: reject skipped/focused tests (`t.Skip`, `.skip`, `.only`), zero-test runs, hardcoded dummy outputs, or fake shortcuts in live/UAT paths.\n")
 	}
-	antiMockStep.WriteString("   - Grade EVERY criterion (`AC-1..N`) in the Quality Contract against its `verificationMethod`, `requiredEvidenceKind`, `antiMockRule`, and `Rubric`. Even if the worktree is clean (such as a read-only audit), you MUST return `QA_FAIL` if any requirement is unmet or any defect is evidenced.")
+	antiMockStep.WriteString("   - Grade EVERY criterion (`AC-1..N`) in the Quality Contract against its `verificationMethod`, `requiredEvidenceKind`, `antiMockRule`, and `Rubric`. Even if the worktree is clean (such as a read-only audit), you MUST return `QA_FAIL` for any code defect or failed check.")
 
 	prompt = fmt.Sprintf(`Perform independent read-only QA on worker session %[1]s (runId=%[2]s, expectedRevision=%[3]s).
 
@@ -108,7 +108,7 @@ Steps:
 %[13]s%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s2. ZERO TRUST ON EXECUTOR SELF-REPORTS: Treat any Worker/Executor report strictly as an unverified claim, never as proof. Cross-check every claim directly against actual workspace files and cryptographic evidence on revision `+"`%[3]s`"+`.
 %[11]s
 %[12]s
-5. If a prerequisite outside the task's approved scope prevents a verdict for a required check, and no defect was evidenced, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}. An evidenced defect or missing mandatory evidence inside scope still requires `+"`QA_FAIL`"+`.
+5. If the code has zero defects and only daemon evidence is absent from the manifest, return {"status":"QA_EVIDENCE_MISSING","summary":"Evidence missing, no change needed","missingEvidenceKinds":["<kind>"],"findings":[]}. Never ask the worker to create evidence. For another external prerequisite that prevents review without an evidenced defect, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}.
 6. End your response with a single `+"`json`"+` code block containing your exact verdict:
 `+"```json"+`
 {
@@ -117,7 +117,7 @@ Steps:
   "findings": []
 }
 `+"```"+`
-   If any defect, anti-mock violation, untrusted/stale/missing evidence, or unmet `+"`AC-1..N`"+` is found, set `+"`\"status\": \"QA_FAIL\"`"+` and list structured findings:
+   If any defect, anti-mock violation, untrusted/stale or corrupt evidence, or unmet `+"`AC-1..N`"+` is found, set `+"`\"status\": \"QA_FAIL\"`"+` and list structured findings:
 `+"```json"+`
 {
   "status": "QA_FAIL",

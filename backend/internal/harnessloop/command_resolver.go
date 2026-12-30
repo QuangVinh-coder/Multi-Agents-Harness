@@ -561,59 +561,58 @@ func formatScriptCommand(relSlashPath string) string {
 	}
 }
 
-// FormatExecutorUATPromptSection renders Layer 1 Real UAT execution instructions,
-// Guild MCP allowlist, required SHA-256 evidence kinds, and active Workspace Lease
-// environment variables (never the raw token) to inject into Executor turns (InitialExec, AutoFix, Specialist, CTO fresh-session).
+// FormatExecutorUATPromptSection tells workers which local checks to run and
+// which evidence the daemon produces before independent review.
 func FormatExecutorUATPromptSection(
-	cmds ResolvedProjectHarnessCommands,
+	commands ResolvedProjectHarnessCommands,
 	profile string,
 	requiredEvidenceKinds []string,
 	allowedMCPServers []string,
-	leaseEnvVars []string,
+	leaseEnvironment []string,
 ) string {
-	var b strings.Builder
+	var builder strings.Builder
 
-	if cmds.Shell != "" || cmds.LintCmd != "" || cmds.TestCmd != "" || cmds.RealAppTestCmd != "" || len(requiredEvidenceKinds) > 0 {
-		b.WriteString("\n### Layer 1 Mandatory Real Verification & UAT (Before Stopping Turn)\n")
+	if commands.Shell != "" || commands.LintCmd != "" || commands.TestCmd != "" || commands.RealAppTestCmd != "" || len(requiredEvidenceKinds) > 0 {
+		builder.WriteString("\n### Layer 1 Mandatory Real Verification & UAT (Before Stopping Turn)\n")
 		if profile != "" {
-			fmt.Fprintf(&b, "- Verification Profile: `%s`\n", profile)
+			fmt.Fprintf(&builder, "- Verification Profile: `%s`\n", profile)
 		}
-		if cmds.Shell != "" {
-			fmt.Fprintf(&b, "- Command Shell: `%s`\n", cmds.Shell)
+		if commands.Shell != "" {
+			fmt.Fprintf(&builder, "- Command Shell: `%s`\n", commands.Shell)
 		}
-		if cmds.LintCmd != "" {
-			fmt.Fprintf(&b, "- Lint Command: `%s`\n", cmds.LintCmd)
+		if commands.LintCmd != "" {
+			fmt.Fprintf(&builder, "- Lint Command: `%s`\n", commands.LintCmd)
 		}
-		if cmds.TestCmd != "" {
-			fmt.Fprintf(&b, "- Test Command: `%s`\n", cmds.TestCmd)
+		if commands.TestCmd != "" {
+			fmt.Fprintf(&builder, "- Test Command: `%s`\n", commands.TestCmd)
 		}
-		if cmds.RealAppTestCmd != "" {
-			fmt.Fprintf(&b, "- Real-App / Engine UAT Command: `%s`\n", cmds.RealAppTestCmd)
+		if commands.RealAppTestCmd != "" {
+			fmt.Fprintf(&builder, "- Daemon Real-App / Engine UAT Command: `%s`\n", commands.RealAppTestCmd)
 		}
-		b.WriteString("- You MUST run the configured lint, unit/integration test, and Real-App/Engine UAT commands against the REAL app/engine before finishing your turn (never skip, mock, or fabricate results).\n")
+		builder.WriteString("- Run local build, lint and test checks within scope. The daemon runs real-app and evidence commands before QA and stamps harness_runner artifacts automatically. Do NOT call harness_evidence_register, hand-craft evidence or fabricate results.\n")
 		if len(requiredEvidenceKinds) > 0 {
-			fmt.Fprintf(&b, "- Required On-Disk SHA-256 Evidence Kinds: `%s` — capture each real artifact on disk and register its exact path & `sha256` via `harness_evidence_register` before ending your turn.\n", strings.Join(requiredEvidenceKinds, ", "))
-		} else {
-			b.WriteString("- Register any produced verification artifacts (screenshots, logs, profiles, reports) with real on-disk `sha256` via `harness_evidence_register` before ending your turn.\n")
+			fmt.Fprintf(&builder, "- Required daemon evidence: %s\n", strings.Join(requiredEvidenceKinds, ", "))
 		}
 	}
 	if len(allowedMCPServers) > 0 {
-		fmt.Fprintf(&b, "\n### Guild MCP Allowlist\n- Permitted MCP servers for this turn: `%s` (do not invoke tools outside this allowlist).\n", strings.Join(allowedMCPServers, ", "))
+		fmt.Fprintf(&builder, "\n### Guild MCP Allowlist\n- Permitted MCP servers for this turn: `%s` (do not invoke tools outside this allowlist).\n", strings.Join(allowedMCPServers, ", "))
 	}
-	if promptVars := withoutLeaseToken(leaseEnvVars); len(promptVars) > 0 {
-		b.WriteString("\n### Active Workspace Lease Environment\n")
-		b.WriteString("- Export/pass these lease environment variables when invoking Unity/Blender/bridge CLI tools or UAT commands:\n")
-		for _, kv := range promptVars {
-			if strings.TrimSpace(kv) != "" {
-				fmt.Fprintf(&b, "  - `%s`\n", kv)
+	// WARNING: Filter the lease secret before constructing any prompt text.
+	promptVariables := withoutLeaseToken(leaseEnvironment)
+	if len(promptVariables) > 0 {
+		builder.WriteString("\n### Active Workspace Lease Environment\n")
+		builder.WriteString("- Export/pass these lease environment variables when invoking Unity/Blender/bridge CLI tools or UAT commands:\n")
+		for _, variable := range promptVariables {
+			if strings.TrimSpace(variable) != "" {
+				fmt.Fprintf(&builder, "  - `%s`\n", variable)
 			}
 		}
 		// Only a ZERO_TOUCH_DEV_LEASE lease carries the token. The relay adds it at each call.
-		if slices.ContainsFunc(leaseEnvVars, isLeaseToken) {
-			b.WriteString("- Call the project's tools normally: the Harness adds its authorization to them while this task is active.\n")
+		if slices.ContainsFunc(leaseEnvironment, isLeaseToken) {
+			builder.WriteString("- Call the project's tools normally: the Harness adds its authorization to them while this task is active.\n")
 		}
 	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSpace(builder.String())
 }
 
 func hasAnyFile(dir string, names ...string) bool {

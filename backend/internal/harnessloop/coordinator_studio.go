@@ -434,13 +434,16 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 					rc.RequiredMutexKeys = append([]string(nil), g.DefaultMutexKeys...)
 				}
 				if len(rc.RequiredEvidenceKinds) == 0 && len(g.RequiredEvidenceKinds) > 0 &&
-					(strings.EqualFold(rc.VerificationProfile, store.HarnessVerificationProfileUnity3DStudio) || rc.QualityContractID != "") {
+					(len(commandEvidenceKinds(rc.ActivePack)) > 0 || strings.EqualFold(rc.VerificationProfile, store.HarnessVerificationProfileUnity3DStudio) || rc.QualityContractID != "") {
 					rc.RequiredEvidenceKinds = append([]string(nil), g.RequiredEvidenceKinds...)
 				}
 			}
 		}
 	}
 
+	if len(commandEvidenceKinds(rc.ActivePack)) != 0 {
+		rc.ContractScope.ActivePack = rc.ActivePack
+	}
 	if len(fullCriteria) > 0 {
 		var plannedNodes []store.HarnessProductionDAGNode
 		planStore, available := c.Store.(StudioDAGStore)
@@ -486,6 +489,9 @@ func (c *Coordinator) resolveStudioRuntimeContext(
 	return rc
 }
 
+// collectSessionEvidenceInputs combines current evidence with same-run artifacts
+// eligible for carry-forward. A runner report for an older revision cannot
+// attest to a later repair and must not invalidate its replacement.
 func (c *Coordinator) collectSessionEvidenceInputs(
 	ctx context.Context,
 	sid domain.SessionID,
@@ -503,7 +509,14 @@ func (c *Coordinator) collectSessionEvidenceInputs(
 	}
 	if runID != "" {
 		if runArts, err := studioSt.ListHarnessEvidenceArtifactsForRun(ctx, sid, runID); err == nil {
-			combined = mergeEvidenceArtifactInputs(combined, EvidenceArtifactInputsFromStore(runArts))
+			var currentReports []store.HarnessEvidenceArtifact
+			for _, artifact := range runArts {
+				if artifact.Producer == store.HarnessEvidenceProducerHarnessRunner && revision != "" && artifact.VerifiedRevision != revision {
+					continue
+				}
+				currentReports = append(currentReports, artifact)
+			}
+			combined = mergeEvidenceArtifactInputs(combined, EvidenceArtifactInputsFromStore(currentReports))
 		}
 	}
 	return combined

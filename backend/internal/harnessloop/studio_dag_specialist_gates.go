@@ -99,11 +99,11 @@ func (o *StudioDAGOrchestrator) executeSpecialistNodePathA(
 	if snap.State.ReviewStatus != store.HarnessReviewStatusQAPass {
 		reason := buildQuarantineBlockReason(snap, nil, firstNonEmptyStr(snap.State.NeedsYouReason, snap.State.StaleReason, snap.State.ReviewStatus))
 		failErr := fmt.Errorf("%w: node %s ended in %s (%s)", ErrStudioDAGBlocked, specCtx.Node.ID, snap.State.ReviewStatus, reason)
-		// WARNING: The review card stores text, so the original shell error no
+		// WARNING: The review card stores text, so the original setup error no
 		// longer wraps its Go sentinel. An owner refusal must keep worker files.
 		ownerReason := snap.State.NeedsYouReason
 		if strings.HasSuffix(ownerReason, "· Xử lý: "+BlockerActorOwner) &&
-			(strings.Contains(ownerReason, ErrCommandShellMismatch.Error()) || strings.Contains(ownerReason, ErrCommandShellUnavailable.Error())) {
+			(strings.Contains(ownerReason, ErrCommandShellMismatch.Error()) || strings.Contains(ownerReason, ErrCommandShellUnavailable.Error()) || isEvidenceSetupError(errors.New(ownerReason))) {
 			return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), failErr
 		}
 		if strings.Contains(snap.State.NeedsYouReason, AntimockCodeProtectedVerificationModified) {

@@ -439,7 +439,8 @@ func (s *harnessStudioDAGService) prepareUnifiedRunRequest(ctx context.Context, 
 	if lintCommand == "" && testCommand == "" {
 		lintCommand, testCommand = commands.LintCmd, commands.TestCmd
 	}
-	shellError := harnessloop.ValidateEffectiveCommandsForShell(commands.Shell, runtime.GOOS, map[string]string{
+	verificationPack, _ := harnessloop.ResolveActiveDomainPack(workspaceRoot, policy, in.PackID)
+	shellError := harnessloop.ValidatePackCommandsForShell(&verificationPack, commands.Shell, runtime.GOOS, map[string]string{
 		"lintCmd": lintCommand, "testCmd": testCommand, "realAppTestCmd": commands.RealAppTestCmd,
 		"holdoutVerificationCmd": policy.HoldoutVerificationCmd,
 	})

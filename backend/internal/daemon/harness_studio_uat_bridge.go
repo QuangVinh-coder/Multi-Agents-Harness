@@ -120,7 +120,7 @@ func runIndependentIntegratedUATReviewer(
 	if realAppCmd != "" {
 		fmt.Fprintf(&uatPrompt, "Daemon executed real_app_test_cmd (`%s`) with exit code 0.\n", realAppCmd)
 	} else {
-		uatPrompt.WriteString("No project real_app_test_cmd was configured; you MUST strictly verify all on-disk SHA-256 evidence artifacts and live tooling (unity_capture_playmode / unity_get_console_logs_live / Cua) and return QA_FAIL if real runtime verification is missing.\n")
+		uatPrompt.WriteString("No project real_app_test_cmd was configured; you MUST strictly verify all on-disk SHA-256 evidence artifacts and live tooling (unity_capture_playmode / unity_get_console_logs_live / Cua) and return QA_EVIDENCE_MISSING when only runtime evidence is missing.\n")
 	}
 	uatPrompt.WriteString("Cross-check every registered SHA-256 artifact, visually inspect screenshots/renders, confirm zero live Console/runtime errors, and reject any mock/placeholder implementation.")
 
@@ -129,7 +129,8 @@ func runIndependentIntegratedUATReviewer(
 		reportBlock = "Phase 4 real_app_test_cmd Output (exit 0):\n" + cmdOutputTail
 	}
 
-	packCtx := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, inv.WorkspaceRoot, sqlitestore.HarnessGuildQAPerfRedTeam, "")
+	// The integrated review covers all planned guilds in the batch's pack.
+	packContext := resolveDaemonPackPromptContext(ctx, store, inv.ProjectID, inv.WorkspaceRoot, "", inv.PackID)
 	spec := reviewcore.LaunchSpec{
 		RunID:             cmp.Or(inv.RunID, "uat-"+roundTag),
 		BatchID:           cmp.Or(inv.BatchID, "uat-"+roundTag),
@@ -145,12 +146,12 @@ func runIndependentIntegratedUATReviewer(
 		QualityContract:   qcSpec,
 		EvidenceArtifacts: evSpecs,
 		DiffFiles:         diffFiles,
-		PackContext:       packCtx,
+		PackContext:       packContext,
 		ProjectEnv:        buildReviewerGitAndTokenEnv(tokSecret),
 		HarnessQA: &reviewcore.HarnessQASpec{
 			SessionID:           anchorSID,
 			RunID:               cmp.Or(inv.RunID, "uat-"+roundTag),
-			GuildID:             sqlitestore.HarnessGuildQAPerfRedTeam,
+			GuildID:             "",
 			VerificationProfile: profile,
 			ReviewerRole:        reviewcore.ReviewerRoleIntegratedUAT,
 			ExpectedRevision:    cmp.Or(inv.Revision, "HEAD"),
@@ -162,7 +163,7 @@ func runIndependentIntegratedUATReviewer(
 			DiffFiles:           diffFiles,
 			QualityContract:     qcSpec,
 			EvidenceArtifacts:   evSpecs,
-			PackContext:         packCtx,
+			PackContext:         packContext,
 			ReportSummary:       reportBlock,
 			DaemonURL:           daemonURL,
 			AccessToken:         tokSecret,

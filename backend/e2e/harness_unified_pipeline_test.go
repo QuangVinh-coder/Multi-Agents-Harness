@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemon"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/harnessloop"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
@@ -418,5 +419,90 @@ func TestHarnessUnifiedPipeline(test *testing.T) {
 		require.Zero(test, service.attempts.Load())
 		require.NoFileExists(test, filepath.Join(project.folder, pipelineFile))
 	})
+	// The specialist leaves its own report on disk. A successful check must create
+	// a different report before QA, or stop without undoing the valid answer.
+	for _, scenario := range []string{"fresh evidence before QA", "stale evidence", "missing evidence verdict"} {
+		test.Run(scenario, func(test *testing.T) {
+			project, service := newPipeline(test)
+			project.coordinator.CollectEvidence = daemon.NewHarnessEvidenceCollector(project.store, test.TempDir())
+			sessionID := project.addTask(test, "Answer", project.folder)
+			service.request.InitialNodes[0].SessionID = sessionID
+			command := "node check.cjs runner"
+			if scenario == "stale evidence" {
+				command = "node --version"
+			}
+			section := "  evidenceKinds:\n    - id: test_report\n      command: " + command + "\n      outputGlobs: [\"QA_Artifacts/specialist.txt\", \"QA_Artifacts/runner.txt\"]\n"
+			definition := strings.Replace(pipelinePackDefinition, "  defaultCommands:", section+"  defaultCommands:", 1)
+			packPath := filepath.Join(project.folder, ".agents", "packs", pipelinePack+".yaml")
+			require.NoError(test, os.WriteFile(packPath, []byte(definition), 0o644))
+			architect := service.request.SpecQAFn
+			service.request.SpecQAFn = func(requestContext context.Context, invocation harnessloop.SpecQAInvocation) (harnessloop.SpecQAOutput, error) {
+				contract, contractError := architect(requestContext, invocation)
+				if len(contract.AcceptanceCriteria) > 0 {
+					contract.AcceptanceCriteria[0].RequiredEvidenceKind = "test_report"
+				}
+				return contract, contractError
+			}
+			var workerTurns, reviewTurns atomic.Int32
+			worker := service.request.SpecialistExecFn
+			service.request.SpecialistExecFn = func(requestContext context.Context, invocation harnessloop.SpecialistTurnInvocation) (harnessloop.SpecialistTurnOutput, error) {
+				workerTurns.Add(1)
+				return worker(requestContext, invocation)
+			}
+			service.request.GuildQAFn = func(requestContext context.Context, invocation harnessloop.GuildQAInvocation) (harnessloop.QAResult, error) {
+				reviewTurns.Add(1)
+				if len(invocation.EvidenceArtifacts) != 1 {
+					return harnessloop.QAResult{}, errors.New("expected one fresh report before review")
+				}
+				report := invocation.EvidenceArtifacts[0]
+				if report.VerifiedRevision != invocation.Revision || report.ACID != "answer" || report.RunID != invocation.RunID || report.RoundID == "" ||
+					report.Producer != store.HarnessEvidenceProducerHarnessRunner || !strings.HasSuffix(report.FilePath, "runner.txt") {
+					return harnessloop.QAResult{}, errors.New("runner did not stamp the reviewed revision and criterion")
+				}
+				if scenario == "missing evidence verdict" {
+					return harnessloop.QAResult{Status: "EVIDENCE_MISSING", MissingEvidenceKinds: []string{"test_report"}, Summary: "Need another report"}, nil
+				}
+				return harnessloop.QAResult{Status: store.HarnessRoundStatusPass, Summary: "Report checked"}, nil
+			}
+			request := start
+			request.Preset = store.HarnessUnifiedPresetStandard
+			var result controllers.HarnessUnifiedRunDTO
+			status, callError := project.call(http.MethodPost, pipelineRoute, request, &result)
+			require.NoError(test, callError)
+			require.Equal(test, http.StatusOK, status)
+			require.EqualValues(test, 1, workerTurns.Load(), result.ErrorMessage)
+			require.Empty(test, result.QuarantinedNodes, result.ErrorMessage)
+			answer, readError := os.ReadFile(filepath.Join(project.folder, pipelineFile))
+			require.NoError(test, readError)
+			require.Equal(test, pipelineResult, string(answer))
+			review, reviewError := project.store.GetHarnessReviewSnapshot(test.Context(), sessionID)
+			require.NoError(test, reviewError)
+			require.Zero(test, review.State.QAFailCount)
+			if scenario == "fresh evidence before QA" {
+				require.EqualValues(test, 1, reviewTurns.Load(), result.ErrorMessage)
+				require.Equal(test, store.HarnessUnifiedStatusCompleted, result.Status, result.ErrorMessage)
+				return
+			}
+			require.NotEqual(test, store.HarnessUnifiedStatusCompleted, result.Status)
+			plan, planError := project.store.GetHarnessProductionDAGSnapshot(test.Context(), fullAutoProjectID, start.BatchID)
+			require.NoError(test, planError)
+			var reason string
+			for _, node := range plan.Nodes {
+				if node.ID == pipelineTask {
+					require.Equal(test, store.HarnessDAGNodeBlocked, node.Status)
+					reason = node.BlockReason
+				}
+			}
+			require.Contains(test, reason, store.HarnessRoundStatusQAEvidenceMissing, result.ErrorMessage)
+			if scenario == "stale evidence" {
+				require.Zero(test, reviewTurns.Load())
+				artifacts, listError := project.store.ListHarnessEvidenceArtifactsForSession(test.Context(), sessionID, "")
+				require.NoError(test, listError)
+				require.Empty(test, artifacts)
+			} else {
+				require.EqualValues(test, 1, reviewTurns.Load())
+			}
+		})
+	}
 	runPipelineFixtureChecks(test)
 }

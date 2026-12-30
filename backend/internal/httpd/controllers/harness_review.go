@@ -415,13 +415,14 @@ func (c *HarnessReviewController) submitQA(w http.ResponseWriter, r *http.Reques
 		findings = append(findings, f.toStoreFinding())
 	}
 	snap, err := c.Coordinator.SubmitQA(r.Context(), harnessloop.SubmitQAInput{
-		SessionID:        sessionID(r),
-		RunID:            in.RunID,
-		QARoundID:        in.QARoundID,
-		ExpectedRevision: in.ExpectedRevision,
-		Status:           in.Status,
-		Summary:          in.Summary,
-		Findings:         findings,
+		SessionID:            sessionID(r),
+		RunID:                in.RunID,
+		QARoundID:            in.QARoundID,
+		ExpectedRevision:     in.ExpectedRevision,
+		Status:               in.Status,
+		MissingEvidenceKinds: in.MissingEvidenceKinds,
+		Summary:              in.Summary,
+		Findings:             findings,
 	})
 	if err != nil {
 		writeHarnessReviewError(w, r, err)

@@ -299,7 +299,7 @@ guilds:
     defaultRoleTier: QA_VERIFIER
     allowedWriteGlobs: ["READ_ONLY"]
     allowedMcpServers: ["ao", "3d-qa-inspector", "unity-antigravity-v2", "cua"]
-    requiredEvidenceKinds: ["playmode_screenshot", "vram_fps_profile", "redteam_poc"]
+    requiredEvidenceKinds: ["playmode_screenshot", "vram_fps_profile"]
     defaultMutexKeys: ["gpu:host"]
     antiMockRules:
       - "strict_read_only_verifier"

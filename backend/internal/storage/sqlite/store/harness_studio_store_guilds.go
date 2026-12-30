@@ -190,7 +190,7 @@ func CanonicalHarnessStudioGuilds() []HarnessStudioGuild {
 			DisplayName:           "10 - Multimodal QA, Perf & Black-Box Red-Team",
 			AllowedWriteGlobs:     []string{"READ_ONLY"},
 			AllowedMCPServers:     []string{"ao", "3d-qa-inspector", "unity-antigravity-v2", "cua"},
-			RequiredEvidenceKinds: []string{HarnessEvidencePlaymodeScreenshot, HarnessEvidenceVRAMFPSProfile, HarnessEvidenceRedteamPoC},
+			RequiredEvidenceKinds: []string{"test_report"},
 			DefaultMutexKeys:      []string{HarnessResourceKeyGPUHost},
 			AntiMockRules:         []string{"strict_read_only_verifier", "reproducible_poc_required_for_redteam_fail", "independent_sha256_evidence_check"},
 			Fallbacks:             []string{},
@@ -257,6 +257,17 @@ func (s *Store) SeedDefaultHarnessStudioGuilds(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// WARNING: Only the exact APP defaults can be upgraded. Project, session
+	// and customized evidence lists must survive a restart unchanged.
+	updatedEvidence, evidenceError := scanStudioGuild(tx.QueryRowContext(ctx, `
+		UPDATE harness_studio_guilds SET required_evidence_kinds_json = '["test_report"]'
+		WHERE scope_type = 'APP' AND scope_id = ? AND guild_id = ?
+		AND required_evidence_kinds_json IN ('["playmode_screenshot","vram_fps_profile","redteam_poc"]','["test_report","redteam_poc"]')
+		RETURNING `+harnessStudioGuildColumns, HarnessAppScopeDefaultID, HarnessGuildQAPerfRedTeam))
+	if evidenceError != nil && !stderrors.Is(evidenceError, sql.ErrNoRows) {
+		return errors.Errorf("upgrade QA evidence requirements: %w", evidenceError)
+	}
+	publishEvidence := evidenceError == nil
 	for _, g := range CanonicalHarnessStudioGuilds() {
 		wBytes, _ := json.Marshal(g.AllowedWriteGlobs)
 		mBytes, _ := json.Marshal(g.AllowedMCPServers)
@@ -294,8 +305,23 @@ func (s *Store) SeedDefaultHarnessStudioGuilds(ctx context.Context) error {
 			"kind": "harness_studio_guild_updated", "scopeType": updated.ScopeType,
 			"scopeId": updated.ScopeID, "guildId": updated.GuildID, "guild": updated,
 		}
+		// Coalesce simultaneous default changes into one guild-list refresh.
+		if publishEvidence {
+			payload["updatedEvidenceGuild"] = updatedEvidence
+			publishEvidence = false
+		}
 		if _, err := insertProjectHarnessChangeLogTx(ctx, tx, updated.ScopeID, ChangeLogEventHarnessDAGUpdated, payload, now); err != nil {
 			return err
+		}
+	}
+	if publishEvidence {
+		payload := map[string]any{
+			"kind": "harness_studio_guild_updated", "scopeType": updatedEvidence.ScopeType,
+			"scopeId": updatedEvidence.ScopeID, "guildId": updatedEvidence.GuildID, "guild": updatedEvidence,
+		}
+		_, publishError := insertProjectHarnessChangeLogTx(ctx, tx, updatedEvidence.ScopeID, ChangeLogEventHarnessDAGUpdated, payload, now)
+		if publishError != nil {
+			return publishError
 		}
 	}
 	return tx.Commit()

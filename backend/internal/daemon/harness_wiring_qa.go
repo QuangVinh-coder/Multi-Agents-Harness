@@ -72,6 +72,7 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 			projEnv = nil
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, sess.ProjectID)
+		pol.IgnoreGlobs = harnessloop.EffectiveIgnoreGlobs(req.WorktreePath, pol, req.PackID)
 		diffSummary, diffFiles := buildHarnessStructuredDiffForPrompt(ctx, req.WorktreePath, grant.BaseRevision, pol.IgnoreGlobs)
 		qualityContract := resolveHarnessQualityContractSpecForGuild(ctx, store, sess.ProjectID, req.SessionID, req.QualityContractID, grant, req.WorktreePath, req.GuildID)
 		evidenceArtifacts := resolveHarnessEvidenceArtifactSpecs(ctx, store, req.SessionID, req.RunID, req.Revision)
@@ -122,6 +123,7 @@ func buildHarnessAutoQAFn(store *sqlite.Store, launcher reviewcore.Launcher, roC
 			}
 		}
 
+		reportSummary += realAppReportOutput(ctx, store, req.SessionID, req.RunID, req.Revision)
 		var lastErr error
 		for idx, cand := range candidates {
 			res, runErr := runHarnessQACandidate(ctx, store, launcher, sess, req, grant, cand, daemonURL, projEnv, pol, diffSummary, diffFiles, qualityContract, evidenceArtifacts, reportSummary)
@@ -310,7 +312,7 @@ func runHarnessQACandidate(
 	guildID := cmp.Or(strings.TrimSpace(req.GuildID), strings.TrimSpace(grant.GuildID))
 	taskTitle := strings.TrimSpace(sess.DisplayName)
 	taskPrompt := sess.Metadata.Prompt
-	packCtx := resolveDaemonPackPromptContext(ctx, store, sess.ProjectID, req.WorktreePath, guildID, pol.PackID)
+	packContext := resolveDaemonPackPromptContext(ctx, store, sess.ProjectID, req.WorktreePath, guildID, req.PackID)
 
 	spec := reviewcore.LaunchSpec{
 		RunID:             req.RunID,
@@ -328,7 +330,7 @@ func runHarnessQACandidate(
 		QualityContract:   qualityContract,
 		EvidenceArtifacts: evidenceArtifacts,
 		DiffFiles:         diffFiles,
-		PackContext:       packCtx,
+		PackContext:       packContext,
 		HarnessQA: &reviewcore.HarnessQASpec{
 			SessionID:           req.SessionID,
 			RunID:               req.RunID,
@@ -345,7 +347,7 @@ func runHarnessQACandidate(
 			DiffFiles:           diffFiles,
 			QualityContract:     qualityContract,
 			EvidenceArtifacts:   evidenceArtifacts,
-			PackContext:         packCtx,
+			PackContext:         packContext,
 			ReportSummary:       reportSummary,
 			DaemonURL:           daemonURL,
 			AccessToken:         req.AccessToken,
@@ -400,7 +402,7 @@ func runHarnessQACandidate(
 					if parseErr != nil {
 						return harnessloop.QAResult{}, false, parseErr
 					}
-					if verdict.Status != sqlitestore.HarnessRoundStatusQABlocked && daemonURL != "" && req.AccessToken != "" {
+					if verdict.Status != sqlitestore.HarnessRoundStatusQABlocked && verdict.Status != sqlitestore.HarnessRoundStatusQAEvidenceMissing && daemonURL != "" && req.AccessToken != "" {
 						if subErr := submitHarnessQAVerdictHTTP(ctx, daemonURL, req.AccessToken, req.SessionID, req.RunID, req.QARoundID, req.Revision, verdict); subErr != nil {
 							return harnessloop.QAResult{}, false, subErr
 						}

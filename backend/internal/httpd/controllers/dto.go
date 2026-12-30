@@ -6065,6 +6065,9 @@ type HarnessReviewFindingDTO struct {
 
 // SubmitHarnessQARequest is the body of POST /api/v1/sessions/{sessionId}/harness-review/qa-submit.
 type SubmitHarnessQARequest struct {
+	// MissingEvidenceKinds names the daemon reports requested when the code itself needs no repair.
+	MissingEvidenceKinds []string `json:"missingEvidenceKinds,omitempty"`
+
 	RunID            string                    `json:"runId,omitempty"`
 	QARoundID        string                    `json:"qaRoundId,omitempty"`
 	ExpectedRevision string                    `json:"expectedRevision,omitempty"`

@@ -183,7 +183,7 @@ func (c *Coordinator) tryCTOArbitration(
 	}
 
 	decision := strings.ToUpper(strings.TrimSpace(ctoRes.Decision))
-	if decision == CTODecisionApprove && verifyQAFn != nil && !c.isRealAppVerified(qaRoundID, rev) {
+	if decision == CTODecisionApprove && verifyQAFn != nil && !c.realAppChecked(snap, runID, qaRoundID, rev) {
 		uatWatchCfg := c.buildRoleWatchdogConfig(sid, studioCtx, WatchdogRoleRealAppUAT, nil)
 		_, vErr := RunWithRoleWatchdog(ctx, uatWatchCfg, func(turnCtx context.Context) (struct{}, error) {
 			return struct{}{}, verifyQAFn(turnCtx, QARequest{
@@ -213,6 +213,21 @@ func (c *Coordinator) tryCTOArbitration(
 			}
 		} else {
 			c.markRealAppVerified(qaRoundID, rev)
+		}
+	}
+
+	// WARNING: Arbitration cannot waive a changed worktree or accept worker-authored proof.
+	if decision == CTODecisionApprove {
+		_, drifted, revisionError := VerifyWorktreeRevisionWithOptions(ctx, worktreePath, rev, studioCtx.IgnoreGlobs)
+		if revisionError != nil || drifted {
+			decision = CTODecisionEscalateOwner
+			ctoRes.Reason = FormatStructuredBlocker(BlockerStepQA, "Cannot verify the reviewed revision", "Restore the worktree and retry", BlockerActorOwner)
+		} else {
+			evidence, checked := c.verifySubmitQALayer2Evidence(ctx, sid, params.ProjectID, runID, worktreePath, rev, studioCtx, SubmitQAInput{QARoundID: qaRoundID})
+			if checked && !evidence.Passed {
+				decision = CTODecisionEscalateOwner
+				ctoRes.Reason = evidenceBlocker(evidence.Summary, studioCtx.RequiredEvidenceKinds)
+			}
 		}
 	}
 

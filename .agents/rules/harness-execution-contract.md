@@ -23,7 +23,7 @@ Canonical execution contract for Specialists and Engineers working on **Multi-Ag
 ## 3. Anti-Mock, Negative Proof & Multimodal Evidence
 
 - **Anti-Mock (`antimock.go`), 2-Way Proof & `0 = FAIL`:** Forbid `[Ignore]`, `t.Skip`, `.skip`, `.only`, empty/constant-assertion tests (`expect(true).toBe(true)`), deleting or weakening **any pre-existing baseline test** (even inside `Allowed Files`; only brand-new tests authored in the current node may be edited), mocks/fakes/stubs inside `PlayMode`/`Live`/`UAT`, or `total == 0`. Every guard/verifier must prove 2-way behavior: **Negative Proof** (injected violation -> RED) **AND Positive Regression Proof** (valid baseline sample -> GREEN); any check scanning `0` files or running `0` tests is **FAIL**.
-- **Pack-Driven Multimodal Evidence (`harness_evidence_register`):** Capture all required Pack `evidenceKinds` (matching `sha256`, build hash, `verified_revision`, and trusted `producer`) per the active Domain Pack (e.g., `unity-3d-studio` / `gameproject3d-unity`, honoring VFX/UI SRP Batcher exemptions and mirrored UV symmetry).
+- **Pack-driven evidence:** Run local build, lint and tests within scope. Never call `harness_evidence_register` or hand-craft evidence. The daemon runs configured evidence and real-app commands before QA, masks secrets and records `harness_runner` artifacts with their SHA-256 and verified revision.
 
 ## 4. Go / SQLite / Shell Standards & Mandatory 2-Layer Verification
 

@@ -219,6 +219,24 @@ func (c *Coordinator) runLintPhase(ctx context.Context, st *triggerLoopState) (d
 			}
 		}
 
+		// WARNING: Collect before the anti-mock gate. Otherwise a valid worker
+		// would be asked to repair a report the daemon has not produced yet.
+		if lintRes.Passed {
+			collectionError := c.collectLintEvidence(ctx, st, rev, &lintRes)
+			if collectionError != nil {
+				if errors.Is(collectionError, store.ErrHarnessStaleRun) {
+					actualRevision, _, revisionError := ComputeWorktreeRevisionWithOptions(ctx, st.worktreePath, st.studioCtx.IgnoreGlobs)
+					if revisionError == nil {
+						_, markError := c.Store.MarkStaleKeepLock(ctx, st.sid, st.runID, actualRevision, collectionError.Error())
+						stale, leaveError := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, ""))
+						return true, "", lintRes, stale, errors.Join(markError, leaveError)
+					}
+				}
+				reason := evidenceBlocker(collectionError.Error(), nil)
+				blocked, leaveError := c.leaveEarlyWithSnapshot(ctx, st.exitAt(BlockerStepLint, reason))
+				return true, "", LintTestResult{}, blocked, leaveError
+			}
+		}
 		lintStatus := TraceStatusPass
 		if !lintRes.Passed {
 			lintStatus = TraceStatusFail
@@ -303,8 +321,9 @@ func (c *Coordinator) runAntimockPhase(ctx context.Context, st *triggerLoopState
 		antiPriorLinters = st.studioCtx.ActivePack.Verification.AntiPriorLinters
 	}
 	antimockRes, amErr := st.runAntimock(ctx, AntimockInput{
-		ContractScope: st.studioCtx.ContractScope,
-		WorktreePath:  st.worktreePath, BaseRevision: antimockBase, TargetTreeSHA: targetTreeSHA,
+		ContractScope:              st.studioCtx.ContractScope,
+		CommandBackedEvidenceKinds: commandEvidenceKinds(st.studioCtx.ActivePack),
+		WorktreePath:               st.worktreePath, BaseRevision: antimockBase, TargetTreeSHA: targetTreeSHA,
 		CurrentRevision: qaRev, AllowedScope: st.grant.Scope, IgnoreGlobs: st.studioCtx.IgnoreGlobs,
 		AutoPairSidecarExts: st.studioCtx.AutoPairSidecarExts, GuildID: st.studioCtx.GuildID,
 		AcceptanceCriteria: st.studioCtx.AcceptanceCriteria, RequiredEvidenceKinds: st.studioCtx.RequiredEvidenceKinds,

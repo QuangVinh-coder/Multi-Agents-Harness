@@ -135,6 +135,8 @@ type FixRequest struct {
 
 // QARequest describes a clean, lint-verified worktree revision ready for independent QA review.
 type QARequest struct {
+	// GuildReview runs without a persisted Coordinator QA round.
+	GuildReview bool
 	// PackID keeps real-app verification on the batch's shell even when project settings differ.
 	PackID              string
 	SessionID           domain.SessionID
@@ -156,9 +158,10 @@ type QARequest struct {
 
 // QAResult is the verdict returned by an automated QA hook.
 type QAResult struct {
-	Status   string
-	Summary  string
-	Findings []store.HarnessReviewFinding
+	MissingEvidenceKinds []string `json:"missingEvidenceKinds,omitempty"`
+	Status               string
+	Summary              string
+	Findings             []store.HarnessReviewFinding
 }
 
 const (
@@ -288,6 +291,7 @@ type TriggerReviewInput struct {
 
 // SubmitQAInput records an independent QA verdict against an active QA run.
 type SubmitQAInput struct {
+	MissingEvidenceKinds         []string `json:"missingEvidenceKinds,omitempty"`
 	SessionID                    domain.SessionID
 	BatchID                      string
 	RunID                        string
@@ -311,6 +315,8 @@ type ExecutorReadOnlyChecker interface {
 // Coordinator orchestrates M2, Studio, and V2 review loops, role independence, worktree revision fencing,
 // 5 physical anti-bypass gates, profile-aware watchdog, Studio DAG hooks, startup reconciliation, and CDC SSE emission.
 type Coordinator struct {
+	// CollectEvidence runs pack commands under the same project lock as runtime checks.
+	CollectEvidence              EvidenceCollector
 	Store                        ReviewStore
 	Broadcaster                  EventPublisher
 	CDCSource                    cdc.Source

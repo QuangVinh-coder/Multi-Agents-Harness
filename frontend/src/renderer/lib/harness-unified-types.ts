@@ -70,6 +70,9 @@ export interface HarnessPackDefaultCommandsSpec {
 }
 
 export interface HarnessPackEvidenceKindSpec {
+	/** The daemon runs this pack command and collects fresh files before review. */
+	readonly command?: string;
+	readonly outputGlobs?: string[];
 	id: string;
 	visual: boolean;
 	requireTrustedProducerLayer2: boolean;

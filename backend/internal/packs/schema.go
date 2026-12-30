@@ -103,8 +103,14 @@ type DefaultCommandsSpec struct {
 	FallbackRealAppCmd string   `yaml:"fallbackRealAppCmd,omitempty" json:"fallbackRealAppCmd,omitempty"`
 }
 
-// EvidenceKindSpec declares one evidence artifact kind and its visual/Layer-2 trust rules.
+// EvidenceKindSpec declares how the daemon produces a review artifact and how reviewers check it.
 type EvidenceKindSpec struct {
+	// Command is executed by the daemon before QA in the pack's effective shell to produce fresh runner evidence.
+	Command string `yaml:"command,omitempty" json:"command,omitempty"`
+	// OutputGlobs lists relative workspace paths where Command writes fresh reports; excluded from code revision drift.
+	OutputGlobs []string `yaml:"outputGlobs,omitempty" json:"outputGlobs,omitempty"`
+	// Extensions optionally restricts the files collected by this command.
+	Extensions                    []string `yaml:"extensions,omitempty" json:"-"`
 	ID                            string   `yaml:"id" json:"id"`
 	Visual                        bool     `yaml:"visual" json:"visual"`
 	RequireTrustedProducerLayer2  bool     `yaml:"requireTrustedProducerLayer2" json:"requireTrustedProducerLayer2"`

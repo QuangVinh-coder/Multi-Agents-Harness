@@ -57,10 +57,12 @@ const (
 	HarnessRoundStatusQAFail      = "QA_FAIL"
 	HarnessRoundStatusRedTeamFail = "REDTEAM_FAIL"
 	HarnessRoundStatusQABlocked   = "QA_BLOCKED"
-	HarnessRoundStatusInterrupted = "INTERRUPTED"
-	HarnessRoundStatusCTORetry    = "CTO_RETRY"
-	HarnessRoundStatusCTOApprove  = "CTO_APPROVE"
-	HarnessRoundStatusCTOEscalate = "CTO_ESCALATE"
+	// HarnessRoundStatusQAEvidenceMissing asks for daemon reports without charging a code defect.
+	HarnessRoundStatusQAEvidenceMissing = "QA_EVIDENCE_MISSING"
+	HarnessRoundStatusInterrupted       = "INTERRUPTED"
+	HarnessRoundStatusCTORetry          = "CTO_RETRY"
+	HarnessRoundStatusCTOApprove        = "CTO_APPROVE"
+	HarnessRoundStatusCTOEscalate       = "CTO_ESCALATE"
 
 	HarnessMaxLintAttempts    = 2
 	HarnessEscalationCap      = 2
@@ -1198,7 +1200,8 @@ func (s *Store) CompleteHarnessRun(ctx context.Context, in CompleteHarnessRunInp
 	}
 
 	switch {
-	case status == HarnessRoundStatusQABlocked:
+	// WARNING: Handle missing evidence before ordinary QA to avoid approving unverified code.
+	case status == HarnessRoundStatusQABlocked || status == HarnessRoundStatusQAEvidenceMissing:
 		state.ReviewStatus = HarnessReviewStatusNeedsYou
 		state.NeedsYouReason = strings.TrimSpace(in.Summary)
 	case strings.EqualFold(activeStage, HarnessStageLint) || status == HarnessRoundStatusLintFail:

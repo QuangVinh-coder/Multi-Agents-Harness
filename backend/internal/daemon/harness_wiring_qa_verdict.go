@@ -16,6 +16,7 @@ import (
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
+// parseHarnessQAVerdict accepts a report-only gap only when QA lists no code defects.
 func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -40,9 +41,10 @@ func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
 		EvidenceArtifacts []string `json:"evidenceArtifacts"`
 	}
 	type rawVerdict struct {
-		Status   string       `json:"status"`
-		Summary  string       `json:"summary"`
-		Findings []rawFinding `json:"findings"`
+		MissingEvidenceKinds []string     `json:"missingEvidenceKinds,omitempty"`
+		Status               string       `json:"status"`
+		Summary              string       `json:"summary"`
+		Findings             []rawFinding `json:"findings"`
 	}
 	candidates := extractJSONBlocks(trimmed)
 	for i := len(candidates) - 1; i >= 0; i-- {
@@ -53,6 +55,11 @@ func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
 		status := strings.ToUpper(strings.TrimSpace(parsed.Status))
 		summary := strings.TrimSpace(parsed.Summary)
 		switch status {
+		case sqlitestore.HarnessRoundStatusQAEvidenceMissing, "EVIDENCE_MISSING":
+			if len(parsed.Findings) != 0 {
+				continue
+			}
+			status = sqlitestore.HarnessRoundStatusQAEvidenceMissing
 		case sqlitestore.HarnessRoundStatusQABlocked:
 			if summary == "" || len(parsed.Findings) != 0 {
 				continue
@@ -82,9 +89,10 @@ func parseHarnessQAVerdict(text string) (harnessloop.QAResult, error) {
 			})
 		}
 		return harnessloop.QAResult{
-			Status:   status,
-			Summary:  summary,
-			Findings: findings,
+			Status:               status,
+			MissingEvidenceKinds: parsed.MissingEvidenceKinds,
+			Summary:              summary,
+			Findings:             findings,
 		}, nil
 	}
 	return harnessloop.QAResult{}, errors.New("QA reviewer response did not contain a valid JSON verdict")
@@ -154,11 +162,12 @@ func submitHarnessQAVerdictHTTP(ctx context.Context, daemonURL, token string, si
 		})
 	}
 	body := map[string]any{
-		"runId":            runID,
-		"expectedRevision": revision,
-		"status":           verdict.Status,
-		"summary":          verdict.Summary,
-		"findings":         findings,
+		"runId":                runID,
+		"expectedRevision":     revision,
+		"status":               verdict.Status,
+		"missingEvidenceKinds": verdict.MissingEvidenceKinds,
+		"summary":              verdict.Summary,
+		"findings":             findings,
 	}
 	if strings.TrimSpace(qaRoundID) != "" {
 		body["qaRoundId"] = strings.TrimSpace(qaRoundID)

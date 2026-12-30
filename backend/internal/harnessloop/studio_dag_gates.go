@@ -2,6 +2,7 @@ package harnessloop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -76,12 +77,57 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 		leaseEnv = lease.EnvVars()
 	}
 
+	// Collect only for guilds that own work in this batch. A later red-team phase
+	// cannot supply evidence to the integrated reviewer.
+	contractScope := ResolveContractScope(req.WorkspaceRoot, policy, req.PackID, snap.Nodes, true)
+	commandKinds := commandEvidenceKinds(contractScope.ActivePack)
+	collectionSession := firstNonEmptySessionID(req.RootSessionID, "studio-uat-"+domain.SessionID(req.BatchID))
+	for _, node := range snap.Nodes {
+		if node.PhaseNo == store.HarnessDAGPhaseNoSpecialistExec && node.Status != store.HarnessDAGNodeSkipped && node.SessionID != "" {
+			collectionSession = node.SessionID
+			break
+		}
+	}
+	var batchKinds []string
+	guildByKind := make(map[string]string)
+	if contractScope.ActivePack != nil {
+		for _, task := range contractScope.PlannedTasks() {
+			guild, found := packs.ResolveGuildInPack(*contractScope.ActivePack, task.GuildID)
+			if found {
+				batchKinds = mergeGlobSlices(batchKinds, guild.RequiredEvidenceKinds)
+				for _, requiredKind := range guild.RequiredEvidenceKinds {
+					if guildByKind[requiredKind] == "" {
+						guildByKind[requiredKind] = task.GuildID
+					}
+				}
+			}
+		}
+	}
+	collection := EvidenceCommandRequest{
+		ProjectID: req.ProjectID, SessionID: collectionSession, RunID: runID, RoundID: runID, WorktreePath: req.WorkspaceRoot, GuildByKind: guildByKind,
+		Revision: currentRevision, IgnoreGlobs: effectivePackIgnoreGlobs(policy, contractScope.ActivePack), LeaseEnvVars: leaseEnv,
+		Timeout: ProfileStageTimeout(policy.VerificationProfile, WatchdogRoleRealAppUAT),
+	}
+	collectMissing := func(requestContext context.Context, missingKinds []string) (bool, error) {
+		return o.Coordinator.collectRequiredEvidence(requestContext, collection, contractScope.ActivePack, mergeGlobSlices(batchKinds, missingKinds), contract.AcceptanceCriteria)
+	}
+	_, collectionError := collectMissing(ctx, nil)
+	if collectionError != nil {
+		reason := collectionError.Error()
+		if !errors.Is(collectionError, ErrEvidenceCommandFailed) {
+			reason = evidenceBlocker(reason, batchKinds)
+		}
+		o.markPhaseNodesBlocked(ctx, phase4Nodes, reason)
+		return nil, nil, currentRevision, fmt.Errorf("%w: %s", ErrStudioDAGBlocked, reason)
+	}
+
 	uatWatch := ProfileWatchdogConfig(policy.VerificationProfile, WatchdogRoleRealAppUAT)
 	uatWatch.ActiveProcessNames = NormalizeActiveProcessNames(policy.ActiveProcessNames)
 	uatWatch.CheckInteractive = req.CheckInteractiveFn
 
 	uatOut, err := RunWithRoleWatchdog(ctx, uatWatch, func(turnCtx context.Context) (IntegratedUATOutput, error) {
 		return req.IntegratedUATFn(turnCtx, IntegratedUATInvocation{
+			CollectMissing:      collectMissing,
 			PackID:              req.PackID,
 			ProjectID:           req.ProjectID,
 			BatchID:             req.BatchID,
@@ -123,7 +169,7 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 	}
 
 	// Hinge 3: Enforce Layer-2 trusted evidence producer (harness_runner / independent_qa) on Phase 4 Integrated UAT when active.
-	enforceLayer2 := req.EnforceTrustedProducerLayer2 || strings.TrimSpace(req.PackID) != "" || strings.TrimSpace(policy.PackID) != ""
+	enforceLayer2 := len(commandKinds) != 0 || req.EnforceTrustedProducerLayer2 || strings.TrimSpace(req.PackID) != "" || strings.TrimSpace(policy.PackID) != ""
 	if enforceLayer2 {
 		trustedKinds := req.TrustedProducerEvidenceKinds
 		if len(trustedKinds) == 0 {
@@ -133,6 +179,11 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 			}
 		}
 		var uatRequiredKinds []string
+		for _, kind := range batchKinds {
+			if commandKinds[strings.ToLower(kind)] {
+				uatRequiredKinds = append(uatRequiredKinds, kind)
+			}
+		}
 		for _, a := range uatOut.EvidenceArtifacts {
 			if k := strings.ToLower(strings.TrimSpace(a.Kind)); k != "" && requiresTrustedProducerLayer2(k, trustedKinds) {
 				uatRequiredKinds = append(uatRequiredKinds, k)
@@ -140,6 +191,13 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 		}
 		if len(contract.AcceptanceCriteria) > 0 || len(uatRequiredKinds) > 0 {
 			var allArts []EvidenceArtifactInput
+			if collectionSession != uatSID {
+				sessionArtifacts, readError := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, collectionSession, currentRevision)
+				if readError != nil {
+					return &uatOut, nil, currentRevision, readError
+				}
+				allArts = EvidenceArtifactInputsFromStore(sessionArtifacts)
+			}
 			if storedUAT, sErr := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, uatSID, currentRevision); sErr == nil {
 				allArts = mergeEvidenceArtifactInputs(allArts, EvidenceArtifactInputsFromStore(storedUAT))
 			}
@@ -152,10 +210,9 @@ func (o *StudioDAGOrchestrator) RunPhase4IntegratedUAT(
 			}
 			allArts = mergeEvidenceArtifactInputs(allArts, uatOut.EvidenceArtifacts)
 			// Integrated review checks every owner and every required artifact across the batch.
-			contractScope := ResolveContractScope(req.WorkspaceRoot, policy, req.PackID, snap.Nodes, true)
 			l2Res := verifyLayer2TrustedEvidence(
 				contractScope,
-				req.WorkspaceRoot, "", "", QualityContractACsFromStore(contract.AcceptanceCriteria), uatRequiredKinds, allArts, trustedKinds,
+				req.WorkspaceRoot, currentRevision, "", QualityContractACsFromStore(contract.AcceptanceCriteria), uatRequiredKinds, allArts, trustedKinds,
 			)
 			evStatus := TraceStatusPass
 			if !l2Res.Passed {

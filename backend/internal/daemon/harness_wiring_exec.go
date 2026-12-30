@@ -239,7 +239,7 @@ func buildHarnessInitialExecFn(dataDir string, store *sqlite.Store, sessionSvc c
 			b.WriteString("Complete the read-only inspection/verification, report findings via `ao report --done --note \"<summary>\"` (or `ao report --needs-input --note \"<reason>\"` if blocked), and stop.")
 		} else {
 			b.WriteString("Verify required connectors are available in this session before editing; if any required connector is missing or unauthenticated, report it via `ao report --needs-input --note \"<reason>\"` and stop.\n")
-			b.WriteString("Implement, run Layer 1 local lint/test and Real-App/Engine UAT within scope, register real on-disk sha256 evidence, then stop so lint/test and independent QA can review.")
+			b.WriteString("Implement and run local build, lint and tests within scope. Do not register or fabricate evidence. The daemon runs the evidence and real-app commands before independent QA.")
 		}
 		if log != nil {
 			log.Info("harness initial executor starting", "sessionId", req.SessionID, "provider", req.ExecutorProvider, "model", req.ExecutorModel, "readOnly", readOnlyAudit)

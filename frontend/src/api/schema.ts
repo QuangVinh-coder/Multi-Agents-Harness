@@ -10832,7 +10832,9 @@ export interface components {
         };
         HarnessPackEvidenceKindSpec: {
             carryForwardInvalidatedByExts?: string[];
+            command?: string;
             id: string;
+            outputGlobs?: string[];
             requireTrustedProducerLayer2: boolean;
             visual: boolean;
         };
@@ -13656,6 +13658,7 @@ export interface components {
         SubmitHarnessQARequest: {
             expectedRevision?: string;
             findings?: components["schemas"]["HarnessReviewFindingDTO"][];
+            missingEvidenceKinds?: string[];
             qaRoundId?: string;
             runId?: string;
             status: string;

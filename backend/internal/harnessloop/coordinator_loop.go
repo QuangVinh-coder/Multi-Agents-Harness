@@ -221,7 +221,7 @@ func (c *Coordinator) triggerReviewAttempt(ctx context.Context, in TriggerReview
 		commands["holdoutVerificationCmd"] = studioCtx.HoldoutVerificationCmd
 	}
 	// WARNING: Refuse before arbitration, a workspace lease or any worker turn.
-	shellError := ValidateEffectiveCommandsForShell(studioCtx.CommandShell, runtime.GOOS, commands)
+	shellError := ValidatePackCommandsForShell(studioCtx.ActivePack, studioCtx.CommandShell, runtime.GOOS, commands)
 	if shellError != nil {
 		reason := FormatStructuredBlocker(BlockerStepInit, shellError.Error(), "Correct the pack shell or project commands and retry", BlockerActorOwner)
 		blocked, refusalError := c.refuseBeforeStart(ctx, in, snap, reason)

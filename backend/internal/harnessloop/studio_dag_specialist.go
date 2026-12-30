@@ -246,6 +246,9 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 	var priorFindings []store.HarnessReviewFinding
 	var handoffData map[string]any
 
+	commandKinds := commandEvidenceKinds(activePack)
+	verifiedApplicationRevision := ""
+	recollected := make(map[string]bool)
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if req.ShouldStopFn != nil && req.ShouldStopFn() {
 			return o.markNodePending(ctx, specCtx.Node.ID, report), ErrCutoffReached
@@ -347,7 +350,13 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 			return failOrQuarantine(sliceErr.Error(), sliceErr)
 		}
 
+		// WARNING: Only durable runner rows can attest to commands. Never trust a producer label supplied by the worker.
+		workerArtifacts := make([]EvidenceArtifactInput, 0, len(turnArtifacts))
 		for _, rawArt := range turnArtifacts {
+			if commandKinds[strings.ToLower(strings.TrimSpace(rawArt.Kind))] {
+				continue
+			}
+			workerArtifacts = append(workerArtifacts, rawArt)
 			if regArt, regErr := o.registerNodeEvidenceArtifact(ctx, req.ProjectID, leaseSessionID, runID, specCtx.Guild.GuildID, verifiedRev, wsRoot, rawArt); regErr == nil {
 				report.RegisteredArts = append(report.RegisteredArts, regArt)
 			}
@@ -360,6 +369,38 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 				return o.markNodeBlocked(ctx, specCtx.Node.ID, report, lintErr.Error()), lintErr
 			}
 			return failOrQuarantine(lintErr.Error(), lintErr)
+		}
+		collection := EvidenceCommandRequest{
+			ProjectID: req.ProjectID, SessionID: leaseSessionID, RunID: runID, RoundID: fmt.Sprintf("%s:VERIFY:%d", specCtx.Node.ID, attempt),
+			GuildID: specCtx.Guild.GuildID, Revision: verifiedRev, WorktreePath: wsRoot, IgnoreGlobs: policy.IgnoreGlobs,
+			LeaseEnvVars: lease.EnvVars(), Timeout: req.LintTimeout,
+		}
+		if lintRes.Passed {
+			_, collectionError := o.Coordinator.collectRequiredEvidence(ctx, collection, activePack, specCtx.RequiredEvidenceKinds, specCtx.AcceptanceCriteria)
+			if collectionError != nil {
+				if !errors.Is(collectionError, ErrEvidenceCommandFailed) {
+					reason := evidenceBlocker(collectionError.Error(), specCtx.RequiredEvidenceKinds)
+					return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), fmt.Errorf("%w: %s", ErrStudioDAGBlocked, reason)
+				}
+				lintRes.Passed = false
+				lintRes.Output = collectionError.Error()
+			}
+		}
+		if lintRes.Passed && o.Coordinator != nil && o.Coordinator.DefaultVerifyQARealAppFn != nil && verifiedApplicationRevision != verifiedRev {
+			verificationError := o.Coordinator.DefaultVerifyQARealAppFn(ctx, QARequest{
+				SessionID: leaseSessionID, RunID: runID, QARoundID: collection.RoundID, Revision: verifiedRev,
+				BaseTreeSHA: baseTreeSHA, WorktreePath: wsRoot, GuildID: collection.GuildID, DAGNodeID: specCtx.Node.ID,
+				QualityContractID: contract.ID, VerificationProfile: policy.VerificationProfile, PackID: req.PackID, GuildReview: true,
+			}, QAResult{})
+			if verificationError == nil {
+				verifiedApplicationRevision = verifiedRev
+			} else if isRealAppConfigError(verificationError) {
+				reason := FormatStructuredBlocker(BlockerStepQA, verificationError.Error(), "Check the real-app command and worktree", BlockerActorOwner)
+				return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), verificationError
+			} else {
+				lintRes.Passed = false
+				lintRes.Output = verificationError.Error()
+			}
 		}
 		if !lintRes.Passed {
 			summary := firstNonEmptyStr(strings.TrimSpace(lintRes.Output), "LINT_TEST failed")
@@ -379,14 +420,14 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 
 		// 3. AntimockGate (Layer 1 before GuildQA).
 		storedArts, _ := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, leaseSessionID, verifiedRev)
-		mergedEvidence := mergeEvidenceArtifactInputs(EvidenceArtifactInputsFromStore(storedArts), turnArtifacts)
+		mergedEvidence := mergeEvidenceArtifactInputs(EvidenceArtifactInputsFromStore(storedArts), workerArtifacts)
 		var antiPriorLinters []packs.AntiPriorLinterSpec
 		if activePack != nil {
 			antiPriorLinters = activePack.Verification.AntiPriorLinters
 		}
 		antimockRes, amErr := runAntimock(ctx, AntimockInput{
-			ContractScope: req.contractScope,
-			WorktreePath:  wsRoot, BaseRevision: baseTreeSHA, TargetTreeSHA: postTreeSHA, CurrentRevision: verifiedRev,
+			ContractScope: req.contractScope, CommandBackedEvidenceKinds: commandKinds,
+			WorktreePath: wsRoot, BaseRevision: baseTreeSHA, TargetTreeSHA: postTreeSHA, CurrentRevision: verifiedRev,
 			AllowedScope: specCtx.Node.AllowedFilesScope, IgnoreGlobs: policy.IgnoreGlobs, AutoPairSidecarExts: policy.AutoPairSidecarExts,
 			GuildID: specCtx.Guild.GuildID, AcceptanceCriteria: QualityContractACsFromStore(specCtx.AcceptanceCriteria),
 			RequiredEvidenceKinds: specCtx.RequiredEvidenceKinds, EvidenceArtifacts: mergedEvidence,
@@ -428,55 +469,97 @@ func (o *StudioDAGOrchestrator) executeSingleSpecialistNode(
 			guildContract := contract
 			guildContract.AcceptanceCriteria = specCtx.AcceptanceCriteria
 			guildContract.AcceptanceCriteriaJSON = ""
-			qaRes, qaErr := RunWithRoleWatchdog(ctx, qaWatch, func(turnCtx context.Context) (QAResult, error) {
-				return req.GuildQAFn(turnCtx, GuildQAInvocation{
+			reviewGuild := func(turnContext context.Context) (QAResult, error) {
+				return req.GuildQAFn(turnContext, GuildQAInvocation{
 					PackID:    req.PackID,
 					ProjectID: req.ProjectID, BatchID: req.BatchID, Node: specCtx.Node, Guild: specCtx.Guild,
 					RunID: runID, RoundNo: attempt, WorkspaceRoot: wsRoot, Revision: verifiedRev,
 					Contract: guildContract, EvidenceArtifacts: storedArts,
 					ReviewerProvider: roles.QAVerifier.Provider, ReviewerModel: roles.QAVerifier.Model,
 				})
-			}, nil, nil)
-			if qaErr != nil {
-				return failOrQuarantine(qaErr.Error(), qaErr)
 			}
-			if normalizeQAStatus(qaRes.Status) != store.HarnessRoundStatusPass {
-				for i := range qaRes.Findings {
-					if qaRes.Findings[i].GuildID == "" {
-						qaRes.Findings[i].GuildID = specCtx.Guild.GuildID
+			reviewResult, reviewError := RunWithRoleWatchdog(ctx, qaWatch, reviewGuild, nil, nil)
+			if reviewError == nil && normalizeQAStatus(reviewResult.Status) == store.HarnessRoundStatusQAEvidenceMissing && !recollected[verifiedRev] {
+				recollected[verifiedRev] = true
+				kinds := mergeGlobSlices(specCtx.RequiredEvidenceKinds, reviewResult.MissingEvidenceKinds)
+				created, collectionError := o.Coordinator.collectRequiredEvidence(ctx, collection, activePack, kinds, specCtx.AcceptanceCriteria)
+				if collectionError != nil {
+					reviewResult.Summary = collectionError.Error()
+				} else if created {
+					storedArts, reviewError = o.Store.ListHarnessEvidenceArtifactsForSession(ctx, leaseSessionID, verifiedRev)
+					if reviewError == nil {
+						reviewResult, reviewError = RunWithRoleWatchdog(ctx, qaWatch, reviewGuild, nil, nil)
+					}
+				}
+			}
+			if normalizeQAStatus(reviewResult.Status) == store.HarnessRoundStatusQAEvidenceMissing {
+				reason := evidenceBlocker(reviewResult.Summary, reviewResult.MissingEvidenceKinds)
+				return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), fmt.Errorf("%w: %s", ErrStudioDAGBlocked, reason)
+			}
+			if reviewError != nil {
+				return failOrQuarantine(reviewError.Error(), reviewError)
+			}
+			if normalizeQAStatus(reviewResult.Status) != store.HarnessRoundStatusPass {
+				for findingIndex := range reviewResult.Findings {
+					if reviewResult.Findings[findingIndex].GuildID == "" {
+						reviewResult.Findings[findingIndex].GuildID = specCtx.Guild.GuildID
 					}
 				}
 				if attempt >= maxAttempts {
-					reason := firstNonEmptyStr(qaRes.Summary, "GuildQA rejected node")
-					recovered, approved, diag := ctoRec.tryRecover(ctx, attempt, verifiedRev, reason, qaRes.Findings)
+					reason := firstNonEmptyStr(reviewResult.Summary, "GuildQA rejected node")
+					recovered, approved, diag := ctoRec.tryRecover(ctx, attempt, verifiedRev, reason, reviewResult.Findings)
 					if approved {
 						goto markNodeDonePathB
 					}
 					if recovered {
-						for _, f := range qaRes.Findings {
+						for _, finding := range reviewResult.Findings {
 							report.ResolvedDefects = append(report.ResolvedDefects, ResolvedDefectInput{
 								GuildID: specCtx.Guild.GuildID, SourceSessionID: leaseSessionID,
-								SourceRoundID: fmt.Sprintf("%s:QA:%d", specCtx.Node.ID, attempt), Finding: f,
+								SourceRoundID: fmt.Sprintf("%s:QA:%d", specCtx.Node.ID, attempt), Finding: finding,
 							})
 						}
 						maxAttempts++
-						priorSummary, priorFindings = diag, qaRes.Findings
+						priorSummary, priorFindings = diag, reviewResult.Findings
 						continue
 					}
 					return failOrQuarantine(diag, fmt.Errorf("%w: GuildQA failed on node %s: %s", ErrStudioDAGBlocked, specCtx.Node.ID, diag))
 				}
-				for _, f := range qaRes.Findings {
+				for _, finding := range reviewResult.Findings {
 					report.ResolvedDefects = append(report.ResolvedDefects, ResolvedDefectInput{
 						GuildID: specCtx.Guild.GuildID, SourceSessionID: leaseSessionID,
-						SourceRoundID: fmt.Sprintf("%s:QA:%d", specCtx.Node.ID, attempt), Finding: f,
+						SourceRoundID: fmt.Sprintf("%s:QA:%d", specCtx.Node.ID, attempt), Finding: finding,
 					})
 				}
-				priorSummary, priorFindings = qaRes.Summary, qaRes.Findings
+				priorSummary, priorFindings = reviewResult.Summary, reviewResult.Findings
 				continue
 			}
 		}
 
 	markNodeDonePathB:
+		// WARNING: Both a guild pass and CTO approval must match the reviewed files and trusted proof.
+		if req.GuildQAFn != nil {
+			_, drifted, revisionError := VerifyWorktreeRevisionWithOptions(ctx, wsRoot, verifiedRev, policy.IgnoreGlobs)
+			if revisionError != nil || drifted {
+				return o.markNodeBlocked(ctx, specCtx.Node.ID, report, "Workspace changed during GuildQA"), store.ErrHarnessStaleRun
+			}
+			if req.EnforceTrustedProducerLayer2 || len(commandKinds) != 0 || req.PackID != "" || policy.PackID != "" {
+				currentArtifacts, readError := o.Store.ListHarnessEvidenceArtifactsForSession(ctx, leaseSessionID, verifiedRev)
+				if readError != nil {
+					return o.markNodeBlocked(ctx, specCtx.Node.ID, report, readError.Error()), readError
+				}
+				trustedKinds := req.TrustedProducerEvidenceKinds
+				if len(trustedKinds) == 0 {
+					trustedKinds = TrustedProducerEvidenceKindsFromPack(activePack)
+				}
+				scope := req.contractScope
+				scope.ActivePack = activePack
+				checked := verifyLayer2TrustedEvidence(scope, wsRoot, verifiedRev, specCtx.Guild.GuildID, QualityContractACsFromStore(specCtx.AcceptanceCriteria), specCtx.RequiredEvidenceKinds, EvidenceArtifactInputsFromStore(currentArtifacts), trustedKinds)
+				if !checked.Passed {
+					reason := evidenceBlocker(checked.Summary, specCtx.RequiredEvidenceKinds)
+					return o.markNodeBlocked(ctx, specCtx.Node.ID, report, reason), fmt.Errorf("%w: %s", ErrAntimockRejected, reason)
+				}
+			}
+		}
 		report.GuildQAPassed, report.Status, report.HandoffRevision = true, store.HarnessDAGNodeDone, verifiedRev
 		emptyReason := ""
 		task.accept(ctx)

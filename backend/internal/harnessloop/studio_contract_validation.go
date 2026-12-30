@@ -98,6 +98,10 @@ func (scope ContractScope) ValidateAcceptanceCriteria(criteria []store.HarnessAc
 	}
 	normalized := slices.Clone(criteria)
 	for index, criterion := range criteria {
+		// WARNING: Phase 5 runs only after QA. Waiting for a Phase 5 artifact here would stall the batch.
+		if strings.EqualFold(strings.TrimSpace(criterion.RequiredEvidenceKind), packs.RedTeamPoCEvidenceKindID) {
+			return nil, fmt.Errorf("criterion %q cannot require redteam_poc before Phase 5", criterion.ID)
+		}
 		guildID := strings.TrimSpace(criterion.GuildID)
 		if guildID != "" {
 			guildID = scope.canonicalGuild(guildID)

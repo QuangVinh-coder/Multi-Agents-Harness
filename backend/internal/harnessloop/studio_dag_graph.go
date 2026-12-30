@@ -111,6 +111,10 @@ func studioGuildFromPackSpec(packID string, spec packs.GuildSpec) store.HarnessS
 	}
 }
 
+// resolveEffectiveStudioGuild keeps saved routing while letting a project pack or
+// project override replace seeded app-level evidence requirements, including an
+// explicit empty list, without discarding an explicit project or session SQLite
+// override under a builtin pack.
 func resolveEffectiveStudioGuild(
 	ctx context.Context,
 	st interface {
@@ -120,10 +124,19 @@ func resolveEffectiveStudioGuild(
 	projectID, sessionID, guildID string,
 ) (store.HarnessStudioGuild, error) {
 	if st != nil {
-		if g, err := st.ResolveHarnessStudioGuild(ctx, projectID, sessionID, guildID); err == nil {
-			return g, nil
-		} else if !errors.Is(err, store.ErrHarnessStudioGuildNotFound) {
-			return store.HarnessStudioGuild{}, err
+		guild, lookupError := st.ResolveHarnessStudioGuild(ctx, projectID, sessionID, guildID)
+		if lookupError == nil {
+			if pack != nil {
+				specification, declared := packs.ResolveGuildInPack(*pack, guildID)
+				isProjectPack := pack.Source == packs.PackSourceProject || pack.Source == packs.PackSourceProjectOverride
+				if declared && (isProjectPack || guild.ScopeType == store.HarnessRoleScopeApp) {
+					guild.RequiredEvidenceKinds = specification.RequiredEvidenceKinds
+				}
+			}
+			return guild, nil
+		}
+		if !errors.Is(lookupError, store.ErrHarnessStudioGuildNotFound) {
+			return store.HarnessStudioGuild{}, lookupError
 		}
 	}
 	if pack != nil {
@@ -407,9 +420,9 @@ func shouldQuarantineStuckNode(req StudioDAGRunRequest, policy store.HarnessProj
 }
 
 // isQuarantinableNodeFailure distinguishes a rejected task from a blocked review.
-// WARNING: Never undo the worker's changes because the owner's shell cannot run.
+// WARNING: Never undo the worker's changes when the owner needs to fix shell or evidence settings.
 func isQuarantinableNodeFailure(ctx context.Context, err error) bool {
-	if isCommandShellError(err) {
+	if isCommandShellError(err) || isEvidenceSetupError(err) {
 		return false
 	}
 	if ctx != nil && ctx.Err() != nil {

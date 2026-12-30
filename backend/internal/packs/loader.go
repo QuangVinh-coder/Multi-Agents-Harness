@@ -204,6 +204,10 @@ func ValidatePack(pack DomainPack) error {
 			return fmt.Errorf("%w: pack %s duplicate evidence kind %q", ErrPackInvalid, id, evID)
 		}
 		seenEvidence[evID] = struct{}{}
+		evidenceError := validateEvidenceCommand(pack, ev)
+		if evidenceError != nil {
+			return evidenceError
+		}
 	}
 	if err := validateAntiPriorLinters(id, pack.Verification.AntiPriorLinters); err != nil {
 		return err
@@ -216,8 +220,9 @@ func ValidatePack(pack DomainPack) error {
 	if len(pack.Guilds) == 0 {
 		return fmt.Errorf("%w: pack %s must define at least one guild", ErrPackInvalid, id)
 	}
-	if err := validatePackGuilds(id, pack.Guilds); err != nil {
-		return err
+	guildError := validatePackGuilds(id, pack.Guilds, seenEvidence)
+	if guildError != nil {
+		return guildError
 	}
 	if shadowed, _ := DetectPackScopeConflicts(pack); len(shadowed) > 0 {
 		parts := make([]string, 0, len(shadowed))
@@ -254,7 +259,8 @@ func validateAntiPriorLinters(packID string, linters []AntiPriorLinterSpec) erro
 	return nil
 }
 
-func validatePackGuilds(packID string, guilds []GuildSpec) error {
+// validatePackGuilds refuses unsafe scopes and requirements that cannot be met before review.
+func validatePackGuilds(packID string, guilds []GuildSpec, declaredEvidence map[string]struct{}) error {
 	seenGuilds := make(map[string]struct{}, len(guilds))
 	for _, g := range guilds {
 		gid := strings.ToLower(strings.TrimSpace(g.ID))
@@ -280,7 +286,15 @@ func validatePackGuilds(packID string, guilds []GuildSpec) error {
 			}
 		}
 		for _, kind := range g.RequiredEvidenceKinds {
-			if !packSlugPattern.MatchString(strings.ToLower(strings.TrimSpace(kind))) {
+			kindID := strings.ToLower(strings.TrimSpace(kind))
+			if kindID == RedTeamPoCEvidenceKindID {
+				return fmt.Errorf("%w: pack %s guild %s: redteam_poc is produced only during Phase 5 exploit detection and cannot be required by a guild", ErrPackInvalid, packID, gid)
+			}
+			_, declared := declaredEvidence[kindID]
+			if len(declaredEvidence) > 0 && !declared {
+				return fmt.Errorf("%w: pack %s guild %s requires undeclared evidence kind %q", ErrPackInvalid, packID, gid, kind)
+			}
+			if !packSlugPattern.MatchString(kindID) {
 				return fmt.Errorf("%w: pack %s guild %s invalid requiredEvidenceKind %q", ErrPackInvalid, packID, gid, kind)
 			}
 		}

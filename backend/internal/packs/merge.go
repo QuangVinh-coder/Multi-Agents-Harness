@@ -2,6 +2,7 @@ package packs
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -137,13 +138,20 @@ func normalizePack(in DomainPack) DomainPack {
 	p.Verification.DefaultCommands.TestScripts = cleanStringSlice(p.Verification.DefaultCommands.TestScripts)
 	p.Verification.DefaultCommands.RealAppScripts = cleanStringSlice(p.Verification.DefaultCommands.RealAppScripts)
 
-	evs := make([]EvidenceKindSpec, 0, len(p.Verification.EvidenceKinds))
-	for _, ev := range p.Verification.EvidenceKinds {
-		ev.ID = strings.ToLower(strings.TrimSpace(ev.ID))
-		ev.CarryForwardInvalidatedByExts = cleanStringSlice(ev.CarryForwardInvalidatedByExts)
-		evs = append(evs, ev)
+	evidenceKinds := make([]EvidenceKindSpec, 0, len(p.Verification.EvidenceKinds))
+	for _, evidenceKind := range p.Verification.EvidenceKinds {
+		evidenceKind.ID = strings.ToLower(strings.TrimSpace(evidenceKind.ID))
+		evidenceKind.Command = strings.TrimSpace(evidenceKind.Command)
+		evidenceKind.CarryForwardInvalidatedByExts = cleanStringSlice(evidenceKind.CarryForwardInvalidatedByExts)
+		// WARNING: Keep invalid paths and blank entries visible to ValidatePack.
+		outputGlobs := make([]string, 0, len(evidenceKind.OutputGlobs))
+		for _, outputGlob := range evidenceKind.OutputGlobs {
+			outputGlobs = append(outputGlobs, NormalizeEvidenceOutputGlob(outputGlob))
+		}
+		evidenceKind.OutputGlobs = outputGlobs
+		evidenceKinds = append(evidenceKinds, evidenceKind)
 	}
-	p.Verification.EvidenceKinds = evs
+	p.Verification.EvidenceKinds = evidenceKinds
 
 	linters := make([]AntiPriorLinterSpec, 0, len(p.Verification.AntiPriorLinters))
 	for _, l := range p.Verification.AntiPriorLinters {
@@ -213,34 +221,44 @@ func mergeDefaultCommands(destination *DefaultCommandsSpec, override DefaultComm
 	}
 }
 
+// mergeEvidenceKinds inherits omitted settings while retaining the stronger producer and visual checks.
 func mergeEvidenceKinds(base, override []EvidenceKindSpec) []EvidenceKindSpec {
-	out := make([]EvidenceKindSpec, len(base))
-	copy(out, base)
-	indexByID := make(map[string]int, len(out))
-	for i, ev := range out {
-		indexByID[strings.ToLower(strings.TrimSpace(ev.ID))] = i
+	merged := slices.Clone(base)
+	indexByID := make(map[string]int, len(merged))
+	for index, evidenceKind := range merged {
+		indexByID[strings.ToLower(strings.TrimSpace(evidenceKind.ID))] = index
 	}
-	for _, ov := range override {
-		id := strings.ToLower(strings.TrimSpace(ov.ID))
-		if id == "" {
+	for _, overrideKind := range override {
+		kindID := strings.ToLower(strings.TrimSpace(overrideKind.ID))
+		if kindID == "" {
 			continue
 		}
-		if idx, exists := indexByID[id]; exists {
-			cur := out[idx]
-			cur.Visual = cur.Visual || ov.Visual
-			cur.RequireTrustedProducerLayer2 = cur.RequireTrustedProducerLayer2 || ov.RequireTrustedProducerLayer2
-			if len(ov.CarryForwardInvalidatedByExts) > 0 {
-				cur.CarryForwardInvalidatedByExts = cleanStringSlice(ov.CarryForwardInvalidatedByExts)
+		position, exists := indexByID[kindID]
+		if exists {
+			current := merged[position]
+			if strings.TrimSpace(overrideKind.Command) != "" {
+				current.Command = strings.TrimSpace(overrideKind.Command)
 			}
-			out[idx] = cur
+			if overrideKind.OutputGlobs != nil {
+				current.OutputGlobs = overrideKind.OutputGlobs
+			}
+			if overrideKind.Extensions != nil {
+				current.Extensions = overrideKind.Extensions
+			}
+			current.Visual = current.Visual || overrideKind.Visual
+			current.RequireTrustedProducerLayer2 = current.RequireTrustedProducerLayer2 || overrideKind.RequireTrustedProducerLayer2
+			if len(overrideKind.CarryForwardInvalidatedByExts) > 0 {
+				current.CarryForwardInvalidatedByExts = cleanStringSlice(overrideKind.CarryForwardInvalidatedByExts)
+			}
+			merged[position] = current
 		} else {
-			ov.ID = id
-			ov.CarryForwardInvalidatedByExts = cleanStringSlice(ov.CarryForwardInvalidatedByExts)
-			indexByID[id] = len(out)
-			out = append(out, ov)
+			overrideKind.ID = kindID
+			overrideKind.CarryForwardInvalidatedByExts = cleanStringSlice(overrideKind.CarryForwardInvalidatedByExts)
+			indexByID[kindID] = len(merged)
+			merged = append(merged, overrideKind)
 		}
 	}
-	return out
+	return merged
 }
 
 // mergeAntiPriorLinters merges project override linters fail-closed:
@@ -292,55 +310,58 @@ func mergeAntiPriorLinters(base, override []AntiPriorLinterSpec) []AntiPriorLint
 	return out
 }
 
+// mergeGuildSpecs allows projects to clear inherited evidence requirements with an explicit empty list.
 func mergeGuildSpecs(base, override []GuildSpec) []GuildSpec {
-	out := make([]GuildSpec, len(base))
-	copy(out, base)
-	indexByID := make(map[string]int, len(out))
-	for i, g := range out {
-		indexByID[strings.ToLower(strings.TrimSpace(g.ID))] = i
+	merged := slices.Clone(base)
+	indexByID := make(map[string]int, len(merged))
+	for index, guild := range merged {
+		indexByID[strings.ToLower(strings.TrimSpace(guild.ID))] = index
 	}
-	for _, ov := range override {
-		gid := strings.ToLower(strings.TrimSpace(ov.ID))
-		if gid == "" {
+	for _, overrideGuild := range override {
+		guildID := strings.ToLower(strings.TrimSpace(overrideGuild.ID))
+		if guildID == "" {
 			continue
 		}
-		if idx, exists := indexByID[gid]; exists {
-			cur := out[idx]
-			if ov.DepartmentNo > 0 {
-				cur.DepartmentNo = ov.DepartmentNo
+		position, exists := indexByID[guildID]
+		if exists {
+			current := merged[position]
+			if overrideGuild.DepartmentNo > 0 {
+				current.DepartmentNo = overrideGuild.DepartmentNo
 			}
-			if v := strings.TrimSpace(ov.DisplayName); v != "" {
-				cur.DisplayName = v
+			displayName := strings.TrimSpace(overrideGuild.DisplayName)
+			if displayName != "" {
+				current.DisplayName = displayName
 			}
-			if v := strings.ToUpper(strings.TrimSpace(ov.DefaultRoleTier)); v != "" {
-				cur.DefaultRoleTier = v
+			defaultRoleTier := strings.ToUpper(strings.TrimSpace(overrideGuild.DefaultRoleTier))
+			if defaultRoleTier != "" {
+				current.DefaultRoleTier = defaultRoleTier
 			}
-			if len(ov.Aliases) > 0 {
-				cur.Aliases = unionStringsCaseInsensitive(cur.Aliases, ov.Aliases)
+			if len(overrideGuild.Aliases) > 0 {
+				current.Aliases = unionStringsCaseInsensitive(current.Aliases, overrideGuild.Aliases)
 			}
-			if len(ov.AllowedWriteGlobs) > 0 {
-				cur.AllowedWriteGlobs = cleanStringSlice(ov.AllowedWriteGlobs)
+			if len(overrideGuild.AllowedWriteGlobs) > 0 {
+				current.AllowedWriteGlobs = cleanStringSlice(overrideGuild.AllowedWriteGlobs)
 			}
-			if len(ov.AllowedMCPServers) > 0 {
-				cur.AllowedMCPServers = cleanStringSlice(ov.AllowedMCPServers)
+			if len(overrideGuild.AllowedMCPServers) > 0 {
+				current.AllowedMCPServers = cleanStringSlice(overrideGuild.AllowedMCPServers)
 			}
-			if len(ov.RequiredEvidenceKinds) > 0 {
-				cur.RequiredEvidenceKinds = lowerStringSlice(ov.RequiredEvidenceKinds)
+			if overrideGuild.RequiredEvidenceKinds != nil {
+				current.RequiredEvidenceKinds = lowerStringSlice(overrideGuild.RequiredEvidenceKinds)
 			}
-			if len(ov.DefaultMutexKeys) > 0 {
-				cur.DefaultMutexKeys = cleanStringSlice(ov.DefaultMutexKeys)
+			if len(overrideGuild.DefaultMutexKeys) > 0 {
+				current.DefaultMutexKeys = cleanStringSlice(overrideGuild.DefaultMutexKeys)
 			}
-			if len(ov.AntiMockRules) > 0 {
-				cur.AntiMockRules = cleanStringSlice(ov.AntiMockRules)
+			if len(overrideGuild.AntiMockRules) > 0 {
+				current.AntiMockRules = cleanStringSlice(overrideGuild.AntiMockRules)
 			}
-			out[idx] = cur
+			merged[position] = current
 		} else {
-			ov.ID = gid
-			indexByID[gid] = len(out)
-			out = append(out, ov)
+			overrideGuild.ID = guildID
+			indexByID[guildID] = len(merged)
+			merged = append(merged, overrideGuild)
 		}
 	}
-	return out
+	return merged
 }
 
 func sortedPacksFromMap(m map[string]DomainPack) []DomainPack {

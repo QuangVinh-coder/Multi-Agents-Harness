@@ -9,6 +9,8 @@ import (
 )
 
 // HarnessPackSummaryDTO exposes a declarative V2 Domain Pack definition to the UI and CLI.
+// Verification uses the pack schema directly so command and outputGlobs appear
+// in the generated read-only catalog without adding project settings fields.
 type HarnessPackSummaryDTO struct {
 	APIVersion                string                  `json:"apiVersion"`
 	ID                        string                  `json:"id"`

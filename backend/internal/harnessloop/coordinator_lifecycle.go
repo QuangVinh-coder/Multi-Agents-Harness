@@ -415,7 +415,7 @@ func hasStructuredBlockerPrefix(reason string) bool {
 // IsTransientHarnessError reports whether an error is a temporary transport,
 // readiness, rate-limit, or CLI disconnect failure eligible for bounded retry.
 func IsTransientHarnessError(err error) bool {
-	if isCommandShellError(err) {
+	if isCommandShellError(err) || isEvidenceSetupError(err) {
 		return false
 	}
 	if err == nil {
@@ -466,7 +466,7 @@ func IsTransientHarnessError(err error) bool {
 
 // isOwnerConfigOrPermissionError routes settings and access problems back to the owner.
 func isOwnerConfigOrPermissionError(err error) bool {
-	if isCommandShellError(err) {
+	if isCommandShellError(err) || isEvidenceSetupError(err) {
 		return true
 	}
 	if err == nil {

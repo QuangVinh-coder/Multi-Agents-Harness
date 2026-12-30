@@ -68,6 +68,8 @@ type AntimockViolation struct {
 
 // AntimockInput configures RunAntimockGate for a single worktree revision.
 type AntimockInput struct {
+	// CommandBackedEvidenceKinds require a daemon stamp even before independent review.
+	CommandBackedEvidenceKinds   map[string]bool
 	ContractScope                ContractScope
 	WorktreePath                 string
 	BaseRevision                 string

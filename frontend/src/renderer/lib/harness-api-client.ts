@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { harnessFetch, parseErrorMessage, resolveApiBaseUrl } from "./harness-http";
 import { useHarnessEventsSubscription } from "./harness-sse-sync";
+import type { HarnessEvidenceArtifact } from "./harness-studio-types";
 import {
 	HARNESS_GRANTS_QUERY_KEY,
 	HARNESS_REVIEWS_QUERY_KEY,
@@ -215,6 +216,70 @@ export function useUpdateProjectHarnessCommands(projectId?: string) {
 	});
 }
 
+/**
+ * Normalizes evidence artifacts embedded inside review snapshots so every artifact exposes a plain
+ * `metrics` object before reaching Inspector components.
+ *
+ * WARNING: `/harness-review` and `/harness/reviews` serialize empty Go `Metrics` maps with
+ * `omitempty`, omitting `"metrics"` in JSON. Leaving `metrics` as `undefined` or `null` breaks
+ * downstream object iteration in `HarnessStudioEvidenceSection`.
+ */
+function normalizeReviewEvidenceArtifacts(
+	artifacts: HarnessEvidenceArtifact[] | undefined,
+): HarnessEvidenceArtifact[] | undefined {
+	if (!Array.isArray(artifacts)) {
+		return artifacts;
+	}
+	const normalizedArtifacts: HarnessEvidenceArtifact[] = [];
+	for (const artifact of artifacts) {
+		const rawMetrics: unknown = artifact.metrics;
+		const validMetrics =
+			rawMetrics !== null &&
+			rawMetrics !== undefined &&
+			typeof rawMetrics === "object" &&
+			!Array.isArray(rawMetrics);
+		if (validMetrics) {
+			normalizedArtifacts.push(artifact);
+		} else {
+			normalizedArtifacts.push({
+				...artifact,
+				metrics: {},
+			});
+		}
+	}
+	return normalizedArtifacts;
+}
+
+/**
+ * Ensures a Harness review snapshot fetched or returned by a mutation has a valid `rounds` array
+ * and normalized `evidenceArtifacts` on both `state` and each round.
+ */
+function normalizeHarnessReviewSnapshot(
+	snapshot: Partial<HarnessReviewSnapshot> & { state: HarnessReviewSnapshot["state"] },
+): HarnessReviewSnapshot {
+	const rawRounds = Array.isArray(snapshot.rounds) ? snapshot.rounds : [];
+	const normalizedRounds = rawRounds.map((round) => {
+		if (!Array.isArray(round.evidenceArtifacts)) {
+			return round;
+		}
+		return {
+			...round,
+			evidenceArtifacts: normalizeReviewEvidenceArtifacts(round.evidenceArtifacts),
+		};
+	});
+	let normalizedState = snapshot.state;
+	if (Array.isArray(snapshot.state.evidenceArtifacts)) {
+		normalizedState = {
+			...snapshot.state,
+			evidenceArtifacts: normalizeReviewEvidenceArtifacts(snapshot.state.evidenceArtifacts),
+		};
+	}
+	return {
+		state: normalizedState,
+		rounds: normalizedRounds,
+	};
+}
+
 export async function fetchHarnessReview(sessionId: string): Promise<HarnessReviewSnapshot | null> {
 	const url = `${resolveApiBaseUrl()}/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-review`;
 	const response = await fetch(url);
@@ -224,10 +289,10 @@ export async function fetchHarnessReview(sessionId: string): Promise<HarnessRevi
 	}
 	const body = (await response.json()) as Partial<HarnessReviewSnapshot> | null;
 	if (!body || !body.state || typeof body.state !== "object") return null;
-	return {
+	return normalizeHarnessReviewSnapshot({
 		state: body.state,
-		rounds: Array.isArray(body.rounds) ? body.rounds : [],
-	};
+		rounds: body.rounds,
+	});
 }
 
 export function useHarnessReview(sessionId?: string) {
@@ -243,12 +308,14 @@ const EMPTY_HARNESS_REVIEWS_MAP = new Map<string, HarnessReviewSnapshot>();
 
 export async function fetchHarnessReviews(): Promise<Map<string, HarnessReviewSnapshot>> {
 	const data = await harnessFetch<{ reviews?: HarnessReviewSnapshot[] }>("/api/v1/harness/reviews");
-	const map = new Map<string, HarnessReviewSnapshot>();
+	const reviewMap = new Map<string, HarnessReviewSnapshot>();
 	for (const review of data.reviews ?? []) {
-		const sid = review?.state?.sessionId;
-		if (sid) map.set(sid, review);
+		const sessionId = review?.state?.sessionId;
+		if (sessionId) {
+			reviewMap.set(sessionId, normalizeHarnessReviewSnapshot(review));
+		}
 	}
-	return map;
+	return reviewMap;
 }
 
 export function useHarnessReviews(sessionIds: string[], enabled = true): Map<string, HarnessReviewSnapshot> {
@@ -284,23 +351,30 @@ export function useHarnessReviewMutations(sessionId: string) {
 	};
 
 	const runReview = useMutation({
-		mutationFn: (payload?: RunHarnessReviewPayload) =>
-			harnessFetch<HarnessReviewSnapshot>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-review/run`, {
-				method: "POST",
-				body: JSON.stringify(payload ?? {}),
-			}),
+		mutationFn: async (payload?: RunHarnessReviewPayload) => {
+			const snapshot = await harnessFetch<HarnessReviewSnapshot>(
+				`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-review/run`,
+				{
+					method: "POST",
+					body: JSON.stringify(payload ?? {}),
+				},
+			);
+			return normalizeHarnessReviewSnapshot(snapshot);
+		},
 		onSuccess: (snapshot) => invalidate(snapshot),
 	});
 
 	const submitQa = useMutation({
-		mutationFn: (payload: SubmitHarnessQaPayload) =>
-			harnessFetch<HarnessReviewSnapshot>(
+		mutationFn: async (payload: SubmitHarnessQaPayload) => {
+			const snapshot = await harnessFetch<HarnessReviewSnapshot>(
 				`/api/v1/sessions/${encodeURIComponent(sessionId)}/harness-review/qa-submit`,
 				{
 					method: "POST",
 					body: JSON.stringify(payload),
 				},
-			),
+			);
+			return normalizeHarnessReviewSnapshot(snapshot);
+		},
 		onSuccess: (snapshot) => invalidate(snapshot),
 	});
 

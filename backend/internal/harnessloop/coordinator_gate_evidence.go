@@ -57,14 +57,17 @@ func verifyLayer2TrustedEvidence(
 	trustedKinds map[string]bool,
 ) AntimockResult {
 	violations := inspectMandatoryEvidenceArtifacts(wt, AntimockInput{
-		ContractScope:                contractScope,
-		WorktreePath:                 wt,
-		CurrentRevision:              currentRevision,
-		GuildID:                      guildID,
-		AcceptanceCriteria:           acceptanceCriteria,
-		RequiredEvidenceKinds:        requiredEvidenceKinds,
-		EvidenceArtifacts:            evidenceArtifacts,
-		EnforceArtifactRevision:      true,
+		ContractScope:              contractScope,
+		CommandBackedEvidenceKinds: commandEvidenceKinds(contractScope.ActivePack),
+		WorktreePath:               wt,
+		CurrentRevision:            currentRevision,
+		GuildID:                    guildID,
+		AcceptanceCriteria:         acceptanceCriteria,
+		RequiredEvidenceKinds:      requiredEvidenceKinds,
+		EvidenceArtifacts:          evidenceArtifacts,
+		// An integrated review can reuse non-command artifacts from earlier specialist revisions.
+		// Command-backed reports always require the exact integrated revision.
+		EnforceArtifactRevision:      guildID != "" || !contractScope.HasBatchScope,
 		EnforceTrustedProducerLayer2: true,
 		TrustedProducerEvidenceKinds: trustedKinds,
 	})
@@ -126,7 +129,7 @@ func (c *Coordinator) verifySubmitQALayer2Evidence(
 	in SubmitQAInput,
 ) (AntimockResult, bool) {
 	enforceLayer2 := in.EnforceTrustedProducerLayer2 || studioCtx.EnforceTrustedProducerLayer2
-	if !enforceLayer2 {
+	if !enforceLayer2 && len(commandEvidenceKinds(studioCtx.ActivePack)) == 0 {
 		return AntimockResult{Passed: true}, false
 	}
 	if len(studioCtx.ContractScope.ContractAcceptanceCriteria) == 0 && len(studioCtx.AcceptanceCriteria) == 0 && len(studioCtx.RequiredEvidenceKinds) == 0 {
@@ -313,6 +316,10 @@ func isCarryForwardEligibleEvidenceKind(kind string) bool {
 }
 
 func isCarryForwardEligibleEvidenceKindWithPack(kind string, activePack *packs.DomainPack) bool {
+	// WARNING: A report command verifies exactly one revision. Never relabel an older report.
+	if commandEvidenceKinds(activePack)[strings.ToLower(strings.TrimSpace(kind))] {
+		return false
+	}
 	if isCarryForwardEligibleEvidenceKind(kind) {
 		return true
 	}

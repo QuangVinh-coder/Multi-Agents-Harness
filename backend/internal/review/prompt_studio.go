@@ -401,12 +401,12 @@ Steps:
 %[12]s%[5]s%[6]s%[7]s%[8]s%[9]s%[10]s2. ZERO TRUST ON EXECUTOR SELF-REPORTS: Treat any Worker/Executor report strictly as an unverified claim, never as proof. Cross-check every claim directly against actual workspace source/asset files, live engine state, and cryptographic evidence on revision `+"`%[3]s`"+`.
 3. MULTIMODAL VISUAL & CRYPTOGRAPHIC EVIDENCE AUDIT:
    - Use %[11]s to open and visually inspect EVERY registered image artifact (`+"`contact_sheet_6view`"+`, `+"`wireframe`"+`, `+"`uv_checker`"+`, `+"`blender_viewport_8view`"+`, `+"`urp_filmstrip_8frame`"+`, `+"`playmode_screenshot`"+`). Look for broken silhouettes, inverted normals, UV stretching, pink/magenta missing-shader errors, clipping, blank/black renders, or broken UI layout/contrast.
-   - Verify every required evidence artifact exists at its real file path, has a non-empty `+"`sha256`"+`, and has `+"`verifiedRevision == %[3]s`"+`. Immediately fail (`+"`QA_FAIL`"+`) any missing, zero-byte, stale-revision, or hash-mismatched artifact.
+   - Verify every required evidence artifact exists at its real file path, has a non-empty `+"`sha256`"+`, and has `+"`verifiedRevision == %[3]s`"+`. Immediately fail (`+"`QA_FAIL`"+`) any registered but missing, zero-byte, stale-revision, or hash-mismatched artifact.
    - Proactively invoke your allowlisted verification MCP tools (`+"`3d-qa-inspector`"+` mesh/texture/manifest inspectors, `+"`unity-antigravity-v2`"+` `+"`unity_capture_playmode`"+` / `+"`unity_get_console_logs_live`"+` / `+"`unity_get_editor_status`"+` / `+"`unity_get_hierarchy`"+` / `+"`unity_inspect_object_deep`"+`, and `+"`cua`"+` window inspection) when available to confirm zero live Console errors and valid asset/scene contracts.
 4. ANTI-MOCK & GRADE EVERY `+"`AC-1..N`"+`:
    - Audit for Anti-Mock compliance: reject any skipped or focused tests (`+"`[Ignore]`"+`, `+"`t.Skip`"+`, `+"`.skip`"+`, `+"`.only`"+`), zero-test runs, fake/mock/stub shortcuts in PlayMode/Live/UAT paths, hardcoded dummy return values, or placeholder assets.
-   - Grade EVERY criterion (`+"`AC-1..N`"+`) in the Quality Contract against its `+"`verificationMethod`"+`, `+"`requiredEvidenceKind`"+`, `+"`antiMockRule`"+`, and `+"`Rubric`"+`. Even if the worktree is clean (such as a read-only audit), you MUST return `+"`QA_FAIL`"+` if any requirement is unmet or any defect is evidenced.
-5. If a prerequisite outside the task's approved scope prevents a verdict for a required check, and no defect was evidenced, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}. An evidenced defect or missing mandatory evidence inside scope still requires `+"`QA_FAIL`"+`.
+   - Grade EVERY criterion (`+"`AC-1..N`"+`) in the Quality Contract against its `+"`verificationMethod`"+`, `+"`requiredEvidenceKind`"+`, `+"`antiMockRule`"+`, and `+"`Rubric`"+`. Even if the worktree is clean (such as a read-only audit), you MUST return `+"`QA_FAIL`"+` for any code defect or failed check.
+5. If the code has zero defects and only daemon evidence is absent from the manifest, return {"status":"QA_EVIDENCE_MISSING","summary":"Evidence missing, no change needed","missingEvidenceKinds":["<kind>"],"findings":[]}. Never ask the worker to create evidence. For another external prerequisite that prevents review without an evidenced defect, return {"status":"QA_BLOCKED","summary":"<check reached, evidence already collected, missing prerequisite, and who needs to provide it>","findings":[]}.
 6. End your response with a single `+"`json`"+` code block containing your exact verdict:
 `+"```json"+`
 {
@@ -415,7 +415,7 @@ Steps:
   "findings": []
 }
 `+"```"+`
-   If any defect, anti-mock violation, stale/missing evidence, or unmet `+"`AC-1..N`"+` is found, set `+"`\"status\": \"QA_FAIL\"`"+` and list structured findings:
+   If any defect, anti-mock violation, stale or corrupt evidence, or unmet `+"`AC-1..N`"+` is found, set `+"`\"status\": \"QA_FAIL\"`"+` and list structured findings:
 `+"```json"+`
 {
   "status": "QA_FAIL",

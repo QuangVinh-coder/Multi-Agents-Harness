@@ -137,7 +137,7 @@ func buildHarnessFreshSessionFixPrompt(
 		req.AllowedMCPServers, nil, req.LeaseEnvVars, repairCriteriaPrompt(contract), false,
 	)
 
-	b.WriteString("\nApply the root-cause fix strictly within AllowedFiles scope, run local verification and Layer 1 real-app/engine UAT, register real on-disk sha256 evidence, record completion via `ao report --done --note \"<summary>\"`, and stop for independent re-verification.")
+	b.WriteString("\nApply the root-cause fix strictly within AllowedFiles scope, run local build, lint and tests. Do not register or fabricate evidence. The daemon collects it before QA. Record completion via `ao report --done --note \"<summary>\"`, and stop for independent re-verification.")
 	return strings.TrimSpace(b.String())
 }
 
@@ -213,6 +213,7 @@ func buildHarnessGuildQAFn(
 		}
 
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
+		pol.IgnoreGlobs = harnessloop.EffectiveIgnoreGlobs(inv.WorkspaceRoot, pol, inv.PackID)
 		baseRev := cmp.Or(strings.TrimSpace(inv.Node.CheckpointRevision), "HEAD")
 		diffSummary, diffFiles := buildHarnessStructuredDiffForPrompt(ctx, inv.WorkspaceRoot, baseRev, pol.IgnoreGlobs)
 		guildID := cmp.Or(inv.Guild.GuildID, inv.Node.GuildID)
@@ -296,6 +297,7 @@ func buildHarnessGuildQAFn(
 				TaskTitle:           inv.Node.Title,
 				TaskPrompt:          inv.Node.TaskPrompt,
 				TaskSummary:         inv.Node.Title,
+				ReportSummary:       realAppReportOutput(ctx, store, inv.Node.SessionID, inv.RunID, inv.Revision),
 				DiffSummary:         diffSummary,
 				DiffFiles:           diffFiles,
 				QualityContract:     guildContract,
@@ -379,6 +381,7 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			return harnessloop.IntegratedUATOutput{}, harnessloop.ErrWorktreeMissing
 		}
 		pol := resolveProjectStudioPolicy(ctx, store, inv.ProjectID)
+		pol.IgnoreGlobs = harnessloop.EffectiveIgnoreGlobs(inv.WorkspaceRoot, pol, inv.PackID)
 		profile := cmp.Or(strings.TrimSpace(inv.VerificationProfile), pol.VerificationProfile)
 		commands := resolveEffectiveProjectHarnessCommands(ctx, store, inv.ProjectID, inv.WorkspaceRoot, cmp.Or(inv.PackID, pol.PackID))
 		realAppCmd := strings.TrimSpace(commands.RealAppTestCmd)
@@ -386,14 +389,19 @@ func buildHarnessIntegratedUATFnWithReviewer(
 		// Collect batch sessions & verified on-disk SHA-256 evidence artifacts from Phase 3.
 		batchEvidence, batchSessionID := collectBatchVerifiedEvidence(ctx, store, inv.ProjectID, inv.BatchID, inv.WorkspaceRoot)
 
-		// Verify all mandatory QualityContract evidence kinds have valid on-disk SHA-256 artifacts.
-		if missingKinds := findMissingContractEvidenceKinds(inv.Contract, batchEvidence); len(missingKinds) > 0 {
-			return harnessloop.IntegratedUATOutput{
-				Passed:  false,
-				Summary: fmt.Sprintf("Phase 4 Integrated UAT failed closed: missing verified on-disk sha256 evidence for mandatory contract kind(s): %s", strings.Join(missingKinds, ", ")),
-			}, nil
+		selectedPack, _ := harnessloop.ResolveActiveDomainPack(inv.WorkspaceRoot, pol, inv.PackID)
+		filterReports := func(artifacts []sqlitestore.HarnessEvidenceArtifact) []sqlitestore.HarnessEvidenceArtifact {
+			var verified []sqlitestore.HarnessEvidenceArtifact
+			for _, artifact := range artifacts {
+				specification, found := selectedPack.EvidenceKindByID(artifact.Kind)
+				if found && specification.Command != "" && (artifact.VerifiedRevision != inv.Revision || artifact.Producer != sqlitestore.HarnessEvidenceProducerHarnessRunner) {
+					continue
+				}
+				verified = append(verified, artifact)
+			}
+			return verified
 		}
-
+		batchEvidence = filterReports(batchEvidence)
 		// Layer 2A: Execute resolved realAppTestCmd when present, stamping captured artifacts with producer=harness_runner.
 		ranCmdPassed := false
 		var cmdOutputTail string
@@ -405,7 +413,10 @@ func buildHarnessIntegratedUATFnWithReviewer(
 			defer os.RemoveAll(tmpDataDir)
 
 			uatRunKey := cmp.Or(strings.TrimSpace(inv.RunID), strings.TrimSpace(inv.BatchID), "uat-"+uuid.NewString()[:8])
-			evidenceDir, _ := prepareHarnessRunnerEvidenceDir(configuredDataDir, inv.ProjectID, uatRunKey)
+			evidenceDir, directoryError := prepareHarnessRunnerEvidenceDir(configuredDataDir, inv.ProjectID, uatRunKey)
+			if directoryError != nil {
+				return harnessloop.IntegratedUATOutput{}, directoryError
+			}
 
 			isoEnv := make([]string, 0, len(inv.LeaseEnvVars)+5)
 			isoEnv = append(isoEnv, inv.LeaseEnvVars...)
@@ -432,7 +443,12 @@ func buildHarnessIntegratedUATFnWithReviewer(
 				timeout = 5 * time.Minute
 			}
 			runStart := time.Now()
+			releaseVerification, lockError := acquireProjectVerificationLock(ctx, inv.ProjectID)
+			if lockError != nil {
+				return harnessloop.IntegratedUATOutput{}, lockError
+			}
 			res, runErr := harnessloop.RunLintTestWithShell(ctx, inv.WorkspaceRoot, commands.Shell, "", realAppCmd, runEnv, timeout, nil)
+			releaseVerification()
 			elapsed := time.Since(runStart)
 			if cleanupDevVars != nil {
 				cleanupDevVars()
@@ -491,12 +507,38 @@ func buildHarnessIntegratedUATFnWithReviewer(
 
 		// Layer 2B: Independent Read-Only ReviewerRoleIntegratedUAT verification when launcher is wired.
 		reviewerPassed := false
+		// Verify all mandatory QualityContract evidence kinds have valid on-disk SHA-256 artifacts.
+		if missingKinds := findMissingContractEvidenceKinds(inv.Contract, batchEvidence); len(missingKinds) > 0 {
+			return harnessloop.IntegratedUATOutput{
+				Passed:  false,
+				Summary: fmt.Sprintf("Phase 4 Integrated UAT failed closed: missing verified on-disk sha256 evidence for mandatory contract kind(s): %s", strings.Join(missingKinds, ", ")),
+			}, nil
+		}
+
 		var reviewerSummary string
 		if launcher != nil {
 			verdict, rErr := runIndependentIntegratedUATReviewer(
 				ctx, store, launcher, roChecker, agentTokens, baseURLFn,
 				inv, pol, profile, secretredact.String(realAppCmd), cmdOutputTail, batchSessionID, batchEvidence,
 			)
+			// WARNING: Refresh at most once, and only when the daemon actually added a report.
+			if rErr == nil && verdict.Status == sqlitestore.HarnessRoundStatusQAEvidenceMissing && inv.CollectMissing != nil {
+				created, collectionError := inv.CollectMissing(ctx, verdict.MissingEvidenceKinds)
+				if collectionError != nil {
+					verdict.Summary = collectionError.Error()
+				} else if created {
+					batchEvidence, batchSessionID = collectBatchVerifiedEvidence(ctx, store, inv.ProjectID, inv.BatchID, inv.WorkspaceRoot)
+					batchEvidence = filterReports(batchEvidence)
+					verdict, rErr = runIndependentIntegratedUATReviewer(
+						ctx, store, launcher, roChecker, agentTokens, baseURLFn,
+						inv, pol, profile, secretredact.String(realAppCmd), cmdOutputTail, batchSessionID, batchEvidence,
+					)
+				}
+			}
+			if rErr == nil && verdict.Status == sqlitestore.HarnessRoundStatusQAEvidenceMissing {
+				reason := harnessloop.FormatStructuredBlocker(harnessloop.BlockerStepQA, verdict.Status+": "+verdict.Summary, "Configure verification.evidenceKinds[].command for "+strings.Join(verdict.MissingEvidenceKinds, ", "), harnessloop.BlockerActorOwner)
+				return harnessloop.IntegratedUATOutput{Summary: reason}, nil
+			}
 			if rErr != nil {
 				return harnessloop.IntegratedUATOutput{
 					Passed:  false,

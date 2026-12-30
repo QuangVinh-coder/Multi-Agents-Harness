@@ -89,11 +89,11 @@
   - **Now:** the contract writer is told a guild name that the game pack does not have, workers see only the title of a criterion, and the gate skips criteria without an owner; an excellent 9-point contract reached `0` of `12` guilds.
   - **Do:** give the writer the pack's real guilds and the planned tasks; refuse a contract that names an unknown guild or leaves a mandatory criterion without a task; worker and reviewer read the same full text.
   - **Proof:** an unknown guild is refused; both sides receive exactly their criteria, word for word.
-- [x] **S1.6 Commands run in the shell they were written for** (`[A1]`; verified 2026-12-30, pending Owner commit; promises and limits in [findings.md](findings.md) section 14):
+- [x] **S1.6 Commands run in the shell they were written for** (`[A1]`; verified 2026-12-30, committed `3097d80`; promises and limits in [findings.md](findings.md) section 14):
   - **Now:** compound PowerShell commands go to `cmd /C` (`runner.go`), so everything after `; if ($LASTEXITCODE ...)` never runs.
   - **Do:** the Pack names the shell; every step runs, and the first failing exit code counts.
   - **Proof:** step 2 failing is RED; all steps valid is GREEN with each step seen in the log.
-- [ ] **S1.7 Evidence made by commands counts** (`[G5]` part 1):
+- [x] **S1.7 Evidence made by commands counts** (`[G5]` part 1; verified 2026-12-30, pending Owner commit; promises and limits in [findings.md](findings.md) section 15):
   - **Now:** a guild that must deliver evidence is asked to register it itself and is then refused. Seen live in trial 1 on a plain web project: the worker's code, its tests, and the real server were all right, the app refused its `test_report`, and the finished files were deleted. With that demand switched off, the checker refused the same correct work because no result of a real run existed: the daemon runs the real-app command only **after** a passing verdict (`SubmitQA`). Phase 4 then failed a correct, really running result because the built-in `generic` pack wants a `redteam_poc`, which only Phase 5 could make. In the game only the guild without required evidence can pass.
   - **Do:** the Pack names the command that makes each kind of evidence; the daemon runs it **before** the review, collects the file that this run wrote, stamps revision, run, and criterion, and hands the result to the checker. Workers are told that they do not register anything. A checker who answers "evidence missing, no change needed" sends the task back to the daemon, not to deletion.
   - **Proof:** correct code and server work passes; an older file or one written by the worker is refused.

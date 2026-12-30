@@ -1390,6 +1390,7 @@ func Run(buildVersion string) (retErr error) {
 		DefaultAutoQAFn:          buildHarnessAutoQAFn(store, harnessReviewerLauncher, harnessROChecker, getHarnessBaseURL),
 		DefaultAutoCTOFn:         buildHarnessAutoCTOFn(store, harnessReviewerLauncher, harnessROChecker, agentSvc),
 		DefaultVerifyQARealAppFn: buildHarnessVerifyQARealAppFn(store, cfg.DataDir),
+		CollectEvidence:          NewHarnessEvidenceCollector(store, cfg.DataDir),
 	}
 	studioDAGDefaults, _ := buildHarnessStudioDAGDefaults(store, harnessCoord, harnessReviewerLauncher, harnessROChecker, agentTokens, getHarnessBaseURL, cfg.DataDir)
 	studioDAGRunner := buildHarnessStudioDAGRunner(ctx, store, harnessCoord, studioDAGDefaults, sessionSvc, agentSvc, log)

@@ -21,12 +21,13 @@ type upsertRoleConfigRequest struct {
 }
 
 type submitQARequest struct {
-	RunID            string                  `json:"runId"`
-	QARoundID        string                  `json:"qaRoundId"`
-	ExpectedRevision string                  `json:"expectedRevision"`
-	Status           string                  `json:"status"`
-	Summary          string                  `json:"summary"`
-	Findings         []flexibleReviewFinding `json:"findings"`
+	MissingEvidenceKinds []string                `json:"missingEvidenceKinds,omitempty"`
+	RunID                string                  `json:"runId"`
+	QARoundID            string                  `json:"qaRoundId"`
+	ExpectedRevision     string                  `json:"expectedRevision"`
+	Status               string                  `json:"status"`
+	Summary              string                  `json:"summary"`
+	Findings             []flexibleReviewFinding `json:"findings"`
 }
 
 type flexibleReviewFinding struct {

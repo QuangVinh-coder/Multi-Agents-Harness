@@ -26,9 +26,20 @@ function formatSha256Short(sha256?: string): string {
 	return clean.length > 12 ? `${clean.slice(0, 12)}…` : clean;
 }
 
+/**
+ * Converts evidence artifact metrics into display pills (FPS, VRAM, audio sync offset, or scalar
+ * key/value pairs) shown below an evidence card in the session Inspector.
+ *
+ * WARNING: Daemon review endpoints serialize empty Go metric maps with `omitempty`, so `metrics`
+ * arrives as `undefined` or `null` for artifacts registered without metrics. Removing the object
+ * guard causes `Object.entries` to throw and crash `SessionView` into its error boundary.
+ */
 function formatEvidenceMetrics(
-	metrics: Record<string, unknown>,
+	metrics: Record<string, unknown> | null | undefined,
 ): Array<{ key: string; text: string }> {
+	if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) {
+		return [];
+	}
 	const pills: Array<{ key: string; text: string }> = [];
 	for (const [rawKey, rawVal] of Object.entries(metrics)) {
 		if (rawVal === null || rawVal === undefined || rawVal === "") continue;

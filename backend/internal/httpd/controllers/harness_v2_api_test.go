@@ -93,6 +93,32 @@ func doV2JSON(t *testing.T, r chi.Router, method, path string, body any, opts ..
 	return rec
 }
 
+// TestHarnessEvidencePackCatalog checks the wire schema and both configuration refusals before a run starts.
+func TestHarnessEvidencePackCatalog(test *testing.T) {
+	projectStore := sqlitetest.MustOpen(test)
+	projectRoot := test.TempDir()
+	directory := filepath.Join(projectRoot, ".agents", "packs")
+	require.NoError(test, os.MkdirAll(directory, 0o755))
+	const projectID = "evidence-project"
+	require.NoError(test, projectStore.UpsertProject(test.Context(), domain.ProjectRecord{ID: projectID, Path: projectRoot, RegisteredAt: time.Now().UTC()}))
+	router := chi.NewRouter()
+	(&controllers.HarnessPacksController{Store: projectStore}).Register(router)
+	const endpoint = "/projects/" + projectID + "/harness-packs"
+	packPath := filepath.Join(directory, "generic.yaml")
+	const declaration = "id: generic\nverification:\n  evidenceKinds:\n    - id: test_report\n      command: node verify.cjs\n      outputGlobs: "
+	for _, invalid := range []string{declaration + "[../escape.json]", "id: generic\nguilds:\n  - id: guild.app_code\n    requiredEvidenceKinds: [redteam_poc]"} {
+		require.NoError(test, os.WriteFile(packPath, []byte(invalid), 0o600))
+		response := doV2JSON(test, router, http.MethodGet, endpoint, nil)
+		require.Equal(test, http.StatusBadRequest, response.Code)
+		require.Contains(test, response.Body.String(), "HARNESS_PACK_INVALID")
+	}
+	require.NoError(test, os.WriteFile(packPath, []byte(declaration+"[reports/test.json]"), 0o600))
+	response := doV2JSON(test, router, http.MethodGet, endpoint, nil)
+	require.Equal(test, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(test, response.Body.String(), "\"command\":\"node verify.cjs\"")
+	require.Contains(test, response.Body.String(), "\"outputGlobs\":[\"reports/test.json\"]")
+}
+
 func TestHarnessCommandShellResponsesAndInvalidPacks(test *testing.T) {
 	projectStore := sqlitetest.MustOpen(test)
 	projectRoot := test.TempDir()

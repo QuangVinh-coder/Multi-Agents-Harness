@@ -719,3 +719,29 @@ func TestHarnessStudioGuildsPolicyAndRoleConfigEmitAtomicCDC(t *testing.T) {
 		}
 	}
 }
+
+// TestHarnessStudioEvidenceUpgrade preserves owner requirements across subsequent daemon starts.
+func TestHarnessStudioEvidenceUpgrade(test *testing.T) {
+	database := newTestStore(test)
+	requestContext := test.Context()
+	const guildID = sqlitestore.HarnessGuildQAPerfRedTeam
+	seedError := database.SeedDefaultHarnessStudioGuilds(requestContext)
+	if seedError != nil {
+		test.Fatal(seedError)
+	}
+	for _, required := range [][]string{{"test_report"}, {"owner_report", "redteam_poc"}} {
+		if required[0] == "owner_report" {
+			_, writeError := database.UpsertHarnessStudioGuild(requestContext, sqlitestore.UpsertHarnessStudioGuildInput{
+				ScopeType: sqlitestore.HarnessRoleScopeApp, GuildID: guildID, RequiredEvidenceKinds: required,
+			})
+			if writeError != nil {
+				test.Fatal(writeError)
+			}
+		}
+		seedError = database.SeedDefaultHarnessStudioGuilds(requestContext)
+		guild, readError := database.GetHarnessStudioGuild(requestContext, sqlitestore.HarnessRoleScopeApp, "", guildID)
+		if seedError != nil || readError != nil || !slices.Equal(guild.RequiredEvidenceKinds, required) {
+			test.Fatalf("seed %v read %v got %v want %v", seedError, readError, guild.RequiredEvidenceKinds, required)
+		}
+	}
+}

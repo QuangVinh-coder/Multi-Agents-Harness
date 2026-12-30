@@ -2,13 +2,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HarnessGrantPanel } from "./HarnessGrantPanel";
-import type {
-	HarnessBatchTrace,
-	HarnessDagNode,
-	HarnessEvidenceArtifact,
-	HarnessGrant,
-	HarnessProjectPolicy,
-	HarnessReviewSnapshot,
+import { HarnessStudioEvidenceSection } from "./HarnessStudioEvidenceSection";
+import {
+	fetchHarnessReview,
+	fetchHarnessReviews,
+	type HarnessBatchTrace,
+	type HarnessDagNode,
+	type HarnessEvidenceArtifact,
+	type HarnessGrant,
+	type HarnessProjectPolicy,
+	type HarnessReviewSnapshot,
 } from "../lib/harness-grant-api";
 
 vi.mock("../lib/api-client", () => ({
@@ -308,5 +311,159 @@ describe("HarnessGrantPanel V2 (Producer Badges, Escape Hatch, Protected Write O
 			expect(lockedCb).toHaveAttribute("aria-checked", "false");
 		});
 		expect(screen.getByTestId("harness-grant-protected-write-auto-disabled")).toBeInTheDocument();
+	});
+
+	it("renders HarnessStudioEvidenceSection cleanly when review evidence artifacts omit or null metrics", async () => {
+		const omittedMetricsArtifact = {
+			id: "ev-omitted-metrics",
+			projectId: "proj-1",
+			sessionId: "sess-v2",
+			runId: "pre-review-sess-v2",
+			kind: "test_report",
+			producer: "executor",
+			filePath: "QA_Artifacts/test_report.json",
+			sha256: "37bf277c994d16a1deadbeef",
+			metrics: undefined as unknown as Record<string, unknown>,
+			verifiedRevision: "snap:877c91a4995bd664",
+		} satisfies HarnessEvidenceArtifact;
+		const nullMetricsArtifact = {
+			id: "ev-null-metrics",
+			projectId: "proj-1",
+			sessionId: "sess-v2",
+			runId: "run-runner-1",
+			kind: "http_transcript",
+			producer: "harness_runner",
+			filePath: "QA_Artifacts/http_transcript.txt",
+			sha256: "474f72ec8629957ddeadbeef",
+			metrics: null as unknown as Record<string, unknown>,
+			verifiedRevision: "snap:877c91a4995bd664",
+		} satisfies HarnessEvidenceArtifact;
+
+		const queryClient = new QueryClient({
+			defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={queryClient}>
+				<HarnessStudioEvidenceSection
+					projectId="proj-1"
+					sessionId="sess-v2"
+					currentRevision="snap:877c91a4995bd664"
+					reviewEvidenceArtifacts={[omittedMetricsArtifact, nullMetricsArtifact]}
+					sortedRounds={[]}
+				/>
+			</QueryClientProvider>,
+		);
+
+		expect(await screen.findByTestId("evidence-artifact-card-ev-omitted-metrics")).toBeInTheDocument();
+		expect(screen.getByTestId("evidence-producer-ev-omitted-metrics")).toHaveTextContent(
+			"Self-reported (Executor)",
+		);
+		expect(screen.getByTestId("evidence-sha256-ev-omitted-metrics")).toHaveTextContent(
+			"sha256:37bf277c994d…",
+		);
+		expect(screen.getByTestId("evidence-revision-ev-omitted-metrics")).toHaveTextContent(
+			"rev:snap:877c91a4995bd664",
+		);
+		expect(screen.queryByTestId("evidence-metrics-ev-omitted-metrics")).not.toBeInTheDocument();
+
+		expect(screen.getByTestId("evidence-artifact-card-ev-null-metrics")).toBeInTheDocument();
+		expect(screen.getByTestId("evidence-producer-ev-null-metrics")).toHaveTextContent(
+			"Runner Verified",
+		);
+		expect(screen.getByTestId("evidence-sha256-ev-null-metrics")).toHaveTextContent(
+			"sha256:474f72ec8629…",
+		);
+		expect(screen.getByTestId("evidence-revision-ev-null-metrics")).toHaveTextContent(
+			"rev:snap:877c91a4995bd664",
+		);
+		expect(screen.queryByTestId("evidence-metrics-ev-null-metrics")).not.toBeInTheDocument();
+	});
+
+	it("normalizes omitted metrics on review state and round evidenceArtifacts in fetchHarnessReview and fetchHarnessReviews", async () => {
+		const rawReviewPayload = {
+			state: {
+				sessionId: "sess-v2",
+				activeRunId: "",
+				activePid: 0,
+				activeStage: "IDLE",
+				reviewStatus: "NEEDS_YOU",
+				lintAttempts: 0,
+				qaFailCount: 0,
+				currentRevision: "snap:877c91a4995bd664",
+				lastLintDigest: "",
+				lintCmd: "node --version",
+				testCmd: "node --version",
+				escalationLocked: false,
+				needsYouReason: "[QA] QA_EVIDENCE_MISSING",
+				evidenceArtifacts: [
+					{
+						id: "ev-state-omitted",
+						projectId: "proj-1",
+						sessionId: "sess-v2",
+						runId: "pre-review-sess-v2",
+						kind: "test_report",
+						producer: "executor",
+						filePath: "QA_Artifacts/test_report.json",
+						sha256: "37bf277c994d16a1",
+						verifiedRevision: "snap:877c91a4995bd664",
+					},
+				],
+				updatedAt: nowIso,
+			},
+			rounds: [
+				{
+					id: "round-1",
+					sessionId: "sess-v2",
+					runId: "run-1",
+					stage: "QA",
+					roundNo: 1,
+					revision: "snap:877c91a4995bd664",
+					status: "QA_EVIDENCE_MISSING",
+					executorProvider: "codex",
+					executorModel: "gpt-5.6-luna",
+					reviewerProvider: "agy",
+					reviewerModel: "gemini-helium-medium",
+					summary: "Evidence missing",
+					findings: [],
+					evidenceArtifacts: [
+						{
+							id: "ev-round-omitted",
+							projectId: "proj-1",
+							sessionId: "sess-v2",
+							runId: "run-1",
+							kind: "http_transcript",
+							producer: "harness_runner",
+							filePath: "QA_Artifacts/http_transcript.txt",
+							sha256: "474f72ec8629957d",
+							metrics: null,
+							verifiedRevision: "snap:877c91a4995bd664",
+						},
+					],
+					startedAt: nowIso,
+				},
+			],
+		};
+
+		globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+			const requestUrl = String(input);
+			if (requestUrl.endsWith("/api/v1/sessions/sess-v2/harness-review")) {
+				return jsonResp(rawReviewPayload);
+			}
+			if (requestUrl.endsWith("/api/v1/harness/reviews")) {
+				return jsonResp({ reviews: [rawReviewPayload] });
+			}
+			return jsonResp({ error: "unexpected" }, 404);
+		}) as unknown as typeof fetch;
+
+		const singleSnapshot = await fetchHarnessReview("sess-v2");
+		expect(singleSnapshot).not.toBeNull();
+		expect(singleSnapshot?.state.evidenceArtifacts?.[0]?.metrics).toEqual({});
+		expect(singleSnapshot?.rounds[0]?.evidenceArtifacts?.[0]?.metrics).toEqual({});
+
+		const reviewMap = await fetchHarnessReviews();
+		const listedSnapshot = reviewMap.get("sess-v2");
+		expect(listedSnapshot).toBeDefined();
+		expect(listedSnapshot?.state.evidenceArtifacts?.[0]?.metrics).toEqual({});
+		expect(listedSnapshot?.rounds[0]?.evidenceArtifacts?.[0]?.metrics).toEqual({});
 	});
 });

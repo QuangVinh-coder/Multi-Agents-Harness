@@ -36,6 +36,13 @@ func effectivePackIgnoreGlobs(policy store.HarnessProjectPolicy, activePack *pac
 		configured = DefaultUnity3DStudioIgnoreGlobs()
 	}
 	exclusions := mergeGlobSlices(configured, []string{evidenceFolderGlob})
+	if activePack != nil {
+		for _, outputGlob := range activePack.EvidenceOutputGlobs() {
+			if packs.ValidateEvidenceOutputGlob(activePack.ID, "", outputGlob, protected) == nil {
+				exclusions = mergeGlobSlices(exclusions, []string{outputGlob})
+			}
+		}
+	}
 	exclusions = ensureInPlaceLeaseIgnoreGlobs(policy.WorkspaceMode, exclusions)
 	system := packs.SystemProtectedVerificationGlobs()
 	exclusions = filterIgnoreGlobsExcludingProtected(exclusions, system, protected)

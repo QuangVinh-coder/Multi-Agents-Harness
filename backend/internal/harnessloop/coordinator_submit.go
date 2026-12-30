@@ -136,7 +136,7 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 				_ = c.leaveEarly(ctx, exit)
 				return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
 			}
-			if c.DefaultVerifyQARealAppFn != nil && !c.isRealAppVerified(cleanupReq.QARoundID, cleanupReq.Revision) {
+			if c.DefaultVerifyQARealAppFn != nil && !c.realAppChecked(snapBefore, runID, cleanupReq.QARoundID, cleanupReq.Revision) {
 				uatWatchCfg := c.buildRoleWatchdogConfig(sid, submitStudioCtx, WatchdogRoleRealAppUAT, nil)
 				_, vErr := RunWithRoleWatchdog(ctx, uatWatchCfg, func(turnCtx context.Context) (struct{}, error) {
 					return struct{}{}, c.DefaultVerifyQARealAppFn(turnCtx, cleanupReq, QAResult{
@@ -202,7 +202,7 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 			// Hinge 3: Enforce Layer-2 trusted evidence producer (harness_runner / independent_qa) before accepting QA_PASS!
 			if status == store.HarnessRoundStatusPass {
 				if l2Res, checked := c.verifySubmitQALayer2Evidence(ctx, sid, submitProjectID, runID, sess.Metadata.WorkspacePath, expectedRev, submitStudioCtx, in); checked && !l2Res.Passed {
-					reason := FormatStructuredBlocker(BlockerStepQA, l2Res.Summary, "Capture required Layer-2 evidence via harness_runner or independent_qa and re-run QA", BlockerActorExecutor)
+					reason := evidenceBlocker(l2Res.Summary, submitStudioCtx.RequiredEvidenceKinds)
 					if _, markErr := c.Store.MarkNeedsYouKeepLockForRound(context.WithoutCancel(ctx), sid, runID, qaRoundID, expectedRev, reason, nil); markErr != nil {
 						return store.HarnessReviewSnapshot{}, markErr
 					}
@@ -229,6 +229,12 @@ func (c *Coordinator) SubmitQA(ctx context.Context, in SubmitQAInput) (store.Har
 		}
 	}
 
+	if status == store.HarnessRoundStatusQAEvidenceMissing {
+		if !isActiveQARound {
+			return store.HarnessReviewSnapshot{}, store.ErrHarnessStaleRun
+		}
+		return c.missingEvidenceVerdict(ctx, snapBefore, submitProjectID, cleanupReq, submitStudioCtx, in, exit)
+	}
 	if status == store.HarnessRoundStatusQAFail && !readOnlyAudit && c.hasAutoFix(sid, runID) && snapBefore.State.QAFailCount+1 < store.HarnessEscalationCap {
 		_, err = c.Store.TransitionHarnessStage(ctx, store.TransitionHarnessStageInput{
 			SessionID:            sid,
@@ -419,8 +425,11 @@ func (c *Coordinator) markRealAppVerified(qaRoundID, revision string) {
 	c.verifiedRealApp[key] = struct{}{}
 }
 
+// normalizeQAStatus maps reviewer aliases to the durable round statuses.
 func normalizeQAStatus(raw string) string {
 	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "EVIDENCE_MISSING", store.HarnessRoundStatusQAEvidenceMissing:
+		return store.HarnessRoundStatusQAEvidenceMissing
 	case "QA_PASS", "PASS":
 		return store.HarnessRoundStatusPass
 	case "QA_FAIL", "FAIL", "CTO_ARBITRATION":

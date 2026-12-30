@@ -150,7 +150,7 @@ guilds:
     defaultRoleTier: QA_VERIFIER
     allowedWriteGlobs: ["READ_ONLY"]
     allowedMcpServers: ["ao", "cua", "playtest-probe"]
-    requiredEvidenceKinds: ["http_transcript", "test_report", "redteam_poc"]
+    requiredEvidenceKinds: ["test_report"]
     defaultMutexKeys: []
     antiMockRules:
       - "strict_read_only_verifier"

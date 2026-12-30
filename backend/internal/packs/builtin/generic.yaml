@@ -87,7 +87,7 @@ guilds:
       - "internal/**"
       - "pkg/**"
     allowedMcpServers: ["ao"]
-    requiredEvidenceKinds: ["test_report"]
+    requiredEvidenceKinds: []
     defaultMutexKeys: []
     antiMockRules:
       - "no_skipped_or_ignored_tests"
@@ -115,7 +115,7 @@ guilds:
     defaultRoleTier: QA_VERIFIER
     allowedWriteGlobs: ["READ_ONLY"]
     allowedMcpServers: ["ao", "cua", "playtest-probe"]
-    requiredEvidenceKinds: ["test_report", "redteam_poc"]
+    requiredEvidenceKinds: []
     defaultMutexKeys: []
     antiMockRules:
       - "strict_read_only_verifier"

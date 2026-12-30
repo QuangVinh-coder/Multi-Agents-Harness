@@ -135,6 +135,8 @@ type GuildQAInvocation struct {
 // IntegratedUATInvocation selects the same pack for the integrated build and
 // for checks repeated after a repair.
 type IntegratedUATInvocation struct {
+	// CollectMissing runs previously unstamped commands requested by the reviewer on the same batch revision.
+	CollectMissing      func(requestContext context.Context, missingKinds []string) (bool, error)
 	PackID              string
 	ProjectID           domain.ProjectID
 	BatchID             string

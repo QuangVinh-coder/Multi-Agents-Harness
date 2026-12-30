@@ -37,6 +37,8 @@ func (c *HarnessPacksController) Register(r chi.Router) {
 	r.Get("/projects/{projectId}/harness-packs", c.getProjectPacks)
 }
 
+// toHarnessPackSummaryDTO exposes the selected verification policy, including
+// the daemon's evidence commands and workspace report paths, for inspection.
 func toHarnessPackSummaryDTO(p packs.DomainPack) HarnessPackSummaryDTO {
 	guilds := p.Guilds
 	if guilds == nil {

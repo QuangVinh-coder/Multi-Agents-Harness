@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -31,8 +30,8 @@ func buildHarnessVerifyQARealAppFn(store *sqlite.Store, dataDirs ...string) func
 	return buildHarnessVerifyQARealAppFnWithRunner(store, nil, dataDirs...)
 }
 
-// buildHarnessVerifyQARealAppFnWithRunner returns the daemon-side real-app verification callback run before accepting
-// a QA PASS verdict. When changed files require real-app verification or a project real_app_test_cmd is configured, it
+// buildHarnessVerifyQARealAppFnWithRunner returns the daemon-side real-app verification callback run before independent
+// review or on a direct QA submission without a previous check. When changed files require real-app verification or a project real_app_test_cmd is configured, it
 // runs the command inside an isolated temp data directory with an allowlisted environment, captures harness_runner
 // evidence, checks for worktree drift before and after execution, and records the verified round and revision in SQLite.
 //
@@ -43,26 +42,6 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 	if len(dataDirs) > 0 {
 		configuredDataDir = strings.TrimSpace(dataDirs[0])
 	}
-	var (
-		projectLocksMu sync.Mutex
-		projectLocks   = make(map[domain.ProjectID]chan struct{})
-	)
-	acquireProjectLock := func(ctx context.Context, projectID domain.ProjectID) (func(), error) {
-		projectLocksMu.Lock()
-		sem, ok := projectLocks[projectID]
-		if !ok {
-			sem = make(chan struct{}, 1)
-			projectLocks[projectID] = sem
-		}
-		projectLocksMu.Unlock()
-		select {
-		case sem <- struct{}{}:
-			return func() { <-sem }, nil
-		case <-ctx.Done():
-			return nil, fmt.Errorf("wait for project %s real-app verification lock: %w", projectID, ctx.Err())
-		}
-	}
-
 	return func(ctx context.Context, req harnessloop.QARequest, res harnessloop.QAResult) error {
 		var (
 			sess    domain.SessionRecord
@@ -82,6 +61,7 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 		if packID == "" {
 			packID = sessionCommandPack(ctx, store, sess.ProjectID, req.SessionID)
 		}
+		pol.IgnoreGlobs = harnessloop.EffectiveIgnoreGlobs(req.WorktreePath, pol, packID)
 		commands := resolveEffectiveProjectHarnessCommands(ctx, store, sess.ProjectID, req.WorktreePath, cmp.Or(packID, pol.PackID))
 		realAppCommand := strings.TrimSpace(commands.RealAppTestCmd)
 		var (
@@ -96,7 +76,7 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 		if err != nil {
 			return err
 		}
-		if len(changed) == 0 {
+		if len(changed) == 0 && realAppCommand == "" {
 			return nil
 		}
 		needsRealApp := needsRealAppForProfile(profile, changed)
@@ -119,9 +99,9 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 		if realAppCommand == "" {
 			return errors.Errorf("%w for daemon real-app verification", harnessloop.ErrMissingRealAppTestCmd)
 		}
-		unlock, lockErr := acquireProjectLock(ctx, sess.ProjectID)
-		if lockErr != nil {
-			return lockErr
+		unlock, lockError := acquireProjectVerificationLock(ctx, sess.ProjectID)
+		if lockError != nil {
+			return lockError
 		}
 		defer unlock()
 
@@ -150,6 +130,18 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			return fmt.Errorf("create harness runner evidence dir: %w", evDirErr)
 		}
 
+		// WARNING: A separate empty folder keeps pack reports and older repairs
+		// out of the real-app capture, which infers artifact kinds from filenames.
+		entries, listError := os.ReadDir(evidenceDir)
+		if listError != nil {
+			return listError
+		}
+		if len(entries) != 0 {
+			evidenceDir, evDirErr = os.MkdirTemp(evidenceDir, "realapp-")
+			if evDirErr != nil {
+				return evDirErr
+			}
+		}
 		isoEnv := []string{
 			"AO_DATA_DIR=" + tmpDataDir,
 			"AO_RUN_FILE=" + filepath.Join(tmpDataDir, "running.json"),
@@ -214,6 +206,10 @@ func buildHarnessVerifyQARealAppFnWithRunner(store *sqlite.Store, runFn harnessR
 			return fmt.Errorf("verify revision after real-app test: %w", rErr)
 		} else if drifted {
 			return fmt.Errorf("worktree revision drifted after daemon real-app verification")
+		}
+		// Guild reviews without a Coordinator round are bound by the artifact run and revision.
+		if req.GuildReview {
+			return nil
 		}
 		if recErr := store.RecordHarnessRealAppVerification(ctx, req.SessionID, req.QARoundID, req.Revision); recErr != nil {
 			return fmt.Errorf("record daemon real-app verification: %w", recErr)

@@ -285,7 +285,7 @@ func (r *StudioDAGBatchRunner) StartUnifiedRun(ctx context.Context, req UnifiedR
 	if useDefaults {
 		req.LintCmd, req.TestCmd = commands.LintCmd, commands.TestCmd
 	}
-	shellError := ValidateEffectiveCommandsForShell(commands.Shell, runtime.GOOS, map[string]string{
+	shellError := ValidatePackCommandsForShell(&activePack, commands.Shell, runtime.GOOS, map[string]string{
 		"lintCmd": req.LintCmd, "testCmd": req.TestCmd, "realAppTestCmd": commands.RealAppTestCmd,
 		"holdoutVerificationCmd": policy.HoldoutVerificationCmd,
 	})
